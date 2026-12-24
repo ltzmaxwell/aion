@@ -346,7 +346,7 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 		switch ex := e.(type) {
 		case *IdentExpr:
 			if !locals[ex.Name] {
-				if fn, ok := g.funcs[ex.Name]; ok && fn.ExternABI == "" && reach[ex.Name] && len(fn.RetTypes) == 0 {
+				if fn, ok := g.funcs[ex.Name]; ok && (fn.ExternABI == "C" || reach[ex.Name]) && len(fn.RetTypes) == 0 {
 					wrapSet[ex.Name] = true
 					sigSet[g.fnValTyOfDecl(fn)] = true
 				}

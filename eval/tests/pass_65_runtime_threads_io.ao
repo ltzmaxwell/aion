@@ -1,46 +1,29 @@
 package main
 
-type SharedCounter struct {
-    sum i64
-}
-
 func main() i64 {
     // 1. POSIX Threads + Mutex + Bounded Thread-Safe RC String Channel + Monotonic Timer
     t0 := time_ms()
-    mtx := mutex_new()
+    total := make(Mutex[i64], 0)
     ch := chan_new(8)
-    var shared Ref[SharedCounter] = new(SharedCounter{sum: 0})
 
-    // Spawn 4 worker threads, each capturing the atomic-RC Ref[SharedCounter] handle and updating under mutex
+    // Spawn 4 worker threads, each adding to the number that the mutex guards
     t1 := thread_spawn(func() i64 {
-        var s Ref[SharedCounter] = shared
-        mutex_lock(mtx)
-        s.sum = s.sum + 25
-        mutex_unlock(mtx)
+        with mut n := total { n = n + 25 }
         chan_send_str(ch, "w1")
         return 1
     })
     t2 := thread_spawn(func() i64 {
-        var s Ref[SharedCounter] = shared
-        mutex_lock(mtx)
-        s.sum = s.sum + 25
-        mutex_unlock(mtx)
+        with mut n := total { n = n + 25 }
         chan_send_str(ch, "w2")
         return 2
     })
     t3 := thread_spawn(func() i64 {
-        var s Ref[SharedCounter] = shared
-        mutex_lock(mtx)
-        s.sum = s.sum + 25
-        mutex_unlock(mtx)
+        with mut n := total { n = n + 25 }
         chan_send_str(ch, "w3")
         return 3
     })
     t4 := thread_spawn(func() i64 {
-        var s Ref[SharedCounter] = shared
-        mutex_lock(mtx)
-        s.sum = s.sum + 25
-        mutex_unlock(mtx)
+        with mut n := total { n = n + 25 }
         chan_send_str(ch, "w4")
         return 4
     })
@@ -67,8 +50,8 @@ func main() i64 {
     }
     chan_close(ch)
     chan_free(ch)
-    mutex_free(mtx)
-    print_str("threads_sum=" + i64_to_str(shared.sum) + " chan_cnt=" + i64_to_str(got_cnt) + " timer_ok=" + i64_to_str(timer_ok) + "\n")
+    sum := mutex_get(total)
+    print_str("threads_sum=" + i64_to_str(sum) + " chan_cnt=" + i64_to_str(got_cnt) + " timer_ok=" + i64_to_str(timer_ok) + "\n")
 
     // 2. Live loopback TCP server + outbound tcp_connect client across two POSIX threads
     //    (with automatic channel fallback if running inside a network-isolated sandbox)

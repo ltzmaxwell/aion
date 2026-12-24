@@ -199,7 +199,7 @@ var checkKindTable = []CheckKindInfo{
 	{Kind: CheckThreadStack, Name: "thread_stack", CMacro: "AION_MSG_THREAD_STACK", Message: "stack overflow: thread stack exhausted", Spec: "§4", Category: CheckCatCore, ViperLeftOut: true},
 	{Kind: CheckNilInterface, Name: "nil_interface", CMacro: "AION_MSG_NIL_INTERFACE", Message: "nil interface method call", Spec: "§2.3", Category: CheckCatCore, ViperLeftOut: true},
 	{Kind: CheckStructInvTooLarge, Name: "struct_inv_too_large", CMacro: "AION_MSG_STRUCT_INV_TOO_LARGE", Message: "number too large in a struct invariant", Spec: "§7.1", Category: CheckCatCore, Arith: ArithExact, ViperLeftOut: true, LeanLeftOut: true},
-	{Kind: CheckNilFunc, Name: "nil_func", CMacro: "AION_MSG_NIL_FUNC", Message: "nil function value call", Spec: "§2.3", Category: CheckCatCore},
+	{Kind: CheckNilFunc, Name: "nil_func", CMacro: "AION_MSG_NIL_FUNC", Message: "nil function value call", Spec: "§2.3", Category: CheckCatCore, ViperLeftOut: true},
 	{Kind: CheckNilMutex, Name: "nil_mutex", CMacro: "AION_MSG_NIL_MUTEX", Message: "nil Mutex[T] dereference", Spec: "§2.3", Category: CheckCatCore},
 	{Kind: CheckAliasedRef, Name: "aliased_ref", Message: "exclusivity violation: aliased Ref[T] in call to %s", Spec: "§5", Category: CheckCatCore},
 	{Kind: CheckAliasedMut, Name: "aliased_mut", Message: "exclusivity violation: aliased mut arguments in call to %s", Spec: "§5", Category: CheckCatCore},
@@ -752,7 +752,7 @@ func formatCheckFailC(kind CheckKind, args ...any) string {
 	if len(args) > 0 {
 		msg = fmt.Sprintf(msg, args...)
 	}
-	return fmt.Sprintf("aion_fail(%s)", cStrLit(sourceNames(msg)))
+	return fmt.Sprintf("aion_fail(%s)", cStrLit(messageText(msg)))
 }
 
 // isCastBuiltin reports whether callee is a scalar numeric conversion builtin.

@@ -146,6 +146,44 @@ func sourceNames(s string) string {
 	})
 }
 
+// copyTexts maps each copy of a generic type or function to what the source writes: `Box__i64` to `Box[i64]`,
+// and the prefix of a method on a reference, `Ref_T` to `Ref[T]`.
+var copyTexts sync.Map
+
+var copyWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*_[A-Za-z0-9_]+`)
+
+// messageText is sourceNames that also restores copies. Certificates keep the names of copies.
+func messageText(s string) string {
+	if strings.Contains(s, "__") || strings.Contains(s, "Ref_") {
+		s = copyWord.ReplaceAllStringFunc(s, func(w string) string {
+			if src, ok := copyTexts.Load(w); ok {
+				return src.(string)
+			}
+			if in, isRef := strings.CutPrefix(w, "Ref_"); isRef { // the receiver of a method
+				if src, ok := copyTexts.Load(in); ok {
+					return "Ref[" + src.(string) + "]"
+				}
+			}
+			return w
+		})
+	}
+	return sourceNames(s)
+}
+
+// writtenType is t as the source writes it.
+func writtenType(t TypeRef) string {
+	in := func(i int) string { return writtenType(*t.Inner[i]) }
+	switch {
+	case t.Name == "Slice" && len(t.Inner) == 1:
+		return "[]" + in(0)
+	case t.Name == "Map" && len(t.Inner) == 2:
+		return "Map[" + in(0) + ", " + in(1) + "]"
+	case t.Name != "Func" && len(t.Inner) == 1:
+		return t.Name + "[" + in(0) + "]"
+	}
+	return messageText(formatTypeRefShort(t))
+}
+
 // withSourceNames is a copy of v with sourceNames applied to every text in it.
 func withSourceNames[T any](v T) (out T) {
 	copySourceNames(reflect.ValueOf(&out).Elem(), reflect.ValueOf(&v).Elem())
@@ -530,11 +568,7 @@ func (r *nameResolver) expr(e Expr) {
 		}
 	case *CallExpr:
 		if b := r.find(x.Callee); b != nil {
-			if len(x.TypeArgs) == 1 {
-				callElement(x)
-			} else {
-				b.called = true
-			}
+			b.called = true
 		}
 		if r.call != nil {
 			r.call(x, func(nm string) bool { return r.find(nm) != nil })

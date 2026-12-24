@@ -16,7 +16,7 @@ type Parser struct {
 	toks                   []Token
 	pos                    int
 	imports                map[string]bool
-	hiding                 []string // locals in scope that hide an imported package
+	locals                 []string // the locals in scope; one may hide an imported package
 	noStructLit            bool
 	allowFuncTypeContracts bool
 	depth                  int
@@ -26,18 +26,24 @@ type Parser struct {
 	pending                []Stmt       // temporaries the current statement needs declared before it
 }
 
-// bind puts a local name in scope; reset `hiding` to its old length to end the scope.
-func (p *Parser) bind(name string) {
-	if p.imports[name] {
-		p.hiding = append(p.hiding, name)
+// bind puts a local name in scope; reset `locals` to its old length to end the scope.
+func (p *Parser) bind(name string) { p.locals = append(p.locals, name) }
+
+// parseClause parses the condition of a contract. In an `ensures`, `result` is the returned value,
+// also in a file that imports a package of that name.
+func (p *Parser) parseClause(kind string) (Expr, *Diagnostic) {
+	if kind == "ensures" {
+		defer p.endScope(len(p.locals))
+		p.bind("result")
 	}
+	return p.parseCondExpr()
 }
 
-func (p *Parser) endScope(n int) { p.hiding = p.hiding[:n] }
+func (p *Parser) endScope(n int) { p.locals = p.locals[:n] }
 
 // isPackage tells whether name means an imported package here.
 func (p *Parser) isPackage(name string) bool {
-	return p.imports[name] && !slices.Contains(p.hiding, name)
+	return p.imports[name] && !slices.Contains(p.locals, name)
 }
 
 func (p *Parser) enterDepth(sp Span) *Diagnostic {
@@ -553,7 +559,7 @@ func (p *Parser) parseStruct() (*StructDecl, *Diagnostic) {
 		if _, err := p.expectKind(TokRParen, ")"); err != nil {
 			return nil, err
 		}
-		scope := len(p.hiding)
+		scope := len(p.locals)
 		p.bind(bTok.Text)
 		ie, err := p.parseCondExpr()
 		p.endScope(scope)
@@ -639,7 +645,7 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 			return nil, err
 		}
 		m := IfaceMethod{Name: mName.Text, Params: params, Span: mName.Span}
-		scope := len(p.hiding)
+		scope := len(p.locals)
 		for _, pm := range params {
 			p.bind(pm.Name)
 		}
@@ -675,7 +681,7 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 		}
 		for p.peek().Kind == TokIdent && (p.peek().Text == "requires" || p.peek().Text == "ensures" || p.peek().Text == "preserves") {
 			ckw := p.next()
-			cexpr, err := p.parseCondExpr()
+			cexpr, err := p.parseClause(ckw.Text)
 			if err != nil {
 				return nil, err
 			}
@@ -881,7 +887,7 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 	if err != nil {
 		return nil, err
 	}
-	defer p.endScope(len(p.hiding))
+	defer p.endScope(len(p.locals))
 	if fn.Recv != nil {
 		p.bind(fn.Recv.Name)
 	}
@@ -938,7 +944,7 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 			}
 			continue
 		}
-		expr, err := p.parseCondExpr()
+		expr, err := p.parseClause(kw.Text)
 		if err != nil {
 			return nil, err
 		}
@@ -946,6 +952,18 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 	}
 
 	if fn.ExternABI != "" {
+		why := ""
+		switch {
+		case fn.ExternABI != "C":
+			why = fmt.Sprintf("extern %q is unknown: only extern \"C\" exists", fn.ExternABI)
+		case fn.Recv != nil:
+			why = "an extern \"C\" function cannot be a method: C has none"
+		case len(fn.TypeParams) > 0:
+			why = "an extern \"C\" function cannot have type parameters: C has none"
+		}
+		if why != "" {
+			return nil, p.fail(fn.NameSpan, "E001_PARSE_ERROR", why)
+		}
 		fn.EndSpan = rpTok.Span
 		return fn, nil
 	}
@@ -965,6 +983,7 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 // methodName is what the method m of a receiver type is called.
 func methodName(recv TypeRef, m string) string {
 	if recv.Name == "Ref" {
+		copyTexts.Store("Ref_"+recv.DType, "Ref["+recv.DType+"]")
 		return "Ref_" + recv.DType + "." + m
 	}
 	return recv.Name + "." + m
@@ -1133,13 +1152,13 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 		}
 		var fnContracts []Contract
 		if p.allowFuncTypeContracts {
-			defer p.endScope(len(p.hiding))
+			defer p.endScope(len(p.locals))
 			for _, nm := range fnParamNames {
 				p.bind(nm)
 			}
 			for p.peek().Kind == TokIdent && (p.peek().Text == "requires" || p.peek().Text == "ensures") {
 				ckw := p.next()
-				cexpr, err := p.parseCondExpr()
+				cexpr, err := p.parseClause(ckw.Text)
 				if err != nil {
 					return TypeRef{}, err
 				}
@@ -1197,7 +1216,7 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 			if _, err := p.expectKind(TokRParen, ")"); err != nil {
 				return TypeRef{}, err
 			}
-			scope := len(p.hiding)
+			scope := len(p.locals)
 			p.bind(bTok.Text)
 			ie, err := p.parseCondExpr()
 			p.endScope(scope)
@@ -1389,7 +1408,7 @@ func (p *Parser) parseBlock() ([]Stmt, *Diagnostic) {
 	if _, err := p.expectKind(TokLBrace, "{"); err != nil {
 		return nil, err
 	}
-	defer p.endScope(len(p.hiding))
+	defer p.endScope(len(p.locals))
 	var stmts []Stmt
 	for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF {
 		var err *Diagnostic
@@ -1705,7 +1724,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 						return nil, err
 					}
 					var body []Stmt
-					scope := len(p.hiding)
+					scope := len(p.locals)
 					for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF &&
 						!(p.peek().Kind == TokIdent && (p.peek().Text == "case" || p.peek().Text == "default")) {
 						var err *Diagnostic
@@ -1721,7 +1740,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 						return nil, err
 					}
 					var body []Stmt
-					scope := len(p.hiding)
+					scope := len(p.locals)
 					for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF &&
 						!(p.peek().Kind == TokIdent && (p.peek().Text == "case" || p.peek().Text == "default")) {
 						var err *Diagnostic
@@ -1804,7 +1823,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 				if _, err := p.expectKind(TokFatArrow, "=>"); err != nil {
 					return nil, err
 				}
-				scope := len(p.hiding)
+				scope := len(p.locals)
 				p.bind(arm.Binding)
 				if p.peek().Kind == TokLBrace {
 					body, err := p.parseBlock()
@@ -1892,7 +1911,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 				if err != nil {
 					return nil, err
 				}
-				scope := len(p.hiding)
+				scope := len(p.locals)
 				p.bind(vname.Text)
 				body, err := p.parseBlock()
 				p.endScope(scope)
@@ -2320,14 +2339,14 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 					return nil, err
 				}
 			}
-			scope := len(p.hiding)
+			scope := len(p.locals)
 			for _, pm := range params {
 				p.bind(pm.Name)
 			}
 			var litContracts []Contract
 			for p.peek().Kind == TokIdent && (p.peek().Text == "requires" || p.peek().Text == "ensures") {
 				ckw := p.next()
-				cexpr, err := p.parseCondExpr()
+				cexpr, err := p.parseClause(ckw.Text)
 				if err != nil {
 					return nil, err
 				}
@@ -2383,7 +2402,7 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				}
 				q.VarType = &vt
 			}
-			defer p.endScope(len(p.hiding))
+			defer p.endScope(len(p.locals))
 			p.bind(q.KeyVar)
 			p.bind(q.ValVar)
 			if p.peek().Kind == TokIdent && p.peek().Text == "where" {
@@ -2543,7 +2562,8 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			expr = &CallExpr{Callee: callee, TypeArgs: callTypeArgs, Args: args, Span: calleeSpan, MemberSpan: memberSpan, EndSpan: rpTok.Span, MakeType: makeType}
 		case TokLBracket:
 			id, isIdent := expr.(*IdentExpr)
-			if isIdent && len(id.TypeArgs) == 0 && p.peekAt(1).Kind != TokColon && p.peekAt(1).Kind != TokRBracket {
+			// A local is never generic, so `Items[1].X` and `fs[i](x)` index it.
+			if isIdent && len(id.TypeArgs) == 0 && !slices.Contains(p.locals, id.Name) && p.peekAt(1).Kind != TokColon && p.peekAt(1).Kind != TokRBracket {
 				savePos := p.pos
 				if targs, ok := p.tryParseTypeArgs(); ok {
 					nxt := p.peek().Kind

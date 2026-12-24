@@ -59,6 +59,7 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 		opts:            opts,
 		needMapHas:      map[string]bool{},
 		ifaces:          map[string]bool{},
+		keepIfaces:      map[string]bool{},
 		varMapTypes:     map[string]string{},
 		varTypes:        map[string]TypeRef{},
 		needBuiltins:    map[string]bool{},
@@ -107,74 +108,19 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 	keepStructs := map[string]bool{}
 	keepEnums := map[string]bool{}
 	keepConsts := map[string]bool{}
-	if len(opts.OnlyFns) > 0 {
-		var queue []string
-		for name := range opts.OnlyFns {
-			if _, ok := g.funcs[name]; ok {
-				keepFns[name] = true
-				queue = append(queue, name)
-			}
+	var queue []string
+	keepFn := func(name string) {
+		if !keepFns[name] {
+			keepFns[name] = true
+			queue = append(queue, name)
 		}
-		for len(queue) > 0 {
-			cur := queue[0]
-			queue = queue[1:]
-			fn := g.funcs[cur]
-			if fn == nil {
-				continue
-			}
-			for _, p := range fn.Params {
-				g.markTypeRef(p.Type, keepStructs, keepEnums)
-			}
-			g.markTypeRef(fn.RetType, keepStructs, keepEnums)
-			for _, rt := range fn.RetTypes {
-				g.markTypeRef(rt, keepStructs, keepEnums)
-			}
-			for _, ct := range fn.Contracts {
-				g.collectRefsExpr(ct.Expr, keepFns, keepStructs, keepEnums, keepConsts, &queue)
-			}
-			g.collectRefsStmts(fn.Body, keepFns, keepStructs, keepEnums, keepConsts, &queue)
+	}
+	for name := range opts.OnlyFns {
+		if g.funcs[name] != nil {
+			keepFn(name)
 		}
-		// Transitively mark structs & enums referenced by struct/enum fields and struct invariants.
-		changed := true
-		for changed {
-			changed = false
-			for sname := range keepStructs {
-				sd := g.structs[sname]
-				if sd == nil {
-					continue
-				}
-				for _, fld := range sd.Fields {
-					bs, be := len(keepStructs), len(keepEnums)
-					g.markTypeRef(fld.Type, keepStructs, keepEnums)
-					if len(keepStructs) > bs || len(keepEnums) > be {
-						changed = true
-					}
-				}
-				for _, inv := range sd.Invariants {
-					bs, be, bc, bf := len(keepStructs), len(keepEnums), len(keepConsts), len(keepFns)
-					g.collectRefsExpr(inv.Expr, keepFns, keepStructs, keepEnums, keepConsts, &queue)
-					if len(keepStructs) > bs || len(keepEnums) > be || len(keepConsts) > bc || len(keepFns) > bf {
-						changed = true
-					}
-				}
-			}
-			for ename := range keepEnums {
-				ed := g.enums[ename]
-				if ed == nil {
-					continue
-				}
-				for _, v := range ed.Variants {
-					if v.HasType {
-						bs, be := len(keepStructs), len(keepEnums)
-						g.markTypeRef(v.Type, keepStructs, keepEnums)
-						if len(keepStructs) > bs || len(keepEnums) > be {
-							changed = true
-						}
-					}
-				}
-			}
-		}
-	} else {
+	}
+	if len(opts.OnlyFns) == 0 {
 		for _, fn := range f.Funcs {
 			if fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 {
 				continue
@@ -182,7 +128,7 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 			if opts.ForVerify && fn.Name == "main" && len(fn.Contracts) == 0 {
 				continue
 			}
-			keepFns[fn.Name] = true
+			keepFn(fn.Name)
 		}
 		for _, sd := range f.Structs {
 			if !sd.Imported && len(sd.TypeParams) == 0 {
@@ -199,7 +145,73 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 				keepConsts[cd.Name] = true
 			}
 		}
+		for _, id := range f.Interfaces {
+			if !id.Imported {
+				g.keepIfaces[id.Name] = true
+			}
+		}
 	}
+	// Follow every reference until nothing new turns up.
+	kept := func() int {
+		return len(keepFns) + len(keepStructs) + len(keepEnums) + len(keepConsts) + len(g.keepIfaces)
+	}
+	for before := -1; before != kept() || len(queue) > 0; {
+		before = kept()
+		for len(queue) > 0 {
+			fn := g.funcs[queue[0]]
+			queue = queue[1:]
+			for _, p := range fn.Params {
+				g.markTypeRef(p.Type, keepStructs, keepEnums)
+			}
+			g.markTypeRef(fn.RetType, keepStructs, keepEnums)
+			for _, rt := range fn.RetTypes {
+				g.markTypeRef(rt, keepStructs, keepEnums)
+			}
+			for _, ct := range fn.Contracts {
+				g.collectRefsExpr(ct.Expr, keepFns, keepStructs, keepEnums, keepConsts, &queue)
+			}
+			g.collectRefsStmts(fn.Body, keepFns, keepStructs, keepEnums, keepConsts, &queue)
+		}
+		for _, sd := range f.Structs {
+			if !keepStructs[sd.Name] {
+				continue
+			}
+			for _, fld := range sd.Fields {
+				g.markTypeRef(fld.Type, keepStructs, keepEnums)
+			}
+			for _, inv := range sd.Invariants {
+				g.collectRefsExpr(inv.Expr, keepFns, keepStructs, keepEnums, keepConsts, &queue)
+			}
+		}
+		for _, ed := range f.Enums {
+			for _, v := range ed.Variants {
+				if keepEnums[ed.Name] && v.HasType {
+					g.markTypeRef(v.Type, keepStructs, keepEnums)
+				}
+			}
+		}
+		for _, id := range f.Interfaces {
+			if !g.keepIfaces[id.Name] {
+				continue
+			}
+			for _, m := range id.Methods {
+				for _, t := range append([]TypeRef{m.RetType}, m.RetTypes...) {
+					g.markTypeRef(t, keepStructs, keepEnums)
+				}
+				for _, p := range m.Params {
+					g.markTypeRef(p.Type, keepStructs, keepEnums)
+				}
+				// Only the interface names the methods a value is called through.
+				for sn := range keepStructs {
+					if fn := g.funcs[sn+"."+m.Name]; fn != nil && fn.Imported {
+						keepFn(fn.Name)
+					}
+				}
+			}
+		}
+	}
+	// A prover reads one package; every other output is complete in one file.
+	skip := func(imported bool) bool { return imported && opts.ForVerify }
 
 	var buf bytes.Buffer
 	pkg := f.Package
@@ -211,7 +223,7 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 	// Emit selected package constants.
 	var emittedConsts []*ConstDecl
 	for _, cd := range f.Consts {
-		if cd.Imported || !keepConsts[cd.Name] {
+		if skip(cd.Imported) || !keepConsts[cd.Name] {
 			continue
 		}
 		emittedConsts = append(emittedConsts, cd)
@@ -228,7 +240,7 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 				if ty == "" {
 					ty = "uint64"
 				}
-				fmt.Fprintf(&buf, "\t%s %s = %d\n", cd.Name, ty, il.UVal)
+				fmt.Fprintf(&buf, "\t%s %s = %d\n", gnoName(cd.Name), ty, il.UVal)
 				continue
 			}
 			if cv, ok := g.constVals[cd.Name]; ok {
@@ -238,24 +250,24 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 					if ty == "" {
 						ty = "int64"
 					}
-					fmt.Fprintf(&buf, "\t%s %s = %d\n", cd.Name, ty, cv.ival)
+					fmt.Fprintf(&buf, "\t%s %s = %d\n", gnoName(cd.Name), ty, cv.ival)
 				case ckBool:
-					fmt.Fprintf(&buf, "\t%s bool = %t\n", cd.Name, cv.bval)
+					fmt.Fprintf(&buf, "\t%s bool = %t\n", gnoName(cd.Name), cv.bval)
 				case ckStr:
-					fmt.Fprintf(&buf, "\t%s string = %q\n", cd.Name, cv.sval)
+					fmt.Fprintf(&buf, "\t%s string = %q\n", gnoName(cd.Name), cv.sval)
 				case ckFloat:
 					ty := declTy
 					if ty == "" {
 						ty = "float64"
 					}
-					fmt.Fprintf(&buf, "\t%s %s = %s\n", cd.Name, ty, cv.ftext)
+					fmt.Fprintf(&buf, "\t%s %s = %s\n", gnoName(cd.Name), ty, cv.ftext)
 				}
 			} else if cd.Init != nil {
 				ty := declTy
 				if ty == "" {
 					ty = "int64"
 				}
-				fmt.Fprintf(&buf, "\t%s %s = %s\n", cd.Name, ty, g.expr(cd.Init))
+				fmt.Fprintf(&buf, "\t%s %s = %s\n", gnoName(cd.Name), ty, g.expr(cd.Init))
 			}
 		}
 		buf.WriteString(")\n\n")
@@ -263,7 +275,7 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 
 	// Emit selected enums (unit-only -> int64 enum + constants; payload -> tagged struct).
 	for _, ed := range f.Enums {
-		if ed.Imported || len(ed.TypeParams) > 0 || !keepEnums[ed.Name] {
+		if skip(ed.Imported) || len(ed.TypeParams) > 0 || !keepEnums[ed.Name] {
 			continue
 		}
 		if g.enumHasPayload(ed) {
@@ -290,7 +302,7 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 
 	// Emit selected structs (with native struct-level type invariants).
 	for _, sd := range f.Structs {
-		if sd.Imported || len(sd.TypeParams) > 0 || !keepStructs[sd.Name] {
+		if skip(sd.Imported) || len(sd.TypeParams) > 0 || !keepStructs[sd.Name] {
 			continue
 		}
 		for _, inv := range sd.Invariants {
@@ -311,7 +323,7 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 	// Emit interfaces when doing full-file emission.
 	if len(opts.OnlyFns) == 0 {
 		for _, id := range f.Interfaces {
-			if id.Imported {
+			if skip(id.Imported) || !g.keepIfaces[id.Name] {
 				continue
 			}
 			fmt.Fprintf(&buf, "type %s interface {\n", id.Name)
@@ -343,7 +355,10 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 	var fnBuf bytes.Buffer
 	mainLeftOut := ""
 	for _, fn := range f.Funcs {
-		if fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 || !keepFns[fn.Name] {
+		if keepFns[fn.Name] && fn.ExternABI != "" && opts.Complete {
+			g.failf("Gno cannot call the C function %q", fn.Name)
+		}
+		if skip(fn.Imported) || fn.ExternABI != "" || len(fn.TypeParams) > 0 || !keepFns[fn.Name] {
 			continue
 		}
 		if fn.Name == "main" {
@@ -421,6 +436,7 @@ type gnogen struct {
 	inEnsures       bool
 	needMapHas      map[string]bool
 	ifaces          map[string]bool
+	keepIfaces      map[string]bool
 	read            map[*string]bool  // declarations of the current function that are read
 	varMapTypes     map[string]string // var/field -> "str:i64", "str:str", "i64:i64", etc.
 	quantSubst      map[string]string // quantifier element binder -> `view(s)[k]`
@@ -447,7 +463,7 @@ type gnogen struct {
 
 func (g *gnogen) failf(format string, args ...any) {
 	if g.err == nil {
-		g.err = errors.New(sourceNames(fmt.Sprintf("emit-gno: "+format, args...)))
+		g.err = errors.New(messageText(fmt.Sprintf("emit-gno: "+format, args...)))
 	}
 }
 
@@ -542,7 +558,18 @@ func gnoMapHasName(kind string) string {
 	return "_aion_map_has_" + strings.NewReplacer(":", "_", "[]", "Slice_", "[", "_", "]", "_", "*", "Ref_", ".", "_").Replace(kind)
 }
 
+// gnoName is `f_in_pkg` for the function or constant `pkg.f`, as for types.
+func gnoName(name string) string {
+	if pkg, nm, ok := strings.Cut(name, "."); ok {
+		return nm + typeMark + pkg
+	}
+	return name
+}
+
 func (g *gnogen) markTypeRef(t TypeRef, keepStructs, keepEnums map[string]bool) {
+	if g.ifaces[t.Name] {
+		g.keepIfaces[t.Name] = true
+	}
 	if _, ok := g.structs[t.Name]; ok {
 		keepStructs[t.Name] = true
 	}
@@ -971,7 +998,7 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 	var params []string
 	startIdx := 0
 	recvStr := ""
-	fnName := fn.Name
+	fnName := gnoName(fn.Name)
 	if fn.Recv != nil && len(fn.Params) > 0 {
 		r := fn.Params[0]
 		if _, ok := g.structDeclForParam(r.Type); ok {
@@ -1781,7 +1808,7 @@ func (g *gnogen) expr(e Expr) string {
 				return "(*" + ex.Name + ")"
 			}
 		}
-		return ex.Name
+		return gnoName(ex.Name)
 	case *UnaryExpr:
 		op := ex.Op
 		if op == "~" {
@@ -2599,7 +2626,11 @@ func (g *gnogen) call(ex *CallExpr) string {
 		s := g.emitAliasRefCheckedCall(callee, args)
 		return g.callThen(s, fnRets(callee), g.mutAround(callee, ex))
 	}
-	s := fmt.Sprintf("%s(%s)", ex.Callee, strings.Join(args, ", "))
+	name := ex.Callee
+	if callee != nil {
+		name = gnoName(name)
+	}
+	s := fmt.Sprintf("%s(%s)", name, strings.Join(args, ", "))
 	if callee != nil {
 		return g.callThen(s, fnRets(callee), g.mutAround(callee, ex))
 	}
@@ -2632,7 +2663,7 @@ func (g *gnogen) emitAliasRefCheckedCall(callee *FnDecl, args []string) string {
 		}
 	}
 	if len(checks) == 0 {
-		return fmt.Sprintf("%s(%s)", callee.Name, strings.Join(args, ", "))
+		return fmt.Sprintf("%s(%s)", gnoName(callee.Name), strings.Join(args, ", "))
 	}
 	var retTys []string
 	for _, r := range fnRets(callee) {
@@ -2641,7 +2672,7 @@ func (g *gnogen) emitAliasRefCheckedCall(callee *FnDecl, args []string) string {
 		}
 	}
 	checkStr := strings.Join(checks, "; ")
-	callStr := fmt.Sprintf("%s(%s)", callee.Name, strings.Join(pNames, ", "))
+	callStr := fmt.Sprintf("%s(%s)", gnoName(callee.Name), strings.Join(pNames, ", "))
 	if len(retTys) == 0 {
 		return fmt.Sprintf("func(%s) { %s; %s }(%s)", strings.Join(pDecls, ", "), checkStr, callStr, strings.Join(args, ", "))
 	}

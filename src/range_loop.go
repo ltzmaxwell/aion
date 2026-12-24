@@ -67,7 +67,7 @@ func (p *Parser) parseRange(forSpan Span) (Stmt, *Diagnostic) {
 	ident := func(name string) Expr { return &IdentExpr{Name: name, Span: sp} }
 	num := func(v int64) Expr { return &IntLitExpr{Val: v, UVal: uint64(v), Span: sp} }
 
-	outer := len(p.hiding)
+	outer := len(p.locals)
 	for _, v := range vars {
 		p.bind(v.Text)
 	}

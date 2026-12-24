@@ -2368,7 +2368,7 @@ func (s *LSPServer) handleExecuteCommand(raw json.RawMessage) map[string]any {
 			"ok":         false,
 			"verdict":    "check_error",
 			"error_code": cd.ErrorCode,
-			"message":    sourceNames(cd.Message),
+			"message":    messageText(cd.Message),
 		}
 	}
 	if checked == nil {
@@ -2404,7 +2404,7 @@ func (s *LSPServer) handleExecuteCommand(raw json.RawMessage) map[string]any {
 				Severity: 1,
 				Code:     code,
 				Source:   "aionc-viper",
-				Message:  sourceNames(msg),
+				Message:  messageText(msg),
 			})
 		}
 	} else if vdiag != nil {
@@ -2431,7 +2431,7 @@ func (s *LSPServer) handleExecuteCommand(raw json.RawMessage) map[string]any {
 	}
 	if vdiag != nil {
 		res["error_code"] = vdiag.ErrorCode
-		res["message"] = sourceNames(vdiag.Message)
+		res["message"] = messageText(vdiag.Message)
 	}
 	return res
 }
