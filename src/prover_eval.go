@@ -941,13 +941,14 @@ func (p *prover) assume(c *condVal, truth bool) {
 			p.inexact()
 			return
 		}
+		old := len(p.facts)
 		for _, k := range cs {
 			if !p.isInputLin(k.L) {
 				p.unsure++
 			}
 			addFact(p.bx, &p.facts, k)
 		}
-		p.settlePromises()
+		p.settlePromises(old, len(p.promised))
 	}
 }
 

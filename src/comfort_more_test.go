@@ -953,6 +953,35 @@ func main() i64 { return 0 }
 	}
 }
 
+// The condition of a promise may need several facts, and may be written the other way round.
+func TestPromiseConditionFromSeveralFacts(t *testing.T) {
+	for _, body := range []string{
+		"{ k := lt(n, m)\n if m > n { return b[k] }\n return 0 }",
+		"{ k := ne(n, m)\n if m != n { return b[k] }\n return 0 }",
+		"requires n < len(b)\n requires len(b) == m\n{ k := lt(n, m)\n return b[k] }",
+		"{ if n > 0 && n < 100 {\n k := lt(n / 2, n)\n return b[k] }\n return 0 }",
+		"{ if n >= 0 && m < 1000 && n < m {\n k := lt(2 * n, 2 * m)\n return b[k] }\n return 0 }",
+		"requires n <= 5\n{ k := lt(n, m)\n if 5 < m { return b[k] }\n return 0 }",
+		"requires n <= 5 && m >= 9\n{ return b[lt(n, m)] }",
+	} {
+		out, code := checkText(t, `package main
+func lt(n i64, m i64) i64 nopanic
+    ensures n < m ==> result == 1
+{ if n < m { return 1 }
+ return 5 }
+func ne(n i64, m i64) i64 nopanic
+    ensures n != m ==> result == 1
+{ if n != m { return 1 }
+ return 5 }
+func f(n i64, m i64, b []i64) i64 nopanic
+    requires len(b) == 2
+`+body+"\nfunc main() i64 { return 0 }\n")
+		if out != "" || code != 0 {
+			t.Errorf("%s\n%s", body, out)
+		}
+	}
+}
+
 // Where a closure is only lent, a function that may keep it is refused, however it gets there.
 func TestKeeperIsNotALender(t *testing.T) {
 	const lends = "func(scoped func(i64) i64, Ref[Rk]) i64"
@@ -973,6 +1002,7 @@ func keep(f func(i64) i64, a Ref[Rk]) i64 {
 }
 func ok(f scoped func(i64) i64, a Ref[Rk]) i64 { return f(1) }
 func id[T](x T) T { return x }
+func deep(g scoped func(scoped func(i64) i64) i64) i64 { return g(func(i i64) i64 { return i }) }
 func call(h ` + lends + `, a Ref[Rk]) { h(func(i i64) i64 { return i }, a) }
 func add(mut fs []` + keeps + `) { push(mut fs, keep) }
 func take(h ` + keeps + `, a Ref[Rk]) { h(func(i i64) i64 { return i }, a) }
@@ -996,7 +1026,12 @@ func main() i64 {
 		{"var m = make(Map[i64, []" + keeps + "])\n x := map_get(m, 1)\n call(x[0], a)", "cannot assign"},
 		{"c := make(Chan[" + lends + "], 1)\n chan_send(c, keep)", "chan_send value: cannot assign"},
 		{"c := make(Mutex[" + lends + "], ok)\n mutex_set(c, keep)", "mutex_set value: cannot assign"},
-		{"var q M = K{r: a}", "does not match interface"},
+		{"c := make(Mutex[" + lends + "], keep)", "it may keep the closure"},
+		{"c := make(Mutex[[]" + lends + "], []" + keeps + "{keep})", "initial value of the mutex: cannot assign"},
+		{"c := make(Mutex[" + keeps + "], ok)\n h := mutex_get(c)\n h(func(i i64) i64 { return i }, a)", ""},
+		{"c := make(Mutex[func(i64) i64], func(s str) str { return s })", "initial value of the mutex: cannot assign"},
+		{"var u func(scoped func(func(i64) i64) i64) i64 = deep", "to func(scoped func(func(i64) i64) i64) i64\n"},
+		{"var q M = K{r: a}", "expects scoped func(i64) i64, got func(i64) i64"},
 		{"var q Ms = Ks{z: 1}", "does not match interface"},
 	})
 }

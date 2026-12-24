@@ -12,6 +12,7 @@ type onlyIf struct{ when, then []cons }
 
 // usePromises adds the checked `ensures` of a call to fn; env has its arguments and results.
 func (p *prover) usePromises(fn *FnDecl, env map[string]lin) {
+	facts, waiting := len(p.facts), len(p.promised)
 	for _, ct := range fn.Contracts {
 		if ct.Kind != "ensures" {
 			continue
@@ -22,7 +23,7 @@ func (p *prover) usePromises(fn *FnDecl, env map[string]lin) {
 			p.splitPromise(ct.Expr, clauseLook(fn), env)
 		}
 	}
-	p.settlePromises()
+	p.settlePromises(facts, waiting)
 }
 
 func (p *prover) addNew(cs []cons) {
@@ -103,55 +104,66 @@ func allParts(e Expr, truth bool) []Expr {
 	return []Expr{e}
 }
 
-// inSight reports whether the range of c, or one fact by itself, shows c. It is asked for every
-// waiting promise after every test, so it must stay cheap.
-func (p *prover) inSight(c cons) bool {
-	if p.bx.proves(c) {
-		return true
+// atoms adds the names l is made of to into, those inside its products and quotients too.
+func (l lin) atoms(into map[string]bool) {
+	for v := range l.c {
+		if into[v] {
+			continue
+		}
+		into[v] = true
+		if at, ok := lookupNIAAtom(v); ok {
+			at.Left.atoms(into)
+			at.Right.atoms(into)
+		}
 	}
-	at := func(l lin, plus int64) bool { // l + plus >= 0
-		l, ok := l.safeAdd(linConst(plus))
-		return ok && slices.ContainsFunc(p.facts, func(f cons) bool {
-			if f.op != ">=" || !maps.Equal(f.L.c, l.c) {
-				return false
-			}
-			minus, ok1 := f.L.safeScale(-1)
-			more, ok2 := l.safeAdd(minus)
-			return ok1 && ok2 && p.bx.proves(cons{more, ">="})
-		})
-	}
-	if c.op == ">=" {
-		return at(c.L, 0)
-	}
-	neg, ok := c.L.safeScale(-1)
-	if c.op == "==" {
-		return ok && at(c.L, 0) && at(neg, 0)
-	}
-	return ok && (at(c.L, -1) || at(neg, -1)) || slices.ContainsFunc(p.facts, func(f cons) bool {
-		return f.op == c.op && maps.Equal(f.L.c, c.L.c) && f.L.k == c.L.k
-	})
 }
 
-// settlePromises uses the promises whose condition is now known to hold.
-func (p *prover) settlePromises() {
-	for again := true; again; {
-		again = false
+// settlePromises uses the promises whose condition is now known to hold. Those before the known-th
+// were tried with the first old facts; as a full try is slow, one waits for a fact about its condition.
+func (p *prover) settlePromises(old, known int) {
+	touches := func(c cons, names map[string]bool) bool {
+		own := map[string]bool{}
+		c.L.atoms(own)
+		for v := range own {
+			if names[v] {
+				return true
+			}
+		}
+		return false
+	}
+	facts := map[string]bool{}
+	for _, f := range p.facts[:old] {
+		f.L.atoms(facts)
+	}
+	for len(p.promised) > 0 {
+		news := map[string]bool{}
+		for _, f := range p.facts[old:] {
+			f.L.atoms(news)
+		}
+		maps.Copy(facts, news)
+		old = len(p.facts)
 		var wait []*onlyIf
-		for _, o := range p.promised {
-			holds := true
+		for i, o := range p.promised {
+			holds := i >= known || slices.ContainsFunc(o.when, func(c cons) bool { return touches(c, news) })
+			// Skip what the ranges show to be false, or what only they could show and do not.
+			holds = holds && !slices.ContainsFunc(o.when, func(c cons) bool {
+				return p.bx.refutes(c) || !p.bx.proves(c) && !touches(c, facts) && !hasAnyNIA(nil, nil, c)
+			})
 			for _, c := range o.when {
-				if holds = holds && p.inSight(c); holds {
+				if holds {
 					_, holds = proveSure(p.bx, p.facts, c)
 				}
 			}
 			if holds {
 				p.addNew(o.then)
-				again = true
 			} else {
 				wait = append(wait, o)
 			}
 		}
-		p.promised = wait
+		if len(wait) == len(p.promised) {
+			return
+		}
+		p.promised, known = wait, len(wait)
 	}
 }
 

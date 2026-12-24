@@ -503,7 +503,7 @@ func (c *Checker) checkBuiltinArgs(ex *CallExpr, types []TypeRef) *Diagnostic {
 		if len(ex.Args) != 1 {
 			return c.typeErr(ex.Span, "make(Mutex) expects at most 1 argument, got %d", len(ex.Args))
 		}
-		el := c.elemTypeFromKey(strings.TrimPrefix(name, "make_mutex:"), ex.Span)
+		el := c.elemType(withElems(TypeRef{Name: "Mutex", DType: strings.TrimPrefix(name, "make_mutex:")}, ex.MakeType), ex.Span)
 		return c.checkStore(ex.Args[0].Expr, types[0], el, ex.Args[0].Span, "initial value of the mutex")
 	case strings.HasPrefix(name, "make_slice_"):
 		return c.checkArgWords("make([]T)", "i64", ex.Args, types, ex.Span)
@@ -2571,6 +2571,24 @@ func funcSigMatches(a, b TypeRef) bool {
 	return same(ar, br) && !(ar.Scoped && !br.Scoped)
 }
 
+// keepsWhatIsLent reports whether got lacks the `scoped` mark on a parameter where want has it.
+func keepsWhatIsLent(got, want TypeRef) bool {
+	for i, p := range want.FnParams {
+		if p.Scoped && !got.FnParams[i].Scoped {
+			return true
+		}
+	}
+	return false
+}
+
+// formatParamType is formatTypeRefShort for a parameter, with its `scoped` mark.
+func formatParamType(t TypeRef) string {
+	if t.Scoped {
+		return "scoped " + formatTypeRefShort(t)
+	}
+	return formatTypeRefShort(t)
+}
+
 func formatTypeRefShort(t TypeRef) string {
 	if t.Name == "" {
 		return "void"
@@ -2578,11 +2596,7 @@ func formatTypeRefShort(t TypeRef) string {
 	if t.Name == "Func" && t.DType != "?" {
 		var ps []string
 		for _, p := range t.FnParams {
-			if p.Scoped {
-				ps = append(ps, "scoped "+formatTypeRefShort(p))
-				continue
-			}
-			ps = append(ps, formatTypeRefShort(p))
+			ps = append(ps, formatParamType(p))
 		}
 		out := "func(" + strings.Join(ps, ", ") + ")"
 		if t.FnRet != nil && !isVoid(*t.FnRet) {
@@ -2664,7 +2678,7 @@ func (c *Checker) checkAssignType(got, want TypeRef, sp Span, where string) *Dia
 		}
 	case "str", "Func", "IdMap", weakCell:
 		if got.Name != want.Name || (want.Name == "Func" && !funcSigMatches(got, want)) {
-			if got.Name == "Func" && want.Name == "Func" && funcSigMatches(want, got) {
+			if got.Name == "Func" && want.Name == "Func" && funcSigMatches(want, got) && keepsWhatIsLent(got, want) {
 				d := mismatch("mark the parameter `scoped` too")
 				d.Message += " (it may keep the closure, which is only lent here)"
 				return d
@@ -2730,7 +2744,7 @@ func (c *Checker) checkIfaceSatisfied(concrete TypeRef, ifaceName string, sp Spa
 					ErrorCode:     "E200_TYPE_ERROR",
 					File:          c.file,
 					Span:          sp,
-					Message:       fmt.Sprintf("type %q method %q does not match interface %q: parameter %d expects %s, got %s", sn, m.Name, ifaceName, i+1, formatTypeRefShort(mp.Type), formatTypeRefShort(cp.Type)),
+					Message:       fmt.Sprintf("type %q method %q does not match interface %q: parameter %d expects %s, got %s", sn, m.Name, ifaceName, i+1, formatParamType(mp.Type), formatParamType(cp.Type)),
 					SuggestedEdit: fmt.Sprintf("change parameter %d of `%s.%s` to `%s`", i+1, sn, m.Name, formatTypeRefShort(mp.Type)),
 				}
 			}
