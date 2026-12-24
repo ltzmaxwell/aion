@@ -1,7 +1,7 @@
 package main
 
-// SPEC §2.2: Map keys are str or i64.
+// SPEC §2.2: Map keys are str, bool, integers or structs of those.
 func main() i64 {
-    var m Map[u8, i64] = make(Map[u8, i64])
+    var m Map[f64, i64] = make(Map[f64, i64])
     return len(m)
 }

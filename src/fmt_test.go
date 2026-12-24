@@ -141,6 +141,23 @@ func TestFmtIdempotenceAcrossRepoCorpus(t *testing.T) {
 	t.Logf("verified lossless idempotent formatting across %d .ao files", checked)
 }
 
+// A comment ends at the line end, also with a stray carriage return in it: what follows stays comment.
+func TestFmtCarriageReturnInComment(t *testing.T) {
+	for _, src := range []string{
+		"package main\nfunc main() i64 {\n    // off:\r return 7\n    return 0\n}\n",
+		"package main\nfunc main() i64 {\n    //\r\"000 \n    return 0 // end \r\r\n}\r\n",
+	} {
+		one, d := formatAionSource("t.ao", src)
+		if d != nil {
+			t.Fatalf("%q: %+v", src, d)
+		}
+		two, _ := formatAionSource("t.ao", one)
+		if one != two || strings.Contains(one, "\r") || strings.Count(one, "\n") != 5 {
+			t.Errorf("%q gave %q, then %q", src, one, two)
+		}
+	}
+}
+
 func TestFmtCLICheckAndWrite(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "messy.ao")

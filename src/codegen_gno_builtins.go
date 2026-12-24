@@ -197,6 +197,35 @@ func (g *gnogen) builtinCall(ex *CallExpr) (string, bool) {
 	return "", false
 }
 
+// keyLessExpr tells in Go whether map key a comes before b; structs go field by field.
+func (g *gnogen) keyLessExpr(t TypeRef, a, b string) string {
+	if g.structs[t.Name] != nil {
+		return fmt.Sprintf("_aion_key_less_%s(%s, %s)", g.typeTag(t), a, b)
+	}
+	if t.Name == "bool" {
+		return fmt.Sprintf("!%s && %s", a, b)
+	}
+	return a + " < " + b
+}
+
+// keyLess writes the helpers that keyLessExpr calls for t.
+func (g *gnogen) keyLess(buf *bytes.Buffer, t TypeRef, done map[string]bool) {
+	sd := g.structs[t.Name]
+	if sd == nil || done[t.Name] {
+		return
+	}
+	done[t.Name] = true
+	for _, f := range sd.Fields {
+		g.keyLess(buf, f.Type, done)
+	}
+	ty := g.gnoType(t, false)
+	fmt.Fprintf(buf, "func _aion_key_less_%s(a, b %s) bool {\n", g.typeTag(t), ty)
+	for _, f := range sd.Fields {
+		fmt.Fprintf(buf, "\tif a.%s != b.%s {\n\t\treturn %s\n\t}\n", f.Name, f.Name, g.keyLessExpr(f.Type, "a."+f.Name, "b."+f.Name))
+	}
+	buf.WriteString("\treturn false\n}\n\n")
+}
+
 func (g *gnogen) emitBuiltinHelpers(buf *bytes.Buffer) {
 	for _, nm := range sortedFnNames(g.needBuiltins) {
 		buf.WriteString(gnoBuiltinSrc[nm] + "\n")
@@ -205,8 +234,10 @@ func (g *gnogen) emitBuiltinHelpers(buf *bytes.Buffer) {
 	for tag := range g.needMapKeys {
 		tags[tag] = true
 	}
+	less := map[string]bool{}
 	for _, tag := range sortedFnNames(tags) {
 		kv := g.needMapKeys[tag]
+		g.keyLess(buf, kv[0], less)
 		k, v := g.gnoType(kv[0], false), g.gnoType(kv[1], false)
 		fmt.Fprintf(buf, `// Keys in increasing order, whatever order the map yields them in.
 func _aion_map_keys_%s(m map[%s]%s) []%s {
@@ -214,7 +245,7 @@ func _aion_map_keys_%s(m map[%s]%s) []%s {
 	for k := range m {
 		i := len(out)
 		out = append(out, k)
-		for ; i > 0 && k < out[i-1]; i-- {
+		for ; i > 0 && %s; i-- {
 			out[i] = out[i-1]
 		}
 		out[i] = k
@@ -222,6 +253,6 @@ func _aion_map_keys_%s(m map[%s]%s) []%s {
 	return out
 }
 
-`, tag, k, v, k, k)
+`, tag, k, v, k, k, g.keyLessExpr(kv[0], "k", "out[i-1]"))
 	}
 }

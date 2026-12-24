@@ -61,10 +61,10 @@ func lexForFmt(src string) []fmtTok {
 		// Line comment
 		if ch == '/' && i+1 < n && src[i+1] == '/' {
 			start := i
-			for i < n && src[i] != '\n' && src[i] != '\r' {
+			for i < n && src[i] != '\n' { // as the compiler reads it; a stray '\r' is dropped, as in gofmt
 				i++
 			}
-			raw := strings.TrimRight(src[start:i], " \t")
+			raw := strings.TrimRight(strings.ReplaceAll(src[start:i], "\r", ""), " \t")
 			toks = append(toks, fmtTok{Kind: fTokComment, Raw: raw, Line: line})
 			continue
 		}
@@ -339,10 +339,8 @@ func isSliceLitLBrace(toks []fmtTok, i int, stack []byte) bool {
 			return true
 		}
 		switch p := toks[k-1]; {
-		case p.Raw == "]":
-			continue // the inside of `[][]T`
-		case p.Raw == ")":
-			return false // a result type
+		case p.Raw == "]" || p.Raw == ")":
+			continue // the inside of `[][]T`, or a result type
 		case p.Kind == fTokIdent:
 			return p.Raw == "return" || p.Raw == "range" || p.Raw == "old"
 		}

@@ -11,9 +11,12 @@ import (
 // without such a conflict stay as written. It runs on the whole program, after
 // imports are merged and generics expanded, so every callee's signature is known.
 func orderEffects(f *File) {
-	o := &orderer{fns: map[string]*FnDecl{}, methods: map[string]bool{}, structs: map[string]*StructDecl{}, taken: map[string]bool{}}
+	o := &orderer{fns: map[string]*FnDecl{}, methods: map[string]bool{}, structs: map[string]*StructDecl{}, ifaces: map[string]*InterfaceDecl{}, taken: map[string]bool{}}
 	for _, sd := range f.Structs {
 		o.structs[sd.Name] = sd
+	}
+	for _, id := range f.Interfaces {
+		o.ifaces[id.Name] = id
 	}
 	for _, nm := range typeNames(f) {
 		o.taken[nm] = true
@@ -57,6 +60,7 @@ type orderer struct {
 	fns     map[string]*FnDecl // by full name; methods are `Type.m`
 	methods map[string]bool    // short method name -> some version changes its receiver
 	structs map[string]*StructDecl
+	ifaces  map[string]*InterfaceDecl
 	vars    map[string]*orderVar
 	taken   map[string]bool
 	tmps    int
@@ -183,6 +187,21 @@ func isOrderScalar(n string) bool {
 }
 
 // guess returns e's type when the source makes it obvious, else nil.
+func (o *orderer) fieldType(t TypeRef, field string) *TypeRef {
+	nm := t.Name
+	if nm == "Ref" {
+		nm = t.DType
+	}
+	if sd := o.structs[nm]; sd != nil {
+		for i := range sd.Fields {
+			if sd.Fields[i].Name == field {
+				return &sd.Fields[i].Type
+			}
+		}
+	}
+	return nil
+}
+
 func (o *orderer) guess(e Expr) *TypeRef {
 	switch x := e.(type) {
 	case *IntLitExpr:
@@ -203,21 +222,16 @@ func (o *orderer) guess(e Expr) *TypeRef {
 		if v := o.vars[x.Name]; v != nil {
 			return v.ty
 		}
-	case *FieldExpr:
-		t := o.guess(x.X)
-		if t == nil {
-			return nil
-		}
-		nm := t.Name
-		if nm == "Ref" {
-			nm = t.DType
-		}
-		if sd := o.structs[nm]; sd != nil {
-			for i := range sd.Fields {
-				if sd.Fields[i].Name == x.Field {
-					return &sd.Fields[i].Type
-				}
+		if fn := o.fns[x.Name]; fn != nil && fn.Recv == nil {
+			t := &TypeRef{Name: "Func"}
+			for _, p := range fn.Params {
+				t.FnParams = append(t.FnParams, p.Type)
 			}
+			return t
+		}
+	case *FieldExpr:
+		if t := o.guess(x.X); t != nil {
+			return o.fieldType(*t, x.Field)
 		}
 	case *IndexExpr:
 		t := o.guess(x.BaseExpr)
@@ -417,7 +431,23 @@ func (o *orderer) lentParam(x *CallExpr, i int) bool {
 		return lent(fn, i+skip)
 	}
 	h := head(x.Callee)
-	if h == x.Callee || o.vars[h] == nil {
+	v := o.vars[h]
+	if v == nil {
+		return false
+	}
+	member := strings.TrimPrefix(strings.TrimPrefix(x.Callee, h), ".")
+	if v.ty != nil {
+		if m := o.ifaces[v.ty.Name].method(member); m != nil {
+			return i < len(m.Params) && m.Params[i].Type.Scoped
+		}
+		if v.ty.Name == "Func" && member == "" {
+			return i < len(v.ty.FnParams) && v.ty.FnParams[i].Scoped
+		}
+		if ft := o.fieldType(*v.ty, member); ft != nil {
+			return i < len(ft.FnParams) && ft.FnParams[i].Scoped
+		}
+	}
+	if member == "" {
 		return false
 	}
 	short, found := x.Callee[strings.LastIndexByte(x.Callee, '.'):], false

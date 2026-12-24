@@ -415,6 +415,11 @@ func (g *vipergen) sameResourceSignature(m IfaceMethod, mfn *FnDecl) bool {
 			return false
 		}
 	}
+	for i, rt := range m.RetTypes {
+		if i >= len(mfn.RetTypes) || g.resourceShape(rt) != g.resourceShape(mfn.RetTypes[i]) {
+			return false
+		}
+	}
 	return g.resourceShape(m.RetType) == g.resourceShape(mfn.RetType)
 }
 
@@ -477,6 +482,8 @@ func (g *vipergen) emitOneIfaceRefinement(buf *bytes.Buffer, id *InterfaceDecl, 
 			rn := fmt.Sprintf("res%d", i)
 			rs = append(rs, fmt.Sprintf("%s: %s", rn, vt))
 			retNames = append(retNames, rn)
+			g.quantSubst[fmt.Sprintf("r%d", i)] = rn
+			g.quantTypes[fmt.Sprintf("r%d", i)] = rt
 		}
 	} else if vt := g.viperType(mfn.RetType); vt != "" {
 		rs = append(rs, fmt.Sprintf("res0: %s", vt))

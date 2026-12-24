@@ -614,6 +614,7 @@ func (m *monomorphizer) cloneAndSubstFn(tmpl *FnDecl, cname string, env map[stri
 		ExternABI: tmpl.ExternABI,
 		Name:      cname,
 		RetType:   m.rewriteType(tmpl.RetType, env),
+		RetSecret: tmpl.RetSecret,
 		Span:      tmpl.Span,
 		NameSpan:  tmpl.NameSpan,
 		EndSpan:   tmpl.EndSpan,
@@ -705,6 +706,16 @@ func (m *monomorphizer) rewriteStmts(stmts []Stmt, env map[string]TypeRef, vars 
 					for idx, nm := range s.Names {
 						if nm != "_" {
 							vars[nm] = fn2.RetTypes[idx]
+						}
+					}
+				} else if recv, meth, dotted := strings.Cut(ce.Callee, "."); dotted {
+					for _, id := range m.file.Interfaces {
+						if im := id.method(meth); id.Name == vars[recv].Name && im != nil && len(im.RetTypes) == len(s.Names) {
+							for idx, nm := range s.Names {
+								if nm != "_" {
+									vars[nm] = im.RetTypes[idx]
+								}
+							}
 						}
 					}
 				}

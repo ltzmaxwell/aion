@@ -330,127 +330,12 @@ static int aion_str_cmp(AionStr a, AionStr b) {
 #define AION_DEFINE_MAP(NAME, VT, ZERO_V, INC_V, DEC_V) \
     AION_DEFINE_MAP_X(NAME, VT, ZERO_V, INC_V, DEC_V, AION_DROP_NOW)
 
+#define AION_INT_CMP(a, b) (((a) > (b)) - ((a) < (b)))
 #define AION_DEFINE_MAP_X(NAME, VT, ZERO_V, INC_V, DEC_V, DROP) \
-typedef struct { AionStr k; VT v; } NAME##Entry; \
-typedef struct NAME##Body { int64_t len; int64_t cap; NAME##Entry* data; } NAME##Body; \
-typedef struct NAME##Body* NAME; \
-static NAME NAME##_new(void) { \
-    NAME m = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \
-    m->len = 0; m->cap = 8; \
-    aion_mem_track_add((int64_t)((size_t)m->cap * sizeof(NAME##Entry))); \
-    m->data = (NAME##Entry*)aion_xmalloc(aion_checked_mul_size(m->cap, sizeof(NAME##Entry), "map allocation size overflow")); \
-    return m; \
-} \
-static inline void NAME##_inc(NAME m) { if (m != NULL) aion_rc_inc(m); } \
-static inline void NAME##_destroy(void* _raw) { \
-    NAME m = (NAME)_raw; \
-    for (int64_t i = 0; i < m->len; i++) { \
-        aion_str_dec(m->data[i].k); \
-        { VT _v = m->data[i].v; (void)_v; DEC_V; } \
-    } \
-    aion_mem_track_sub((int64_t)((size_t)m->cap * sizeof(NAME##Entry))); \
-    free(m->data); \
-    aion_rc_free_header(m); \
-} \
-static inline void NAME##_dec(NAME m) { \
-    if (m != NULL && aion_rc_dec_check(m)) DROP(m, NAME##_destroy); \
-} \
-static inline NAME NAME##_cow(NAME* mp) { \
-    NAME m = *mp; \
-    if (AION_UNLIKELY(m == NULL)) { \
-        NAME r = NAME##_new(); \
-        *mp = r; \
-        return r; \
-    } \
-    if (aion_rc_is_unique(m)) return m; \
-    NAME r = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \
-    r->len = m->len; \
-    r->cap = m->cap > 8 ? m->cap : 8; \
-    aion_mem_track_add((int64_t)((size_t)r->cap * sizeof(NAME##Entry))); \
-    r->data = (NAME##Entry*)aion_xmalloc(aion_checked_mul_size(r->cap, sizeof(NAME##Entry), "map allocation size overflow")); \
-    for (int64_t i = 0; i < m->len; i++) { \
-        aion_str_inc(m->data[i].k); \
-        { VT _v = m->data[i].v; (void)_v; INC_V; } \
-        r->data[i] = m->data[i]; \
-    } \
-    NAME##_dec(m); \
-    *mp = r; \
-    return r; \
-} \
-static int64_t NAME##_find(NAME m, AionStr k, int* found) { \
-    if (m == NULL) { *found = 0; return 0; } \
-    int64_t lo = 0, hi = m->len; \
-    while (lo < hi) { \
-        int64_t mid = lo + (hi - lo) / 2; \
-        int c = aion_str_cmp(m->data[mid].k, k); \
-        if (c == 0) { *found = 1; return mid; } \
-        if (c < 0) lo = mid + 1; else hi = mid; \
-    } \
-    *found = 0; \
-    return lo; \
-} \
-static int64_t NAME##_set(NAME m, AionStr k, VT v) { \
-    if (m == NULL) aion_fail(AION_MSG_MAP_SET_NIL_MAP); \
-    int found = 0; \
-    int64_t idx = NAME##_find(m, k, &found); \
-    if (found) { \
-        { VT _v = v; (void)_v; INC_V; } \
-        { VT _v = m->data[idx].v; (void)_v; DEC_V; } \
-        m->data[idx].v = v; \
-        return m->len; \
-    } \
-    if (m->len >= m->cap) { \
-        int64_t old_cap = m->cap; \
-        if (old_cap > INT64_MAX / 2) aion_fail("map growth overflow"); \
-        int64_t new_cap = old_cap > 0 ? old_cap * 2 : 8; \
-        size_t new_bytes = aion_checked_mul_size(new_cap, sizeof(NAME##Entry), "map growth overflow"); \
-        size_t old_bytes = (size_t)old_cap * sizeof(NAME##Entry); \
-        aion_mem_track_add((int64_t)(new_bytes - old_bytes)); \
-        m->data = (NAME##Entry*)aion_xrealloc(m->data, new_bytes); \
-        m->cap = new_cap; \
-    } \
-    if (idx < m->len) memmove(&m->data[idx + 1], &m->data[idx], (size_t)(m->len - idx) * sizeof(NAME##Entry)); \
-    aion_str_inc(k); \
-    { VT _v = v; (void)_v; INC_V; } \
-    m->data[idx].k = k; \
-    m->data[idx].v = v; \
-    m->len++; \
-    return m->len; \
-} \
-static int64_t NAME##_has(NAME m, AionStr k) { \
-    int found = 0; \
-    NAME##_find(m, k, &found); \
-    return found ? 1 : 0; \
-} \
-static VT NAME##_get(NAME m, AionStr k) { \
-    int found = 0; \
-    int64_t idx = NAME##_find(m, k, &found); \
-    if (!found) return (ZERO_V); \
-    return m->data[idx].v; \
-} \
-static int64_t NAME##_del(NAME m, AionStr k) { \
-    if (m == NULL) return 0; \
-    int found = 0; \
-    int64_t idx = NAME##_find(m, k, &found); \
-    if (!found) return 0; \
-    aion_str_dec(m->data[idx].k); \
-    { VT _v = m->data[idx].v; (void)_v; DEC_V; } \
-    if (idx + 1 < m->len) memmove(&m->data[idx], &m->data[idx + 1], (size_t)(m->len - idx - 1) * sizeof(NAME##Entry)); \
-    m->len--; \
-    return 1; \
-} \
-static AionSliceStr NAME##_keys(NAME m) { \
-    if (m == NULL) return AionSliceStr_new(0); \
-    AionSliceStr ks = AionSliceStr_new(m->len); \
-    for (int64_t i = 0; i < m->len; i++) { \
-        aion_str_inc(m->data[i].k); \
-        ks->data[i] = m->data[i].k; \
-    } \
-    return ks; \
-}
+    AION_DEFINE_MAP_K(NAME, AionStr, AionSliceStr, aion_str_cmp, aion_str_inc(_k), aion_str_dec(_k), VT, ZERO_V, INC_V, DEC_V, DROP)
 
-// Integer and bool keys, in ascending order. KSLICE is the slice type of K.
-#define AION_DEFINE_MAP_INT(NAME, K, KSLICE, VT, ZERO_V, INC_V, DEC_V, DROP) \
+// Keys in ascending order by KCMP. KSLICE is the slice type of K.
+#define AION_DEFINE_MAP_K(NAME, K, KSLICE, KCMP, INC_K, DEC_K, VT, ZERO_V, INC_V, DEC_V, DROP) \
 typedef struct { K k; VT v; } NAME##Entry; \
 typedef struct NAME##Body { int64_t len; int64_t cap; NAME##Entry* data; } NAME##Body; \
 typedef struct NAME##Body* NAME; \
@@ -465,6 +350,7 @@ static inline void NAME##_inc(NAME m) { if (m != NULL) aion_rc_inc(m); } \
 static inline void NAME##_destroy(void* _raw) { \
     NAME m = (NAME)_raw; \
     for (int64_t i = 0; i < m->len; i++) { \
+        { K _k = m->data[i].k; (void)_k; DEC_K; } \
         { VT _v = m->data[i].v; (void)_v; DEC_V; } \
     } \
     aion_mem_track_sub((int64_t)((size_t)m->cap * sizeof(NAME##Entry))); \
@@ -488,6 +374,7 @@ static inline NAME NAME##_cow(NAME* mp) { \
     aion_mem_track_add((int64_t)((size_t)r->cap * sizeof(NAME##Entry))); \
     r->data = (NAME##Entry*)aion_xmalloc(aion_checked_mul_size(r->cap, sizeof(NAME##Entry), "map allocation size overflow")); \
     for (int64_t i = 0; i < m->len; i++) { \
+        { K _k = m->data[i].k; (void)_k; INC_K; } \
         { VT _v = m->data[i].v; (void)_v; INC_V; } \
         r->data[i] = m->data[i]; \
     } \
@@ -500,9 +387,9 @@ static int64_t NAME##_find(NAME m, K k, int* found) { \
     int64_t lo = 0, hi = m->len; \
     while (lo < hi) { \
         int64_t mid = lo + (hi - lo) / 2; \
-        K mk = m->data[mid].k; \
-        if (mk == k) { *found = 1; return mid; } \
-        if (mk < k) lo = mid + 1; else hi = mid; \
+        int c = KCMP(m->data[mid].k, k); \
+        if (c == 0) { *found = 1; return mid; } \
+        if (c < 0) lo = mid + 1; else hi = mid; \
     } \
     *found = 0; \
     return lo; \
@@ -528,6 +415,7 @@ static int64_t NAME##_set(NAME m, K k, VT v) { \
         m->cap = new_cap; \
     } \
     if (idx < m->len) memmove(&m->data[idx + 1], &m->data[idx], (size_t)(m->len - idx) * sizeof(NAME##Entry)); \
+    { K _k = k; (void)_k; INC_K; } \
     { VT _v = v; (void)_v; INC_V; } \
     m->data[idx].k = k; \
     m->data[idx].v = v; \
@@ -550,6 +438,7 @@ static int64_t NAME##_del(NAME m, K k) { \
     int found = 0; \
     int64_t idx = NAME##_find(m, k, &found); \
     if (!found) return 0; \
+    { K _k = m->data[idx].k; (void)_k; DEC_K; } \
     { VT _v = m->data[idx].v; (void)_v; DEC_V; } \
     if (idx + 1 < m->len) memmove(&m->data[idx], &m->data[idx + 1], (size_t)(m->len - idx - 1) * sizeof(NAME##Entry)); \
     m->len--; \
@@ -558,7 +447,10 @@ static int64_t NAME##_del(NAME m, K k) { \
 static KSLICE NAME##_keys(NAME m) { \
     if (m == NULL) return KSLICE##_new(0); \
     KSLICE ks = KSLICE##_new(m->len); \
-    for (int64_t i = 0; i < m->len; i++) ks->data[i] = m->data[i].k; \
+    for (int64_t i = 0; i < m->len; i++) { \
+        { K _k = m->data[i].k; (void)_k; INC_K; } \
+        ks->data[i] = m->data[i].k; \
+    } \
     return ks; \
 }
 

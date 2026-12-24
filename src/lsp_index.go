@@ -2393,8 +2393,9 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 					ret = mapValTypeFromDType(argTypes[0].DType)
 				}
 			case "map_keys":
-				if len(argTypes) >= 1 && argTypes[0].Name == "Map" && strings.HasPrefix(argTypes[0].DType, "i64:") {
-					ret = TypeRef{Name: "Slice", DType: "i64", Span: ex.Span}
+				if len(argTypes) >= 1 && argTypes[0].Name == "Map" && argTypes[0].DType != "" {
+					key, _, _ := strings.Cut(argTypes[0].DType, ":")
+					ret = TypeRef{Name: "Slice", DType: key, Span: ex.Span}
 				}
 			case "sqrt", "rsqrt", "exp", "log", "sin", "cos", "pow":
 				if len(argTypes) >= 1 && argTypes[0].Name != "" {
@@ -2622,13 +2623,13 @@ func formatFnSig(fn *FnDecl) string {
 	sb.WriteByte(')')
 	if len(fn.RetTypes) > 0 {
 		var rs []string
-		for _, r := range fn.RetTypes {
-			rs = append(rs, formatTypeRef(r))
+		for i, r := range fn.RetTypes {
+			rs = append(rs, fn.secretMark(i)+formatTypeRef(r))
 		}
 		fmt.Fprintf(&sb, " (%s)", strings.Join(rs, ", "))
 	} else if fn.RetType.Name != "" {
 		sb.WriteByte(' ')
-		sb.WriteString(formatTypeRef(fn.RetType))
+		sb.WriteString(fn.secretMark(0) + formatTypeRef(fn.RetType))
 	}
 	return sb.String()
 }

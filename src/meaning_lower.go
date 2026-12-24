@@ -1517,7 +1517,7 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 	case "map_keys":
 		if len(argTys) > 0 && strings.HasPrefix(argTys[0], "map:") {
 			kt, _ := l.cg.mapKeyValTy(argTys[0])
-			return "slice:" + kt
+			return keySliceTy(kt)
 		}
 		return "slice:str"
 	case "make_map_str_i64":

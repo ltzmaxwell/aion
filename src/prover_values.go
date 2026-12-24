@@ -381,6 +381,9 @@ func (p *prover) follows(u valueUse) bool {
 			}
 		}
 		put("result", "#result", fn.RetType)
+		for i, rt := range fn.RetTypes {
+			put(fmt.Sprintf("r%d", i), fmt.Sprintf("#r%d", i), rt)
+		}
 		return out
 	}
 	have := env(u.to)
@@ -410,8 +413,8 @@ func (c *Checker) noteStore(e Expr, got, want TypeRef, sp Span) {
 		}
 		for _, m := range id.Methods {
 			if fn := c.findMethod(sn, m.Name); fn != nil && len(fn.Params) > 0 {
-				c.noteStep(&FnDecl{Params: fn.Params[1:], RetType: fn.RetType, Contracts: fn.Contracts},
-					&FnDecl{Params: m.Params, RetType: m.RetType, Contracts: m.Contracts}, fn.Name, sp, Span{})
+				c.noteStep(&FnDecl{Params: fn.Params[1:], RetType: fn.RetType, RetTypes: fn.RetTypes, Contracts: fn.Contracts},
+					&FnDecl{Params: m.Params, RetType: m.RetType, RetTypes: m.RetTypes, Contracts: m.Contracts}, fn.Name, sp, Span{})
 			}
 		}
 		return

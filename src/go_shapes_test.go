@@ -459,7 +459,7 @@ func closureReplaces() {
 		{"for i, x := range a { x = 2 }", `immutable binding "x"`},
 		{"for i, i := range a { }", `duplicate variable declaration "i"`},
 		{"for i, x := range a { a[0] = 1\n a = []i64{} }", "run over a copy"},
-		{"for i, x := range a\n invariant x > 0 { }", `undefined variable "x"`},
+		{"for i, x := range a\n invariant x > 0 { }", "`x` has no value in the loop's `invariant`"},
 		{"for i, x := range a { }\n    print_i64(x)", `undefined variable "x"`},
 	})
 }

@@ -50,9 +50,9 @@ func (p *Parser) parseRange(forSpan Span) (Stmt, *Diagnostic) {
 	if err != nil {
 		return nil, err
 	}
-	index := "round"
+	index, shown := "round", "the number of the pass"
 	if len(vars) > 0 && vars[0].Text != "_" {
-		index = vars[0].Text
+		index, shown = vars[0].Text, vars[0].Text
 	}
 	sp := src.exprSpan()
 	hidden := func(name, shown string) string { // messages show it as `shown`
@@ -60,7 +60,7 @@ func (p *Parser) parseRange(forSpan Span) (Stmt, *Diagnostic) {
 		internalNames.Store(name, shown)
 		return name
 	}
-	c, n := hidden(index, index), hidden("len", "len")
+	c, n := hidden(index, shown), hidden("len", "len")
 	if id, ok := src.(*IdentExpr); ok {
 		n = hidden("len_"+id.Name, "len("+id.Name+")")
 	}
@@ -75,10 +75,19 @@ func (p *Parser) parseRange(forSpan Span) (Stmt, *Diagnostic) {
 	if err != nil {
 		return nil, err
 	}
+	p.inLoop++
 	body, err := p.parseBlock()
+	p.inLoop--
 	p.endScope(outer)
 	if err != nil {
 		return nil, err
+	}
+	if len(vars) > 1 && vars[1].Text != "_" {
+		for _, k := range append(append([]Contract(nil), invs...), decs...) {
+			if len(freeUses(vars[1].Text, func(r *nameResolver) { r.expr(k.Expr) })) > 0 {
+				return nil, p.fail(k.Span, "E100_UNBOUND_VAR", fmt.Sprintf("`%s` has no value in the loop's `%s`, which is also read before the first pass; name the element by its index", vars[1].Text, k.Kind))
+			}
+		}
 	}
 	if len(vars) > 0 {
 		for _, k := range append(append([]Contract(nil), invs...), decs...) {
@@ -86,7 +95,11 @@ func (p *Parser) parseRange(forSpan Span) (Stmt, *Diagnostic) {
 		}
 	}
 
-	src, err = p.rangeSource(src, body, hidden("slice", "slice"))
+	names := make([]string, len(vars))
+	for i, v := range vars {
+		names[i] = v.Text
+	}
+	src, err = p.rangeSource(src, body, names, hidden("slice", "slice"))
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +108,8 @@ func (p *Parser) parseRange(forSpan Span) (Stmt, *Diagnostic) {
 		&VarDeclStmt{Name: n, RangeOf: true, Init: &CallExpr{Callee: "len", Args: []CallArg{{Expr: src, Span: sp}}, Span: sp}, Span: sp, NameSpan: sp},
 		&VarDeclStmt{Name: c, Mutable: true, Type: i64(), Init: num(0), Span: sp, NameSpan: sp})
 	var head []Stmt
-	for i, v := range vars {
+	for i := len(vars) - 1; i >= 0; i-- { // x first: i may have the name of the slice
+		v := vars[i]
 		if v.Text == "_" {
 			continue
 		}
@@ -103,7 +117,14 @@ func (p *Parser) parseRange(forSpan Span) (Stmt, *Diagnostic) {
 		if i == 1 {
 			val = elementAt(src, ident(c), sp)
 		}
-		head = append(head, &VarDeclStmt{Name: v.Text, Init: val, Span: v.Span, NameSpan: v.Span})
+		name := v.Text
+		if declares(body, name) { // `x := x`: the body is a block of its own
+			name = hidden(name+"_of", name)
+			for _, use := range freeUses(v.Text, func(r *nameResolver) { r.stmts(body) }) {
+				*use = name + strings.TrimPrefix(*use, v.Text)
+			}
+		}
+		head = append(head, &VarDeclStmt{Name: name, Init: val, Span: v.Span, NameSpan: v.Span})
 	}
 	head = append(head, &AssignStmt{Name: c, Value: &BinaryExpr{Op: "+", Left: ident(c), Right: num(1), Span: sp}, Span: sp})
 	return &WhileStmt{
@@ -119,14 +140,42 @@ func rangeIndex(s *WhileStmt) (index, counter string) {
 		return "", ""
 	}
 	c, _ := cond.Left.(*IdentExpr)
-	d, _ := s.Body[0].(*VarDeclStmt)
-	if c == nil || d == nil || !strings.HasPrefix(c.Name, d.Name+shadowMark) {
+	if c == nil {
 		return "", ""
 	}
-	if from, ok := d.Init.(*IdentExpr); !ok || from.Name != c.Name {
-		return "", ""
+	for _, st := range s.Body[:min(2, len(s.Body))] {
+		d, _ := st.(*VarDeclStmt)
+		if d == nil || !strings.HasPrefix(c.Name, d.Name+shadowMark) {
+			continue
+		}
+		if from, ok := d.Init.(*IdentExpr); ok && from.Name == c.Name {
+			return d.Name, c.Name
+		}
 	}
-	return d.Name, c.Name
+	return "", ""
+}
+
+// declares reports whether a statement of body itself, not of a block inside it, declares name.
+func declares(body []Stmt, name string) bool {
+	for _, st := range body {
+		names := map[string]bool{}
+		declaredBy(st, names)
+		if names[name] {
+			return true
+		}
+	}
+	return false
+}
+
+// freeUses lists the places where walk names the variable name of an outer scope.
+func freeUses(name string, walk func(*nameResolver)) (uses []*string) {
+	r := &nameResolver{scopes: []map[string]*localName{{}}, visit: func(p *string) {
+		if head(*p) == name {
+			uses = append(uses, p)
+		}
+	}}
+	walk(r)
+	return uses
 }
 
 func elementAt(place, idx Expr, sp Span) Expr {
@@ -186,16 +235,24 @@ func (c *Checker) checkRange(s *VarDeclStmt) *Diagnostic {
 // rangeSource is what the loop reads its elements from. As in Go, x shows an element that the
 // body has just changed (`xs[j] = v`), but a new slice (`xs = ys`) does not change the loop:
 // for that, and for an expression, the loop keeps the slice it started with.
-func (p *Parser) rangeSource(src Expr, body []Stmt, copyName string) (Expr, *Diagnostic) {
+func (p *Parser) rangeSource(src Expr, body []Stmt, vars []string, copyName string) (Expr, *Diagnostic) {
 	sp := src.exprSpan()
-	path, isPlace := placePath(src)
-	if isPlace {
-		elems, whole := placeWrites(body, path)
-		whole = whole || len(path) == 1 && p.closureAssigns(path[0])
-		if elems && whole {
-			return nil, p.fail(sp, "E102_MUT_ALIAS", "the loop body changes elements of the slice it runs over, and also replaces the slice; run over a copy: `all := …` before the loop, then `range all`")
+	if path, ok := placePath(src); ok {
+		elems, whole := false, false
+		if !slices.Contains(vars, path[0]) {
+			elems, whole = placeWrites(body, path)
 		}
-		if elems || !whole && len(path) == 1 {
+		inClosure, closureNew := false, len(path) == 1 && p.inLoop > 0 && p.laterClosureAssigns(path[0])
+		for _, fl := range p.closures {
+			e, w := placeWrites([]Stmt{&ExprStmt{Expr: fl}}, path)
+			inClosure = inClosure || e
+			closureNew = closureNew || w
+			whole = whole || w && elems
+		}
+		if elems && whole {
+			return nil, p.fail(sp, "E102_MUT_ALIAS", "the loop body changes elements of the slice it runs over, and the body or a closure also replaces the slice; run over a copy: `all := …` before the loop, then `range all`")
+		}
+		if elems || !whole && !closureNew && (inClosure || len(path) == 1) {
 			p.onceTarget(src, true)
 			return src, nil
 		}
@@ -226,19 +283,27 @@ func placePath(e Expr) ([]string, bool) {
 }
 
 // placeWrites reports what stmts do to the slice at path: change elements, or replace it whole.
+// A call that gets a value which holds the slice (`s.Add(x)`) counts as neither.
 func placeWrites(stmts []Stmt, path []string) (elems, whole bool) {
-	write := func(at []string, ok, replaces bool) {
-		for i := 0; i < len(at) && i < len(path); i++ {
-			ok = ok && at[i] == path[i]
-		}
-		if !ok {
+	outer := map[*string]bool{} // not a variable of stmts with the same name
+	for _, use := range freeUses(path[0], func(r *nameResolver) { r.stmts(stmts) }) {
+		outer[use] = true
+	}
+	write := func(root *string, steps []string, replaces bool) {
+		if !outer[root] || !samePlace(steps, path[1:]) {
 			return
 		}
-		if len(at) > len(path) || len(at) == len(path) && !replaces {
+		if len(steps) > len(path)-1 || len(steps) == len(path)-1 && !replaces {
 			elems = true
 		} else if replaces {
 			whole = true
 		}
+	}
+	place := func(e Expr) (*string, []string) {
+		if at, ok := placePath(e); ok {
+			return rootName(e), at[1:]
+		}
+		return nil, nil
 	}
 	expr := func(e Expr) {
 		ce, ok := e.(*CallExpr)
@@ -247,42 +312,74 @@ func placeWrites(stmts []Stmt, path []string) (elems, whole bool) {
 		}
 		for i, a := range ce.Args {
 			if a.Mode == ModeMut || i == 0 && builtinEffect(ce.Callee) == builtinMutates {
-				at, ok := placePath(a.Expr)
-				write(at, ok, false)
+				root, at := place(a.Expr)
+				write(root, at, false)
 			}
 		}
 	}
 	visitStmts(stmts, expr, func(st Stmt) {
 		switch s := st.(type) {
 		case *AssignStmt:
-			write([]string{s.Name}, true, true)
+			write(&s.Name, nil, true)
 		case *MultiAssignStmt:
-			for _, nm := range s.Names {
-				write([]string{nm}, true, true)
+			for i := range s.Names {
+				write(&s.Names[i], nil, true)
 			}
 		case *FieldAssignStmt:
-			write([]string{s.Base, "." + s.Field}, true, true)
+			write(&s.Base, []string{"." + s.Field}, true)
 		case *IndexAssignStmt:
-			at, _ := placePath(&IndexExpr{Base: s.Base, Rest: s.Rest})
-			write(at, true, true)
+			at := []string{"[]"}
+			for range s.Rest {
+				at = append(at, "[]")
+			}
+			write(&s.Base, at, true)
 		case *WithStmt:
-			at, ok := placePath(s.Target)
+			root, at := place(s.Target)
+			if root == nil || !s.IsMut {
+				return
+			}
 			if s.Assign {
 				step := "[]"
 				if f, isField := s.Body[0].(*FieldAssignStmt); isField {
 					step = "." + f.Field
 				}
-				write(append(at, step), ok, true)
-			} else if s.IsMut {
-				write(at, ok, false)
+				write(root, append(at, step), true)
+			} else if len(at) >= len(path) {
+				write(root, at, false)
+			} else if outer[root] && samePlace(at, path[1:]) { // the slice is inside `with mut name`
+				e, w := placeWrites(s.Body, append([]string{s.Name}, path[1+len(at):]...))
+				elems, whole = elems || e, whole || w
 			}
 		}
 	})
 	return elems, whole
 }
 
-// closureAssigns reports whether a closure of the function being parsed may assign name.
-func (p *Parser) closureAssigns(name string) bool {
+// samePlace reports whether one of two paths starts with the other.
+func samePlace(a, b []string) bool {
+	n := min(len(a), len(b))
+	return slices.Equal(a[:n], b[:n])
+}
+
+// rootName is where the place e names its variable.
+func rootName(e Expr) *string {
+	switch x := e.(type) {
+	case *IdentExpr:
+		return &x.Name
+	case *FieldExpr:
+		return rootName(x.X)
+	case *IndexExpr:
+		if x.BaseExpr != nil {
+			return rootName(x.BaseExpr)
+		}
+		return &x.Base
+	}
+	return nil
+}
+
+// laterClosureAssigns reports whether a closure that is still to be parsed in this function may
+// assign name. An enclosing loop can run it before the loop at hand starts again.
+func (p *Parser) laterClosureAssigns(name string) bool {
 	depth, inside := 0, 0
 	for i := p.fnStart; i < len(p.toks); i++ {
 		switch t := p.toks[i]; {
@@ -297,7 +394,7 @@ func (p *Parser) closureAssigns(name string) bool {
 			}
 		case t.Kind == TokIdent && t.Text == "func" && depth > 0 && inside == 0:
 			inside = depth + 1
-		case t.Kind == TokIdent && t.Text == name && depth > 0 && inside > 0 && depth >= inside:
+		case i >= p.pos && t.Kind == TokIdent && t.Text == name && inside > 0 && depth >= inside && p.toks[i-1].Kind != TokDot:
 			k := i + 1
 			for k+1 < len(p.toks) && p.toks[k].Kind == TokComma && p.toks[k+1].Kind == TokIdent {
 				k += 2

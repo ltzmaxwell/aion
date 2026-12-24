@@ -666,6 +666,48 @@ func f(n i64) i64 {
 }
 > f(1) = 1712
 
+== range-body-block
+: The body is a block of its own
+func f(n i64) i64 {
+    var t i64 = 0
+    for _, x := range []i64{n, 5} {
+        x := x + 1
+        t = t * 10 + x
+    }
+    return t
+}
+> f(1) = 26
+
+== range-of-a-field
+: A call that gets a value which holds `xs` does not change the loop
+type S struct { xs []i64 }
+func (s mut S) bump() { s.xs[1] = 9 }
+func f(n i64) i64 {
+    var s = S{xs: []i64{n, 2}}
+    var t i64 = 0
+    for _, x := range s.xs {
+        s.bump()
+        t = t * 10 + x
+    }
+    return t * 10 + s.xs[1]
+}
+> f(1) = 129
+
+== range-gets-shorter
+: When `xs` gets shorter through a `mut` argument
+func cut(mut xs []i64) { xs = []i64{} }
+func f(n i64) i64 {
+    var xs []i64 = []i64{n, 2}
+    var t i64 = 0
+    for _, x := range xs {
+        if n > 0 { cut(mut xs) }
+        t = t * 10 + x
+    }
+    return t
+}
+> f(0) = 2
+> f(1) stops
+
 == range-both-refused
 : A body that does both is refused
 func main() i64 {

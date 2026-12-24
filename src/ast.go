@@ -60,6 +60,18 @@ type IfaceMethod struct {
 	Span      Span
 }
 
+// method finds a method by name; it is nil when there is none, also for no interface at all.
+func (id *InterfaceDecl) method(name string) *IfaceMethod {
+	if id != nil {
+		for i := range id.Methods {
+			if id.Methods[i].Name == name {
+				return &id.Methods[i]
+			}
+		}
+	}
+	return nil
+}
+
 type InterfaceDecl struct {
 	Name     string
 	Methods  []IfaceMethod
@@ -180,6 +192,7 @@ type FnDecl struct {
 	Params     []Param
 	RetType    TypeRef
 	RetTypes   []TypeRef // non-empty for Go-style multi-return: func f() (T1, T2)
+	RetSecret  []bool    // which results are `@secret`; nil when none is marked
 	Contracts  []Contract
 	Body       []Stmt
 	Span       Span

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -160,7 +161,7 @@ func (p *prover) walkStmt(st Stmt) bool {
 	case *ExprStmt:
 		p.evalTop(s.Expr)
 	case *MultiVarDeclStmt:
-		p.evalTop(s.Init)
+		got := p.evalTop(s.Init).parts
 		tys := p.multiTypes(s.Init, p.look)
 		for i, nm := range s.Names {
 			if nm == "_" {
@@ -170,10 +171,13 @@ func (p *prover) walkStmt(st Stmt) bool {
 			if i < len(tys) {
 				ty = tys[i]
 			}
-			p.declare(nm, ty)
+			v := p.declare(nm, ty)
+			if i < len(got) {
+				p.storePlace(v.key, p.convert(got[i], ty))
+			}
 		}
 	case *MultiAssignStmt:
-		p.evalTop(s.Init)
+		got := p.evalTop(s.Init).parts
 		eff := noEffects()
 		for _, nm := range s.Names {
 			if v := p.lookVar(nm); v != nil {
@@ -181,6 +185,11 @@ func (p *prover) walkStmt(st Stmt) bool {
 			}
 		}
 		p.forget(p.spread(eff))
+		for i, nm := range s.Names {
+			if v := p.lookVar(nm); v != nil && i < len(got) {
+				p.assignPlace(v.key, v.ty, got[i])
+			}
+		}
 	case *DeferStmt:
 		// It runs at function exit, so nothing known here may be used to check it.
 		saved, jumps := p.save(), p.jumps
@@ -377,11 +386,11 @@ func (p *prover) walkReturn(s *ReturnStmt) {
 		p.flush()
 		p.endWiths(0, true, s.Span)
 		for i := range vals {
-			if i < len(fn.RetTypes) {
+			if i < len(fn.RetTypes) && (vals[i].hasNum || vals[i].cond == nil || fn.RetTypes[i].Name != "bool") {
 				vals[i] = p.convert(vals[i], fn.RetTypes[i])
 			}
 		}
-		p.addReturn(vals)
+		p.returnEach(s.Values, vals)
 		return
 	}
 	if s.Value == nil {
@@ -417,6 +426,39 @@ func (p *prover) walkReturn(s *ReturnStmt) {
 	}
 	p.addReturn([]symVal{v})
 }
+
+// returnEach records one return for each outcome of the last result that is a condition.
+func (p *prover) returnEach(es []Expr, vals []symVal) {
+	split := -1
+	for i := range vals {
+		c := vals[i].cond
+		if vals[i].hasNum || c == nil {
+			continue
+		}
+		vals[i] = numVal(vals[i].ty, p.freshOf("bool"))
+		// Assuming a compound condition goes back to the state in which it was read.
+		if simple(c) || i == len(vals)-1 && !slices.ContainsFunc(es, hasCall) {
+			vals[i].cond, split = c, i
+		}
+	}
+	if split < 0 {
+		p.addReturn(vals)
+		return
+	}
+	st, c := p.save(), vals[split].cond
+	for _, truth := range []int64{1, 0} {
+		p.restore(st)
+		p.assume(c, truth == 1)
+		p.flush()
+		if !p.dead() {
+			out := slices.Clone(vals)
+			out[split] = numVal(vals[split].ty, linConst(truth))
+			p.addReturn(out)
+		}
+	}
+}
+
+func simple(c *condVal) bool { return c.op == "" || c.op == "!" && c.a != nil && simple(c.a) }
 
 // addReturn records the state seen by the caller: the result, then deferred writes.
 func (p *prover) addReturn(vals []symVal) {
@@ -1114,7 +1156,9 @@ func (p *prover) walkLoop(s *WhileStmt) bool {
 	})
 	inferred := p.inferCountingLoopFacts(s, eff)
 	before := p.incomplete
+	ruled := p.keptRules(s, eff)
 	p.forget(eff)
+	p.assumeRules(ruled)
 	p.assumeCounters(inferred)
 	p.assumeInvs(s, func(int) bool { return true })
 	p.startLoop(j)
@@ -1172,6 +1216,7 @@ func (p *prover) walkLoop(s *WhileStmt) bool {
 		return true
 	}
 	if len(j.exits) > 0 {
+		p.assumeRules(ruled)
 		p.assumeCounters(inferred)
 		p.assumeInvs(s, func(i int) bool { return j.atBreak[i] })
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,8 +28,16 @@ type Diagnostic struct {
 	more []Diagnostic // other errors of the same run that do not follow from this one
 }
 
-// joinDiags makes one diagnostic of all: the first, which carries the others.
+// joinDiags makes one diagnostic of all: the first, which carries the others. The copies of a
+// generic function repeat its errors; one of each is kept.
 func joinDiags(all []Diagnostic) *Diagnostic {
+	seen := map[string]bool{}
+	all = slices.DeleteFunc(all, func(d Diagnostic) bool {
+		key := d.Error()
+		was := seen[key]
+		seen[key] = true
+		return was
+	})
 	if len(all) == 0 {
 		return nil
 	}
@@ -56,12 +65,7 @@ func exampleText(ce map[string]any) string {
 	}
 	parts := make([]string, 0, len(ce))
 	for k, v := range ce {
-		if !strings.HasPrefix(k, "tmp__") { // the parser's own names
-			parts = append(parts, fmt.Sprintf("%s=%v", k, v))
-		}
-	}
-	if len(parts) == 0 {
-		return ""
+		parts = append(parts, fmt.Sprintf("%s=%v", k, v))
 	}
 	sort.Strings(parts)
 	return "; for example " + strings.Join(parts, ", ")
@@ -74,7 +78,9 @@ func (d Diagnostic) withSourceNames() Diagnostic {
 	if len(d.Counterexample) > 0 {
 		ce := make(map[string]any, len(d.Counterexample))
 		for k, v := range d.Counterexample {
-			ce[sourceNames(k)] = v
+			if !strings.HasPrefix(k, "tmp"+shadowMark) { // the parser's own names
+				ce[sourceNames(k)] = v
+			}
 		}
 		d.Counterexample = ce
 	}

@@ -257,6 +257,10 @@ func (g *vipergen) emitIfaceCallMulti(buf *bytes.Buffer, ind string, recvName st
 			g.quantSubst["result"] = "_res"
 			g.quantTypes["result"] = im.RetType
 		}
+		for i, rt := range im.RetTypes {
+			g.quantSubst[fmt.Sprintf("r%d", i)] = fmt.Sprintf("_r%d", i)
+			g.quantTypes[fmt.Sprintf("r%d", i)] = rt
+		}
 		prevSpec := g.inSpec
 		prevEns := g.inEnsures
 		g.inSpec = true

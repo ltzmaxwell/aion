@@ -108,6 +108,8 @@ func (c *Checker) checkErrorDropped(s *ExprStmt, ty TypeRef) *Diagnostic {
 			tys = rets
 		} else if fn := c.funcs[ce.Callee]; fn != nil && len(fn.RetTypes) > 1 {
 			tys = fn.RetTypes
+		} else if im := c.ifaceMethod(ce); im != nil && len(im.RetTypes) > 1 {
+			tys = im.RetTypes
 		}
 	}
 	for _, ty := range tys {

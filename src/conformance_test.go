@@ -79,7 +79,7 @@ var conformanceCompileFailCases = []confCompileFailCase{
 	{section: "§9", file: "s09_fail_secret_direct_leak.ao", wantCode: "E109_SECRET_FLOW_LEAK"},
 	{section: "§9", file: "s09_fail_secret_branch_leak.ao", wantCode: "E109_SECRET_FLOW_LEAK"},
 	{section: "§1.2", file: "s01_fail_unknown_escape.ao", wantCode: "E001_PARSE_ERROR", wantMsg: "unknown escape"},
-	{section: "§2.2", file: "s02_fail_map_key_type.ao", wantCode: "E200_TYPE_ERROR", wantMsg: "map keys must be str or i64"},
+	{section: "§2.2", file: "s02_fail_map_key_type.ao", wantCode: "E200_TYPE_ERROR", wantMsg: "map keys must be str, bool, an integer or a struct of those, not f64"},
 	{section: "§3.4", file: "s03_fail_lossy_conversion.ao", wantCode: "E200_TYPE_ERROR", wantMsg: "may not fit in i32"},
 	{section: "§3.4", file: "s03_fail_lossy_mixed_float.ao", wantCode: "E200_TYPE_ERROR", wantMsg: "may lose digits of i64"},
 	{section: "§3.4", file: "s03_fail_inexact_constant.ao", wantCode: "E200_TYPE_ERROR", wantMsg: "cannot hold 9007199254740993 exactly"},

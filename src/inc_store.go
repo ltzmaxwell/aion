@@ -1044,6 +1044,9 @@ func writeCanonFnSig(buf *bytes.Buffer, fn *FnDecl) {
 		buf.WriteByte(',')
 		writeCanonType(buf, rt)
 	}
+	if fn.RetSecret != nil {
+		fmt.Fprintf(buf, " @secret%v", fn.RetSecret)
+	}
 	writeCanonContracts(buf, fn.Contracts)
 }
 

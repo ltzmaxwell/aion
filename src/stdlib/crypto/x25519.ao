@@ -227,7 +227,7 @@ func X25519Pubkey(@secret priv []u8) ([]u8, bool) {
 }
 
 // X25519Dh computes a shared secret and rejects all-zero low-order outputs per RFC 7748 Section 6.1.
-func X25519Dh(@secret priv []u8, peer_pub []u8) ([]u8, bool) {
+func X25519Dh(@secret priv []u8, peer_pub []u8) (@secret []u8, bool) {
     shared, ok := X25519ScalarMult(declassify(priv), peer_pub)
     if !ok {
         return make([]u8, 0), false
@@ -245,7 +245,7 @@ func X25519Dh(@secret priv []u8, peer_pub []u8) ([]u8, bool) {
 }
 
 // X25519KeypairFromSeed derives a (priv, pub) 32-byte keypair from a 32-byte seed.
-func X25519KeypairFromSeed(@secret seed []u8) ([]u8, []u8, bool) {
+func X25519KeypairFromSeed(@secret seed []u8) (@secret []u8, []u8, bool) {
     seed_raw := declassify(seed)
     if !x25519_key_len_ok(len(seed_raw)) {
         return make([]u8, 0), make([]u8, 0), false

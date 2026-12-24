@@ -67,10 +67,10 @@ Canonical syntax uses `func`, `:=` / `var`, `for`, `move`, and `pure func`. Olde
 ### §2.2 Composite, Generic & Reference Types
 - **Slices (`[]T`):** Copy-on-Write Perceus-RC dynamic arrays created with `make([]T, n)`, or with the elements written out: `[]T{a, b, c}`, and `[]T{}` for none. Negative length or `cap * sizeof(T)` overflow traps at runtime. Indexing `s[i]` is bounds-checked (`0 <= i < len(s)`). Sub-slicing `s[lo:hi]` clamps bounds and produces a fresh slice. `cap(s)` is the number of elements the storage has room for, at least `len(s)` and equal to it for a mapped file (`mmap_bytes`). It needs no ticket and may be used in `@pure` functions, but not in `@kernel` ones. Two slices with equal elements may have different capacities.
   - **Slice literals:** the elements are computed from left to right, and each must fit `T` as in a store (§4.3). Where `T` is a struct or a slice, its name may be left out: `[]P{{X: 1}, {X: 2}}`, `[][]i64{{1, 2}, {}}`. There are no arrays (`[3]T{…}`) and no element positions (`{0: a}`).
-- **Maps (`Map[K, V]`):** Copy-on-Write Perceus-RC ordered maps (`make(Map[K, V])`). Keys are maintained in **canonical deterministic sorted order** (`map_keys` always returns sorted keys). `K` is `str` or `i64`.
+- **Maps (`Map[K, V]`):** Copy-on-Write Perceus-RC ordered maps (`make(Map[K, V])`). Keys are maintained in **canonical deterministic sorted order** (`map_keys` always returns sorted keys). `K` is `str`, `bool`, any integer type, or a struct whose fields are all of these (`E200_TYPE_ERROR` otherwise); a `@secret` field is refused too, since looking up a key would reveal it. Strings are ordered by their bytes, `false` comes before `true`, and structs are ordered by the first field that differs.
 - **Structs (`type Name struct { field Type ... }`):** Product value types with positional or named construction (`T{a: 1, b: 2}`, `T{1, 2}`, or zero-initialized `T{}`). Structs may declare type-level invariants (`invariant (x) <expr>`).
 - **Tagged Enums (`enum Name { Unit, Tagged(T) }` or `type Name enum { ... }`):** Disjoint sum types with zero or one payload per variant, constructed via `Name.Variant` or `Name.Variant(val)`. Inspected with exhaustive `match` (`E208_NON_EXHAUSTIVE_MATCH`).
-- **Structural Interfaces (`type Name interface { method(...) Ret }`):** Fat pointers `{self, vtable}` managed by Perceus RC. Any struct (or `Ref[Struct]`) implementing all required methods with matching parameter and return signatures satisfies the interface structurally without explicit `implements` declarations; missing methods fail statically with `E209_MISSING_METHOD` and incompatible method signatures fail with `E200_TYPE_ERROR`.
+- **Structural Interfaces (`type Name interface { method(...) Ret }`):** Fat pointers `{self, vtable}` managed by Perceus RC. Any struct (or `Ref[Struct]`) implementing all required methods with matching parameter and return signatures satisfies the interface structurally without explicit `implements` declarations; a method may have several results, taken with `a, b := v.Get(k)` and named `r0`, `r1` in its `ensures`; missing methods fail statically with `E209_MISSING_METHOD` and incompatible method signatures fail with `E200_TYPE_ERROR`.
 - **Heap References (`Ref[T]`):** Perceus-RC heap-allocated struct pointers created with `new(T{...})`, nullable with `nil`, tested via `is_nil(r)` or `r == nil`. Dereferencing `nil` traps at runtime (`"nil Ref[T] dereference"`). Protected by the runtime Law of Exclusivity (`§5.5`) and marked `!Send` (`§5.8`). A `Ref[T]` supports only `==` / `!=` against another `Ref[T]` or `nil` (identity, `bool` result). Ordering, arithmetic, numeric or string conversion (`i64(r)`, `i64_to_str(r)`), and passing a `Ref[T]` to any builtin slot that is not a heap reference fail with `E200_TYPE_ERROR`: a heap address differs per run and must never reach consensus. Likewise, number conversions (`i8`..`u64`, `f32`, `f64`) accept only numbers and `bool`, never a slice, map, `IdMap`, `Ref`, closure, interface or `str`.
 - **Weak References (`Weak[T]`):** A built-in struct that points to a heap object without keeping it alive, for links that go back: child to parent, entry to cache. `Weak(r)` makes one from a `Ref[T]`; `w.Value()` returns the `Ref[T]`, or `nil` once the object is gone. `Weak[T]{}`, an unset field and `Weak(nil)` with a known type (`Weak[T](nil)`) point to nothing, so `Value()` gives `nil`.
   - **When the object is gone:** at the moment its last `Ref[T]` is dropped: a variable at the end of its block or when another value is assigned to it. An object that only an expression holds goes away between its last use there and the end of the block; name it in a variable when the moment matters. Every build mode agrees. While the `Ref[T]` that `Value()` returned is held, the object stays, so keep it in a variable: `p := w.Value()`, `if p != nil { ... }`.
@@ -94,6 +94,7 @@ For all eight integer types (`i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64
 - Unary `-x` traps with `"integer overflow"` when `x == MIN` (for signed types) or when `x != 0` (for unsigned types).
 - `a / b` traps with `"division by zero"` when `b == 0`, and `"integer overflow"` when signed `a == MIN && b == -1`.
 - `a % b` traps with `"division by zero"` when `b == 0`; for signed types `MIN % -1` evaluates to `0` (no trap), in a constant too.
+- An integer literal takes the type of the integer beside it when it fits, and arithmetic on literals is one literal: for an `i32` `b`, `b + 1` and `0 + 1 + b` both stop at the `i32` limit. Two different integer types meet in `i64`.
 - Because checked integer arithmetic never silently wraps, integer verification over mathematical integers $\mathbb{Z}$ is **sound** with respect to runtime execution.
 
 ### §3.2 Explicit Wrapping Arithmetic
@@ -126,7 +127,7 @@ Explicit cast builtins `i8(x)`, `i16(x)`, `i32(x)`, `i64(x)`, `u8(x)`, `u16(x)`,
 - `&&`, `||`, and `==>` evaluate left-to-right and short-circuit; the right-hand operand (including any runtime checks or calls inside it) is not evaluated when the left-hand operand determines the result.
 - If two parts of one statement would both trap, which trap is reported is unspecified.
 - C11 code is compiled with `-ffp-contract=off` (no silent FMA contraction, no `-ffast-math`).
-- `Map[K, V]` maintains deterministic lexicographical / ascending key ordering.
+- `Map[K, V]` keeps its keys in ascending order (§2.2).
 - Any function without `Clock`, `Rand`, `Spawn`, `Net`, `Dir`, `IO`, `Exec`, or `OS` capability tickets is deterministic.
 
 ---
@@ -171,8 +172,11 @@ Supported assignment targets (binding MUST be mutable `var` or `mut` param, othe
 - `for cond [invariant <expr>]* [decreases <expr>]* { ... }` with RC-safe `break` and `continue`. `decreases` is explained in §7.1.
 - `for i, x := range xs [invariant <expr>]* [decreases <expr>]* { ... }`, also `for i := range xs` and `for range xs`: one pass for each element of a **slice**, in order. For the bytes of a `str` use `str_to_bytes(s)`, for a map `map_keys(m)`.
   - `xs` is computed once, and its length is read once, before the first pass. `i` (`i64`) and `x` are new immutable bindings in each pass; `_` leaves one out.
-  - When the body changes elements of `xs`, a later `x` shows the change. When it gives `xs` a new value, the loop still runs over the old one. A body that does both is refused (`E102_MUT_ALIAS`). When it makes `xs` shorter through a `mut` argument, reading a missing element stops the program.
-  - The prover knows that `0 <= i < len(xs)` in the body. In an `invariant` or `decreases`, `i` is the number of passes done, `0` to `len(xs)`, and `x` cannot be used.
+  - The body is a block of its own: `x := x` in it is allowed.
+  - When the body changes elements of `xs` by its name (`xs[j] = v`, `mut xs`), a later `x` shows the change. When it gives `xs` a new value, the loop still runs over the old one. A body that does both is refused (`E102_MUT_ALIAS`).
+  - A call that gets a value which holds `xs` does not change the loop: with `range s.xs`, neither the elements nor the length that `s.Add(v)` changes are seen (Go shows changed elements).
+  - When `xs` gets shorter through a `mut` argument or a closure while the loop reads it, reading a missing element stops the program.
+  - The prover knows that `0 <= i < len(xs)` in the body. In an `invariant` or `decreases`, `i` is the number of passes done, `0` to `len(xs)`, and `x` cannot be used (`E100_UNBOUND_VAR`).
 - `switch [expr] { case v1, v2: ... default: ... }` (value switch or tagless boolean switch; **no implicit fallthrough**). The values are computed from left to right, and none after the first match. A case value matches when `==` says so, also between two number types. `break` leaves the innermost loop or switch; a `match` does not count.
 - `match expr { Variant(b) => ..., _ => ... }` (exhaustive over all variants of the scrutinee `enum`; missing variants fail with `E208_NON_EXHAUSTIVE_MATCH`).
 - `defer <stmt>`: schedules `<stmt>` for execution in **LIFO** order when the enclosing function returns (including early `return`), cleaning up RC locals safely. The whole statement, arguments included, is evaluated at that point and reads variables as they are then. Inside a loop it registers once per pass; `--viper` refuses `defer` in a loop.
@@ -219,6 +223,7 @@ Each `Ref[T]` header stores `borrow_state` (`0` = unlocked, `-1` = exclusive mut
 ### §5.7 Closures & `scoped func`
 - Regular `func(...)` closures capture outer bindings by value (or shared cell when needed) and are Perceus-RC managed.
 - A captured variable that the closure only reads is copied when the closure is created: it does not see a later change (for a `Ref` or an interface the copy points to the same object, so a change to the object is seen). One that the closure changes is shared with the code around it.
+- A closure may change a part of an outer `var` (`s.a.b = v`, `m[0][j] = v`, `with mut w := s.f`); the whole variable is then shared.
 - A closure's own parameters cannot be `mut` or `move`: a function value takes its arguments by value.
 - `scoped func(...)` parameters accept stack-allocated callbacks that may capture mutable local variables by reference without heap allocation. A `scoped func` value CANNOT escape via `return`, assignment to a non-scoped variable/field, slice/map/enum/struct construction, or non-scoped call (`E105_SCOPED_ESCAPE`).
 
@@ -259,6 +264,7 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
 ### §6.4 `@secret` values
 A value that depends on `@secret` data must not reach output, a public variable or field, a result, or a branch that others can observe (`E109_SECRET_FLOW_LEAK`). Only `declassify(...)`, `sha256_hex`, `ed25519_sign` and `ed25519_pubkey` end this, and only the built-ins themselves.
 - **Calls:** a secret argument needs a `@secret` parameter, and all results of that call are secret in the caller, so a key made from a key stays one. `std/crypto` takes its keys this way.
+- **Marked results:** `func F(@secret k str) (@secret str, bool)` says it for each result: a marked one is always secret in the caller, an unmarked one never is, and the body is checked for that. Methods of an interface cannot be marked.
 - **Shared objects:** a public `Ref`, `Mutex` or `Chan` gets no `@secret` name, also not through a container, a literal or a call that takes it and returns its kind of object.
 - **C functions:** a value with a `@secret` field anywhere inside goes to `extern "C"` only through a `@secret` parameter or `declassify(...)`.
 
@@ -405,7 +411,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
 }
 ```
 
-`check` reports every independent error: one JSON object per line, or one line of text each. An error that only follows from another one is left out.
+`check` reports the errors of all function bodies, not only the first: one JSON object per line, or one line of text each. An error that only follows from another one is left out. The steps run in order (parsing, declarations, imported packages, bodies, promises, `nopanic`), and an error in one step hides those of the later ones; before the bodies, and with `--viper`, only one error is reported.
 
 ### §9.2 Authoritative Error Code Registry
 | Code | Phase | Meaning |

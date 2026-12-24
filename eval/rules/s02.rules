@@ -187,6 +187,45 @@ func f(a i64) i64 {
 }
 > f(1) = 1
 
+== map-keys-struct-order
+: structs are ordered by the first field that differs
+type P struct { x i32  on bool }
+func f(a i32) i64 {
+    var m Map[P, i64] = make(Map[P, i64])
+    map_set(mut m, P{x: 2, on: true}, 1)
+    map_set(mut m, P{x: 2, on: false}, 2)
+    map_set(mut m, P{x: a, on: true}, 3)
+    var t i64 = 0
+    for _, k := range map_keys(m) { t = t * 10 + map_get(m, k) }
+    return t
+}
+> f(-1) = 321
+> f(2) = 23
+> f(3) = 213
+
+== map-keys-bool-unsigned
+: `false` comes before `true`
+func f(a u8) i64 {
+    var m Map[bool, i64] = make(Map[bool, i64])
+    map_set(mut m, true, 1)
+    map_set(mut m, false, 2)
+    var u Map[u8, i64] = make(Map[u8, i64])
+    map_set(mut u, 200, 3)
+    map_set(mut u, a, 4)
+    return map_get(m, map_keys(m)[0]) * 10 + map_get(u, map_keys(u)[0])
+}
+> f(7) = 24
+> f(201) = 23
+
+== map-key-float-refused
+: or a struct whose fields are all of these
+type P struct { x f64 }
+func main() i64 {
+    var m Map[P, i64] = make(Map[P, i64])
+    return len(m)
+}
+> refused E200_TYPE_ERROR "field P.x is f64"
+
 == struct-forms
 : Product value types with positional or named construction
 type P struct { a i64  b i64 }
@@ -269,6 +308,22 @@ func f(x i64) i64 {
 }
 > f(3) = 3
 > f(11) = 22
+
+== interface-several-results
+: a method may have several results
+type Store interface { get(k i64) (i64, bool) }
+type A struct { n i64 }
+func (a A) get(k i64) (i64, bool) { return a.n, k > 10 }
+func find(s Store, k i64) i64 {
+    v, ok := s.get(k)
+    if ok { return v }
+    return -v
+}
+func f(x i64) i64 {
+    return find(A{n: 7}, x)
+}
+> f(3) = -7
+> f(11) = 7
 
 == interface-wrong-signature
 type Sized interface { size() i64 }

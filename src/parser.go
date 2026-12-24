@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"hash/fnv"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -19,8 +20,10 @@ type Parser struct {
 	noStructLit            bool
 	allowFuncTypeContracts bool
 	depth                  int
-	fnStart                int    // the token that opens the body of the current function
-	pending                []Stmt // temporaries the current statement needs declared before it
+	fnStart                int          // the token that opens the body of the current function
+	closures               []*FnLitExpr // those of the current function so far
+	inLoop                 int          // loops and closures of the current function around this point
+	pending                []Stmt       // temporaries the current statement needs declared before it
 }
 
 // bind puts a local name in scope; reset `hiding` to its old length to end the scope.
@@ -692,6 +695,21 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 	return id, nil
 }
 
+// parseResult reads one result type of fn, with an optional `@secret` before it.
+func (p *Parser) parseResult(fn *FnDecl) *Diagnostic {
+	secret := p.peek().Kind == TokAt && p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "secret"
+	if secret {
+		p.next()
+		p.next()
+	}
+	rt, err := p.parseType()
+	if err != nil {
+		return err
+	}
+	fn.RetTypes, fn.RetSecret = append(fn.RetTypes, rt), append(fn.RetSecret, secret)
+	return nil
+}
+
 func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 	fn := &FnDecl{Span: p.peek().Span}
 	if p.peek().Kind == TokIdent && p.peek().Text == "ghost" {
@@ -871,42 +889,16 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 		p.bind(pm.Name)
 	}
 
-	if p.peek().Kind == TokArrow {
+	arrow := p.peek().Kind == TokArrow
+	if arrow {
 		p.next()
-		if p.peek().Kind == TokLParen {
-			p.next()
-			for p.peek().Kind != TokRParen && p.peek().Kind != TokEOF {
-				rt, err := p.parseType()
-				if err != nil {
-					return nil, err
-				}
-				fn.RetTypes = append(fn.RetTypes, rt)
-				if err := p.listSep(TokRParen); err != nil {
-					return nil, err
-				}
-			}
-			if _, err := p.expectKind(TokRParen, ")"); err != nil {
-				return nil, err
-			}
-			if len(fn.RetTypes) == 1 {
-				fn.RetType = fn.RetTypes[0]
-				fn.RetTypes = nil
-			}
-		} else {
-			ty, err := p.parseType()
-			if err != nil {
-				return nil, err
-			}
-			fn.RetType = ty
-		}
-	} else if p.peek().Kind == TokLParen {
+	}
+	if p.peek().Kind == TokLParen {
 		p.next()
 		for p.peek().Kind != TokRParen && p.peek().Kind != TokEOF {
-			rt, err := p.parseType()
-			if err != nil {
+			if err := p.parseResult(fn); err != nil {
 				return nil, err
 			}
-			fn.RetTypes = append(fn.RetTypes, rt)
 			if err := p.listSep(TokRParen); err != nil {
 				return nil, err
 			}
@@ -914,19 +906,20 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 		if _, err := p.expectKind(TokRParen, ")"); err != nil {
 			return nil, err
 		}
-		if len(fn.RetTypes) == 1 {
-			fn.RetType = fn.RetTypes[0]
-			fn.RetTypes = nil
-		}
-	} else if p.peek().Kind == TokAt || p.peek().Kind == TokLBracket ||
+	} else if arrow || p.peek().Kind == TokAt || p.peek().Kind == TokLBracket ||
 		(p.peek().Kind == TokIdent && (!isReturnStopKeyword(p.peek().Text) ||
 			(p.peek().Text == "func" && p.peekAt(1).Kind == TokLParen) ||
 			(p.peek().Text == "scoped" && p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "func"))) {
-		ty, err := p.parseType()
-		if err != nil {
+		if err := p.parseResult(fn); err != nil {
 			return nil, err
 		}
-		fn.RetType = ty
+	}
+	if len(fn.RetTypes) == 1 {
+		fn.RetType = fn.RetTypes[0]
+		fn.RetTypes = nil
+	}
+	if !slices.Contains(fn.RetSecret, true) {
+		fn.RetSecret = nil
 	}
 
 	// Optional inline contracts: requires / ensures / preserves / decreases / nopanic [if C]
@@ -957,7 +950,7 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 		return fn, nil
 	}
 
-	p.fnStart = p.pos
+	p.fnStart, p.closures, p.inLoop = p.pos, nil, 0
 	body, err := p.parseBlock()
 	if err != nil {
 		return nil, err
@@ -1293,10 +1286,20 @@ func (p *Parser) unusedName(name string) string {
 	return name
 }
 
+// tempName names a temporary, which messages show as the text it stands for. That text is part
+// of the name (as a hash), since two files may have a temporary at the same place.
+func (p *Parser) tempName(shown string, sp Span, k int) string {
+	h := fnv.New32a()
+	h.Write([]byte(shown))
+	name := p.unusedName(fmt.Sprintf("tmp%s%d%04d%02d%06d", shadowMark, sp.Line, sp.Col, k, h.Sum32()%1000000))
+	internalNames.Store(name, shown)
+	return name
+}
+
 // hoist stores e in a fresh temporary declared before the current statement.
 func (p *Parser) hoist(e Expr) Expr {
 	sp := e.exprSpan()
-	name := p.unusedName(fmt.Sprintf("tmp__%d_%d_%d", sp.Line, sp.Col, len(p.pending)))
+	name := p.tempName(claimOf(e), sp, len(p.pending))
 	p.pending = append(p.pending, &VarDeclStmt{OrderTemp: true, Name: name, Init: e, Span: sp, NameSpan: sp})
 	return &IdentExpr{Name: name, Span: sp}
 }
@@ -1373,7 +1376,7 @@ func (p *Parser) assignInner(target, base Expr, idx *Expr, val Expr, sp Span, st
 	if exprCalls(val) || exprMentions(val, root.Name) || exprReadsInside(val) {
 		val = p.hoist(val) // while base is held, a Ref to the same object cannot be read
 	}
-	name := p.unusedName(fmt.Sprintf("tmp__%d_%d_at", sp.Line, sp.Col))
+	name := p.tempName(claimOf(base), sp, 99)
 	at := target.exprSpan()
 	return &WithStmt{Name: name, IsMut: true, Assign: true, Target: base, Body: []Stmt{store(name, val)}, Span: at, NameSpan: at}, nil
 }
@@ -1652,7 +1655,9 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 			if err != nil {
 				return nil, err
 			}
+			p.inLoop++
 			body, err := p.parseBlock()
+			p.inLoop--
 			if err != nil {
 				return nil, err
 			}
@@ -1836,6 +1841,9 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 			sub, err := p.appendStmt(nil)
 			if err != nil {
 				return nil, err
+			}
+			if _, loop := sub[len(sub)-1].(*WhileStmt); loop && len(sub) > 1 { // a `range` loop
+				sub = []Stmt{&IfStmt{Cond: &BoolLitExpr{Val: true, Span: t.Span}, Then: sub, Span: t.Span}}
 			}
 			if len(sub) != 1 {
 				return nil, p.fail(t.Span, "E001_PARSE_ERROR", "a deferred assignment cannot call a function in its target; assign the index to a variable first")
@@ -2325,12 +2333,16 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				}
 				litContracts = append(litContracts, Contract{Kind: ckw.Text, Expr: cexpr, Span: ckw.Span})
 			}
+			p.inLoop++
 			body, err := p.parseBlock()
+			p.inLoop--
 			p.endScope(scope)
 			if err != nil {
 				return nil, err
 			}
-			expr = &FnLitExpr{Params: params, RetType: rty, Contracts: litContracts, Body: body, Span: t.Span}
+			fl := &FnLitExpr{Params: params, RetType: rty, Contracts: litContracts, Body: body, Span: t.Span}
+			p.closures = append(p.closures, fl)
+			expr = fl
 			break
 		}
 		if (t.Text == "forall" || t.Text == "exists") && p.peek().Kind == TokIdent &&

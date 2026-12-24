@@ -1138,6 +1138,7 @@ type prover struct {
 	funcs          map[string]*FnDecl
 	fieldSummaries map[string]map[string]lin
 	fnEff          map[*FnDecl]*effects
+	lentEff        map[*FnDecl]*effects // see lentWrites
 	lent           map[*FnDecl]bool
 	ghostCache     map[*FnDecl]map[string]bool
 	meaning        *Meaning
@@ -1508,6 +1509,7 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 	// effect on its `mut` arguments is now unknown: their errors may only follow from that.
 	var bad []Diagnostic
 	unclear := map[string]bool{}
+	copies := map[string]bool{} // errors told once for all copies of a generic function
 	tryOne := func(fn *FnDecl) {
 		if len(unclear) > 0 {
 			calls := false
@@ -1523,8 +1525,12 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 		if proveOne(fn) {
 			return
 		}
-		bad = append(bad, *p.diag)
+		d := *p.diag
 		p.diag = nil
+		if at := fmt.Sprint(d.ErrorCode, d.Span); fn.Template == nil || !copies[at] {
+			bad = append(bad, d)
+			copies[at] = fn.Template != nil
+		}
 		if p.fieldSummaries[fn.Name] == nil {
 			unclear[fn.Name] = true
 		}

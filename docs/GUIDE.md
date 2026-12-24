@@ -19,7 +19,7 @@
 <a id="chapter-0"></a>
 ## Chapter 0: Quick Start: Go → Aion in 5 Minutes
 
-If you read Go, you already read 80% of Aion: `package`, `import`, `func`, `type T struct`, `if`/`else`, `for`, `switch`, `defer`, slices `[]T`, maps `Map[K,V]`, multiple return values, and structural `interface`s all work the way you expect. So do `for i, x := range xs`, `[]i64{1, 2, 3}` and `a.b.c = v`. A `for` header has no `i := 0; i < n; i++` form: write `var i = 0`, `for i < n { ... i++ }`.
+If you read Go, you already read 80% of Aion: `package`, `import`, `func`, `type T struct`, `if`/`else`, `for`, `switch`, `defer`, slices `[]T`, maps `Map[K,V]`, multiple return values, and structural `interface`s all work the way you expect. So do `for i, x := range xs`, `[]i64{1, 2, 3}` and `a.b.c = v`. A `for` header has no `i := 0; i < n; i++` form: write `var i = 0`, `for i < n { ... i++ }`. One difference in loops: `for _, x := range s.xs { s.Set(1, 9) }` does not see what `Set` changes in `s.xs`; Go does.
 
 **The 6 things Aion changes** (and why each exists):
 
@@ -489,7 +489,7 @@ Aion blends Go's cleanest abstractions with algebraic safety:
 - **Methods (`func (v mut Vault) credit(...)`):** explicit `mut` on the receiver just like any parameter.
 - **Structural Interfaces:** any struct with matching methods satisfies an interface automatically (no `implements` boilerplate).
 - **Tagged `enum` + Exhaustive `match`:** every variant must be handled (`E208_NON_EXHAUSTIVE_MATCH`), eliminating nil-pointer / unhandled-case bugs.
-- **Deterministic `Map[K,V]`:** keys are always stored in deterministic sorted order (so iterating a map never produces random order like Go!).
+- **Deterministic `Map[K,V]`:** keys are always stored in deterministic sorted order (so iterating a map never produces random order like Go!). A key is a `str`, a `bool`, an integer or a struct of those: `make(Map[Pos, i64])`.
 - **`defer`:** runs in LIFO order on every exit path, cleanly releasing resources and RC values.
 
 👉 Click **Run**, then click **Try Breaking It** to omit an enum arm and see `E208_NON_EXHAUSTIVE_MATCH`!
@@ -571,7 +571,7 @@ Everything beyond the lean core lives in **certified pure-Aion packages** (never
   certs auto
   ```
   `caps strict` locks the entire module + all imports into capability-ticket mode; `certs auto` caches SHA-256 hash-pinned dependency proof certificates under `.aion/certs/`.
-- **`aionc test [-v] <pkg>`:** Go-style `test_*()` discovery in `*_test.ao` with `assert(...)` and automatic 0-leak verification.
+- **`aionc test [-v] <pkg>`:** Go-style `test_*()` discovery in `*_test.ao` with `assert(...)` and automatic 0-leak verification. It warns when no other package could import the tested one without `--viper`, because a promise in it is still open.
 - **Pure-Aion Standard Library (`src/stdlib/`):** `strings`, `strconv`, `fmt`, `sort`, `bigint`, `hex`, `base64`, `time`, `binary`, `crypto`, `encoding`, `http`, `avl`, and **`std/ml`** (pure-Aion `Tensor` struct on `[]f32` — zero built-in ML syntax!).
 - **Native C FFI (`extern "C"`):** ~2.4 ns/call zero-overhead C interop, explicitly blocked under `--strict-caps` so unsafe boundaries stay visible.
 - **`aionc emit-gno`:** compiles verified Aion structs & contracts into `gofmt`-clean `.gno` with `// @ preserves owns(...) / reads(...)` annotations for `gnoprove`.

@@ -109,6 +109,10 @@ func mapCType(ty string) string {
 	case "map:str:str":
 		return "AionMapStrStr"
 	}
+	// The length keeps `Map[A_B, C]` apart from `Map[A, B_C]`.
+	if key, _, _ := strings.Cut(strings.TrimPrefix(ty, "map:"), ":"); !isScalarKey(key) {
+		return fmt.Sprintf("AionMap_%d_%s", len(key), sanitizeCIdent(strings.TrimPrefix(ty, "map:")))
+	}
 	return "AionMap_" + sanitizeCIdent(strings.TrimPrefix(ty, "map:"))
 }
 
@@ -154,7 +158,7 @@ func (g *cgen) mapKeyValTy(mapTy string) (string, string) {
 	if colon < 0 {
 		return "str", "i64"
 	}
-	return body[:colon], g.elemValTyFromKey(body[colon+1:])
+	return g.elemValTyFromKey(body[:colon]), g.elemValTyFromKey(body[colon+1:])
 }
 
 func (g *cgen) zeroExprFor(ty string) string {
@@ -247,7 +251,7 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 	addMap := func(mt string) {
 		mapSet[mt] = true
 		if kt, _ := g.mapKeyValTy(mt); kt != "str" {
-			addSliceValTy("slice:" + kt)
+			addSliceValTy(keySliceTy(kt))
 		}
 	}
 
@@ -885,15 +889,45 @@ func (g *cgen) emitCustomMap(out *bytes.Buffer, mapTy string) {
 	if g.unboundedDrop(mapTy) {
 		drop = "AION_DROP_LATER"
 	}
-	switch kt {
-	case "str":
+	if kt == "str" {
 		fmt.Fprintf(out, "AION_DEFINE_MAP_X(%s, %s, %s, %s, %s, %s)\n", cname, cType(vt), z, inc, dec, drop)
-	case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "bool":
-		fmt.Fprintf(out, "AION_DEFINE_MAP_INT(%s, %s, %s, %s, %s, %s, %s, %s)\n",
-			cname, cType(kt), cType("slice:"+kt), cType(vt), z, inc, dec, drop)
-	default:
-		g.fail(Span{}, "map key type %q is not supported: use str, bool or an integer type", kt)
+		return
 	}
+	incK, decK := "(void)0", "(void)0"
+	if g.isManagedRC(kt) {
+		incK, decK = g.rcInc("_k", kt), g.rcDec("_k", kt)
+	}
+	fmt.Fprintf(out, "AION_DEFINE_MAP_K(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)\n",
+		cname, cType(kt), cType(keySliceTy(kt)), g.keyCmp(out, kt), incK, decK, cType(vt), z, inc, dec, drop)
+}
+
+func keySliceTy(kt string) string { return "slice:" + strings.TrimPrefix(kt, "struct:") }
+
+// keyCmp names the C function or macro that orders two map keys, writing it when it is missing.
+// Structs are ordered by their first field, then the second, and so on.
+func (g *cgen) keyCmp(out *bytes.Buffer, kt string) string {
+	name, isStruct := strings.CutPrefix(kt, "struct:")
+	switch {
+	case kt == "str":
+		return "aion_str_cmp"
+	case !isStruct:
+		return "AION_INT_CMP"
+	}
+	fn := "aion_key_cmp_" + name
+	if g.keyCmps[name] {
+		return fn
+	}
+	if g.keyCmps == nil {
+		g.keyCmps = map[string]bool{}
+	}
+	g.keyCmps[name] = true
+	var body strings.Builder
+	for _, f := range g.structs[name].Fields {
+		c := cIdent(f.Name)
+		fmt.Fprintf(&body, "    c = %s(a.%s, b.%s);\n    if (c != 0) return c;\n", g.keyCmp(out, g.valTy(f.Type)), c, c)
+	}
+	fmt.Fprintf(out, "static int %s(AionStruct_%s a, AionStruct_%s b) {\n    int c = 0;\n    (void)a; (void)b;\n%s    return c;\n}\n", fn, name, name, body.String())
+	return fn
 }
 
 func (g *cgen) emitFnSigType(out *bytes.Buffer, sigTy string) {
