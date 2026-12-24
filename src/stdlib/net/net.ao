@@ -195,7 +195,20 @@ func Listen(n Net, port i64) Result[Ref[Listener], errors.Error] {
     if !IsValidPort(port) {
         return Result[Ref[Listener], errors.Error].Err(errors.Invalid("invalid listen port"))
     }
-    var fd i64 = n.listen(port)
+    return listener_from(n, n.listen(port))
+}
+
+// ListenShared is Listen on a port that several programs of the same user may hold at once, if
+// each one asks for it this way. When one ends, new connections go to the others. Linux divides
+// connections between them; macOS gives all of them to the program that asked last.
+func ListenShared(n Net, port i64) Result[Ref[Listener], errors.Error] {
+    if !IsValidPort(port) {
+        return Result[Ref[Listener], errors.Error].Err(errors.Invalid("invalid listen port"))
+    }
+    return listener_from(n, n.listen_shared(port))
+}
+
+func listener_from(n Net, fd i64) Result[Ref[Listener], errors.Error] {
     if fd < 0 {
         return Result[Ref[Listener], errors.Error].Err(errors.Err("tcp listen failed"))
     }

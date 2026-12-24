@@ -343,7 +343,7 @@ func (p *SandboxPolicy) checkCapMethod(capName, methName, file string, sp Span) 
 		if methName == "unix_connect" || methName == "unix_listen" {
 			return deny("Unix domain sockets are disabled in sandbox", "use TCP/UDP to an allowlisted host:port instead of Unix sockets")
 		}
-		if (methName == "listen" || methName == "accept_timeout" || methName == "udp_bind") && !p.AllowNetListen {
+		if (methName == "listen" || methName == "listen_shared" || methName == "accept_timeout" || methName == "udp_bind") && !p.AllowNetListen {
 			return deny("Net listening is disabled in sandbox", "use outbound connect to an allowlisted host or pass --allow-caps=net-listen")
 		}
 	case "Clock":

@@ -33,6 +33,7 @@ func TestSandboxMutCapMethodTable(t *testing.T) {
 		{"Exec", "run", func(p *SandboxPolicy) { p.AllowExec = true }},
 		{"Net", "connect", func(p *SandboxPolicy) { p.AllowNet = true }},
 		{"Net", "listen", func(p *SandboxPolicy) { p.AllowNet, p.AllowNetListen = true, true }},
+		{"Net", "listen_shared", func(p *SandboxPolicy) { p.AllowNet, p.AllowNetListen = true, true }},
 		{"Net", "unix_connect", nil},
 		{"Clock", "now_ms", func(p *SandboxPolicy) { p.AllowClock = true }},
 		{"Rand", "next", func(p *SandboxPolicy) { p.AllowRand = true }},

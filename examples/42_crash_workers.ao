@@ -1,0 +1,56 @@
+// A crash (a bad index, an overflow, a broken promise) ends the whole program, with all its
+// threads, so nobody ever sees a half-done change. Work that may crash goes in a child program:
+// this one starts itself again as its own worker, and the parent stays alive.
+package main
+
+import "std/exec"
+
+func tenth(xs []i64, i i64) i64 {
+    return xs[i]
+}
+
+func worker(out IO, job str) i64 {
+    out.println("job " + job + " = " + i64_to_str(tenth(make([]i64, 10), str_to_i64(job))))
+    return 0
+}
+
+func main(os OS) i64 {
+    out := os.io()
+    ex := os.exec()
+    if out.args_len() > 2 && out.args_get(1) == "worker" {
+        return worker(out, out.args_get(2))
+    }
+
+    var job i64 = 0
+    for job <= 20 {
+        var c exec.Command = exec.Cmd(out.args_get(0))
+        c.Arg("worker")
+        c.Arg(i64_to_str(job))
+        c.Limit(10000)
+        match c.Run(ex) {
+            Ok(r) => {
+                if r.TimedOut {
+                    out.println("job " + i64_to_str(job) + " took too long")
+                } else if r.ExitCode == 0 {
+                    out.print(r.Stdout)
+                } else {
+                    msg := r.Stderr
+                    first := msg[0:str_find(msg, "\n")]
+                    out.println("job " + i64_to_str(job) + " crashed: " + first)
+                }
+            }
+            Err(e) => { out.println("could not start: " + e.Msg) }
+        }
+        job = job + 10
+    }
+
+    // A worker that should always be there, such as a server: started again after each crash.
+    var c exec.Command = exec.Cmd(out.args_get(0))
+    c.Arg("worker")
+    c.Arg("3")
+    match c.KeepAlive(ex, os.clock(), 5) {
+        Ok(r) => { out.println("the parent is still here") }
+        Err(e) => { out.println("gave up: " + e.Msg) }
+    }
+    return 0
+}
