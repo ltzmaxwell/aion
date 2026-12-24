@@ -82,6 +82,7 @@ func buildMacOSSeatbeltProfile(policy *SandboxPolicy, binPath string) (string, e
 		// Exec allow list: the program itself and the system tools in /bin and /usr/bin
 		// (the same directories Landlock grants on Linux). Children inherit this profile.
 		b.WriteString("(allow process-fork)\n")
+		b.WriteString("(allow signal (target children))\n") // a time limit ends its child
 		fmt.Fprintf(&b, "(allow process-exec (literal %s) (subpath \"/bin\") (subpath \"/usr/bin\"))\n", qBin)
 	} else {
 		fmt.Fprintf(&b, "(allow process-exec (literal %s))\n", qBin)

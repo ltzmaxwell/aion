@@ -360,9 +360,9 @@ static int aion_net_resolve4(AionStr host, int64_t port, struct sockaddr_in* out
     return -1;
 }
 
-static int64_t aion_tcp_listen(int64_t port) {
+static int64_t aion_tcp_listen_opt(int64_t port, int shared) {
 #if defined(AION_SANDBOX_MODE) && !defined(AION_SANDBOX_NET_LISTEN)
-    (void)port;
+    (void)port; (void)shared;
     aion_fail("sandbox violation: net listen denied");
 #endif
     if (port < 0 || port > 65535) return -1; // htons would wrap it onto another port
@@ -370,6 +370,10 @@ static int64_t aion_tcp_listen(int64_t port) {
     if (fd < 0) return -1;
     int yes = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    if (shared && setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &yes, sizeof(yes)) != 0) {
+        close(fd);
+        return -1;
+    }
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
@@ -385,6 +389,10 @@ static int64_t aion_tcp_listen(int64_t port) {
     }
     return aion_net_fd_alloc(fd);
 }
+
+static int64_t aion_tcp_listen(int64_t port) { return aion_tcp_listen_opt(port, 0); }
+// Each program that shares the port must ask for it; the system refuses other users.
+static int64_t aion_tcp_listen_shared(int64_t port) { return aion_tcp_listen_opt(port, 1); }
 
 static int64_t aion_tcp_port(int64_t fd) {
     AionNetFdSlot* slot;

@@ -11,12 +11,16 @@ type Command struct {
     Argv []str
     StdinData str
     HasStdin bool
+    LimitMs i64
+    Shown bool
 }
 
+// TimedOut: the time limit passed before the child and its output had ended.
 type CmdResult struct {
     ExitCode i64
     Stdout str
     Stderr str
+    TimedOut bool
 }
 
 func is_valid_prog(prog str) bool
@@ -41,6 +45,8 @@ func Cmd(prog str) Command {
         Argv: make([]str, 0),
         StdinData: "",
         HasStdin: false,
+        LimitMs: 0,
+        Shown: false,
     }
 }
 
@@ -65,6 +71,17 @@ func (c mut Command) Stdin(data str) {
     c.HasStdin = true
 }
 
+// Limit ends the child after ms milliseconds (exit code 137, TimedOut set); 0 is no limit.
+// Programs the child itself started are not ended.
+func (c mut Command) Limit(ms i64) {
+    c.LimitMs = ms
+}
+
+// ShowOutput lets the child write to this program's own output; Stdout and Stderr stay empty.
+func (c mut Command) ShowOutput() {
+    c.Shown = true
+}
+
 func parse_capture_result(raw []str, prog str) Result[CmdResult, errors.Error] {
     if len(raw) < 3 {
         return Result[CmdResult, errors.Error].Err(errors.Err("exec internal failure: " + prog))
@@ -75,28 +92,96 @@ func parse_capture_result(raw []str, prog str) Result[CmdResult, errors.Error] {
     if code < 0 {
         return Result[CmdResult, errors.Error].Err(errors.Err("exec failed (" + prog + "): " + err_s))
     }
-    return Result[CmdResult, errors.Error].Ok(CmdResult{ExitCode: code, Stdout: out, Stderr: err_s})
+    return Result[CmdResult, errors.Error].Ok(CmdResult{ExitCode: code, Stdout: out, Stderr: err_s, TimedOut: len(raw) > 3})
 }
 
 func (c Command) Run(ex Exec) Result[CmdResult, errors.Error] {
-    if !is_valid_prog(c.Prog) {
-        return Result[CmdResult, errors.Error].Err(errors.Invalid("invalid command program"))
+    if !is_valid_prog(c.Prog) || c.LimitMs < 0 {
+        return Result[CmdResult, errors.Error].Err(errors.Invalid("invalid command program or time limit"))
     }
-    var raw []str = make([]str, 0)
-    if c.HasStdin {
-        raw = ex.run_capture_in(c.Prog, c.Argv, c.StdinData)
-    } else {
-        raw = ex.run_capture(c.Prog, c.Argv)
-    }
+    raw := ex.run_opts(c.Prog, c.Argv, c.HasStdin, c.StdinData, c.Shown, c.LimitMs)
     return parse_capture_result(raw, c.Prog)
 }
 
 func (c Command) RunIn(ex Exec, dir Dir) Result[CmdResult, errors.Error] {
-    if !is_valid_prog(c.Prog) {
-        return Result[CmdResult, errors.Error].Err(errors.Invalid("invalid command program"))
+    if !is_valid_prog(c.Prog) || c.LimitMs < 0 {
+        return Result[CmdResult, errors.Error].Err(errors.Invalid("invalid command program or time limit"))
     }
-    raw := ex.run_capture_dir(c.Prog, c.Argv, dir)
+    raw := ex.run_dir_opts(c.Prog, c.Argv, dir, c.HasStdin, c.StdinData, c.Shown, c.LimitMs)
     return parse_capture_result(raw, c.Prog)
+}
+
+const FIRST_PAUSE_MS = 100
+const LONGEST_PAUSE_MS = 30000
+const HEALTHY_MS = 60000
+
+// asked_to_stop: the child ended on a hang-up, interrupt or terminate signal, so not by a crash.
+func asked_to_stop(code i64) bool {
+    return code == 129 || code == 130 || code == 143
+}
+
+// next_pause doubles the pause up to the longest one.
+func next_pause(pause i64) i64
+    requires pause >= 0 && pause <= LONGEST_PAUSE_MS
+    ensures result >= pause && result <= LONGEST_PAUSE_MS
+{
+    if pause > LONGEST_PAUSE_MS / 2 {
+        return LONGEST_PAUSE_MS
+    }
+    return pause * 2
+}
+
+// KeepAlive runs the program again each time it crashes: it ends with a code other than 0, or
+// passes its time limit. The pause between two starts grows from 0.1 s to 30 s. A run of a minute
+// or more counts as healthy and starts the count and the pause afresh. It returns
+// Ok when the program ends with 0 or is asked to stop by a signal, and Err after max_crashes
+// crashes in a row or when the program cannot be started the first time. Output is always shown,
+// never collected, since such a program may run for months. If this program is itself ended,
+// the child goes on; os.shutdown_requested() is not looked at.
+func (c Command) KeepAlive(ex Exec, clk Clock, max_crashes i64) Result[CmdResult, errors.Error] {
+    if max_crashes <= 0 {
+        return Result[CmdResult, errors.Error].Err(errors.Invalid("max_crashes must be above 0"))
+    }
+    var run Command = c
+    run.Shown = true
+    var last str = ""
+    var pause i64 = FIRST_PAUSE_MS
+    var crashes i64 = 0
+    var started bool = false
+    for crashes < max_crashes
+        invariant pause >= 0 && pause <= LONGEST_PAUSE_MS
+    {
+        if crashes > 0 {
+            _ = clk.sleep_ms(pause)
+            pause = next_pause(pause)
+        }
+        t0 := clk.now_ms()
+        match run.Run(ex) {
+            Ok(r) => {
+                if !r.TimedOut && (r.ExitCode == 0 || asked_to_stop(r.ExitCode)) {
+                    return Result[CmdResult, errors.Error].Ok(r)
+                }
+                started = true
+                last = "with exit code " + i64_to_str(r.ExitCode)
+                if r.TimedOut {
+                    last = "over its time limit"
+                }
+            }
+            Err(e) => {
+                if !started {
+                    return Result[CmdResult, errors.Error].Err(e)
+                }
+                last = "because it could not start: " + e.Msg
+            }
+        }
+        if clk.now_ms() - t0 >= HEALTHY_MS {
+            crashes = 0
+            pause = FIRST_PAUSE_MS
+        }
+        crashes = crashes + 1
+    }
+    msg := c.Prog + " ended " + i64_to_str(crashes) + " times in a row, last " + last
+    return Result[CmdResult, errors.Error].Err(errors.Err(msg))
 }
 
 func RunOutput(ex Exec, prog str, argv []str) Result[str, errors.Error] {

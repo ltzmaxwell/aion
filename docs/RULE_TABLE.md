@@ -206,6 +206,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | defer-after-result | yes | - | yes | yes | refused | refused | refused |
 | defer-in-loop | yes | - | silent | refused | yes | refused | refused |
 | recursion-limit | yes | - | part | refused | yes | refused | refused |
+| stop-ends-every-thread | yes | - | yes | part | refused | refused | refused |
 
 
 ## §5
