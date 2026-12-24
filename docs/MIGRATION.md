@@ -90,6 +90,7 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | `encoding/pem` | text on the BEGIN line is refused |
 | `regexp` | lazy repeats (`a+?`), flags, `\p` and unknown escapes are errors |
 | `template` | a block without its end is an error |
+| `exec` | `Command` has the new fields `LimitMs` and `Shown`, `CmdResult` has `TimedOut`: a literal without field names must list them. `RunIn` now passes on `Stdin` |
 | `math` | `lcm` requires a result that fits (`lcm_or_neg` returns -1 instead); `mod` is exact |
 | `binary` | `zigzag_encode` takes `-2^62` to `2^62 - 1`; field numbers have an upper limit |
 | `proto` | `Reader` is now `ProtoReader` |

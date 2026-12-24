@@ -490,6 +490,8 @@ static int64_t aion_tcp_listen(int64_t port) {
     return (int64_t)(idx + 1000);
 }
 
+static int64_t aion_tcp_listen_shared(int64_t port) { return aion_tcp_listen(port); }
+
 static int64_t aion_tcp_port(int64_t fd) {
     int idx = (int)(fd - 1000);
     if (idx < 0 || idx >= SIM_MAX_SOCKS) return -1;
@@ -950,6 +952,14 @@ static AionSliceStr aion_cap_exec_run_capture_dir(AionCapExec ex, AionStr prog, 
 }
 static AionSliceStr aion_cap_exec_run_capture_in(AionCapExec ex, AionStr prog, AionSliceStr args, AionStr in_data) {
     (void)in_data;
+    return aion_cap_exec_run_capture(ex, prog, args);
+}
+static AionSliceStr aion_cap_exec_run_opts(AionCapExec ex, AionStr prog, AionSliceStr args, int64_t has_in, AionStr in_data, int64_t show, int64_t limit_ms) {
+    (void)has_in; (void)in_data; (void)show; (void)limit_ms;
+    return aion_cap_exec_run_capture(ex, prog, args);
+}
+static AionSliceStr aion_cap_exec_run_dir_opts(AionCapExec ex, AionStr prog, AionSliceStr args, AionCapDir dir, int64_t has_in, AionStr in_data, int64_t show, int64_t limit_ms) {
+    (void)dir; (void)has_in; (void)in_data; (void)show; (void)limit_ms;
     return aion_cap_exec_run_capture(ex, prog, args);
 }
 static AionSliceU8 aion_tcp_read_bytes(int64_t fd, int64_t max_bytes) {

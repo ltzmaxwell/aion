@@ -734,3 +734,14 @@ func f(n i64) i64 {
     return len(xs)
 }
 > f(1) = 3
+
+== stop-ends-every-thread
+: No `defer` runs and nothing in the program can catch it
+func at(xs []i64, i i64) i64 { return xs[i] }
+func f(i i64) i64 {
+    id := thread_spawn(func() i64 { return at(make([]i64, 2), i) })
+    _ = thread_join(id)
+    return 7
+}
+> f(1) = 7
+> f(2) stops "slice index out of bounds"

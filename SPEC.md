@@ -180,6 +180,7 @@ Supported assignment targets (binding MUST be mutable `var` or `mut` param, othe
 - `switch [expr] { case v1, v2: ... default: ... }` (value switch or tagless boolean switch; **no implicit fallthrough**). The values are computed from left to right, and none after the first match. A case value matches when `==` says so, also between two number types. `break` leaves the innermost loop or switch; a `match` does not count.
 - `match expr { Variant(b) => ..., _ => ... }` (exhaustive over all variants of the scrutinee `enum`; missing variants fail with `E208_NON_EXHAUSTIVE_MATCH`).
 - `defer <stmt>`: schedules `<stmt>` for execution in **LIFO** order when the enclosing function returns (including early `return`), cleaning up RC locals safely. The whole statement, arguments included, is evaluated at that point and reads variables as they are then. Inside a loop it registers once per pass; `--viper` refuses `defer` in a loop.
+- **A stop ends the whole program:** a check that fails at run time prints its message and the calls that led to it, then ends every thread, with exit code 1. No `defer` runs and nothing in the program can catch it (there is no `recover`), so nobody ever sees a half-done change. Work that may stop goes in a child program: `std/exec` starts it, limits its time (`Limit`) and starts it again (`KeepAlive`).
 - **Recursion depth guard:** Every function entry checks a thread-local call depth counter bounded by `AION_MAX_CALL_DEPTH = 2048`; exceeding it traps cleanly with `"stack overflow: recursion depth limit exceeded"`. The guard is part of the compiled C program: `emit-gno` output has none (a counter would be stored state in Gno), so there only gas ends a deep recursion.
 
 ---
@@ -245,11 +246,11 @@ All side effects are gated by explicit capability ticket types rooted in `func m
 | `OS` | Root capability, env/args/temp_dir/csprng, derives sub-tickets | `func main(os OS) i64` parameter only |
 | `IO` | Standard output printing and CLI args | `os.io()` |
 | `Dir` | Kernel `openat(O_NOFOLLOW)` directory tree + `Dir`-bound file handles | `os.dir(path)`, `d.sub(rel)` |
-| `Net` | TCP, UDP, Unix sockets, DNS lookup (generational handle table) | `os.net()` |
+| `Net` | TCP, UDP, Unix sockets, DNS lookup (generational handle table). A port has one holder, unless every holder asks with `listen_shared` | `os.net()` |
 | `Clock` | Wall-clock time (`now_ms`) and sleep (`sleep_ms`) | `os.clock()` |
 | `Rand` | Randomness (`os.rand()` or deterministic `os.rand_seeded(seed)`) | `os.rand()` / `os.rand_seeded(seed)` |
 | `Spawn` | OS threads (`sp.run(fn)`, `sp.join(id)`) | `os.spawn()` |
-| `Exec` | Subprocess execution (`run_capture*`) | `os.exec()` |
+| `Exec` | Subprocess execution (`run_capture*`, `run_opts`, `run_dir_opts`: input, shown output, time limit) | `os.exec()` |
 | `GPU` *(experimental)* | Accelerator dispatch | `os.gpu()` |
 
 Attempting to construct or convert any capability ticket from a non-matching value is statically rejected with `E107_CAPABILITY_FORGE`.

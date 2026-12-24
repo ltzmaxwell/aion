@@ -295,6 +295,7 @@ func (ws *LSPWorkspace) initBuiltins() {
 		{"Dir", "list", "func (Dir) list() []str", "Lists entries in the sandboxed directory.", TypeRef{Name: "Slice", DType: "str"}},
 		{"Dir", "list_dir", "func (Dir) list_dir(rel_dir str) []str", "Lists entries in a subdirectory.", TypeRef{Name: "Slice", DType: "str"}},
 		{"Net", "listen", "func (Net) listen(port i64) i64", "Binds a TCP listener on `port` and returns a handle.", TypeRef{Name: "i64"}},
+		{"Net", "listen_shared", "func (Net) listen_shared(port i64) i64", "Binds a TCP listener on a `port` that other programs of the same user may share.", TypeRef{Name: "i64"}},
 		{"Net", "connect", "func (Net) connect(host str, port i64) i64", "Connects to a TCP endpoint.", TypeRef{Name: "i64"}},
 		{"Net", "accept_timeout", "func (Net) accept_timeout(fd i64, ms i64) i64", "Accepts a TCP connection with timeout.", TypeRef{Name: "i64"}},
 		{"Net", "read", "func (Net) read(fd i64, max_bytes i64) str", "Reads bytes from a TCP socket.", TypeRef{Name: "str"}},

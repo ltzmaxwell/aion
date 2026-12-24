@@ -33,3 +33,24 @@ func test_command_builder_and_validation() {
         Err(_) => {}
     }
 }
+
+func test_limit_and_restart_rules() {
+    var raw []str = make([]str, 0)
+    push(mut raw, "137")
+    push(mut raw, "half")
+    push(mut raw, "")
+    push(mut raw, "timeout")
+    match parse_capture_result(raw, "p") {
+        Ok(res) => { assert(res.TimedOut && res.ExitCode == 137 && res.Stdout == "half", "late result") }
+        Err(_) => { assert(false, "late result") }
+    }
+    var p i64 = FIRST_PAUSE_MS
+    var i i64 = 0
+    for i < 20 {
+        if p < 0 || p > LONGEST_PAUSE_MS { return }
+        p = next_pause(p)
+        i++
+    }
+    assert(next_pause(FIRST_PAUSE_MS) == 200 && p == LONGEST_PAUSE_MS, "pause grows to its limit")
+    assert(asked_to_stop(143) && asked_to_stop(130) && !asked_to_stop(139) && !asked_to_stop(1), "signals")
+}

@@ -224,6 +224,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | range-gets-shorter | yes | - | part | part | yes | refused | refused |
 | range-both-refused | yes | - | - | - | - | - | - |
 | range-bounds | yes | - | yes | yes | yes | refused | refused |
+| stop-ends-every-thread | yes | - | yes | part | refused | refused | refused |
 
 
 ## §5
@@ -237,7 +238,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | mut-struct | yes | - | yes | yes | yes | refused | refused |
 | mut-struct-whole | yes | - | yes | silent | yes | refused | refused |
 | mut-slice | yes | - | silent | silent | yes | refused | refused |
-| mut-map | yes | - | silent | silent | yes | refused | refused |
+| mut-map | yes | - | silent | part | yes | refused | refused |
 | mut-map-whole | yes | - | silent | silent | yes | refused | refused |
 | map-of-new-struct | yes | - | silent | silent | yes | refused | refused |
 | mut-element | yes | - | part | yes | refused | refused | refused |
@@ -343,20 +344,20 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | proof-assert-true | yes | - | yes | yes | yes | refused | refused |
 | nopanic-division | yes | - | - | - | - | - | - |
 | nopanic-if | yes | - | part | part | yes | refused | refused |
-| nopanic-own-requires | yes | - | part | yes | yes | refused | refused |
+| nopanic-own-requires | yes | - | part | part | yes | refused | refused |
 | nopanic-text-search | yes | - | silent | silent | yes | refused | refused |
 | nopanic-text-byte | yes | - | silent | silent | yes | refused | refused |
 | nopanic-text-search-for-nothing | yes | - | - | - | - | - | - |
 | decreases-false | yes | - | - | - | - | - | - |
 | assert-stops | yes | - | yes | yes | yes | refused | refused |
 | assert-message | yes | - | yes | yes | yes | refused | refused |
-| inline-function-promise | yes | - | silent | part | refused | refused | refused |
+| inline-function-promise | yes | - | silent | silent | refused | refused | refused |
 | write-forgets-facts | yes | - | part | silent | refused | refused | refused |
 | write-forgets-length | yes | - | part | part | yes | refused | refused |
 | write-forgets-element | yes | - | silent | yes | yes | refused | refused |
 | write-forgets-shared-object | yes | - | yes | silent | yes | refused | refused |
 | nopanic-function-value | yes | - | - | - | - | - | - |
-| inline-function-knows-copies | yes | - | part | part | refused | refused | refused |
+| inline-function-knows-copies | yes | - | part | silent | refused | refused | refused |
 | inline-function-check-kept | yes | - | part | part | refused | refused | refused |
 | inline-function-own-requires | yes | - | part | yes | refused | refused | refused |
 | loop-invariant-entry-stops | yes | - | part | part | yes | refused | refused |

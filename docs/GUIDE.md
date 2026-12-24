@@ -284,6 +284,20 @@ In Go, Rust, or Python, any third-party library can silently read `~/.ssh/id_rsa
 
 **Determinism by Default:** Any function whose signature has **no `Clock`, `Rand`, or `Spawn`** is deterministic by construction (backed by sorted `Map` iteration and exact IEEE-754 floats). And `@pure` enforces transitive purity (`E106_IMPURE_EFFECT`).
 
+**When something crashes:** a bad index or an overflow ends the whole program, like a Go `panic` nobody recovers, and there is no `recover`. For work that may crash, start a child program (ticket `os.exec()`):
+
+```go
+var c exec.Command = exec.Cmd(out.args_get(0))   // this same program, as a worker
+c.Arg("worker")
+c.Limit(5000)                                    // ended after 5 s
+r := c.Run(ex)                                   // ExitCode, Stdout, Stderr, TimedOut
+
+var s exec.Command = exec.Cmd("./server")        // no Limit: it should run on
+r2 := s.KeepAlive(ex, clk, 5)                    // started again after a crash, gives up after 5 in a row
+```
+
+If this parent is itself killed, its child goes on. Several servers can hold one port with `net.ListenShared`; connections a crashed one had not answered are lost. See [`42_crash_workers.ao`](../examples/42_crash_workers.ao).
+
 👉 Notice `--strict-caps` is ON. Click **Run**, then click **Try Breaking It** to see `E107_CAPABILITY_MISSING` refuse an ambient `file_read_text("/etc/passwd")`!
 
 ### Runnable Example

@@ -143,10 +143,14 @@ func capMethodLookup(capName, method string, sp Span) (capMethodSpec, bool) {
 			return capMethodSpec{3, TypeRef{Name: "Slice", DType: "str", Span: sp}}, true
 		case "run_capture_in":
 			return capMethodSpec{3, TypeRef{Name: "Slice", DType: "str", Span: sp}}, true
+		case "run_opts":
+			return capMethodSpec{6, TypeRef{Name: "Slice", DType: "str", Span: sp}}, true
+		case "run_dir_opts":
+			return capMethodSpec{7, TypeRef{Name: "Slice", DType: "str", Span: sp}}, true
 		}
 	case "Net":
 		switch method {
-		case "listen":
+		case "listen", "listen_shared":
 			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
 		case "connect":
 			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
@@ -395,12 +399,25 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 			ac, _ := argv(1)
 			ic, _ := argv(2)
 			return g.hoistTemp(fmt.Sprintf("aion_cap_exec_run_capture_in(%s, %s, %s, %s)", recvC, pc, ac, ic), "slice:str"), "slice:str"
+		case "run_opts", "run_dir_opts":
+			vals := []string{recvC}
+			for i, want := range strings.Fields(capArgs["Exec."+methName]) {
+				ac, at := argv(i)
+				if want == "bool" || want == "i64" {
+					ac = g.val(ac, at, want)
+				}
+				vals = append(vals, ac)
+			}
+			return g.hoistTemp(fmt.Sprintf("aion_cap_exec_%s(%s)", methName, strings.Join(vals, ", ")), "slice:str"), "slice:str"
 		}
 	case "Net":
 		switch methName {
 		case "listen":
 			pc, pt := argv(0)
 			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tcp_listen(%s))", recvC, g.val(pc, pt, "i64")), "i64"
+		case "listen_shared":
+			pc, pt := argv(0)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tcp_listen_shared(%s))", recvC, g.val(pc, pt, "i64")), "i64"
 		case "connect":
 			hc, _ := argv(0)
 			pc, pt := argv(1)
@@ -1534,11 +1551,57 @@ static AionSliceStr aion_cap_exec_fail(const char* msg) {
     return res;
 }
 
-// chdir_fd >= 0: the child runs in that folder (fchdir); the call closes it.
-static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceStr args, int chdir_fd, const char* stdin_data, int64_t stdin_len) {
+typedef struct { char* data; size_t len, cap; } AionExecBuf;
+
+// Ends the child and collects it. One we may not end (it runs as another user) is left alone.
+static void aion_exec_end(pid_t pid) {
+    if (kill(pid, SIGKILL) != 0 && errno == EPERM) return;
+    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+}
+
+// Room for want bytes; over the memory cap the child is ended before we exit.
+static void aion_exec_buf_grow(AionExecBuf* b, size_t want, pid_t pid) {
+    size_t cap = b->cap ? b->cap : 1024;
+    while (cap < want) {
+        if (cap > SIZE_MAX / 2) aion_fail("exec output buffer overflow");
+        cap *= 2;
+    }
+    if (cap == b->cap) return;
+#ifdef AION_MAX_MEM_BYTES
+    int64_t need = aion_live_bytes + (int64_t)(cap - b->cap);
+    if (pid > 0 && need > AION_MAX_MEM_BYTES) {
+        aion_exec_end(pid);
+        aion_mem_over(need);
+    }
+#else
+    (void)pid;
+#endif
+    aion_mem_track_add((int64_t)(cap - b->cap));
+    b->data = (char*)aion_xrealloc(b->data, cap);
+    b->cap = cap;
+}
+
+static void aion_exec_buf_push(AionSliceStr res, AionExecBuf* b) {
+    AionStr s = aion_str_alloc((int64_t)b->len);
+    if (b->len > 0) memcpy((char*)s.data, b->data, b->len);
+    AionSliceStr_push(res, s); aion_str_dec(s);
+    aion_mem_track_sub((int64_t)b->cap);
+    free(b->data);
+}
+
+// Milliseconds until the deadline, for poll: -1 without one, 0 when it has passed.
+static int aion_exec_left_ms(int64_t deadline) {
+    if (deadline < 0) return -1;
+    int64_t left = deadline - aion_time_ms();
+    return left <= 0 ? 0 : left > INT32_MAX ? INT32_MAX : (int)left;
+}
+
+// chdir_fd >= 0: the child runs in that folder (fchdir); the call closes it. show: the child
+// writes to our own output. limit_ms > 0: the child is ended then, and a 4th entry says so.
+static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceStr args, int chdir_fd, const char* stdin_data, int64_t stdin_len, int show, int64_t limit_ms) {
     aion_cap_check_token(ex._token, "capability violation: uninitialized Exec ticket");
 #if defined(AION_SANDBOX_MODE) && !defined(AION_SANDBOX_ALLOW_EXEC)
-    (void)prog; (void)args; (void)stdin_data; (void)stdin_len;
+    (void)prog; (void)args; (void)stdin_data; (void)stdin_len; (void)show; (void)limit_ms;
     if (chdir_fd >= 0) close(chdir_fd);
     aion_fail("sandbox violation: exec capability denied");
 #endif
@@ -1577,11 +1640,22 @@ static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceSt
     }
     argv[argc + 1] = NULL;
 
+    int64_t deadline = -1;
+    if (limit_ms > 0) {
+        int64_t now = aion_time_ms();
+        if (limit_ms <= INT64_MAX - now) deadline = now + limit_ms;
+    }
+    if (show) fflush(stdout);
+    // Started with SIGCHLD ignored, Linux would throw the exit codes of our children away.
+    struct sigaction chld;
+    if (sigaction(SIGCHLD, NULL, &chld) == 0 && chld.sa_handler == SIG_IGN) signal(SIGCHLD, SIG_DFL);
     pid_t pid = fork();
     if (pid == 0) {
         if (has_in) dup2(in_pipe[0], STDIN_FILENO);
-        dup2(out_pipe[1], STDOUT_FILENO);
-        dup2(err_pipe[1], STDERR_FILENO);
+        if (!show) {
+            dup2(out_pipe[1], STDOUT_FILENO);
+            dup2(err_pipe[1], STDERR_FILENO);
+        }
         if (chdir_fd >= 0 && fchdir(chdir_fd) != 0) {
             int err = errno;
             ssize_t _w = write(exec_err_pipe[1], &err, sizeof(err)); (void)_w;
@@ -1602,23 +1676,64 @@ static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceSt
     close(out_pipe[1]);
     close(err_pipe[1]);
     close(exec_err_pipe[1]);
+    if (has_in) close(in_pipe[0]);
+    if (pid < 0) {
+        close(out_pipe[0]); close(err_pipe[0]); close(exec_err_pipe[0]);
+        if (has_in) close(in_pipe[1]);
+        AionSliceStr_push(res, aion_str_lit("-1")); AionSliceStr_push(res, aion_str_lit("")); AionSliceStr_push(res, aion_str_lit("fork failed"));
+        return res;
+    }
+
+    // A child that exits without reading its input must not kill us: block SIGPIPE
+    // in this thread only, and consume one raised by our own write before unblocking.
+    sigset_t pipe_set, old_mask;
+    int in_open = has_in && stdin_len > 0;
     if (has_in) {
-        close(in_pipe[0]);
-        // A child that exits without reading its input must not kill us: block SIGPIPE
-        // in this thread only, and consume one raised by our own write before unblocking.
-        sigset_t pipe_set, old_mask;
         sigemptyset(&pipe_set);
         sigaddset(&pipe_set, SIGPIPE);
         pthread_sigmask(SIG_BLOCK, &pipe_set, &old_mask);
 #ifdef F_SETNOSIGPIPE
         fcntl(in_pipe[1], F_SETNOSIGPIPE, 1);  // macOS may deliver SIGPIPE to another thread
 #endif
-        int64_t off = 0;
-        while (off < stdin_len) {
-            ssize_t nw = write(in_pipe[1], stdin_data + off, (size_t)(stdin_len - off));
-            if (nw <= 0) break;
-            off += (int64_t)nw;
+        fcntl(in_pipe[1], F_SETFL, O_NONBLOCK);
+        if (!in_open) close(in_pipe[1]);
+    }
+
+    // Input and output move together: a child may answer before it has read everything.
+    AionExecBuf bufs[2] = {{NULL, 0, 0}, {NULL, 0, 0}};
+    int out_fds[2] = {out_pipe[0], err_pipe[0]};
+    int live[2] = {!show, !show};
+    int64_t in_off = 0;
+    int timed_out = 0;
+    while (live[0] || live[1] || in_open) {
+        struct pollfd pfds[3];
+        for (int i = 0; i < 2; i++) { pfds[i].fd = live[i] ? out_fds[i] : -1; pfds[i].events = POLLIN; pfds[i].revents = 0; }
+        pfds[2].fd = in_open ? in_pipe[1] : -1; pfds[2].events = POLLOUT; pfds[2].revents = 0;
+        int left = aion_exec_left_ms(deadline);
+        if (left == 0) { timed_out = 1; break; }
+        if (poll(pfds, 3, left) < 0) {
+            if (errno == EINTR) continue;
+            break;
         }
+        for (int i = 0; i < 2; i++) {
+            if (!live[i] || pfds[i].revents == 0) continue;
+            aion_exec_buf_grow(&bufs[i], bufs[i].len + 4096, pid);
+            ssize_t n = read(out_fds[i], bufs[i].data + bufs[i].len, bufs[i].cap - bufs[i].len);
+            if (n > 0) bufs[i].len += (size_t)n;
+            else if (n == 0 || errno != EINTR) live[i] = 0;
+        }
+        if (in_open && pfds[2].revents != 0) {
+            ssize_t n = write(in_pipe[1], stdin_data + in_off, (size_t)(stdin_len - in_off));
+            if (n > 0) in_off += (int64_t)n;
+            if (in_off == stdin_len || (n <= 0 && errno != EAGAIN && errno != EINTR)) {
+                close(in_pipe[1]);
+                in_open = 0;
+            }
+        }
+    }
+    if (timed_out) aion_exec_end(pid);  // before its pipes close, so that it ends by this
+    if (in_open) close(in_pipe[1]);
+    if (has_in) {
         sigset_t pend;
         sigpending(&pend);
         if (sigismember(&pend, SIGPIPE) && !sigismember(&old_mask, SIGPIPE)) {
@@ -1626,105 +1741,34 @@ static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceSt
             sigwait(&pipe_set, &got);
         }
         pthread_sigmask(SIG_SETMASK, &old_mask, NULL);
-        close(in_pipe[1]);
-    }
-
-    if (pid < 0) {
-        close(out_pipe[0]); close(err_pipe[0]); close(exec_err_pipe[0]);
-        AionSliceStr_push(res, aion_str_lit("-1")); AionSliceStr_push(res, aion_str_lit("")); AionSliceStr_push(res, aion_str_lit("fork failed"));
-        return res;
-    }
-
-    size_t out_cap = 1024, out_len = 0;
-    size_t err_cap = 1024, err_len = 0;
-#ifdef AION_MAX_MEM_BYTES
-    if (aion_live_bytes + (int64_t)(out_cap + err_cap) > AION_MAX_MEM_BYTES) {
-        close(out_pipe[0]); close(err_pipe[0]); close(exec_err_pipe[0]);
-        kill(pid, SIGKILL);
-        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
-    }
-#endif
-    aion_mem_track_add((int64_t)(out_cap + err_cap));
-    char* out_buf = (char*)aion_xmalloc(out_cap);
-    char* err_buf = (char*)aion_xmalloc(err_cap);
-
-    int out_open = 1, err_open = 1;
-    while (out_open || err_open) {
-        struct pollfd pfds[2];
-        int nfds = 0;
-        int out_idx = -1, err_idx = -1;
-        if (out_open) { out_idx = nfds; pfds[nfds].fd = out_pipe[0]; pfds[nfds].events = POLLIN; nfds++; }
-        if (err_open) { err_idx = nfds; pfds[nfds].fd = err_pipe[0]; pfds[nfds].events = POLLIN; nfds++; }
-        int pr = poll(pfds, (nfds_t)nfds, -1);
-        if (pr < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-        if (out_idx >= 0 && (pfds[out_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
-            if (out_len + 4096 > out_cap) {
-                size_t new_cap = out_cap;
-                while (out_len + 4096 > new_cap) {
-                    if (new_cap > SIZE_MAX / 2) aion_fail("exec stdout buffer overflow");
-                    new_cap *= 2;
-                }
-#ifdef AION_MAX_MEM_BYTES
-                if (aion_live_bytes + (int64_t)(new_cap - out_cap) > AION_MAX_MEM_BYTES) {
-                    close(out_pipe[0]); close(err_pipe[0]); close(exec_err_pipe[0]);
-                    kill(pid, SIGKILL);
-                    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
-                }
-#endif
-                aion_mem_track_add((int64_t)(new_cap - out_cap));
-                out_buf = (char*)aion_xrealloc(out_buf, new_cap);
-                out_cap = new_cap;
-            }
-            ssize_t n = read(out_pipe[0], out_buf + out_len, out_cap - out_len);
-            if (n > 0) out_len += (size_t)n; else out_open = 0;
-        }
-        if (err_idx >= 0 && (pfds[err_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
-            if (err_len + 4096 > err_cap) {
-                size_t new_cap = err_cap;
-                while (err_len + 4096 > new_cap) {
-                    if (new_cap > SIZE_MAX / 2) aion_fail("exec stderr buffer overflow");
-                    new_cap *= 2;
-                }
-#ifdef AION_MAX_MEM_BYTES
-                if (aion_live_bytes + (int64_t)(new_cap - err_cap) > AION_MAX_MEM_BYTES) {
-                    close(out_pipe[0]); close(err_pipe[0]); close(exec_err_pipe[0]);
-                    kill(pid, SIGKILL);
-                    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
-                }
-#endif
-                aion_mem_track_add((int64_t)(new_cap - err_cap));
-                err_buf = (char*)aion_xrealloc(err_buf, new_cap);
-                err_cap = new_cap;
-            }
-            ssize_t n = read(err_pipe[0], err_buf + err_len, err_cap - err_len);
-            if (n > 0) err_len += (size_t)n; else err_open = 0;
-        }
     }
     close(out_pipe[0]);
     close(err_pipe[0]);
+
+    // The output is over, the child may not be: wait for it, to the deadline at most.
+    int status = -1;  // no exit code
+    pid_t gone = timed_out ? pid : 0;
+    for (int nap = 1; deadline >= 0 && !timed_out; nap = nap < 20 ? nap * 2 : 20) {
+        gone = waitpid(pid, &status, WNOHANG);
+        if (gone == pid || (gone < 0 && errno != EINTR)) break;
+        int left = aion_exec_left_ms(deadline);
+        if (left == 0) { timed_out = 1; aion_exec_end(pid); }
+        else poll(NULL, 0, nap < left ? nap : left);
+    }
+    if (!timed_out && gone != pid) while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
 
     int exec_errno = 0;
     ssize_t en = read(exec_err_pipe[0], &exec_errno, sizeof(exec_errno));
     close(exec_err_pipe[0]);
 
-    int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-
     int64_t code = -1;
     if (en == (ssize_t)sizeof(exec_errno)) {
-        code = -1;
         const char* em = strerror(exec_errno);
-        size_t el = strlen(em);
-        if (el + 1 > err_cap) {
-            aion_mem_track_add((int64_t)((el + 1) - err_cap));
-            err_buf = (char*)aion_xrealloc(err_buf, el + 1);
-            err_cap = el + 1;
-        }
-        memcpy(err_buf, em, el);
-        err_len = el;
+        bufs[1].len = strlen(em);
+        aion_exec_buf_grow(&bufs[1], bufs[1].len, 0);
+        memcpy(bufs[1].data, em, bufs[1].len);
+    } else if (timed_out) {
+        code = 128 + SIGKILL;
     } else if (WIFEXITED(status)) {
         code = (int64_t)WEXITSTATUS(status);
     } else if (WIFSIGNALED(status)) {
@@ -1732,34 +1776,37 @@ static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceSt
     }
 
     AionStr code_s = aion_i64_to_str(code);
-    AionStr out_s = aion_str_alloc((int64_t)out_len);
-    if (out_len > 0) memcpy((char*)out_s.data, out_buf, out_len);
-    AionStr err_s = aion_str_alloc((int64_t)err_len);
-    if (err_len > 0) memcpy((char*)err_s.data, err_buf, err_len);
-    aion_mem_track_sub((int64_t)out_cap);
-    aion_mem_track_sub((int64_t)err_cap);
-    free(out_buf);
-    free(err_buf);
-
     AionSliceStr_push(res, code_s); aion_str_dec(code_s);
-    AionSliceStr_push(res, out_s);  aion_str_dec(out_s);
-    AionSliceStr_push(res, err_s);  aion_str_dec(err_s);
+    aion_exec_buf_push(res, &bufs[0]);
+    aion_exec_buf_push(res, &bufs[1]);
+    if (timed_out) AionSliceStr_push(res, aion_str_lit("timeout"));
     return res;
 }
 
 static AionSliceStr aion_cap_exec_run_capture(AionCapExec ex, AionStr prog, AionSliceStr args) {
-    return aion_cap_exec_impl(ex, prog, args, -1, NULL, 0);
+    return aion_cap_exec_impl(ex, prog, args, -1, NULL, 0, 0, 0);
 }
 
 static AionSliceStr aion_cap_exec_run_capture_dir(AionCapExec ex, AionStr prog, AionSliceStr args, AionCapDir dir) {
     aion_cap_dir_check(dir);
     int dfd = aion_cap_dir_open_root(dir);
     if (dfd < 0) return aion_cap_exec_fail("Dir folder not available");
-    return aion_cap_exec_impl(ex, prog, args, dfd, NULL, 0);
+    return aion_cap_exec_impl(ex, prog, args, dfd, NULL, 0, 0, 0);
 }
 
 static AionSliceStr aion_cap_exec_run_capture_in(AionCapExec ex, AionStr prog, AionSliceStr args, AionStr stdin_data) {
-    return aion_cap_exec_impl(ex, prog, args, -1, stdin_data.data, stdin_data.len);
+    return aion_cap_exec_impl(ex, prog, args, -1, stdin_data.data, stdin_data.len, 0, 0);
+}
+
+static AionSliceStr aion_cap_exec_run_opts(AionCapExec ex, AionStr prog, AionSliceStr args, int64_t has_in, AionStr in_data, int64_t show, int64_t limit_ms) {
+    return aion_cap_exec_impl(ex, prog, args, -1, !has_in ? NULL : in_data.data ? in_data.data : "", in_data.len, show != 0, limit_ms);
+}
+
+static AionSliceStr aion_cap_exec_run_dir_opts(AionCapExec ex, AionStr prog, AionSliceStr args, AionCapDir dir, int64_t has_in, AionStr in_data, int64_t show, int64_t limit_ms) {
+    aion_cap_dir_check(dir);
+    int dfd = aion_cap_dir_open_root(dir);
+    if (dfd < 0) return aion_cap_exec_fail("Dir folder not available");
+    return aion_cap_exec_impl(ex, prog, args, dfd, !has_in ? NULL : in_data.data ? in_data.data : "", in_data.len, show != 0, limit_ms);
 }
 #endif // !AION_SIM_MODE
 
