@@ -263,9 +263,9 @@ func TestR3Declarations(t *testing.T) {
 		{"unknown_closure_type", r3Body("g := func(x Nope) i64 { return 1 }\nprint_i64(g(1))"), "E200"},
 		{"unknown_interface_type", "type I interface { m(x Nope) i64 }", "E200"},
 		{"generic_without_arguments", "type Box[T] struct { v T }\nfunc f(b Box) i64 { return 1 }", "E200"},
-		{"map_key_bool", r3Body("m := make(Map[bool, i64])\nprint_i64(len(m))"), "E200"},
-		{"map_key_u64", r3Body("m := make(Map[u64, i64])\nprint_i64(len(m))"), "E200"},
-		{"map_key_struct", "type K struct { a i64 }\nfunc f(m Map[K, i64]) i64 { return 1 }", "E200"},
+		{"map_key_f64", r3Body("m := make(Map[f64, i64])\nprint_i64(len(m))"), "E200"},
+		{"map_key_slice", r3Body("m := make(Map[[]u8, i64])\nprint_i64(len(m))"), "E200"},
+		{"map_key_struct_with_float", "type K struct { a f32 }\nfunc f(m Map[K, i64]) i64 { return 1 }", "E200"},
 		{"all_known", "type Box[T] struct { v T }\nenum E { A([]str), B }\ntype I interface { m(x f32) Map[i64, Ref[N]] }\ntype N struct { c Chan[[]u8]; f func([]i64) str }\n" +
 			"func f[T](b Box[T], g scoped func(T) bool) (Mutex[i64], T) { return make(Mutex[i64], 0), b.v }", ""},
 		{"same_method_two_types", "type A struct { x i64 }\ntype B struct { x i64 }\nfunc (a A) m() i64 { return 1 }\nfunc (b B) m() i64 { return 2 }", ""},

@@ -74,8 +74,26 @@ func (c *Checker) anyStructHasSecret() bool {
 	return false
 }
 
+// secretMark is the `@secret ` in front of result i, or "".
+func (fn *FnDecl) secretMark(i int) string {
+	if i < len(fn.RetSecret) && fn.RetSecret[i] {
+		return "@secret "
+	}
+	return ""
+}
+
+// secretResultHidden refuses a use of fn that would hide the `@secret` on its results from callers.
+func (c *Checker) secretResultHidden(fn *FnDecl, sp Span, as string) *Diagnostic {
+	if fn.RetSecret == nil {
+		return nil
+	}
+	return &Diagnostic{ErrorCode: "E109_SECRET_FLOW_LEAK", File: c.file, Span: sp,
+		Message:       fmt.Sprintf("%q has a `@secret` result, so it cannot be used as %s, which would hide that", fn.Name, as),
+		SuggestedEdit: "call it by its own name"}
+}
+
 func (c *Checker) fnHasAnySecret(fn *FnDecl) bool {
-	found := c.anyStructHasSecret()
+	found := c.anyStructHasSecret() || fn.RetSecret != nil
 	params := func(ps []Param) {
 		for _, p := range ps {
 			found = found || p.Secret
@@ -85,6 +103,9 @@ func (c *Checker) fnHasAnySecret(fn *FnDecl) bool {
 	visitStmts(fn.Body, func(e Expr) {
 		if fl, ok := e.(*FnLitExpr); ok {
 			params(fl.Params)
+		}
+		if ce, ok := e.(*CallExpr); ok && c.funcs[ce.Callee] != nil {
+			found = found || c.funcs[ce.Callee].RetSecret != nil
 		}
 	}, func(st Stmt) {
 		if vd, ok := st.(*VarDeclStmt); ok {
@@ -99,6 +120,7 @@ func (c *Checker) fnHasAnySecret(fn *FnDecl) bool {
 type secretFlow struct {
 	c     *Checker
 	fn    *FnDecl
+	rets  []bool // the `@secret` results of fn; nil inside a closure
 	vars  map[string]bool
 	types map[string]TypeRef
 }
@@ -108,7 +130,10 @@ func (c *Checker) checkSecretFlow(fn *FnDecl) *Diagnostic {
 	if fn == nil || fn.Imported || fn.ExternABI != "" || fn.Ghost || !c.fnHasAnySecret(fn) {
 		return nil
 	}
-	sf := &secretFlow{c: c, fn: fn, vars: map[string]bool{}, types: map[string]TypeRef{}}
+	if fn.RetSecret != nil && fn.Name == "main" {
+		return c.secretResultHidden(fn, fn.NameSpan, "the start of the program")
+	}
+	sf := &secretFlow{c: c, fn: fn, rets: fn.RetSecret, vars: map[string]bool{}, types: map[string]TypeRef{}}
 	for _, p := range fn.Params {
 		sf.declare(p.Name, p.Type, p.Secret)
 	}
@@ -161,6 +186,18 @@ func (sf *secretFlow) fieldIsSecret(ty TypeRef, field string) bool {
 	return sf.c.structFieldIsSecret(ty.Name, field)
 }
 
+// secretResult reports whether result i of e depends on `@secret` data. A function that marks
+// some of its results has judged the others in its own body, so only the marked ones do.
+func (sf *secretFlow) secretResult(e Expr, i int) bool {
+	if ce, ok := e.(*CallExpr); ok {
+		_, local := sf.types[ce.Callee]
+		if fn := sf.c.funcs[ce.Callee]; fn != nil && !local && fn.RetSecret != nil {
+			return i < len(fn.RetSecret) && fn.RetSecret[i]
+		}
+	}
+	return sf.secret(e)
+}
+
 // secret reports whether the value of e depends on `@secret` data.
 func (sf *secretFlow) secret(e Expr) bool {
 	any := func(es ...Expr) bool {
@@ -191,6 +228,10 @@ func (sf *secretFlow) secret(e Expr) bool {
 	case *CallExpr:
 		if sf.declassifies(x) {
 			return false
+		}
+		_, local := sf.types[x.Callee]
+		if fn := sf.c.funcs[x.Callee]; fn != nil && !local && fn.RetSecret != nil {
+			return true
 		}
 		if sf.vars[exprBaseName(x)] {
 			return true
@@ -462,6 +503,9 @@ func (sf *secretFlow) sinks(e Expr, pc bool) *Diagnostic {
 	}
 	switch x := e.(type) {
 	case *FnLitExpr:
+		rets := sf.rets
+		sf.rets = nil
+		defer func() { sf.rets = rets }()
 		return sf.scoped(func() *Diagnostic {
 			for _, p := range x.Params {
 				sf.declare(p.Name, p.Type, p.Secret)
@@ -653,9 +697,16 @@ func (sf *secretFlow) call(x *CallExpr, pc bool) *Diagnostic {
 }
 
 func (sf *secretFlow) stmts(ss []Stmt, pc bool) *Diagnostic {
-	for _, st := range ss {
+	for i, st := range ss {
 		if d := sf.stmt(st, pc); d != nil {
 			return d
+		}
+		// The hidden counter of a `range` over a secret slice, declared just before, is secret too.
+		if i > 0 {
+			n, _ := ss[i-1].(*VarDeclStmt)
+			if count, _ := st.(*VarDeclStmt); count != nil && n != nil && n.RangeOf && sf.vars[n.Name] {
+				sf.vars[count.Name] = true
+			}
 		}
 	}
 	return nil
@@ -702,10 +753,14 @@ func (sf *secretFlow) stmt(st Stmt, pc bool) *Diagnostic {
 				rets = b
 			} else if callee := sf.c.funcs[ce.Callee]; callee != nil {
 				rets = callee.RetTypes
+			} else if recv, meth, dotted := strings.Cut(ce.Callee, "."); dotted {
+				if im := sf.c.ifaces[sf.types[recv].Name].method(meth); im != nil {
+					rets = im.RetTypes
+				}
 			}
 		}
-		secret := pc || sf.secret(s.Init)
 		for i, name := range s.Names {
+			secret := pc || sf.secretResult(s.Init, i)
 			var ty TypeRef
 			if i < len(rets) {
 				ty = rets[i]
@@ -721,11 +776,9 @@ func (sf *secretFlow) stmt(st Stmt, pc bool) *Diagnostic {
 		if d := sf.sinks(s.Init, pc); d != nil {
 			return d
 		}
-		if pc || sf.secret(s.Init) {
-			for _, name := range s.Names {
-				if name != "_" && !sf.vars[name] {
-					return toVar(name, s.Span)
-				}
+		for i, name := range s.Names {
+			if name != "_" && !sf.vars[name] && (pc || sf.secretResult(s.Init, i)) {
+				return toVar(name, s.Span)
 			}
 		}
 		for _, name := range s.Names {
@@ -736,7 +789,7 @@ func (sf *secretFlow) stmt(st Stmt, pc bool) *Diagnostic {
 			}
 		}
 	case *AssignStmt:
-		if d := sf.sinks(s.Value, pc); d != nil {
+		if d := sf.sinks(s.Value, pc); d != nil || s.Name == "_" {
 			return d
 		}
 		if sf.vars[s.Name] {
@@ -776,13 +829,25 @@ func (sf *secretFlow) stmt(st Stmt, pc bool) *Diagnostic {
 		if len(vals) == 0 && s.Value != nil {
 			vals = []Expr{s.Value}
 		}
-		for _, v := range vals {
+		for i, v := range vals {
 			if d := sf.sinks(v, pc); d != nil {
 				return d
 			}
-			if pc || sf.secret(v) {
-				return sf.leak(s.Span, "return a cryptographic digest/signature (`sha256_hex`/`ed25519_sign`) or explicitly `declassify(...)`",
+			secret := func(at, i int) bool { return (at >= len(sf.rets) || !sf.rets[at]) && sf.secretResult(v, i) }
+			leaks := secret(i, 0)
+			if len(s.Values) == 0 { // one call may give all results
+				for at := 1; at < len(sf.fn.RetTypes); at++ {
+					leaks = leaks || secret(at, at)
+				}
+			}
+			if pc || leaks {
+				return sf.leak(s.Span, "mark the result `@secret`, return a cryptographic digest/signature (`sha256_hex`/`ed25519_sign`) or explicitly `declassify(...)`",
 					"cannot return `@secret` value directly from %q", sf.fn.Name)
+			}
+			if i < len(sf.rets) && sf.rets[i] && !sf.secret(v) {
+				if d := sf.publicAlias(v, sf.typeOf(v), s.Span, "result"); d != nil {
+					return d
+				}
 			}
 		}
 		return jump(s.Span, "early return")
@@ -863,7 +928,7 @@ func (sf *secretFlow) stmt(st Stmt, pc bool) *Diagnostic {
 		return sf.scoped(func() *Diagnostic {
 			ty := sf.typeOf(s.Target)
 			if ty.Name == "Mutex" && ty.DType != "" {
-				ty = sf.c.elemTypeFromKey(ty.DType, s.Span)
+				ty = sf.c.elemType(ty, s.Span)
 			}
 			sf.declare(s.Name, ty, sf.secret(s.Target))
 			return sf.stmts(s.Body, pc)

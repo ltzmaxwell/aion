@@ -738,13 +738,17 @@ func main() {
 	mod, hasMod := findAionMod(filePath)
 	autoMod := hasMod && mod.AutoCerts
 	// A --dep-cert not signed with --pubkey is only taken after its package is proved again.
-	if cmd == "run" || !noAutoCerts && (len(depCerts) > 0 || autoMod &&
-		(cmd == "check" || cmd == "build" || cmd == "emit-smt" || cmd == "emit-gno" || cmd == "emit-vpr")) {
+	needsCerts := cmd == "check" || cmd == "build" || cmd == "emit-smt" || cmd == "emit-gno" || cmd == "emit-vpr"
+	if cmd == "run" || !noAutoCerts && (len(depCerts) > 0 || needsCerts) {
 		cacheDir := ""
 		if autoMod {
 			cacheDir = filepath.Join(mod.Root, ".aion", "certs")
 		}
-		autoCerts, clean, d, err := autoProveDepsKeyed(context.Background(), filePath, depCerts, cacheDir, &vpCfg, nil, trust.PubKey)
+		proveCtx := context.Background()
+		if cmd != "run" && len(depCerts) == 0 && !autoMod {
+			proveCtx = context.WithValue(proveCtx, stdOnlyKey{}, true) // other packages need a certificate or a module
+		}
+		autoCerts, clean, d, err := autoProveDepsKeyed(proveCtx, filePath, depCerts, cacheDir, &vpCfg, nil, trust.PubKey)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)

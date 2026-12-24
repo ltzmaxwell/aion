@@ -23,6 +23,7 @@ To compare old and new behaviour, keep the old compiler beside the new one and r
 | `n == 9007199254740992.0`, `n` an `i64` | `n` was rounded first | exact |
 | `switch x { case y: }`, `x` an `i8`, `y` an `i64` | `y` was cut to an `i8` first: 256 matched 0 | exact, as `x == y` |
 | `P{lo: 9, hi: 2}` against `invariant (p) p.lo <= p.hi` | nothing happened | refused, or the program stops: `struct invariant of P failed` |
+| `0 + 1 + b`, `b` an `i32` | the literals first became an `i64`, so `b` was never too large | stops at the `i32` limit, as `1 + b` does; write `i64(b) + 1` |
 | your own function named like a built-in | the built-in could run instead | calling it is refused |
 | `emit-gno` runtime stops (recursion depth, loop invariants, aliased `Ref`, nil `Ref`/interface, struct-rule exact math) | skipped or 64-bit/Go panics | enforced with the same shared check table and 128-bit struct-rule math as C |
 
@@ -37,12 +38,13 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | `f64 cannot hold 9007199254740993 exactly` | round it yourself: `f64(9007199254740993)` |
 | `missing return` | return on every path, or end with `assert(false)` |
 | `... is also a built-in function` | rename your function |
-| `map keys must be str or i64` | use one of these as the key |
+| `map keys must be str, bool, an integer or a struct of those` | use one of these as the key |
 | `unknown escape \q` | allowed: `\n` `\r` `\t` `\"` `\\` |
 | `expected ',' or ')'` | commas between parameters are no longer optional |
 | `unknown type`, `duplicate function`, `expects 1 argument(s), got 2` | real mistakes that `check` used to miss |
 | `main takes nothing or one OS value ...` | `func main()`, `func main(os OS)`, with no result or `i64` |
 | `closure parameter "x" cannot be mut` | return the new value instead |
+| `cannot assign func(func(…)) to func(scoped func(…))` | mark the parameter of the given function `scoped`, or do not keep the closure |
 | `"xs" is moved in a loop` (`E101`) | move it once, or pass it without `move` |
 | `E109_SECRET_FLOW_LEAK` | a struct with a `@secret` field needs `declassify(...)` before C code gets it; a shared object cannot have both a public and a `@secret` name |
 | `E301`: `struct invariant of P is always false` | fix the value; if `P{}` or `make([]P, n)` breaks the rule, build real values instead |
@@ -79,6 +81,7 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | Package | Change |
 | :--- | :--- |
 | `avl` | **root hashes differ**; stored roots and proofs must be made again. The Merkle case study too |
+| `crypto` | the shared key of `X25519Dh` and the private keys of `X25519KeypairFromSeed` and `X25519GenerateKeypair` are always `@secret`; the public key and the `bool` are not |
 | `crypto` (X.509) | host names match the SAN list only, not the CN; limits in CA certificates are enforced |
 | `http` | bad or unclear messages are refused, a second `Host` gets a 400, other repeated headers are joined (`1, 2`), cookies are in `Response.set_cookies`, 201, 302, 403 and others are no longer sent as 500 |
 | `url` | a wrong port or host is an error; `host_port()` gives `[::1]` with brackets; `URL` has a new field `raw_path` |
@@ -98,6 +101,7 @@ Some helper functions that were never documented are gone, mainly in `regexp`, `
 ## Commands
 
 - An unknown option or an extra file ends with exit code 2. Arguments for your program go after `--`: `aionc run a.ao -- foo`.
+- `check` prints the errors of all function bodies, one per line, not only the first. `check --json` prints one JSON object per line in the same way. The text error now ends with the example values: `; for example a=0, b=1`.
 - `check --report` now prints how many run-time checks were removed, with a new count: "proven but kept (not confirmed by the separate checker)". The line is left out when both are 0. Before, it needed `--report-elided`. In the JSON report the count is `proven_but_kept`.
 - `emit-gno` refuses what Gno does not have. A `main` that uses such built-ins is left out, with a comment.
 - `emit-metal`, `emit-cuda`, `emit-mlir`: only loops whose passes are shown to be independent.

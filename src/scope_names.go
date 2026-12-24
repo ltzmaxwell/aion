@@ -169,6 +169,18 @@ func copySourceNames(to, from reflect.Value) {
 				copySourceNames(to.Index(i), from.Index(i))
 			}
 		}
+	case reflect.Map:
+		if from.IsNil() || from.Type().Key().Kind() != reflect.String {
+			return
+		}
+		to.Set(reflect.MakeMapWithSize(from.Type(), from.Len()))
+		for _, own := range []bool{false, true} { // a name the user wrote wins over an internal one
+			for _, k := range from.MapKeys() {
+				if nm := sourceNames(k.String()); (nm == k.String()) == own {
+					to.SetMapIndex(reflect.ValueOf(nm).Convert(k.Type()), from.MapIndex(k))
+				}
+			}
+		}
 	case reflect.Struct:
 		for i := 0; i < from.NumField(); i++ {
 			if from.Type().Field(i).IsExported() {
@@ -392,7 +404,14 @@ func (r *nameResolver) stmt(st Stmt) {
 	switch s := st.(type) {
 	case *VarDeclStmt:
 		r.typeRef(s.Type)
-		r.expr(s.Init)
+		if s.RangeOf { // the length of a `range` loop is the built-in's, whatever `len` means here
+			if b := r.find("len"); b != nil {
+				b.called = true
+			}
+			r.expr(s.Init.(*CallExpr).Args[0].Expr)
+		} else {
+			r.expr(s.Init)
+		}
 		r.declare(&s.Name)
 	case *ConstDeclStmt:
 		for _, d := range s.Decls {
@@ -443,6 +462,9 @@ func (r *nameResolver) stmt(st Stmt) {
 		r.block(s.Body)
 	case *WithStmt:
 		r.expr(s.Target)
+		if id := rootIdent(s.Target); s.IsMut && id != nil && r.assign != nil && r.find(id.Name) == nil {
+			r.assign(id.Name)
+		}
 		r.push()
 		r.declare(&s.Name)
 		r.stmts(s.Body)

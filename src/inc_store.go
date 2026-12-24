@@ -1044,6 +1044,9 @@ func writeCanonFnSig(buf *bytes.Buffer, fn *FnDecl) {
 		buf.WriteByte(',')
 		writeCanonType(buf, rt)
 	}
+	if fn.RetSecret != nil {
+		fmt.Fprintf(buf, " @secret%v", fn.RetSecret)
+	}
 	writeCanonContracts(buf, fn.Contracts)
 }
 
@@ -1163,6 +1166,9 @@ func writeCanonStmts(buf *bytes.Buffer, stmts []Stmt) {
 			}
 			if s.Secret {
 				buf.WriteString("@secret ")
+			}
+			if s.RangeOf {
+				buf.WriteString("range ")
 			}
 			if s.Mutable {
 				buf.WriteString("var ")

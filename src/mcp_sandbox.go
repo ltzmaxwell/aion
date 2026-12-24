@@ -546,6 +546,15 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 	}
 }
 
+// failedStage is the answer for code with errors; `more` holds the errors after the first.
+func failedStage(stage string, d *Diagnostic) map[string]any {
+	r := map[string]any{"ok": false, "stage": stage, "diagnostic": d}
+	if len(d.more) > 0 {
+		r["more"] = d.more
+	}
+	return r
+}
+
 func runMCPCheckProof(code string, policy *SandboxPolicy) map[string]any {
 	td, err := os.MkdirTemp("", "aion_mcp_chk_*")
 	if err != nil {
@@ -577,7 +586,7 @@ func runMCPCheckProof(code string, policy *SandboxPolicy) map[string]any {
 		return map[string]any{"ok": false, "stage": "load", "error": err.Error()}
 	}
 	if d != nil {
-		return map[string]any{"ok": false, "stage": "check", "diagnostic": d}
+		return failedStage("check", d)
 	}
 
 	u, diag, err := loadUnitIn(aoPath, autoCerts, policy)
@@ -595,7 +604,7 @@ func runMCPCheckProof(code string, policy *SandboxPolicy) map[string]any {
 		return r
 	}
 	if d != nil {
-		return map[string]any{"ok": false, "stage": "check", "diagnostic": d}
+		return failedStage("check", d)
 	}
 	obs, d := proveFileCtx(ctx, u.File)
 	if r := timedOut("prove"); r != nil {
@@ -605,7 +614,7 @@ func runMCPCheckProof(code string, policy *SandboxPolicy) map[string]any {
 		d = refuseNopanic(u.File)
 	}
 	if d != nil {
-		return map[string]any{"ok": false, "stage": "prove", "diagnostic": d}
+		return failedStage("prove", d)
 	}
 	proven, unknown := 0, 0
 	for _, o := range obs {

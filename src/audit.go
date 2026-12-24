@@ -668,6 +668,12 @@ func collectAuditSecrets(f *File, baseDir string) []AuditSecretEntry {
 				})
 			}
 		}
+		for i, secret := range fn.RetSecret {
+			if secret {
+				out = append(out, AuditSecretEntry{Kind: "result", Name: fmt.Sprintf("%s.r%d", fn.Name, i),
+					File: auditRelPath(baseDir, fn.File), Line: fn.Span.Line})
+			}
+		}
 		walkAuditStmts(fn, fn.Body, walkExpr, &out, baseDir)
 	}
 	sort.Slice(out, func(i, j int) bool {

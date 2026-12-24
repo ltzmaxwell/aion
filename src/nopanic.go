@@ -81,7 +81,7 @@ func (p *prover) judgeNopanic(fn *FnDecl) (out []nopanicResult) {
 func (p *prover) sideProver() *prover {
 	pe := &prover{
 		ctx: p.ctx, file: p.file, exprTypes: p.exprTypes, structs: p.structs, enums: p.enums, funcs: p.funcs,
-		fieldSummaries: map[string]map[string]lin{}, meaning: p.meaning, checkMarks: nil, fnEff: p.fnEff,
+		fieldSummaries: map[string]map[string]lin{}, meaning: p.meaning, checkMarks: nil, fnEff: p.fnEff, lentEff: p.lentEff,
 		lent: p.lent, ghostCache: p.ghostCache, rules: p.rules,
 	}
 	for k, v := range p.fieldSummaries {
@@ -316,7 +316,7 @@ var calmBuiltins = func() map[string]bool {
 		print_str print_i64 print_byte print_f32 print_f64 flush_stdout time_ms`) {
 		m[n] = true
 	}
-	m[weakNew], m[weakGet] = true, true
+	m[weakNew], m[weakGet], m[sliceLit] = true, true, true
 	return m
 }()
 

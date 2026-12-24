@@ -1138,6 +1138,7 @@ type prover struct {
 	funcs          map[string]*FnDecl
 	fieldSummaries map[string]map[string]lin
 	fnEff          map[*FnDecl]*effects
+	lentEff        map[*FnDecl]*effects // see lentWrites
 	lent           map[*FnDecl]bool
 	ghostCache     map[*FnDecl]map[string]bool
 	meaning        *Meaning
@@ -1504,6 +1505,37 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 		return p.diag == nil
 	}
 
+	// After an error the other functions are judged too, except those that call a function whose
+	// effect on its `mut` arguments is now unknown: their errors may only follow from that.
+	var bad []Diagnostic
+	unclear := map[string]bool{}
+	copies := map[string]bool{} // errors told once for all copies of a generic function
+	tryOne := func(fn *FnDecl) {
+		if len(unclear) > 0 {
+			calls := false
+			walkCalls(fn.Body, func(ce *CallExpr) {
+				callee := f.ResolvedCalls[ce]
+				calls = calls || unclear[ce.Callee] || callee != nil && unclear[callee.Name]
+			})
+			if calls {
+				unclear[fn.Name] = true
+				return
+			}
+		}
+		if proveOne(fn) {
+			return
+		}
+		d := *p.diag
+		p.diag = nil
+		if at := fmt.Sprint(d.ErrorCode, d.Span); fn.Template == nil || !copies[at] {
+			bad = append(bad, d)
+			copies[at] = fn.Template != nil
+		}
+		if p.fieldSummaries[fn.Name] == nil {
+			unclear[fn.Name] = true
+		}
+	}
+
 	var mainFn *FnDecl
 	for _, fn := range f.Funcs {
 		if fn.ExternABI != "" || fn.Imported || len(fn.TypeParams) > 0 {
@@ -1533,17 +1565,16 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 		if ctx.Err() != nil {
 			return nil, stats, proveDeadlineDiag(f.Path, ctx)
 		}
-		if !proveOne(fn) {
-			return nil, stats, p.diag
-		}
+		tryOne(fn)
 	}
 	if mainFn != nil {
 		if ctx.Err() != nil {
 			return nil, stats, proveDeadlineDiag(f.Path, ctx)
 		}
-		if !proveOne(mainFn) {
-			return nil, stats, p.diag
-		}
+		tryOne(mainFn)
+	}
+	if len(bad) > 0 {
+		return nil, stats, joinDiags(bad)
 	}
 	f.Nopanic = nil
 	for _, fn := range f.Funcs {

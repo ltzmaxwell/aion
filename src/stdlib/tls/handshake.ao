@@ -461,7 +461,7 @@ type TlsSession struct {
 
 type TlsClientState struct {
     cfg          TlsClientConfig
-    x25519_priv  []u8
+    @secret x25519_priv  []u8
     transcript   []u8
 }
 
@@ -584,7 +584,7 @@ func TLSServerProcessClientHello(cfg TlsServerConfig, ch_record []u8, random32 [
     tls_append(mut transcript, sh)
     var th_sh []u8 = crypto.Sha256Sum(transcript)
 
-    hs_sec, ok_hs := tls_handshake_secret(shared)
+    hs_sec, ok_hs := tls_handshake_secret(declassify(shared))
     if !ok_hs {
         return Result[ServerFlightResult, errors.Error].Err(errors.Err("handshake secret derivation failed"))
     }
@@ -691,7 +691,7 @@ func TLSClientProcessServerFlight(st TlsClientState, flight []u8, now_unix i64) 
     tls_append(mut transcript, sh_msg)
     var th_sh []u8 = crypto.Sha256Sum(transcript)
 
-    hs_sec, ok_hs := tls_handshake_secret(shared)
+    hs_sec, ok_hs := tls_handshake_secret(declassify(shared))
     if !ok_hs {
         return Result[ClientFinishResult, errors.Error].Err(errors.Err("client handshake secret failed"))
     }

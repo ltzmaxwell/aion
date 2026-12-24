@@ -257,6 +257,10 @@ func (g *vipergen) emitIfaceCallMulti(buf *bytes.Buffer, ind string, recvName st
 			g.quantSubst["result"] = "_res"
 			g.quantTypes["result"] = im.RetType
 		}
+		for i, rt := range im.RetTypes {
+			g.quantSubst[fmt.Sprintf("r%d", i)] = fmt.Sprintf("_r%d", i)
+			g.quantTypes[fmt.Sprintf("r%d", i)] = rt
+		}
 		prevSpec := g.inSpec
 		prevEns := g.inEnsures
 		g.inSpec = true
@@ -367,6 +371,18 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			op = "*"
 		}
 		return fmt.Sprintf("wrapI64((%s) %s (%s))", lv, op, rv), TypeRef{Name: "i64"}, true
+	}
+
+	if name == sliceLit {
+		elemTy := g.sliceElemTypeRef(*ex.MakeType)
+		if len(ex.Args) == 0 {
+			return "Seq[" + g.viperType(elemTy) + "]()", *ex.MakeType, true
+		}
+		avs, ats := g.evalArgsInOrder(buf, ind, ex.Args)
+		for i := range avs {
+			avs[i] = g.flowInto(buf, ind, ex.Span, ex.Args[i].Expr, avs[i], ats[i], elemTy)
+		}
+		return fmt.Sprintf("Seq(%s)", strings.Join(avs, ", ")), *ex.MakeType, true
 	}
 
 	// 3. Container constructors: make_slice_*, make_map:*, make_map_str_*, make_chan:*, make_mutex:*, slice_*

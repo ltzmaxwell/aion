@@ -182,7 +182,7 @@ func f(a i64) i64 {
 > f(9223372036854775807) stops "integer overflow"
 
 == field-assign
-: Single-level struct / `Ref[T]` field
+: Struct / `Ref[T]` field
 type P struct { a i64  b u8 }
 func f(v i64) i64 {
     var p P = P{a: v, b: 250}
@@ -217,16 +217,34 @@ func f(v i64) i64 {
 }
 > f(1) = 49
 
-== nested-field-refused
-: Nested field assignment
-type A struct { x i64 }
+== nested-field
+: A field or element at any depth
+type A struct {
+    x i64
+    ys []i64
+}
 type B struct { a A }
+func f(v i64) i64 {
+    var b B = B{a: A{ys: make([]i64, 2)}}
+    c := b
+    b.a.x = v
+    b.a.x += 2
+    b.a.ys[1] = b.a.x
+    var bs []B = make([]B, 1)
+    bs[0].a.x = b.a.ys[1] + c.a.x
+    return bs[0].a.x * 10 + c.a.ys[1]
+}
+> f(1) = 30
+
+== nested-field-map-refused
+: A value inside a map cannot be changed in place
+type A struct { x i64 }
 func main() i64 {
-    var b B = B{}
-    b.a.x = 1
+    var m Map[str, A] = make(Map[str, A])
+    m["k"].x = 1
     return 0
 }
-> refused E001_PARSE_ERROR
+> refused E200_TYPE_ERROR
 
 == ref-slot-refused
 : Every value flowing into a typed slot MUST be assignable
@@ -615,6 +633,107 @@ func f(n i64) i64 {
 }
 > f(100) = 0
 > f(5000) stops "stack overflow: recursion depth limit exceeded"
+
+== range-loop
+: one pass for each element of a **slice**, in order
+func f(n i64) i64 {
+    xs := []i64{n, 20, 30}
+    var t i64 = 0
+    for i, x := range xs {
+        if i == 1 { continue }
+        t = t * 100 + x + i
+    }
+    return t
+}
+> f(1) = 132
+
+== range-changes
+: When the body changes elements of `xs`
+: its length is read once, before the first pass
+func f(n i64) i64 {
+    var xs []i64 = []i64{n, 2}
+    var t i64 = 0
+    for i, x := range xs {
+        if i == 0 { xs[1] = 7 }
+        t = t * 10 + x
+    }
+    var ys []i64 = []i64{n, 2}
+    for _, y := range ys {
+        ys = []i64{}
+        t = t * 10 + y
+    }
+    return t
+}
+> f(1) = 1712
+
+== range-body-block
+: The body is a block of its own
+func f(n i64) i64 {
+    var t i64 = 0
+    for _, x := range []i64{n, 5} {
+        x := x + 1
+        t = t * 10 + x
+    }
+    return t
+}
+> f(1) = 26
+
+== range-of-a-field
+: A call that gets a value which holds `xs` does not change the loop
+type S struct { xs []i64 }
+func (s mut S) bump() { s.xs[1] = 9 }
+func f(n i64) i64 {
+    var s = S{xs: []i64{n, 2}}
+    var t i64 = 0
+    for _, x := range s.xs {
+        s.bump()
+        t = t * 10 + x
+    }
+    return t * 10 + s.xs[1]
+}
+> f(1) = 129
+
+== range-gets-shorter
+: When `xs` gets shorter through a `mut` argument
+func cut(mut xs []i64) { xs = []i64{} }
+func f(n i64) i64 {
+    var xs []i64 = []i64{n, 2}
+    var t i64 = 0
+    for _, x := range xs {
+        if n > 0 { cut(mut xs) }
+        t = t * 10 + x
+    }
+    return t
+}
+> f(0) = 2
+> f(1) stops
+
+== range-both-refused
+: A body that does both is refused
+func main() i64 {
+    var xs []i64 = []i64{1, 2}
+    for _, x := range xs {
+        xs[0] = x
+        xs = []i64{}
+    }
+    return 0
+}
+> refused E102_MUT_ALIAS "run over a copy"
+
+== range-bounds
+: The prover knows that
+func f(n i64) i64 {
+    xs := []i64{4, n, 6}
+    var last i64 = 0
+    for i := range xs
+        invariant i <= len(xs)
+        decreases len(xs) - i
+    {
+        last = xs[i]
+    }
+    return len(xs)
+}
+> f(1) = 3
 
 == stop-ends-every-thread
 : No `defer` runs and nothing in the program can catch it

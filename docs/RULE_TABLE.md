@@ -31,7 +31,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | implication-right | yes | yes | part | yes | yes | yes | yes |
 | or-looser-than-and | yes | yes | part | yes | yes | yes | yes |
 | implication-loosest | yes | yes | silent | yes | yes | yes | yes |
-| compare-looser-than-bits | yes | yes | silent | silent | yes | refused | refused |
+| compare-looser-than-bits | yes | yes | silent | part | yes | refused | refused |
 | or-xor-and-levels | yes | yes | silent | silent | yes | refused | refused |
 | shift-level | yes | yes | silent | silent | yes | refused | refused |
 | and-looser-than-shift | yes | yes | silent | silent | yes | refused | refused |
@@ -58,19 +58,23 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | index-write-checked | yes | - | part | yes | yes | refused | refused |
 | index-below-zero | yes | - | part | yes | yes | refused | refused |
 | subslice-clamps | yes | - | silent | yes | yes | refused | refused |
-| subslice-ends-below-zero | yes | - | silent | yes | yes | refused | refused |
+| subslice-ends-below-zero | yes | - | part | yes | yes | refused | refused |
 | subslice-fresh | yes | - | silent | yes | yes | refused | refused |
 | capacity-at-least-length | yes | - | silent | yes | yes | refused | refused |
 | push-appends | yes | - | silent | yes | yes | refused | refused |
 | map-get-set | yes | - | silent | yes | yes | refused | refused |
 | map-miss-zero | yes | - | silent | yes | yes | refused | refused |
 | map-keys-str-order | yes | - | silent | silent | yes | refused | refused |
+| map-keys-struct-order | yes | - | silent | silent | yes | refused | refused |
+| map-keys-bool-unsigned | yes | - | silent | silent | yes | refused | refused |
+| map-key-float-refused | yes | - | - | - | - | - | - |
 | struct-forms | yes | - | yes | yes | yes | refused | yes |
 | struct-copy | yes | - | yes | yes | yes | refused | yes |
 | struct-equal-fields | yes | - | part | yes | yes | refused | yes |
 | enum-match | yes | - | silent | silent | yes | refused | refused |
 | enum-match-inline | yes | - | silent | yes | yes | refused | refused |
 | interface-calls-own-method | yes | - | silent | silent | yes | refused | refused |
+| interface-several-results | yes | - | silent | silent | yes | refused | refused |
 | interface-wrong-signature | yes | - | - | - | - | - | - |
 | ref-shares | yes | - | silent | yes | yes | refused | refused |
 | ref-nil | yes | - | part | yes | yes | refused | refused |
@@ -98,6 +102,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | weak-not-send | yes | - | - | - | - | - | - |
 | idmap-identity | yes | - | part | refused | refused | refused | refused |
 | idmap-no-ops | yes | - | - | - | - | - | - |
+| slice-literal | yes | - | silent | yes | yes | refused | refused |
 
 
 ## §3
@@ -128,13 +133,14 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | cast-sign | yes | yes | part | yes | yes | yes | yes |
 | cast-float-to-int | yes | yes | silent | silent | yes | refused | refused |
 | cast-float-narrow | yes | yes | silent | silent | yes | refused | refused |
-| cast-nan | yes | - | silent | silent | yes | refused | refused |
+| cast-nan | yes | - | silent | yes | yes | refused | refused |
 | mixed-needs-cast | yes | - | - | - | - | - | - |
 | mixed-small | yes | yes | silent | silent | yes | refused | refused |
 | compare-exact | yes | yes | silent | silent | yes | refused | refused |
 | compare-exact-less | yes | yes | silent | silent | yes | refused | refused |
 | float-literal-type | yes | - | silent | silent | yes | refused | refused |
 | constant-types | yes | - | yes | yes | yes | yes | yes |
+| literals-take-the-type | yes | yes | yes | yes | yes | yes | yes |
 | constant-bits-refused | yes | - | - | - | - | - | - |
 | constant-inexact | yes | - | - | - | - | - | - |
 | constant-rounded | yes | - | silent | silent | yes | refused | refused |
@@ -144,7 +150,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | order-fields | yes | - | yes | yes | refused | refused | refused |
 | order-early-read-kept | yes | - | yes | yes | refused | refused | refused |
 | order-index-before-value | yes | - | silent | yes | refused | refused | refused |
-| order-returns | yes | - | silent | yes | refused | refused | refused |
+| order-returns | yes | - | yes | yes | refused | refused | refused |
 | compound-index-once | yes | - | silent | yes | refused | refused | refused |
 | short-circuit | yes | - | part | yes | yes | yes | refused |
 | short-circuit-implies | yes | yes | part | yes | yes | yes | refused |
@@ -172,7 +178,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | builtin-name-called | yes | - | - | - | - | - | - |
 | immutable-mut-argument | yes | - | - | - | - | - | - |
 | variable | yes | - | yes | yes | yes | yes | yes |
-| several-results | yes | - | silent | yes | yes | refused | refused |
+| several-results | yes | - | yes | yes | yes | refused | refused |
 | several-results-count | yes | - | - | - | - | - | - |
 | same-block-twice | yes | - | - | - | - | - | - |
 | parameter-again | yes | - | - | - | - | - | - |
@@ -182,7 +188,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | field-assign | yes | - | yes | yes | yes | refused | yes |
 | field-assign-overflow | yes | - | yes | yes | yes | refused | yes |
 | element-assign | yes | - | silent | yes | yes | refused | refused |
-| nested-field-refused | yes | - | - | - | - | - | - |
+| nested-field | yes | - | silent | yes | refused | refused | refused |
+| nested-field-map-refused | yes | - | - | - | - | - | - |
 | ref-slot-refused | yes | - | - | - | - | - | - |
 | if-else-chain | yes | - | yes | yes | yes | yes | yes |
 | loop-break-continue | yes | - | silent | silent | yes | refused | refused |
@@ -209,7 +216,14 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | defer-reads-late | yes | - | silent | silent | yes | refused | refused |
 | defer-after-result | yes | - | yes | yes | refused | refused | refused |
 | defer-in-loop | yes | - | silent | refused | yes | refused | refused |
-| recursion-limit | yes | - | part | refused | yes | refused | refused |
+| recursion-limit | yes | - | part | part | yes | refused | refused |
+| range-loop | yes | - | silent | silent | yes | refused | refused |
+| range-changes | yes | - | silent | silent | yes | refused | refused |
+| range-body-block | yes | - | silent | silent | yes | refused | refused |
+| range-of-a-field | yes | - | silent | silent | refused | refused | refused |
+| range-gets-shorter | yes | - | part | part | yes | refused | refused |
+| range-both-refused | yes | - | - | - | - | - | - |
+| range-bounds | yes | - | yes | yes | yes | refused | refused |
 | stop-ends-every-thread | yes | - | yes | part | refused | refused | refused |
 
 
@@ -224,7 +238,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | mut-struct | yes | - | yes | yes | yes | refused | refused |
 | mut-struct-whole | yes | - | yes | silent | yes | refused | refused |
 | mut-slice | yes | - | silent | silent | yes | refused | refused |
-| mut-map | yes | - | silent | silent | yes | refused | refused |
+| mut-map | yes | - | silent | part | yes | refused | refused |
 | mut-map-whole | yes | - | silent | silent | yes | refused | refused |
 | map-of-new-struct | yes | - | silent | silent | yes | refused | refused |
 | mut-element | yes | - | part | yes | refused | refused | refused |
@@ -259,6 +273,11 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | scoped-changes-outer | yes | - | silent | silent | refused | refused | refused |
 | scoped-calls-mut-method | yes | - | silent | silent | refused | refused | refused |
 | scoped-uses-with-name | yes | - | silent | silent | refused | refused | refused |
+| closure-changes-a-part | yes | - | silent | silent | refused | refused | refused |
+| scoped-uses-with-name-through-value | yes | - | silent | silent | refused | refused | refused |
+| kept-closure-inside-lent-one | yes | - | - | - | - | - | - |
+| keeper-is-not-a-lender | yes | - | - | - | - | - | - |
+| lender-for-a-keeper | yes | - | silent | silent | refused | refused | refused |
 | with-name-cannot-leave | yes | - | - | - | - | - | - |
 | closure-loop-promise | yes | - | silent | silent | refused | refused | refused |
 | scoped-escapes | yes | - | - | - | - | - | - |
@@ -288,6 +307,10 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | secret-branch | yes | - | - | - | - | - | - |
 | secret-declassified | yes | - | yes | yes | refused | refused | yes |
 | secret-call-result | yes | - | - | - | - | - | - |
+| secret-marked-result | yes | - | - | - | - | - | - |
+| secret-marked-result-leaks | yes | - | - | - | - | - | - |
+| secret-unmarked-result-checked | yes | - | - | - | - | - | - |
+| secret-interface-mark-refused | yes | - | - | - | - | - | - |
 | secret-call-plain-parameter | yes | - | - | - | - | - | - |
 | secret-shared | yes | - | - | - | - | - | - |
 | secret-to-c | yes | - | - | - | - | - | - |

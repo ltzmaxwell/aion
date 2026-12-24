@@ -385,7 +385,7 @@ func main() i64 { var m Map[u64, i64] = make(Map[u64, i64]) var b Map[bool, str]
     var big u64 = 18446744073709551615 var one u64 = 1 var neg i8 = -5 var pos i8 = 5
     map_set(mut m, big, 1) map_set(mut m, one, 2) map_set(mut b, true, "t" + "r") map_set(mut s, pos, 3) map_set(mut s, neg, 4)
     print_i64(map_get(m, big)) print_i64(map_has(m, one)) print_str(map_get(b, true)) print_i64(map_has(b, false))
-    print_i64(map_get(s, neg)) print_i64(map_del(mut s, pos)) print_i64(len(s)) return 0 }`, want: "11tr0411", orRefused: "map keys must be str or i64"},
+    print_i64(map_get(s, neg)) print_i64(map_del(mut s, pos)) print_i64(len(s)) return 0 }`, want: "11tr0411"},
 	})
 }
 

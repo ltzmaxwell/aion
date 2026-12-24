@@ -787,6 +787,8 @@ func autoProveDepsIn(ctx context.Context, path string, existingCerts []string, c
 	return autoProveDepsKeyed(ctx, path, existingCerts, cacheDir, vpCfg, pol, nil)
 }
 
+type stdOnlyKey struct{} // a context value: prove only imports of the standard library
+
 // autoProveDepsKeyed proves the imports of path that have no cert signed with pub among
 // existingCerts. Any other given cert only pins its package: the dependency is proved again
 // here, and a cert made for other sources is refused.
@@ -814,6 +816,9 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 		}
 		rootImports = f.Imports
 		base = filepath.Dir(path)
+	}
+	if ctx.Value(stdOnlyKey{}) != nil {
+		rootImports = slices.DeleteFunc(slices.Clone(rootImports), func(imp Import) bool { return !strings.HasPrefix(imp.Path, "std/") })
 	}
 	if len(rootImports) == 0 {
 		return existingCerts, noop, nil, nil

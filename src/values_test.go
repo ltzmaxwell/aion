@@ -22,6 +22,8 @@ func r(x i64) i64 requires x > 0 { return x }
 func pv(x i64) i64 preserves x < 10 { return x }
 func ap(h func(i64) i64, n i64) i64 { return h(n) }
 func asks(h func(y i64) i64 requires y > 1, n i64) i64 { if n > 4 { return h(n) } return 0 }
+func asksA(h func(b str, a str) i64 requires len(a) < len("a.b")) i64 { return 0 }
+func asksB(h func(b str, a str) i64 requires len(b) < len("a.b")) i64 { return 0 }
 func gives(h func(y i64) i64 ensures result > 1) i64 { return h(1) }
 func use(s Sh, n i64) i64 { if n > 5 { return s.area(n) } return 1 }
 `
@@ -120,9 +122,11 @@ func TestPromisesHiddenByValues(t *testing.T) {
 		{`var s Sh = Wide{w: 1} _ = s.area(n)`, "f call Sh.area requires k > 3 false"},
 		{`_ = gives(r)`, "f value r requires x > 0 true, f value r ensures result > 1 false"},
 		{`h := func(y i64) i64 requires y > 1 { return y } _ = asks(h, n)`, "f value an inline function requires y > 1 false"},
+		{`_ = asksA(func(a str, b str) i64 requires len(a) < len("a.b") { return 1 })`, `f value an inline function requires len(a) < len("a.b") false`},
 		// What both sides state, or what follows from it, is not open.
 		{`var s Sh = Wide{w: 1} _ = use(s, n)`, ""},
 		{`_ = asks(r, n)`, ""},
+		{`_ = asksB(func(a str, b str) i64 requires len(a) < len("a.b") { return 1 })`, ""},
 		{`_ = asks(func(z i64) i64 requires z > 1 { return z }, n)`, ""},
 	} {
 		src := valuesHead + "func f(n i64) i64 ensures result == 1 { " + c.body + " return 1 }\nfunc main() i64 { return 0 }\n"

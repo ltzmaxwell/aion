@@ -75,7 +75,7 @@ EXAMPLES = [item for _, items in SECTIONS for item in items]
 
 KEYWORDS = {
     "package", "import", "type", "struct", "interface", "enum", "match", "func", "fn", "pure", "extern",
-    "var", "let", "if", "else", "for", "while", "break", "continue", "defer", "return", "region", "with",
+    "var", "let", "if", "else", "for", "range", "while", "break", "continue", "defer", "return", "region", "with",
     "mut", "move", "borrow", "sink", "scoped", "true", "false", "nil", "new",
 }
 CONTRACTS = {"requires", "ensures", "invariant"}

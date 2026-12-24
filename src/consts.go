@@ -488,6 +488,9 @@ func evalConst(e Expr, env map[string]constVal, iotaVal int64, b *constBudget) (
 			v, msg := constCast(sub, ex.Callee)
 			return carryStop(v, msg, failed)
 		}
+		if ex.Callee == sliceLit {
+			return constVal{}, "a slice is not a compile-time constant; use `var`"
+		}
 		return constVal{}, fmt.Sprintf("non-constant call %q in const", ex.Callee)
 	}
 	return constVal{}, "expression is not a compile-time constant"
@@ -871,6 +874,21 @@ func unshadowed(env map[string]constVal, shadow map[string]bool) map[string]cons
 	return out
 }
 
+// writtenNumber turns arithmetic on whole-number literals into one literal, so that `0 + 1 + b`
+// takes the type of b as `1 + b` does. A result that does not fit i64 stays, to stop at run time.
+func writtenNumber(ex *BinaryExpr) Expr {
+	l, lok := ex.Left.(*IntLitExpr)
+	r, rok := ex.Right.(*IntLitExpr)
+	if !lok || !rok || l.Unsigned || r.Unsigned || !strings.Contains("+-*/%", ex.Op) {
+		return ex
+	}
+	v, msg := evalConst(ex, nil, 0, nil)
+	if msg != "" || !v.num.IsInt64() {
+		return ex
+	}
+	return v.toExpr(ex.Span)
+}
+
 func (in *constInliner) expr(e Expr, env map[string]constVal, shadow map[string]bool) Expr {
 	if e == nil {
 		return nil
@@ -893,6 +911,9 @@ func (in *constInliner) expr(e Expr, env map[string]constVal, shadow map[string]
 		return ex
 	case *UnaryExpr:
 		ex.X = in.expr(ex.X, env, shadow)
+		if lit, ok := ex.X.(*IntLitExpr); ok && ex.Op == "-" && !lit.Unsigned && lit.Val != math.MinInt64 {
+			return &IntLitExpr{Val: -lit.Val, UVal: uint64(-lit.Val), Span: ex.Span}
+		}
 		return ex
 	case *TryExpr:
 		ex.X = in.expr(ex.X, env, shadow)
@@ -904,7 +925,7 @@ func (in *constInliner) expr(e Expr, env map[string]constVal, shadow map[string]
 	case *BinaryExpr:
 		ex.Left = in.expr(ex.Left, env, shadow)
 		ex.Right = in.expr(ex.Right, env, shadow)
-		return ex
+		return writtenNumber(ex)
 	case *CallExpr:
 		in.typeRef(&TypeRef{TypeArgs: ex.TypeArgs}, env, shadow)
 		if ex.MakeType != nil {

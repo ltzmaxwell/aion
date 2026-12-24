@@ -289,6 +289,7 @@ type testGroupResult struct {
 	errMsg      string // text form of a failure without a diagnostic
 	stdout      string
 	stderr      string
+	unproven    string // why no other package can import this one, or ""
 	failed      bool
 	skipped     bool
 	numTests    int
@@ -561,6 +562,14 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 		return res
 	}
 
+	if !isMainProgram(origDir) && (vpCfg == nil || !vpCfg.Enabled) {
+		notInPkg := map[string]bool{filepath.Join(origDir, filepath.Base(harnessPath)): true}
+		for _, tf := range testFiles {
+			notInPkg[tf] = true
+		}
+		res.unproven = openPromises(u.File, obs, dispDir, notInPkg)
+	}
+
 	// M81: Definition-addressed affected-only test selection.
 	// Partition tests into cached (unchanged transitive dependency graph) vs dirty.
 	var cachedTests []testFn
@@ -658,6 +667,31 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 		}
 	}
 	return res
+}
+
+// openPromises says which promises keep a package from being imported: the ones its own
+// functions leave to a run-time test. Test files are not part of the package, and a
+// generic copy may be one that only a test asked for.
+func openPromises(f *File, obs []Obligation, dispDir string, notInPkg map[string]bool) string {
+	inPkg := map[string]string{}
+	for _, fn := range f.Funcs {
+		if !fn.Imported && fn.Template == nil && !notInPkg[fn.File] {
+			inPkg[fn.Name] = fn.File
+		}
+	}
+	var first string
+	n := 0
+	for _, ob := range obs {
+		if file, ok := inPkg[ob.Fn]; ok && ob.Status != "proven" {
+			if n++; n == 1 {
+				first = fmt.Sprintf("%s:%d: %s of %s", filepath.Join(dispDir, filepath.Base(file)), ob.Line, ob.Kind, ob.Fn)
+			}
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("another package cannot import %s without --viper, since the built-in prover leaves %d of its promises open (first: %s)", dispDir, n, first)
 }
 
 // The generated entry point has its own name while the program is loaded, since
@@ -1148,6 +1182,9 @@ func runTestsWith(targets []string, depCerts []string, cSources []string, verbos
 			}
 			failedGroups++
 			continue
+		}
+		if r.unproven != "" {
+			fmt.Fprintf(os.Stderr, "warning: %s\n", r.unproven)
 		}
 		totalTests += r.numTests
 		totalRan += r.ranTests

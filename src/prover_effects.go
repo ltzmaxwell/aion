@@ -27,7 +27,7 @@ var cBuiltins = func() map[string]bool {
 		ownsAll readsAll slice_u8 slice_i64 slice_f32 slice_str`) {
 		m[n] = true
 	}
-	m[weakNew], m[weakGet] = true, true
+	m[weakNew], m[weakGet], m[sliceLit] = true, true, true
 	return m
 }()
 
@@ -119,7 +119,7 @@ func builtinRetType(ce *CallExpr, arg func(int) TypeRef) TypeRef {
 	if isIntType(n) || isFloatType(n) {
 		return TypeRef{Name: n}
 	}
-	if strings.HasPrefix(n, "make_") {
+	if strings.HasPrefix(n, "make_") || n == sliceLit {
 		if ce.MakeType != nil {
 			return *ce.MakeType
 		}
@@ -332,6 +332,8 @@ type effScan struct {
 	deferred *effects // when set, only deferred statements count and they go here
 	onCall   func(s *effScan, x *CallExpr, kind calleeKind, fn *FnDecl)
 	aliases  map[string]bool // names bound by `with mut` to storage behind a Ref
+	direct   map[string]bool // when set: variables written other than by a call that got the whole variable
+	lending  bool
 }
 
 func (s *effScan) local(name string) (TypeRef, bool) {
@@ -373,6 +375,13 @@ func (s *effScan) writeVar(name string) {
 	}
 	if key, _, ok := s.outer(name); ok {
 		s.eff.places[key] = true
+		s.wrote(key)
+	}
+}
+
+func (s *effScan) wrote(key string) {
+	if s.direct != nil && !s.lending {
+		s.direct[key] = true
 	}
 }
 
@@ -386,6 +395,7 @@ func (s *effScan) writeField(base, field string) {
 	if s.outer != nil {
 		if key, _, ok := s.outer(base); ok {
 			s.eff.places[key+"."+field] = true
+			s.wrote(key)
 			if !s.p.byValueStruct(key) {
 				s.eff.fields[field] = true
 			}
@@ -479,6 +489,9 @@ func (s *effScan) call(x *CallExpr) {
 		s.eff.addHeap(s.p.fnEffects(fn))
 		for i, a := range x.Args {
 			if a.Mode == ModeMut || fn.Params[i].Mode == ModeMut {
+				if s.lendWhole(a.Expr, fn, i) {
+					continue
+				}
 				s.writePlace(a.Expr)
 				s.derefWrite(a.Expr, fn.Params[i].Type)
 			}

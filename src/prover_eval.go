@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"slices"
 	"sort"
 	"strings"
 
@@ -40,12 +41,14 @@ type pstate struct {
 	unsure     int         // path conditions that depend on values which are not inputs
 	left       int         // branches before this point that returned or jumped away
 	inArm      bool        // inside a match arm or switch case, whose condition may not be known
+	promised   []*onlyIf   // promises of calls that wait for their condition, see prover_promises.go
 }
 
 func (p *prover) save() pstate {
 	nf, nl, nr, ng, np := len(p.facts), len(p.later), len(p.laterRng), len(p.guards), len(p.ranged)
 	return pstate{bx: cloneBox(p.bx), facts: p.facts[:nf:nf], env: cloneEnv(p.env), later: p.later[:nl:nl],
-		laterRng: p.laterRng[:nr:nr], ranged: p.ranged[:np:np], guards: p.guards[:ng:ng], incomplete: p.incomplete, unsure: p.unsure, left: p.left, inArm: p.inArm}
+		laterRng: p.laterRng[:nr:nr], ranged: p.ranged[:np:np], guards: p.guards[:ng:ng], incomplete: p.incomplete, unsure: p.unsure, left: p.left, inArm: p.inArm,
+		promised: p.promised[:len(p.promised):len(p.promised)]}
 }
 
 func (p *prover) restore(s pstate) {
@@ -76,8 +79,9 @@ type symVal struct {
 	hasLen bool
 	flds   map[string]lin // "f" for scalars, "len(f)" for lengths
 	cond   *condVal
-	held   bool // a Ref that is certainly not nil
-	lock   int  // for a Ref, see lockRead
+	held   bool     // a Ref that is certainly not nil
+	lock   int      // for a Ref, see lockRead
+	parts  []symVal // the results of a call with several
 }
 
 // condVal remembers what a boolean says, so a branch can use exactly that.
@@ -574,6 +578,11 @@ func (p *prover) evalAll(es ...Expr) []symVal {
 		p.guards = append(p.guards, s.guards[len(base.guards):]...)
 		p.incomplete = p.incomplete || s.incomplete
 		p.unsure += s.unsure - base.unsure
+		for _, o := range s.promised {
+			if !slices.Contains(p.promised, o) {
+				p.promised = append(p.promised, o)
+			}
+		}
 		for v, iv := range s.bx {
 			p.bx[v] = meet(p.bx.get(v), iv)
 		}
@@ -646,11 +655,22 @@ func (p *prover) eval(e Expr) symVal {
 	case *IndexExpr:
 		return p.evalIndex(x)
 	case *SliceExpr:
-		p.evalAll(x.Lo, x.Hi)
+		var base symVal
+		if v := p.lookVar(x.Base); v != nil {
+			base = p.readPlace(v.key, v.ty)
+		}
+		ends := p.evalAll(x.Lo, x.Hi)
 		if t, ok := p.look(x.Base); p.np != nil && !(ok && (t.Name == "Slice" || t.Name == "str")) {
 			p.notModelled(x.Span, "slicing this value is not understood by the prover", "assign it to a variable first")
 		}
-		return p.unknownOf(p.typeOf(x, p.look))
+		lo, hi := ends[0], ends[1]
+		if x.Lo == nil {
+			lo = numVal(TypeRef{Name: "i64"}, linConst(0))
+		}
+		if x.Hi == nil {
+			hi = symVal{num: base.ln, hasNum: base.hasLen}
+		}
+		return p.cut(p.typeOf(x, p.look), base, lo, hi)
 	case *StructLitExpr:
 		return p.evalStructLit(x)
 	case *UnaryExpr:
@@ -921,12 +941,14 @@ func (p *prover) assume(c *condVal, truth bool) {
 			p.inexact()
 			return
 		}
+		old := len(p.facts)
 		for _, k := range cs {
 			if !p.isInputLin(k.L) {
 				p.unsure++
 			}
 			addFact(p.bx, &p.facts, k)
 		}
+		p.settlePromises(old, len(p.promised))
 	}
 }
 
@@ -1179,6 +1201,8 @@ func (p *prover) builtinCall(x *CallExpr, vals []symVal) symVal {
 			p.guards = append(p.guards, cons{n.num, ">="})
 			return symVal{ty: ty, ln: n.num, hasLen: true}
 		}
+	case x.Callee == sliceLit:
+		return symVal{ty: ty, ln: linConst(int64(len(vals))), hasLen: true}
 	case x.Callee == "append" && len(vals) == 2 && vals[0].hasLen:
 		p.bx.tighten(cons{vals[0].ln, ">="})
 		return symVal{ty: ty, ln: p.oneLonger(vals[0].ln), hasLen: true}
@@ -1237,6 +1261,8 @@ func (p *prover) builtinCall(x *CallExpr, vals []symVal) symVal {
 	p.forget(p.effectsOf(func(s *effScan) { s.call(x) }))
 	v := p.unknownOf(ty)
 	switch {
+	case x.Callee == "str_slice" && len(vals) == 3:
+		return p.cut(ty, vals[0], vals[1], vals[2])
 	case x.Callee == "str_find" && len(vals) == 2 && vals[0].hasLen:
 		p.found(v.num, vals[0].ln, vals[1])
 	case x.Callee == "str_byte":
@@ -1263,6 +1289,38 @@ func (p *prover) found(at, ln lin, sub symVal) {
 			addFact(p.bx, &p.facts, cons{room, ">="})
 		}
 	}
+}
+
+// cut is base[lo:hi]. The program moves an end that lies outside to the nearest place inside.
+func (p *prover) cut(ty TypeRef, base, lo, hi symVal) symVal {
+	out := p.unknownOf(ty)
+	if !base.hasLen || !out.hasLen {
+		return out
+	}
+	atLeast0 := func(a, b lin) (lin, bool) { // a - b >= 0, also for the separate checker
+		d, ok := safeSubLin(a, b)
+		if ok {
+			_, ok = proveSure(p.bx, p.facts, cons{d, ">="})
+		}
+		return d, ok
+	}
+	if lo.hasNum && hi.hasNum {
+		if n, ok := atLeast0(hi.num, lo.num); ok {
+			_, low := atLeast0(lo.num, linConst(0))
+			_, high := atLeast0(base.ln, hi.num)
+			if low && high {
+				out.ln = n
+				return out
+			}
+			if d, ok := safeSubLin(n, out.ln); ok {
+				addFact(p.bx, &p.facts, cons{d, ">="})
+			}
+		}
+	}
+	if d, ok := safeSubLin(base.ln, out.ln); ok {
+		addFact(p.bx, &p.facts, cons{d, ">="})
+	}
+	return out
 }
 
 // oneLonger is the length after one more element. A length's linear form may hold a constant
@@ -1387,13 +1445,30 @@ func (p *prover) userCall(x *CallExpr, fn *FnDecl, vals []symVal) symVal {
 		}
 		p.bindArg(post, prm.Name, after)
 	}
+	var res symVal
 	if len(fn.RetTypes) > 0 {
-		return symVal{}
+		for i, t := range fn.RetTypes {
+			r := p.newResult(t)
+			p.bindArg(post, fmt.Sprintf("r%d", i), r)
+			res.parts = append(res.parts, r)
+		}
+	} else {
+		res = p.newResult(fn.RetType)
+		p.bindArg(post, "result", res)
 	}
-	res := p.unknownOf(fn.RetType)
-	if sd, ok := p.structDeclOf(fn.RetType); ok {
+	if fn == p.fn || p.lit != nil && fn == p.around {
+		return res
+	}
+	p.usePromises(fn, post)
+	return res
+}
+
+// newResult is a value that a call returned: nothing is known of it but its type and its rule.
+func (p *prover) newResult(ty TypeRef) symVal {
+	res := p.unknownOf(ty)
+	if sd, ok := p.structDeclOf(ty); ok {
 		tmp := map[string]lin{}
-		p.bindArg(tmp, "r", symVal{ty: fn.RetType})
+		p.bindArg(tmp, "r", symVal{ty: ty})
 		res.flds = map[string]lin{}
 		for _, f := range sd.Fields {
 			if l, ok := tmp["r."+f.Name]; ok {
@@ -1404,22 +1479,6 @@ func (p *prover) userCall(x *CallExpr, fn *FnDecl, vals []symVal) symVal {
 			}
 		}
 		p.assumeRule(res)
-	}
-	p.bindArg(post, "result", res)
-	if fn == p.fn || p.lit != nil && fn == p.around {
-		return res
-	}
-	for _, ct := range fn.Contracts {
-		if ct.Kind != "ensures" {
-			continue
-		}
-		if cs, ok := p.clauseFacts(ct.Expr, fn, post); ok {
-			for _, c := range cs {
-				if !p.bx.proves(c) {
-					addFact(p.bx, &p.facts, c)
-				}
-			}
-		}
 	}
 	return res
 }

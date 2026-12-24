@@ -581,6 +581,61 @@ func f(v i64) i64 {
 }
 > f(1) = 122
 
+== closure-changes-a-part
+: A closure may change a part of an outer `var`
+type P struct { x i64 }
+type S struct { p P  g []i64 }
+func f(a i64) i64 {
+    var s = S{p: P{x: 1}, g: []i64{1, 2}}
+    h := func() { s.p.x = a }
+    k := func() { with mut w := s.g { w[1] = a } }
+    h()
+    k()
+    return s.p.x * 10 + s.g[1]
+}
+> f(4) = 44
+
+== scoped-uses-with-name-through-value
+type S struct { g []i64 }
+func twice(g scoped func(i64) i64) i64 { return g(1) + g(2) }
+func f(a i64) i64 {
+    s := S{g: []i64{a}}
+    h := twice
+    with w := s.g {
+        return h(func(x i64) i64 { return w[0] * x })
+    }
+}
+> f(4) = 12
+
+== kept-closure-inside-lent-one
+type S struct { g []i64 }
+func each(f scoped func()) { f() }
+func main() i64 {
+    s := S{g: []i64{1}}
+    var kept = []func() i64{}
+    with w := s.g {
+        each(func() { push(mut kept, func() i64 { return w[0] }) })
+    }
+    return 0
+}
+> refused E105_SCOPED_ESCAPE
+
+== keeper-is-not-a-lender
+: Where a function type marks a parameter `scoped`, only a function that marks it too fits
+func keep(f func(i64) i64) func(i64) i64 { return f }
+func call(h func(scoped func(i64) i64) func(i64) i64) i64 { return 0 }
+func main() i64 { return call(keep) }
+> refused E200_TYPE_ERROR "it may keep the closure"
+
+== lender-for-a-keeper
+: The other way round is fine
+func ap(g scoped func(i64) i64, x i64) i64 { return g(x) }
+func call(h func(func(i64) i64, i64) i64, x i64) i64 { return h(func(y i64) i64 { return y * 2 }, x) }
+func f(x i64) i64 {
+    return call(ap, x)
+}
+> f(4) = 8
+
 == with-name-cannot-leave
 func keep(g func(i64) i64) func(i64) i64 { return g }
 func main() i64 {

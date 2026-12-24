@@ -298,6 +298,9 @@ type valueUse struct {
 	to    *FnDecl // the side that has to state it too
 }
 
+// namesInText finds quoted text, field names with their dot, and names.
+var namesInText = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|\.?[\pL_][\pL\w]*`)
+
 // promiseParts lists the conjuncts of kind with parameters numbered, so that two sides can be
 // compared; plain says that the running program can test one.
 func promiseParts(s *FnDecl, kind string) (claims []Expr, keys []string, plain []bool) {
@@ -306,14 +309,14 @@ func promiseParts(s *FnDecl, kind string) (claims []Expr, keys []string, plain [
 			continue
 		}
 		for _, e := range conjuncts(ct.Expr) {
-			key := formatExprShort(e)
-			if !strings.ContainsAny(key, "\"'`") {
+			key := namesInText.ReplaceAllStringFunc(formatExprShort(e), func(word string) string {
 				for i, prm := range s.Params {
-					if prm.Name != "" {
-						key = regexp.MustCompile(`(^|[^\w.])`+regexp.QuoteMeta(prm.Name)+`\b`).ReplaceAllString(key, fmt.Sprintf("${1}#%d", i))
+					if prm.Name == word {
+						return fmt.Sprintf("#%d", i)
 					}
 				}
-			}
+				return word
+			})
 			claims, keys, plain = append(claims, e), append(keys, key), append(plain, ct.Kind != "preserves" && !isSpecOnlyExpr(e))
 		}
 	}
@@ -381,6 +384,9 @@ func (p *prover) follows(u valueUse) bool {
 			}
 		}
 		put("result", "#result", fn.RetType)
+		for i, rt := range fn.RetTypes {
+			put(fmt.Sprintf("r%d", i), fmt.Sprintf("#r%d", i), rt)
+		}
 		return out
 	}
 	have := env(u.to)
@@ -395,6 +401,9 @@ func (p *prover) follows(u valueUse) bool {
 		}
 	}
 	cs, ok := p.clauseFacts(u.claim, u.from, env(u.from))
+	if ok {
+		cs, ok = constraints(u.claim, env(u.from)) // all of it: a nil test left out would go unproven
+	}
 	for _, c := range cs {
 		ok = ok && provesRel(bx, facts, c)
 	}
@@ -410,8 +419,8 @@ func (c *Checker) noteStore(e Expr, got, want TypeRef, sp Span) {
 		}
 		for _, m := range id.Methods {
 			if fn := c.findMethod(sn, m.Name); fn != nil && len(fn.Params) > 0 {
-				c.noteStep(&FnDecl{Params: fn.Params[1:], RetType: fn.RetType, Contracts: fn.Contracts},
-					&FnDecl{Params: m.Params, RetType: m.RetType, Contracts: m.Contracts}, fn.Name, sp, Span{})
+				c.noteStep(&FnDecl{Params: fn.Params[1:], RetType: fn.RetType, RetTypes: fn.RetTypes, Contracts: fn.Contracts},
+					&FnDecl{Params: m.Params, RetType: m.RetType, RetTypes: m.RetTypes, Contracts: m.Contracts}, fn.Name, sp, Span{})
 			}
 		}
 		return

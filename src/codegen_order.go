@@ -83,7 +83,7 @@ func builtinEffect(callee string) builtinKind {
 		"str_eq", "str_concat", "str_slice", "str_find", "str_byte", "i64_to_str", "str_to_i64",
 		"str_to_bytes", "bytes_to_str", "len", "sha256_hex", "ed25519_pubkey", "ed25519_sign", "ed25519_verify",
 		"make_map_str_i64", "make_map_str_str", "map_get", "map_has", "map_keys", "append",
-		"proof_assert", "unfold", "fold", "declassify", "old", "wrap_add", "wrap_sub", "wrap_mul", "assert":
+		sliceLit, "proof_assert", "unfold", "fold", "declassify", "old", "wrap_add", "wrap_sub", "wrap_mul", "assert":
 		return builtinPure
 	}
 	for _, p := range []string{"make_slice_", "make_map:", "make_chan:", "make_mutex:"} {

@@ -1435,6 +1435,8 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		return "idmap"
 	case weakNew:
 		return "weak"
+	case sliceLit:
+		return l.cg.valTy(*ex.MakeType)
 	case weakGet:
 		return argTys[1]
 	case "idmap_len":
@@ -1515,7 +1517,7 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 	case "map_keys":
 		if len(argTys) > 0 && strings.HasPrefix(argTys[0], "map:") {
 			kt, _ := l.cg.mapKeyValTy(argTys[0])
-			return "slice:" + kt
+			return keySliceTy(kt)
 		}
 		return "slice:str"
 	case "make_map_str_i64":

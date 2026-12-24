@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -802,6 +803,7 @@ type cgen struct {
 	traceFiles     map[string]string // absolute source path -> name in traces
 	sandbox        *SandboxPolicy    // the unit's sandbox policy, nil outside sandbox mode
 	structs        map[string]*StructDecl
+	keyCmps        map[string]bool // structs with a written key order, see keyCmp
 	enums          map[string]*EnumDecl
 	ifaces         map[string]*InterfaceDecl
 	funcs          map[string]*FnDecl
@@ -1290,12 +1292,19 @@ func genCSplit(f *File) (string, string, error) {
 	for _, mut := range customMutexes {
 		g.emitMutexDef(&out, mut)
 	}
+	for _, id := range f.Interfaces {
+		for _, m := range id.Methods {
+			if len(m.RetTypes) > 1 {
+				fmt.Fprintf(&out, "struct %s {\n", g.ifaceRetC(id.Name, m))
+				g.emitRetFields(&out, m.RetTypes)
+				fmt.Fprintf(&out, "};\n")
+			}
+		}
+	}
 	for _, fn := range f.Funcs {
 		if reach[fn.Name] && len(fn.RetTypes) > 1 {
 			fmt.Fprintf(&out, "typedef struct {\n")
-			for i, rt := range fn.RetTypes {
-				fmt.Fprintf(&out, "    %s r%d;\n", cType(g.valTy(rt)), i)
-			}
+			g.emitRetFields(&out, fn.RetTypes)
 			fmt.Fprintf(&out, "} AionRet_%s;\n", mangleIdent(fn.Name))
 		}
 	}
@@ -1971,8 +1980,13 @@ func (g *cgen) implementsIface(structName string, id *InterfaceDecl) bool {
 		if mfn == nil || len(mfn.Params)-1 != len(m.Params) {
 			return false
 		}
-		if cType(g.valTy(mfn.RetType)) != cType(g.valTy(m.RetType)) {
+		if len(mfn.RetTypes) != len(m.RetTypes) || cType(g.valTy(mfn.RetType)) != cType(g.valTy(m.RetType)) {
 			return false
+		}
+		for i := range m.RetTypes {
+			if cType(g.valTy(mfn.RetTypes[i])) != cType(g.valTy(m.RetTypes[i])) {
+				return false
+			}
 		}
 		for i, p := range m.Params {
 			mp := mfn.Params[i+1]
@@ -1992,14 +2006,34 @@ func (g *cgen) emitIfaceFwd(out *bytes.Buffer, id *InterfaceDecl) {
 	fmt.Fprintf(out, "AION_DEFINE_SLICE(AionSlice_%s, AionIface_%s, ((AionIface_%s){0}), aion_iface_%s_inc(_e), aion_iface_%s_dec(_e))\n\n", id.Name, id.Name, id.Name, id.Name, id.Name)
 }
 
+// ifaceRetC is the C type an interface method returns; several results share a struct r0, r1, ...
+func (g *cgen) ifaceRetC(iface string, m IfaceMethod) string {
+	if len(m.RetTypes) > 1 {
+		return "AionIfaceRet_" + iface + "_" + m.Name
+	}
+	return cType(g.valTy(m.RetType))
+}
+
+func (g *cgen) emitRetFields(out *bytes.Buffer, rets []TypeRef) {
+	for i, rt := range rets {
+		fmt.Fprintf(out, "    %s r%d;\n", cType(g.valTy(rt)), i)
+	}
+}
+
 func (g *cgen) emitIfaceVTable(out *bytes.Buffer, id *InterfaceDecl) {
+	for _, m := range id.Methods {
+		if len(m.RetTypes) > 1 {
+			rc := g.ifaceRetC(id.Name, m)
+			fmt.Fprintf(out, "typedef struct %s %s;\n", rc, rc) // its fields come once every type is defined
+		}
+	}
 	fmt.Fprintf(out, "struct AionVTable_%s {\n    void (*inc)(void*);\n    void (*dec)(void*);\n", id.Name)
 	for _, m := range id.Methods {
 		ps := []string{"void*"}
 		for _, p := range m.Params {
 			ps = append(ps, g.cParamType(p))
 		}
-		fmt.Fprintf(out, "    %s (*m_%s)(%s);\n", cType(g.valTy(m.RetType)), m.Name, strings.Join(ps, ", "))
+		fmt.Fprintf(out, "    %s (*m_%s)(%s);\n", g.ifaceRetC(id.Name, m), m.Name, strings.Join(ps, ", "))
 	}
 	fmt.Fprintf(out, "};\n")
 	fmt.Fprintf(out, "static inline void aion_iface_%s_inc(AionIface_%s x) {\n    if (x.self != NULL && x.vt != NULL) x.vt->inc(x.self);\n}\n", id.Name, id.Name)
@@ -2036,14 +2070,22 @@ func (g *cgen) emitIfaceImpl(out *bytes.Buffer, id *InterfaceDecl, sd *StructDec
 			callArgs = append(callArgs, pn)
 		}
 		tname := fmt.Sprintf("aion_trampm_%s_%s_%s", id.Name, sd.Name, m.Name)
-		retCT := cType(g.valTy(m.RetType))
+		retCT, gotCT, result := g.ifaceRetC(id.Name, m), "", "_r"
+		if gotCT = retCT; len(m.RetTypes) > 1 {
+			gotCT = "AionRet_" + mangleIdent(mfn.Name)
+			var parts []string
+			for i := range m.RetTypes {
+				parts = append(parts, fmt.Sprintf("_r.r%d", i))
+			}
+			result = fmt.Sprintf("(%s){ %s }", retCT, strings.Join(parts, ", "))
+		}
 		// The lock covers the whole call: the body may read the receiver after running the caller's code.
 		lock := "read"
 		if mfn.Params[0].Mode == ModeMut {
 			lock = "mut"
 		}
-		fmt.Fprintf(out, "static %s %s(%s) { if (_p == NULL) aion_fail(AION_MSG_NIL_REF); aion_ref_borrow_%s(_p); %s _r = %s(%s); aion_ref_release_%s(_p); return _r; }\n",
-			retCT, tname, strings.Join(ps, ", "), lock, retCT, cFuncName(mfn.Name), strings.Join(callArgs, ", "), lock)
+		fmt.Fprintf(out, "static %s %s(%s) { if (_p == NULL) aion_fail(AION_MSG_NIL_REF); aion_ref_borrow_%s(_p); %s _r = %s(%s); aion_ref_release_%s(_p); return %s; }\n",
+			retCT, tname, strings.Join(ps, ", "), lock, gotCT, cFuncName(mfn.Name), strings.Join(callArgs, ", "), lock, result)
 		entries = append(entries, tname)
 	}
 	fmt.Fprintf(out, "static const AionVTable_%s aion_vt_%s_%s = { %s };\n", id.Name, id.Name, sd.Name, strings.Join(entries, ", "))
@@ -3282,6 +3324,18 @@ func (g *cgen) multiCall(ce *CallExpr, n int, indent string) (string, []string, 
 		for _, rt := range fn.RetTypes {
 			tys = append(tys, g.valTy(rt))
 		}
+	} else if ty, im := g.ifaceMethodOf(ce); im != nil {
+		if len(im.RetTypes) != n || n < 2 {
+			return "", nil, false
+		}
+		recv, _, _ := strings.Cut(ce.Callee, ".")
+		retC = g.ifaceRetC(strings.TrimPrefix(ty, "iface:"), *im)
+		if callC, ok = g.ifaceCallC(recv, ty, *im, ce); !ok {
+			return "", nil, false
+		}
+		for _, rt := range im.RetTypes {
+			tys = append(tys, g.valTy(rt))
+		}
 	} else if g.isBuiltinCall(ce.Callee) && ce.Callee == "idmap_get" && len(ce.Args) == 2 && n == 2 {
 		if unpin := g.pinBuiltinArgs(ce); unpin != nil {
 			defer unpin()
@@ -3325,8 +3379,14 @@ func (g *cgen) dropResult(c, ty, indent string) {
 // discard evaluates e for its effects and releases every result.
 func (g *cgen) discard(e Expr, indent string) {
 	if ce, ok := e.(*CallExpr); ok {
-		if fn, _, ok := g.resolveCall(ce); ok && len(fn.RetTypes) > 1 {
-			if mr, tys, ok := g.multiCall(ce, len(fn.RetTypes), indent); ok {
+		n := 0
+		if fn, _, ok := g.resolveCall(ce); ok {
+			n = len(fn.RetTypes)
+		} else if _, im := g.ifaceMethodOf(ce); im != nil {
+			n = len(im.RetTypes)
+		}
+		if n > 1 {
+			if mr, tys, ok := g.multiCall(ce, n, indent); ok {
 				for i, ty := range tys {
 					g.dropResult(fmt.Sprintf("%s.r%d", mr, i), ty, indent)
 				}
@@ -4326,6 +4386,49 @@ func (g *cgen) lazyBool(emit func() string) string {
 	return sb.String()
 }
 
+// sliceLiteral builds `[]T{a, b}`, element by element, from left to right.
+func (g *cgen) sliceLiteral(ex *CallExpr) (string, string) {
+	st := g.valTy(*ex.MakeType)
+	et := g.sliceElemValTy(st)
+	plain := scalarType(et) || isFloatType(et)
+	n := 0
+	if plain {
+		n = len(ex.Args)
+	}
+	s := g.hoistTemp(fmt.Sprintf("%s_new(%d)", cType(st), n), st)
+	if plain && n > 8 && !slices.ContainsFunc(ex.Args, func(a CallArg) bool { return !numberLit(a.Expr) }) {
+		vals := make([]string, n) // one copy: a statement for each is slow to compile
+		for i, a := range ex.Args {
+			vc, vt := g.expr(a.Expr)
+			vals[i] = g.coerce(vc, vt, et)
+		}
+		fmt.Fprintf(&g.stmtPre, "{ static const %s all[] = {%s}; memcpy(%s->data, all, sizeof all); }\n", cType(et), strings.Join(vals, ", "), s)
+		return s, st
+	}
+	for i, a := range ex.Args {
+		vc, vt := g.expr(a.Expr)
+		v := g.coerce(vc, vt, et)
+		if plain {
+			fmt.Fprintf(&g.stmtPre, "%s->data[%d] = %s;\n", s, i, v)
+		} else {
+			fmt.Fprintf(&g.stmtPre, "%s_push(%s, %s);\n", cType(st), s, v)
+		}
+	}
+	return s, st
+}
+
+// numberLit reports whether e is a written number or bool, perhaps with a minus.
+func numberLit(e Expr) bool {
+	if u, ok := e.(*UnaryExpr); ok && u.Op == "-" {
+		e = u.X
+	}
+	switch e.(type) {
+	case *IntLitExpr, *FloatLitExpr, *BoolLitExpr:
+		return true
+	}
+	return false
+}
+
 // isBuiltinCall reports whether callee reaches the language's own function: a local
 // function value or a user function of the same name wins over it.
 func (g *cgen) isBuiltinCall(callee string) bool {
@@ -4404,6 +4507,8 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		}
 		sn := strings.TrimPrefix(vt, "struct:")
 		return g.hoistTemp(fmt.Sprintf("aion_ref_%s_new(%s)", sn, vc), "ref:"+sn), "ref:" + sn
+	case sliceLit:
+		return g.sliceLiteral(ex)
 	case weakNew:
 		c, _ := unary()
 		return g.hoistTemp(fmt.Sprintf("aion_weak_new((void*)(%s))", c), "weak"), "weak"
@@ -4640,9 +4745,13 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		kc, kct := argv(1)
 		g.tempSeq++
 		ktmp := fmt.Sprintf("_mk_%d", g.tempSeq)
-		if kct == "str" {
-			fmt.Fprintf(&g.stmtPre, "AionStr %s = %s;\naion_str_inc(%s);\n", ktmp, kc, ktmp)
-			g.stmtTemps = append(g.stmtTemps, rcTemp{name: ktmp, ty: "str"})
+		keep := kct == "str" || strings.HasPrefix(kct, "struct:")
+		if keep {
+			fmt.Fprintf(&g.stmtPre, "%s %s = %s;\n", cType(kct), ktmp, kc)
+			if g.isManagedRC(kct) {
+				fmt.Fprintf(&g.stmtPre, "%s;\n", g.rcInc(ktmp, kct))
+				g.stmtTemps = append(g.stmtTemps, rcTemp{name: ktmp, ty: kct})
+			}
 			kc = ktmp
 		}
 		vc, vct := argv(2)
@@ -4661,7 +4770,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		}
 		kt, vt := g.mapKeyValTy(mt)
 		kval := g.val(kc, kct, kt)
-		if kct != "str" {
+		if !keep {
 			fmt.Fprintf(&g.stmtPre, "%s %s = %s;\n", cType(kt), ktmp, kval)
 			kval = ktmp
 		}
@@ -4736,7 +4845,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	case "map_keys":
 		mc, mt := unary()
 		kt, _ := g.mapKeyValTy(mt)
-		kslice := "slice:" + kt
+		kslice := keySliceTy(kt)
 		return g.hoistTemp(fmt.Sprintf("%s_keys(%s)", cType(mt), mc), kslice), kslice
 	case "flush_stdout":
 		return "aion_flush_stdout()", "i64"
@@ -5170,34 +5279,55 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 // callIface calls im on the interface variable recvName. The receiver is kept alive for the
 // whole call; arguments follow the same rules as for a direct call.
 func (g *cgen) callIface(recvName, ty string, im IfaceMethod, ex *CallExpr) (string, string) {
+	retTy := g.valTy(im.RetType)
+	c, ok := g.ifaceCallC(recvName, ty, im, ex)
+	if retTy == "void" || retTy == "" || !ok {
+		retTy = "i64"
+	}
+	if ok && g.isManagedRC(retTy) {
+		return g.hoistTemp(c, retTy), retTy
+	}
+	return c, retTy
+}
+
+func (g *cgen) ifaceCallC(recvName, ty string, im IfaceMethod, ex *CallExpr) (string, bool) {
 	fn := &FnDecl{Name: strings.TrimPrefix(ty, "iface:") + "." + im.Name, Params: im.Params, RetType: im.RetType}
 	if len(ex.Args) != len(im.Params) {
 		g.fail(ex.Span, "%s expects %d arguments, got %d", fn.Name, len(im.Params), len(ex.Args))
-		return "0", "i64"
+		return "0", false
 	}
 	recv := &IdentExpr{Name: recvName, Span: ex.Span}
 	defer g.pinCallArgs(recv, fn, ex.Args)()
 	rc, _ := g.expr(recv)
 	g.tempSeq++
 	ki := fmt.Sprintf("_ki_%d", g.tempSeq)
-	retTy := g.valTy(im.RetType)
-	call := g.emitProtectedCallExpr(fn, fmt.Sprintf("%s.vt->m_%s", ki, im.Name), ki+".self", ex.Args, cType(retTy), retTy == "void" || retTy == "")
+	retC, void := g.ifaceRetC(strings.TrimPrefix(ty, "iface:"), im), false
+	if retTy := g.valTy(im.RetType); len(im.RetTypes) < 2 && (retTy == "void" || retTy == "") {
+		void = true
+	}
+	call := g.emitProtectedCallExpr(fn, fmt.Sprintf("%s.vt->m_%s", ki, im.Name), ki+".self", ex.Args, retC, void)
 	g.tempSeq++
 	rv := fmt.Sprintf("_rr_%d", g.tempSeq)
-	if retTy == "void" || retTy == "" {
-		retTy = "i64"
+	if void {
+		retC = cType("i64")
 	}
 	cm := g.meaning.Calls[ex]
 	if cm == nil || cm.NilIfaceCheck == nil {
 		g.fail(ex.Span, "internal: missing lowered nil interface check")
-		return "0", retTy
+		return "0", false
 	}
 	c := fmt.Sprintf("({ %s %s = %s; if (%s.vt == NULL) %s; %s; %s %s = %s; %s; %s; })",
-		cType(ty), ki, rc, ki, formatCheckFailC(cm.NilIfaceCheck.Kind), g.rcInc(ki, ty), cType(retTy), rv, call, g.rcDec(ki, ty), rv)
-	if g.isManagedRC(retTy) {
-		return g.hoistTemp(c, retTy), retTy
+		cType(ty), ki, rc, ki, formatCheckFailC(cm.NilIfaceCheck.Kind), g.rcInc(ki, ty), retC, rv, call, g.rcDec(ki, ty), rv)
+	return c, true
+}
+
+// ifaceMethodOf is the interface method that ce calls, and the C-level type of its receiver.
+func (g *cgen) ifaceMethodOf(ce *CallExpr) (string, *IfaceMethod) {
+	recv, meth, dotted := strings.Cut(ce.Callee, ".")
+	if ty, ok := g.lookupOpt(recv); dotted && ok && strings.HasPrefix(ty, "iface:") {
+		return ty, g.ifaces[strings.TrimPrefix(ty, "iface:")].method(meth)
 	}
-	return c, retTy
+	return "", nil
 }
 
 // callFnValue calls the local function value ex.Callee, holding a reference to it for the whole call.

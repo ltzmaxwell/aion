@@ -1452,7 +1452,10 @@ func (a *fileAnalyzer) addOcc(occ SymOcc) {
 		return
 	}
 	if t := a.doc.Toks.list[i]; t.Kind == TokIdent && t.Text != occ.Name {
-		return
+		if t.Text != sourceNames(occ.Name) {
+			return
+		}
+		occ.Name = t.Text
 	}
 	if j, dup := a.occAt[i]; dup {
 		old := &a.res.Occs[j]
@@ -1847,13 +1850,24 @@ func (a *fileAnalyzer) walkStmt(st Stmt) {
 
 	case *WhileStmt:
 		a.walkExpr(s.Cond)
-		for _, cs := range [][]Contract{s.Invariants, s.Decreases} {
-			for _, ct := range cs {
-				a.walkExpr(ct.Expr)
+		contracts := func() {
+			for _, cs := range [][]Contract{s.Invariants, s.Decreases} {
+				for _, ct := range cs {
+					a.walkExpr(ct.Expr)
+				}
 			}
+		}
+		index, counter := rangeIndex(s)
+		if index == "" {
+			contracts()
 		}
 		a.pushScope()
 		a.walkStmts(s.Body)
+		if index != "" { // the parser wrote the counter where the contracts say the index
+			scope := a.scopes[len(a.scopes)-1]
+			scope[counter] = scope[index]
+			contracts()
+		}
 		a.popScope()
 
 	case *SwitchStmt:
@@ -2276,6 +2290,9 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 		for _, arg := range ex.Args {
 			argTypes = append(argTypes, a.walkExpr(arg.Expr))
 		}
+		if ex.Callee == sliceLit {
+			return *ex.MakeType
+		}
 		if strings.HasPrefix(ex.Callee, "make_slice_") {
 			a.addOcc(SymOcc{Span: ex.Span, SymID: "builtin:make", Name: "make", Resolved: true})
 			return TypeRef{Name: "Slice", DType: strings.TrimPrefix(ex.Callee, "make_slice_"), Span: ex.Span}
@@ -2377,8 +2394,9 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 					ret = mapValTypeFromDType(argTypes[0].DType)
 				}
 			case "map_keys":
-				if len(argTypes) >= 1 && argTypes[0].Name == "Map" && strings.HasPrefix(argTypes[0].DType, "i64:") {
-					ret = TypeRef{Name: "Slice", DType: "i64", Span: ex.Span}
+				if len(argTypes) >= 1 && argTypes[0].Name == "Map" && argTypes[0].DType != "" {
+					key, _, _ := strings.Cut(argTypes[0].DType, ":")
+					ret = TypeRef{Name: "Slice", DType: key, Span: ex.Span}
 				}
 			case "sqrt", "rsqrt", "exp", "log", "sin", "cos", "pow":
 				if len(argTypes) >= 1 && argTypes[0].Name != "" {
@@ -2606,13 +2624,13 @@ func formatFnSig(fn *FnDecl) string {
 	sb.WriteByte(')')
 	if len(fn.RetTypes) > 0 {
 		var rs []string
-		for _, r := range fn.RetTypes {
-			rs = append(rs, formatTypeRef(r))
+		for i, r := range fn.RetTypes {
+			rs = append(rs, fn.secretMark(i)+formatTypeRef(r))
 		}
 		fmt.Fprintf(&sb, " (%s)", strings.Join(rs, ", "))
 	} else if fn.RetType.Name != "" {
 		sb.WriteByte(' ')
-		sb.WriteString(formatTypeRef(fn.RetType))
+		sb.WriteString(fn.secretMark(0) + formatTypeRef(fn.RetType))
 	}
 	return sb.String()
 }

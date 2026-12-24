@@ -60,6 +60,18 @@ type IfaceMethod struct {
 	Span      Span
 }
 
+// method finds a method by name; it is nil when there is none, also for no interface at all.
+func (id *InterfaceDecl) method(name string) *IfaceMethod {
+	if id != nil {
+		for i := range id.Methods {
+			if id.Methods[i].Name == name {
+				return &id.Methods[i]
+			}
+		}
+	}
+	return nil
+}
+
 type InterfaceDecl struct {
 	Name     string
 	Methods  []IfaceMethod
@@ -180,6 +192,7 @@ type FnDecl struct {
 	Params     []Param
 	RetType    TypeRef
 	RetTypes   []TypeRef // non-empty for Go-style multi-return: func f() (T1, T2)
+	RetSecret  []bool    // which results are `@secret`; nil when none is marked
 	Contracts  []Contract
 	Body       []Stmt
 	Span       Span
@@ -202,6 +215,7 @@ type VarDeclStmt struct {
 	Secret    bool // true for `@secret var`/`@secret let` (static non-interference / taint tracking)
 	OrderTemp bool // true for compiler-hoisted evaluation-order temporaries
 	MoveTemp  bool // true for compiler-generated single-use ownership transfer from an inner-scope temp
+	RangeOf   bool // Init is the length of what a `range` loop runs over, which must be a slice
 	Name      string
 	Type      *TypeRef
 	Init      Expr
@@ -464,6 +478,7 @@ func (s *DeferStmt) stmtSpan() Span { return s.Span }
 type WithStmt struct {
 	Name     string
 	IsMut    bool
+	Assign   bool // made by the parser for one assignment such as `a.b.c = v`
 	Target   Expr
 	Body     []Stmt
 	Span     Span

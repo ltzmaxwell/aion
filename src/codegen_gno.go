@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"go/format"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -420,7 +421,7 @@ type gnogen struct {
 	inEnsures       bool
 	needMapHas      map[string]bool
 	ifaces          map[string]bool
-	read            map[string]bool   // names the current function reads
+	read            map[*string]bool  // declarations of the current function that are read
 	varMapTypes     map[string]string // var/field -> "str:i64", "str:str", "i64:i64", etc.
 	quantSubst      map[string]string // quantifier element binder -> `view(s)[k]`
 	needHelpers     map[string]bool
@@ -1065,18 +1066,18 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 	g.rtRetNames = nil
 }
 
-// keepUnread uses each name that the function never reads, which Go would refuse.
-func (g *gnogen) keepUnread(buf *bytes.Buffer, ind string, names ...string) {
+// keepUnread uses each declared name that is never read, which Go would refuse.
+func (g *gnogen) keepUnread(buf *bytes.Buffer, ind string, names ...*string) {
 	for _, n := range names {
-		if n != "_" && !g.read[n] {
-			fmt.Fprintf(buf, "%s_ = %s\n", ind, n)
+		if *n != "_" && !g.read[n] {
+			fmt.Fprintf(buf, "%s_ = %s\n", ind, *n)
 		}
 	}
 }
 
-// readNames is every name that the body reads, outside code that only a prover sees.
-func (g *gnogen) readNames(body []Stmt) map[string]bool {
-	read, proofOnly := map[string]bool{}, map[Expr]bool{}
+// readNames is every declaration in the body that is read, outside code that only a prover sees.
+func (g *gnogen) readNames(body []Stmt) map[*string]bool {
+	read, proofOnly := map[*string]bool{}, map[Expr]bool{}
 	hide := func(e Expr) { visitExpr(e, func(x Expr) { proofOnly[x] = true }, nil) }
 	names := func(e Expr) {
 		if proofOnly[e] {
@@ -1084,14 +1085,13 @@ func (g *gnogen) readNames(body []Stmt) map[string]bool {
 		}
 		switch x := e.(type) {
 		case *IdentExpr:
-			read[x.Name] = true
+			read[&x.Name] = true
 		case *IndexExpr:
-			read[x.Base] = true
+			read[&x.Base] = true
 		case *SliceExpr:
-			read[x.Base] = true
+			read[&x.Base] = true
 		case *CallExpr:
-			base, _, _ := strings.Cut(x.Callee, ".")
-			read[base] = true
+			read[&x.Callee] = true
 		}
 	}
 	visitStmts(body, names, func(st Stmt) {
@@ -1110,11 +1110,18 @@ func (g *gnogen) readNames(body []Stmt) map[string]bool {
 				hide(cx)
 			}
 		case *FieldAssignStmt:
-			read[s.Base] = true
+			read[&s.Base] = true
 		case *IndexAssignStmt:
-			read[s.Base] = true
+			read[&s.Base] = true
 		}
 	})
+	r := &nameResolver{scopes: []map[string]*localName{{}}}
+	r.stmts(body)
+	for _, local := range r.all {
+		if slices.ContainsFunc(local.refs, func(use *string) bool { return read[use] }) {
+			read[local.refs[0]] = true
+		}
+	}
 	return read
 }
 
@@ -1364,7 +1371,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				}
 				fmt.Fprintf(buf, "%s%s := %s\n", ind, s.Name, rhs)
 			}
-			g.keepUnread(buf, ind, s.Name)
+			g.keepUnread(buf, ind, &s.Name)
 		case *MultiVarDeclStmt:
 			if cx, ok := s.Init.(*CallExpr); ok {
 				if callee := g.funcs[cx.Callee]; callee != nil {
@@ -1379,7 +1386,9 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				}
 			}
 			fmt.Fprintf(buf, "%s%s := %s\n", ind, strings.Join(s.Names, ", "), g.expr(s.Init))
-			g.keepUnread(buf, ind, s.Names...)
+			for i := range s.Names {
+				g.keepUnread(buf, ind, &s.Names[i])
+			}
 		case *MultiAssignStmt:
 			fmt.Fprintf(buf, "%s%s = %s\n", ind, strings.Join(s.Names, ", "), g.expr(s.Init))
 		case *AssignStmt:
@@ -1547,7 +1556,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				mVar := fmt.Sprintf("_m%d", g.tmpSeq)
 				fmt.Fprintf(buf, "%s%s := %s\n", ind, mVar, scrut)
 				fmt.Fprintf(buf, "%sswitch %s.tag {\n", ind, mVar)
-				for _, arm := range s.Arms {
+				for ai, arm := range s.Arms {
 					armSaved := g.cloneVarTypes()
 					if arm.Wildcard {
 						fmt.Fprintf(buf, "%sdefault:\n", ind)
@@ -1561,7 +1570,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 									break
 								}
 							}
-							g.keepUnread(buf, ind+"\t", arm.Binding)
+							g.keepUnread(buf, ind+"\t", &s.Arms[ai].Binding)
 						}
 					}
 					g.block(buf, arm.Body, ind+"\t")
@@ -1669,6 +1678,10 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				}
 			}
 		case *WithStmt:
+			if s.IsMut && s.Assign {
+				g.failf("an assignment below the first field or element is unsupported in Gno lowering; change a copy and store it back")
+				continue
+			}
 			if s.IsMut {
 				g.failf("with mut projection %q is unsupported in Gno lowering because Gno copies by value (use --viper / emit-vpr)", s.Name)
 				continue
@@ -2319,6 +2332,14 @@ func (g *gnogen) call(ex *CallExpr) string {
 			return fmt.Sprintf("%s_%s", ename, vname)
 		}
 	}
+	if ex.Callee == sliceLit {
+		et := g.sliceElemType(*ex.MakeType)
+		var els []string
+		for _, a := range ex.Args {
+			els = append(els, g.coerceExpr(a.Expr, et))
+		}
+		return fmt.Sprintf("%s{%s}", g.gnoType(*ex.MakeType, false), strings.Join(els, ", "))
+	}
 	if strings.HasPrefix(ex.Callee, "make_slice_") {
 		dt := strings.TrimPrefix(ex.Callee, "make_slice_")
 		elemTy := g.gnoType(TypeRef{Name: "Slice", DType: dt}, false)
@@ -2914,7 +2935,7 @@ func (g *gnogen) exprType(e Expr) TypeRef {
 				return TypeRef{Name: ename}
 			}
 		}
-		if strings.HasPrefix(ex.Callee, "make_slice_") {
+		if ex.Callee == sliceLit || strings.HasPrefix(ex.Callee, "make_slice_") {
 			if ex.MakeType != nil {
 				return *ex.MakeType
 			}
@@ -3038,7 +3059,7 @@ func (g *gnogen) isFreshContainerExpr(e Expr) bool {
 			return true
 		}
 		switch ex.Callee {
-		case "make", "make_map_str_i64", "make_map_str_str", "append", "str_to_bytes", "map_keys":
+		case sliceLit, "make", "make_map_str_i64", "make_map_str_str", "append", "str_to_bytes", "map_keys":
 			return true
 		}
 		if _, ok := g.funcs[ex.Callee]; ok {

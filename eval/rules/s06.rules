@@ -130,6 +130,41 @@ func h(@secret k i64) i64 {
 func main() i64 { return h(1) }
 > refused E109_SECRET_FLOW_LEAK
 
+== secret-marked-result
+: a marked one is always secret in the caller, an unmarked one never is
+func g(@secret k i64) (@secret i64, bool) { return k, true }
+func h(@secret k i64) i64 {
+    a, ok := g(k)
+    if ok { return declassify(a) }
+    return 0
+}
+func main() i64 {
+    print_i64(h(4))
+    return 0
+}
+> prints "4"
+
+== secret-marked-result-leaks
+func g(@secret k i64) (@secret i64, bool) { return k, true }
+func h(@secret k i64) i64 {
+    a, _ := g(k)
+    return a
+}
+func main() i64 { return h(1) }
+> refused E109_SECRET_FLOW_LEAK
+
+== secret-unmarked-result-checked
+: and the body is checked for that
+func g(@secret k i64) (@secret i64, bool) { return k, k > 1 }
+func main() i64 { return 0 }
+> refused E109_SECRET_FLOW_LEAK
+
+== secret-interface-mark-refused
+: Methods of an interface cannot be marked
+type K interface { key() @secret i64 }
+func main() i64 { return 0 }
+> refused E001_PARSE_ERROR
+
 == secret-call-plain-parameter
 func g(k i64) i64 { return 1 }
 func h(@secret k i64) i64 { return declassify(g(k)) }

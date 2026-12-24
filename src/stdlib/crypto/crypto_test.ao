@@ -130,7 +130,7 @@ func test_x25519_rfc7748_and_csprng() {
     ab, abok := X25519Dh(a_priv, b_pub)
     ba, baok := X25519Dh(b_priv, a_pub)
     want_ss := "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
-    assert(abok && baok && BytesToHex(ab) == want_ss && ConstantTimeEq(ab, ba), "RFC 7748 6.1 shared secret")
+    assert(abok && baok && BytesToHex(declassify(ab)) == want_ss && declassify(ConstantTimeEq(ab, ba)), "RFC 7748 6.1 shared secret")
 
     // Reject all-zero low-order peer point
     zero32 := make([]u8, 32)
@@ -140,16 +140,16 @@ func test_x25519_rfc7748_and_csprng() {
     // Live OS CSPRNG ephemeral keypair agreement + AEAD roundtrip (TM2 SecretConnection pattern!)
     ep1_priv, ep1_pub, ep1_ok := X25519KeypairFromSeed(csprng_bytes(32))
     ep2_priv, ep2_pub, ep2_ok := X25519KeypairFromSeed(csprng_bytes(32))
-    assert(ep1_ok && ep2_ok && !ConstantTimeEq(ep1_priv, ep2_priv), "CSPRNG generates distinct keys")
+    assert(ep1_ok && ep2_ok && !declassify(ConstantTimeEq(ep1_priv, ep2_priv)), "CSPRNG generates distinct keys")
     ss1, ok_s1 := X25519Dh(ep1_priv, ep2_pub)
     ss2, ok_s2 := X25519Dh(ep2_priv, ep1_pub)
-    assert(ok_s1 && ok_s2 && ConstantTimeEq(ss1, ss2), "ephemeral X25519 DH agreement")
+    assert(ok_s1 && ok_s2 && declassify(ConstantTimeEq(ss1, ss2)), "ephemeral X25519 DH agreement")
 
     nonce := csprng_bytes(12)
     msg := str_to_bytes("tm2-secret-connection-frame")
-    frame, fok := Chacha20poly1305Seal(ss1, nonce, msg, str_to_bytes("p2p-v1"))
+    frame, fok := Chacha20poly1305Seal(declassify(ss1), nonce, msg, str_to_bytes("p2p-v1"))
     assert(fok, "ephemeral AEAD seal")
-    plain, pok := Chacha20poly1305Open(ss2, nonce, frame, str_to_bytes("p2p-v1"))
+    plain, pok := Chacha20poly1305Open(declassify(ss2), nonce, frame, str_to_bytes("p2p-v1"))
     assert(pok && ConstantTimeEq(plain, msg), "ephemeral AEAD open")
 }
 
