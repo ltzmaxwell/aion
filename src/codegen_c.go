@@ -1717,6 +1717,9 @@ func (g *cgen) valTy(t TypeRef) string {
 	if t.Name == "IdMap" {
 		return "idmap"
 	}
+	if t.Name == weakCell {
+		return "weak"
+	}
 	if t.Name == "Chan" {
 		return "chan:" + g.containerKey(t)
 	}
@@ -1748,7 +1751,7 @@ func (g *cgen) structHasRCSeen(name string, seen map[string]bool) bool {
 	}
 	for _, fld := range sd.Fields {
 		ft := g.valTy(fld.Type)
-		if ft == "str" || ft == "idmap" || isCapManagedRC(ft) || strings.HasPrefix(ft, "slice:") || strings.HasPrefix(ft, "map:") || strings.HasPrefix(ft, "chan:") || strings.HasPrefix(ft, "mutex:") || strings.HasPrefix(ft, "enum:") || strings.HasPrefix(ft, "ref:") || strings.HasPrefix(ft, "iface:") || strings.HasPrefix(ft, "fn:") {
+		if ft == "str" || ft == "idmap" || ft == "weak" || isCapManagedRC(ft) || strings.HasPrefix(ft, "slice:") || strings.HasPrefix(ft, "map:") || strings.HasPrefix(ft, "chan:") || strings.HasPrefix(ft, "mutex:") || strings.HasPrefix(ft, "enum:") || strings.HasPrefix(ft, "ref:") || strings.HasPrefix(ft, "iface:") || strings.HasPrefix(ft, "fn:") {
 			return true
 		}
 		if strings.HasPrefix(ft, "struct:") {
@@ -1765,7 +1768,7 @@ func (g *cgen) structHasRC(name string) bool {
 }
 
 func (g *cgen) isManagedRC(ty string) bool {
-	if ty == "str" || ty == "idmap" || isCapManagedRC(ty) || strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "map:") || strings.HasPrefix(ty, "chan:") || strings.HasPrefix(ty, "mutex:") || strings.HasPrefix(ty, "enum:") || strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "iface:") || strings.HasPrefix(ty, "fn:") {
+	if ty == "str" || ty == "idmap" || ty == "weak" || isCapManagedRC(ty) || strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "map:") || strings.HasPrefix(ty, "chan:") || strings.HasPrefix(ty, "mutex:") || strings.HasPrefix(ty, "enum:") || strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "iface:") || strings.HasPrefix(ty, "fn:") {
 		return true
 	}
 	if strings.HasPrefix(ty, "struct:") {
@@ -1801,6 +1804,8 @@ func (g *cgen) rcInc(expr, ty string) string {
 		return fmt.Sprintf("aion_str_inc(%s)", expr)
 	case ty == "idmap":
 		return fmt.Sprintf("AionIdMap_inc(%s)", expr)
+	case ty == "weak":
+		return fmt.Sprintf("aion_weak_inc(%s)", expr)
 	case ty == "cap:Dir":
 		return fmt.Sprintf("aion_cap_dir_inc(%s)", expr)
 	case ty == "cap:Rand":
@@ -1827,6 +1832,8 @@ func (g *cgen) rcDec(expr, ty string) string {
 		return fmt.Sprintf("aion_str_dec(%s)", expr)
 	case ty == "idmap":
 		return fmt.Sprintf("AionIdMap_dec(%s)", expr)
+	case ty == "weak":
+		return fmt.Sprintf("aion_weak_dec(%s)", expr)
 	case ty == "cap:Dir":
 		return fmt.Sprintf("aion_cap_dir_dec(%s)", expr)
 	case ty == "cap:Rand":
@@ -2088,7 +2095,7 @@ func (g *cgen) emitStructHelpers(out *bytes.Buffer, sd *StructDecl) {
 	fmt.Fprintf(out, "    AionStruct_%s* p = (AionStruct_%s*)aion_rc_alloc((int64_t)sizeof(AionStruct_%s));\n", sd.Name, sd.Name, sd.Name)
 	fmt.Fprintf(out, "    aion_struct_%s_inc(init);\n    *p = init;\n    return p;\n}\n", sd.Name)
 	fmt.Fprintf(out, "static inline void aion_ref_%s_inc(AionStruct_%s* p) {\n    if (p != NULL) aion_rc_inc(p);\n}\n", sd.Name, sd.Name)
-	fmt.Fprintf(out, "static void aion_ref_%s_destroy(void* _raw) {\n    AionStruct_%s* p = (AionStruct_%s*)_raw;\n    aion_struct_%s_dec(*p);\n    aion_rc_free_header(p);\n}\n", sd.Name, sd.Name, sd.Name, sd.Name)
+	fmt.Fprintf(out, "static void aion_ref_%s_destroy(void* _raw) {\n    AionStruct_%s* p = (AionStruct_%s*)_raw;\n    aion_struct_%s_dec(*p);\n    aion_ref_free_header(p);\n}\n", sd.Name, sd.Name, sd.Name, sd.Name)
 	fmt.Fprintf(out, "static inline void aion_ref_%s_dec(AionStruct_%s* p) {\n", sd.Name, sd.Name)
 	fmt.Fprintf(out, "    if (p != NULL && aion_rc_dec_check(p)) {\n        aion_drop_run((void*)p, aion_ref_%s_destroy);\n    }\n}\n", sd.Name)
 	fmt.Fprintf(out, "static inline void aion_ref_%s_dec_void(void* p) { aion_ref_%s_dec((AionStruct_%s*)p); }\n", sd.Name, sd.Name, sd.Name)
@@ -2305,6 +2312,8 @@ func cType(ty string) string {
 		return "AionStr"
 	case "idmap":
 		return "AionIdMap"
+	case "weak":
+		return "AionWeak"
 	case "slice:u8":
 		return "AionSliceU8"
 	case "slice:i64":
@@ -2735,7 +2744,7 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	}
 	if len(fn.RetTypes) > 1 {
 		fmt.Fprintf(&buf, "    return (AionRet_%s){0};\n", mangleIdent(fn.Name))
-	} else if rt := g.valTy(fn.RetType); strings.HasPrefix(rt, "slice:") || strings.HasPrefix(rt, "map:") || strings.HasPrefix(rt, "chan:") || strings.HasPrefix(rt, "mutex:") || strings.HasPrefix(rt, "ref:") || rt == "cap:Rand" || rt == "idmap" {
+	} else if rt := g.valTy(fn.RetType); strings.HasPrefix(rt, "slice:") || strings.HasPrefix(rt, "map:") || strings.HasPrefix(rt, "chan:") || strings.HasPrefix(rt, "mutex:") || strings.HasPrefix(rt, "ref:") || rt == "cap:Rand" || rt == "idmap" || rt == "weak" {
 		buf.WriteString("    return NULL;\n")
 	} else if strings.HasPrefix(rt, "struct:") || strings.HasPrefix(rt, "enum:") || strings.HasPrefix(rt, "iface:") || strings.HasPrefix(rt, "fn:") || strings.HasPrefix(rt, "cap:") || rt == "str" {
 		fmt.Fprintf(&buf, "    return (%s){0};\n", cType(rt))
@@ -3682,7 +3691,7 @@ func (g *cgen) val(c, t, want string) string {
 	if strings.HasPrefix(want, "map:") || strings.HasPrefix(want, "slice:") || strings.HasPrefix(want, "ref:") ||
 		strings.HasPrefix(want, "chan:") || strings.HasPrefix(want, "mutex:") || strings.HasPrefix(want, "struct:") ||
 		strings.HasPrefix(want, "enum:") || strings.HasPrefix(want, "iface:") || strings.HasPrefix(want, "fn:") ||
-		strings.HasPrefix(want, "cap:") || want == "str" || want == "idmap" || t == "idmap" || isSimdType(want) {
+		strings.HasPrefix(want, "cap:") || want == "str" || want == "idmap" || t == "idmap" || want == "weak" || t == "weak" || isSimdType(want) {
 		g.fail(Span{}, "type mismatch: cannot cast %q to %q", t, want)
 		return c
 	}
@@ -4391,6 +4400,13 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		}
 		sn := strings.TrimPrefix(vt, "struct:")
 		return g.hoistTemp(fmt.Sprintf("aion_ref_%s_new(%s)", sn, vc), "ref:"+sn), "ref:" + sn
+	case weakNew:
+		c, _ := unary()
+		return g.hoistTemp(fmt.Sprintf("aion_weak_new((void*)(%s))", c), "weak"), "weak"
+	case weakGet:
+		c, _ := argv(0)
+		_, rt := argv(1)
+		return g.hoistTemp(fmt.Sprintf("(%s)aion_weak_get(%s)", cType(rt), c), rt), rt
 	case "is_nil":
 		c, _ := unary()
 		return fmt.Sprintf("((%s) == NULL)", c), "bool"

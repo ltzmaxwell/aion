@@ -316,6 +316,7 @@ var calmBuiltins = func() map[string]bool {
 		print_str print_i64 print_byte print_f32 print_f64 flush_stdout time_ms`) {
 		m[n] = true
 	}
+	m[weakNew], m[weakGet] = true, true
 	return m
 }()
 

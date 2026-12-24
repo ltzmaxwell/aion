@@ -281,7 +281,7 @@ func (r *nameResolver) store(p *string) {
 
 func (r *nameResolver) apply() {
 	for _, b := range r.all {
-		if !b.hides && !(b.called && (r.own[b.name] || isBuiltinName(b.name))) && !(b.member && r.outer[b.name]) && !r.bare[b.name] {
+		if !b.hides && !(b.called && (r.own[b.name] || isBuiltinName(b.name) || b.name == "Weak")) && !(b.member && r.outer[b.name]) && !r.bare[b.name] {
 			continue
 		}
 		fresh := r.fresh(b.name)

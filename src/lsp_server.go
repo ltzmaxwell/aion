@@ -574,6 +574,9 @@ func (s *LSPServer) resolveSymDefLocked(doc *LSPDoc, symID string) *SymDef {
 		if d := preludeEnumSym(name); d != nil {
 			return d
 		}
+		if symID == weakValueSym.ID {
+			return weakValueSym
+		}
 		return preludeStructSym(name)
 	}
 	return nil
@@ -1735,6 +1738,8 @@ func (s *LSPServer) dotCompletionsLocked(doc *LSPDoc, pkg *LSPPackage, pos LSPPo
 		for _, m := range pkg.methodsForType(sn) {
 			addMethod(m)
 		}
+	} else if m := pkg.lookupMethod(sn, "Value"); m == weakValueSym {
+		addMethod(m)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].SortText < items[j].SortText })
 	return items

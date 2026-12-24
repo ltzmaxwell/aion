@@ -98,7 +98,7 @@ func (c *Checker) checkTypeKnown(t TypeRef, sp Span) *Diagnostic {
 		}
 	}
 	switch t.Name {
-	case "", "bool", "str", "f32", "f64", "u8x16", "u8x32", "f32x4", "i32x4", "IdMap":
+	case "", "bool", "str", "f32", "f64", "u8x16", "u8x32", "f32x4", "i32x4", "IdMap", weakCell:
 		return nil
 	case "Slice", "Ref", "Chan", "Mutex", "Map":
 		if idmapInContainer(t) {
@@ -137,11 +137,18 @@ func (c *Checker) checkTypeKnown(t TypeRef, sp Span) *Diagnostic {
 		}
 		return nil
 	}
+	if sd := c.structs[t.Name]; sd != nil && sd.WeakOf != nil {
+		return c.checkTypeKnown(*sd.WeakOf, sp)
+	}
 	if isIntType(t.Name) || isCapType(t.Name) || c.structs[t.Name] != nil || c.enums[t.Name] != nil || c.ifaces[t.Name] != nil {
 		return nil
 	}
 	if c.generic[t.Name] {
-		return c.typeErr(sp, "generic type %s needs type arguments, e.g. `%s[i64]`", t.Name, t.Name)
+		eg := "i64"
+		if t.Name == "Weak" {
+			eg = "Node"
+		}
+		return c.typeErr(sp, "generic type %s needs type arguments, e.g. `%s[%s]`", t.Name, t.Name, eg)
 	}
 	return c.typeErr(sp, "unknown type %q", t.Name)
 }
@@ -619,7 +626,7 @@ func isPureBuiltin(name string) bool {
 	case "new", "is_nil", "len", "cap", "append", "push",
 		"slice_u8", "slice_i64", "slice_f32", "slice_str",
 		"make_map_str_i64", "make_map_str_str", "map_set", "map_get", "map_has", "map_del", "map_keys",
-		"idmap_new", "idmap_put", "idmap_get", "idmap_len",
+		"idmap_new", "idmap_put", "idmap_get", "idmap_len", weakNew,
 		"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
 		"wrap_add", "wrap_sub", "wrap_mul",
 		"rsqrt", "sqrt", "exp", "log", "cos", "sin", "pow",
@@ -643,7 +650,8 @@ func isObjectCapBuiltin(name string) bool {
 	}
 	switch name {
 	case "chan_send", "chan_try_send", "chan_recv", "chan_try_recv", "chan_recv_timeout",
-		"chan_close", "chan_len", "chan_select", "mutex_get", "mutex_set":
+		"chan_close", "chan_len", "chan_select", "mutex_get", "mutex_set",
+		weakGet: // its answer changes when the object goes away
 		return true
 	}
 	return false
@@ -691,6 +699,9 @@ func (c *Checker) typeContainsCap(ty TypeRef, seen map[string]bool) bool {
 			return false
 		}
 		seen[sn] = true
+		if sd.WeakOf != nil && c.typeContainsCap(*sd.WeakOf, seen) {
+			return true
+		}
 		for _, fld := range sd.Fields {
 			if c.typeContainsCap(fld.Type, seen) {
 				return true
@@ -1184,11 +1195,15 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 				}
 				// A kernel gets a bare pointer and a length, so it has no capacity to read.
 				if isImpureBuiltin(ce.Callee) || root.Attr == "kernel" && ce.Callee == "cap" {
+					shown := ce.Callee
+					if shown == weakGet {
+						shown = "Weak.Value"
+					}
 					found = &Diagnostic{
 						ErrorCode:     "E106_IMPURE_EFFECT",
 						File:          c.file,
 						Span:          sp,
-						Message:       fmt.Sprintf("@%s function %q cannot perform side effect via %q", root.Attr, root.Name, ce.Callee),
+						Message:       fmt.Sprintf("@%s function %q cannot perform side effect via %q", root.Attr, root.Name, shown),
 						SuggestedEdit: "remove the side-effecting call or drop `@" + root.Attr + "` from the function signature",
 					}
 					return
@@ -2462,7 +2477,7 @@ func (c *Checker) checkAssignType(got, want TypeRef, sp Span, where string) *Dia
 		if got.Name != want.Name || (want.DType != "" && got.DType != "" && got.DType != want.DType) {
 			return mismatch("")
 		}
-	case "str", "Func", "IdMap":
+	case "str", "Func", "IdMap", weakCell:
 		if got.Name != want.Name || (want.Name == "Func" && !funcSigMatches(got, want)) {
 			return mismatch("")
 		}
@@ -2576,8 +2591,10 @@ func (c *Checker) checkRefBuiltinArgs(callee string, args []CallArg, argTypes []
 		case "is_nil", "thread_spawn", "chan_send", "chan_try_send", "mutex_set", "assert", "proof_assert",
 			"old", "ite", "unchanged", "has", "owns", "reads", "ownsAll", "readsAll", "unfold", "fold", "declassify":
 			ok = true
-		case "idmap_put", "idmap_get":
+		case "idmap_put", "idmap_get", weakGet:
 			ok = i == 1
+		case weakNew:
+			ok = i == 0
 		case "push", "append":
 			ok = i == 1 && len(argTypes) > 0 && argTypes[0].Name == "Slice" &&
 				!scalarSlot(c.elemTypeFromKey(argTypes[0].DType, at.Span))
@@ -4628,6 +4645,11 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				Message:   fmt.Sprintf("unknown struct type %q", ex.TypeName),
 			}
 		}
+		if sd.WeakOf != nil {
+			if err := c.checkTypeKnown(*sd.WeakOf, ex.Span); err != nil {
+				return TypeRef{}, err
+			}
+		}
 		fieldSet := make(map[string]*StructField, len(sd.Fields))
 		for idx := range sd.Fields {
 			fieldSet[sd.Fields[idx].Name] = &sd.Fields[idx]
@@ -5255,6 +5277,13 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		if err := c.checkFnVisible(calleeFn, ex.Span); err != nil {
 			return TypeRef{}, err
 		}
+		if calleeFn != nil && calleeFn.Pkg == preludeOriginPkg {
+			ret := calleeFn.RetType
+			ret.Span = Span{}
+			if err := c.checkTypeKnown(ret, ex.Span); err != nil {
+				return TypeRef{}, err
+			}
+		}
 		if isBuiltinName(ex.Callee) {
 			// Later passes know built-ins by name. Locals were renamed, imported functions are qualified;
 			// a package may reuse an outside-world name such as sleep_ms: no proof gives it a value.
@@ -5769,6 +5798,10 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				return TypeRef{}, err
 			}
 			return TypeRef{Name: "Ref", DType: argTypes[0].Name, Span: ex.Span}, nil
+		case weakNew:
+			return TypeRef{Name: weakCell, Span: ex.Span}, nil
+		case weakGet:
+			return argTypes[1], nil
 		case "is_nil":
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
 		case "str_cmp":
@@ -6280,6 +6313,9 @@ func (c *Checker) typeIsNonSend(ty TypeRef, seen map[string]bool) (bool, string)
 			return false, ""
 		}
 		seen["S:"+sd.Name] = true
+		if sd.WeakOf != nil {
+			return true, "Weak[" + sd.WeakOf.Name + "]"
+		}
 		for _, fld := range sd.Fields {
 			if ns, why := c.typeIsNonSend(fld.Type, seen); ns {
 				return true, fmt.Sprintf("%s.%s (%s)", sd.Name, fld.Name, why)
@@ -6509,6 +6545,7 @@ var builtinSigs = map[string]builtinSig{
 	"make_map_str_i64": {"", "Map:str:i64"}, "make_map_str_str": {"", "Map:str:str"},
 	"is_nil": {"any", "bool"}, "len": {"any", "i64"}, "map_has": {"any any", "i64"}, "map_set": {"any any any", "i64"}, "map_del": {"any any", "i64"},
 	"map_get": {"any any", ""}, "map_keys": {"any", ""}, "push": {"any any", "i64"}, "append": {"any any", ""}, "new": {"any", ""},
+	weakNew: {"any", weakCell}, weakGet: {"any any", ""},
 	"idmap_new": {"", "IdMap"}, "idmap_put": {"any any i64", "i64"}, "idmap_get": {"any any", ""}, "idmap_len": {"any", "i64"},
 	"chan_send": {"any any", "i64"}, "chan_try_send": {"any any", "i64"}, "chan_recv": {"any", ""}, "chan_try_recv": {"any", ""},
 	"chan_recv_timeout": {"any i64", ""}, "chan_len": {"any", "i64"}, "chan_close": {"any", "i64"},

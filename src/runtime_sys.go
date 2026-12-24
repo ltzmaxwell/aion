@@ -565,6 +565,64 @@ static KSLICE NAME##_keys(NAME m) { \
 AION_DEFINE_MAP(AionMapStrI64, int64_t, 0,                (void)0,          (void)0)
 AION_DEFINE_MAP(AionMapStrStr, AionStr, aion_str_lit(""), aion_str_inc(_v), aion_str_dec(_v))
 
+// Weak references: the high half of a Ref object's size counts the AionWeak values that point to
+// it, plus one while the object lives, so the header is freed once, by whoever leaves last.
+typedef void* AionWeak;
+#define AION_WEAK_ONE ((int64_t)1 << 32)
+#ifdef AION_SINGLE_THREADED
+#define AION_WEAK_ADD(h, n) ((h)->size += (n))
+#define AION_WEAK_LOAD(p) (*(p))
+#else
+#define AION_WEAK_LOAD(p) __atomic_load_n((p), __ATOMIC_ACQUIRE)
+#define AION_WEAK_ADD(h, n) __atomic_add_fetch(&(h)->size, (n), __ATOMIC_ACQ_REL)
+#endif
+static inline void aion_weak_inc(AionWeak w) {
+    if (w == NULL) return;
+    AionRcHeader* h = ((AionRcHeader*)w) - 1;
+    if (AION_UNLIKELY(AION_WEAK_LOAD(&h->size) > INT64_MAX - 2 * AION_WEAK_ONE)) aion_fail("too many weak references to one object");
+    AION_WEAK_ADD(h, AION_WEAK_ONE);
+}
+static inline void aion_weak_dec(AionWeak w) {
+    if (w == NULL) return;
+    AionRcHeader* h = ((AionRcHeader*)w) - 1;
+    if (AION_WEAK_ADD(h, -AION_WEAK_ONE) < AION_WEAK_ONE) aion_rc_free_header(w);
+}
+static AionWeak aion_weak_new(void* p) {
+    if (p == NULL) return NULL;
+    AionRcHeader* h = ((AionRcHeader*)p) - 1;
+#ifdef AION_SINGLE_THREADED
+    if (h->size < AION_WEAK_ONE) h->size += AION_WEAK_ONE;
+#else
+    int64_t cur = __atomic_load_n(&h->size, __ATOMIC_ACQUIRE);
+    while (cur < AION_WEAK_ONE &&
+           !__atomic_compare_exchange_n(&h->size, &cur, cur + AION_WEAK_ONE, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
+#endif
+    aion_weak_inc(p);
+    return p;
+}
+// Returns the object with one more reference to it, or NULL once its last reference is gone.
+static void* aion_weak_get(AionWeak w) {
+    if (w == NULL) return NULL;
+    AionRcHeader* h = ((AionRcHeader*)w) - 1;
+#ifdef AION_SINGLE_THREADED
+    if (h->rc == 0) return NULL;
+    h->rc++;
+#else
+    int64_t cur = __atomic_load_n(&h->rc, __ATOMIC_ACQUIRE);
+    do {
+        if (cur == 0) return NULL;
+    } while (!__atomic_compare_exchange_n(&h->rc, &cur, cur + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+#endif
+    AION_STAT_INC(aion_stat_rc_incs);
+    return w;
+}
+// Frees the memory of a Ref object whose fields are dropped, unless a weak reference is left.
+static inline void aion_ref_free_header(void* p) {
+    AionRcHeader* h = ((AionRcHeader*)p) - 1;
+    if (AION_UNLIKELY(AION_WEAK_LOAD(&h->size) >= AION_WEAK_ONE)) aion_weak_dec(p);
+    else aion_rc_free_header(p);
+}
+
 // Identity map: Ref keys -> i64 by object identity (SPEC.md §2.2). Each key holds one RC
 // reference; entries stay in insertion order so drops never depend on addresses.
 typedef struct { void* k; void (*dec)(void*); int64_t v; } AionIdMapEntry;

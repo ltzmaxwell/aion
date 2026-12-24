@@ -474,6 +474,11 @@ func (m *monomorphizer) instantiateStruct(tmpl *StructDecl, args []TypeRef, sp S
 		Pkg:        tmpl.Pkg,
 		Imported:   false,
 	}
+	if tmpl.WeakOf != nil {
+		of := args[0]
+		of.Span = Span{} // each use reports its own place
+		inst.WeakOf = &of
+	}
 	m.nameCopy(cname, tmpl.Name, args)
 	// Register before rewriting fields to allow recursive Ref[Node[T]]!
 	m.concreteStructs[cname] = inst
@@ -614,7 +619,8 @@ func (m *monomorphizer) cloneAndSubstFn(tmpl *FnDecl, cname string, env map[stri
 		EndSpan:   tmpl.EndSpan,
 		File:      tmpl.File,
 		Pkg:       tmpl.Pkg,
-		Imported:  false,
+		Imported:  tmpl.Pkg == preludeOriginPkg, // the compiler answers for its own
+		Ends:      tmpl.Ends,
 		Template:  tmpl,
 	}
 	if tmpl.Recv != nil {

@@ -100,6 +100,7 @@ Aion has **no garbage collector** and **no Rust `'a` lifetime annotations**. Ins
 4. **Shared Heap Objects (`Ref[T]`) + Runtime Exclusivity:**
    - When you *want* shared heap identity (trees, graphs, VM cells), allocate `p := new(Node{...})` (`Ref[Node]`).
    - `Ref[T]` carries a `borrow_state` counter in its RC header and **traps at runtime** if you pass the same `Ref[T]` as both `mut` and `borrow`/`mut` in one call.
+   - Two objects that hold each other never go away (exit `99`). Make the link that goes back a `Weak[T]`: `Parent: Weak(root)`, then `p := kid.Parent.Value()`, which is `nil` once the parent is gone.
 5. **Lexical `region name { ... }` Arenas:** scope temporary scratch allocations for deterministic O(1) teardown.
 
 👉 Run the example to see CoW isolation + `Ref[T]` + `region` with `0 RC leaks`. Then click **Try Breaking It** to watch `Ref[T]` runtime exclusivity trap a `mut + read` alias!

@@ -111,7 +111,7 @@ Aion aims for **zero-GC native performance without Rust's `'a` lifetimes**:
   - **Shared Identity (`Ref[T]`):** Enforces single-writer / multi-reader exclusivity at runtime via `borrow_state` (similar to `Rc<RefCell<T>>` / Swift ARC exclusivity).
 - **Lexical Arenas (`region`):** Temporary bulk allocations can live in a scoped arena and be freed all at once on block exit.
 - **Self-Auditing Leak Check:** A global counter (`aion_live_allocs`) tracks every live heap allocation; on process exit, any non-zero count prints the leak count and exits with code **99**.
-- **Trade-off:** Predictable latency, no GC pauses, no `'a` lifetimes, and value-semantic safety — with the classic RC caveat that **reference cycles** in `Ref[T]` won't hit `rc == 0` on their own (caught loudly by exit code `99`).
+- **Trade-off:** Predictable latency, no GC pauses, no `'a` lifetimes, and value-semantic safety — with the classic RC caveat that **reference cycles** in `Ref[T]` won't hit `rc == 0` on their own (caught loudly by exit code `99`); make the link that goes back a `Weak[T]`, which does not count.
 
 ---
 
@@ -126,7 +126,7 @@ Aion aims for **zero-GC native performance without Rust's `'a` lifetimes**:
 | **Containers (`[]T`, `Map`)** | Aliased reference types | Owned (`Vec`/`HashMap`), explicit `.clone()` | CoW value semantics (`rc == 1` mutates in place) |
 | **Shared Heap Object** | Any GC pointer | `Rc<RefCell<T>>` / `Arc<Mutex<T>>` | `Ref[T]` (RC + runtime exclusivity) |
 | **Single- vs Multi-Thread RC** | N/A (always GC) | Manual choice (`Rc` vs `Arc`) | Automatic (`Spawn` reachability → non-atomic vs C11 atomic) |
-| **Reference Cycles** | Collected automatically by GC | Leaks under `Rc`/`Arc` (use `Weak`) | Leaks under `Ref[T]` (flagged on exit with code `99`) |
+| **Reference Cycles** | Collected automatically by GC | Leaks under `Rc`/`Arc` (use `Weak`) | Leaks under `Ref[T]` (use `Weak`; flagged on exit with code `99`) |
 | **Memory Leak Behavior** | Logical leaks (retained roots) stay silent | `Rc` cycles or `mem::forget` stay silent | Runtime exit check fails loudly (`aion_live_allocs != 0` → exit `99`) |
 | **Best Mental Model** | *"Let the runtime clean up reachable graphs"* | *"Prove single ownership & lifetimes statically"* | *"Values on stack, non-escaping borrows, CoW/RC on heap"* |
 

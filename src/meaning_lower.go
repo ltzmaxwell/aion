@@ -1433,6 +1433,10 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		return "i64"
 	case "idmap_new":
 		return "idmap"
+	case weakNew:
+		return "weak"
+	case weakGet:
+		return argTys[1]
 	case "idmap_len":
 		return "i64"
 	case "idmap_put":

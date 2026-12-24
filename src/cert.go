@@ -355,7 +355,7 @@ func usedTemplates(f *File) map[*FnDecl]bool {
 func importedUses(f *File) (out []string) {
 	imported := map[string]bool{}
 	for _, fn := range f.Funcs {
-		imported[fn.Name] = fn.Imported && !fn.Ghost
+		imported[fn.Name] = fn.Imported && !fn.Ghost && fn.Pkg != preludeOriginPkg
 	}
 	use := func(e Expr) {
 		if c, ok := e.(*CallExpr); ok && imported[c.Callee] {

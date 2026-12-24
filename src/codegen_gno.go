@@ -770,6 +770,9 @@ func (g *gnogen) gnoType(t TypeRef, asParam bool) string {
 	case "Chan", "Mutex":
 		g.failf("concurrency handle type %s[%s] is unsupported in Gno lowering (use --viper / emit-vpr)", t.Name, t.DType)
 		return t.Name
+	case weakCell:
+		g.failf("Weak[T] is unsupported in Gno lowering (native C target only)")
+		return "Weak"
 	case "IdMap":
 		g.failf("IdMap is unsupported in Gno lowering (native C target only)")
 		return t.Name
@@ -2351,6 +2354,10 @@ func (g *gnogen) call(ex *CallExpr) string {
 			return fmt.Sprintf("make(%s)", g.gnoType(*ex.MakeType, false))
 		}
 		return fmt.Sprintf("make(map[%s]%s)", kTy, vTy)
+	}
+	if ex.Callee == weakNew || ex.Callee == weakGet {
+		g.failf("Weak[T] is unsupported in Gno lowering (native C target only)")
+		return "0"
 	}
 	if strings.HasPrefix(ex.Callee, "idmap_") {
 		g.failf("%s (IdMap) is unsupported in Gno lowering (native C target only)", ex.Callee)
