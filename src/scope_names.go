@@ -169,6 +169,18 @@ func copySourceNames(to, from reflect.Value) {
 				copySourceNames(to.Index(i), from.Index(i))
 			}
 		}
+	case reflect.Map:
+		if from.IsNil() || from.Type().Key().Kind() != reflect.String {
+			return
+		}
+		to.Set(reflect.MakeMapWithSize(from.Type(), from.Len()))
+		for _, own := range []bool{false, true} { // a name the user wrote wins over an internal one
+			for _, k := range from.MapKeys() {
+				if nm := sourceNames(k.String()); (nm == k.String()) == own {
+					to.SetMapIndex(reflect.ValueOf(nm).Convert(k.Type()), from.MapIndex(k))
+				}
+			}
+		}
 	case reflect.Struct:
 		for i := 0; i < from.NumField(); i++ {
 			if from.Type().Field(i).IsExported() {

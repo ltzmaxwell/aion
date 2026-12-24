@@ -1164,6 +1164,9 @@ func writeCanonStmts(buf *bytes.Buffer, stmts []Stmt) {
 			if s.Secret {
 				buf.WriteString("@secret ")
 			}
+			if s.RangeOf {
+				buf.WriteString("range ")
+			}
 			if s.Mutable {
 				buf.WriteString("var ")
 			} else {

@@ -1669,6 +1669,10 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				}
 			}
 		case *WithStmt:
+			if s.IsMut && s.Assign {
+				g.failf("an assignment below the first field or element is unsupported in Gno lowering; change a copy and store it back")
+				continue
+			}
 			if s.IsMut {
 				g.failf("with mut projection %q is unsupported in Gno lowering because Gno copies by value (use --viper / emit-vpr)", s.Name)
 				continue
@@ -2319,6 +2323,14 @@ func (g *gnogen) call(ex *CallExpr) string {
 			return fmt.Sprintf("%s_%s", ename, vname)
 		}
 	}
+	if ex.Callee == sliceLit {
+		et := g.sliceElemType(*ex.MakeType)
+		var els []string
+		for _, a := range ex.Args {
+			els = append(els, g.coerceExpr(a.Expr, et))
+		}
+		return fmt.Sprintf("%s{%s}", g.gnoType(*ex.MakeType, false), strings.Join(els, ", "))
+	}
 	if strings.HasPrefix(ex.Callee, "make_slice_") {
 		dt := strings.TrimPrefix(ex.Callee, "make_slice_")
 		elemTy := g.gnoType(TypeRef{Name: "Slice", DType: dt}, false)
@@ -2914,7 +2926,7 @@ func (g *gnogen) exprType(e Expr) TypeRef {
 				return TypeRef{Name: ename}
 			}
 		}
-		if strings.HasPrefix(ex.Callee, "make_slice_") {
+		if ex.Callee == sliceLit || strings.HasPrefix(ex.Callee, "make_slice_") {
 			if ex.MakeType != nil {
 				return *ex.MakeType
 			}
@@ -3038,7 +3050,7 @@ func (g *gnogen) isFreshContainerExpr(e Expr) bool {
 			return true
 		}
 		switch ex.Callee {
-		case "make", "make_map_str_i64", "make_map_str_str", "append", "str_to_bytes", "map_keys":
+		case sliceLit, "make", "make_map_str_i64", "make_map_str_str", "append", "str_to_bytes", "map_keys":
 			return true
 		}
 		if _, ok := g.funcs[ex.Callee]; ok {

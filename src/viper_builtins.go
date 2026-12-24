@@ -369,6 +369,18 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		return fmt.Sprintf("wrapI64((%s) %s (%s))", lv, op, rv), TypeRef{Name: "i64"}, true
 	}
 
+	if name == sliceLit {
+		elemTy := g.sliceElemTypeRef(*ex.MakeType)
+		if len(ex.Args) == 0 {
+			return "Seq[" + g.viperType(elemTy) + "]()", *ex.MakeType, true
+		}
+		avs, ats := g.evalArgsInOrder(buf, ind, ex.Args)
+		for i := range avs {
+			avs[i] = g.flowInto(buf, ind, ex.Span, ex.Args[i].Expr, avs[i], ats[i], elemTy)
+		}
+		return fmt.Sprintf("Seq(%s)", strings.Join(avs, ", ")), *ex.MakeType, true
+	}
+
 	// 3. Container constructors: make_slice_*, make_map:*, make_map_str_*, make_chan:*, make_mutex:*, slice_*
 	if strings.HasPrefix(name, "make_slice_") || name == "slice_u8" || name == "slice_i64" || name == "slice_f32" || name == "slice_str" {
 		dt := ""

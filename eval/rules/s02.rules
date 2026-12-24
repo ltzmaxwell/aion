@@ -562,3 +562,14 @@ func main() i64 {
     return x
 }
 > refused E200_TYPE_ERROR
+
+== slice-literal
+: Slice literals
+type P struct { x i64 }
+func f(v i64) i64 {
+    xs := []i64{v, 2, 3}
+    ps := []P{{x: 1}, P{x: v}}
+    g := [][]i64{{1, 2}, {}}
+    return xs[0] * 100 + ps[1].x * 10 + g[0][1] + len(g[1])
+}
+> f(4) = 442

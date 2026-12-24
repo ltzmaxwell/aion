@@ -876,7 +876,9 @@ func (m *monomorphizer) rewriteExpr(e Expr, env map[string]TypeRef, vars map[str
 		if ex.MakeType != nil {
 			mt := m.rewriteType(*ex.MakeType, env)
 			ex.MakeType = &mt
-			ex.Callee = makeCallee(mt)
+			if ex.Callee != sliceLit {
+				ex.Callee = makeCallee(mt)
+			}
 		}
 		// 2. Rewrite arguments first so their concrete types are known for inference
 		for i := range ex.Args {

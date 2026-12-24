@@ -3407,6 +3407,12 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 		fmt.Fprintf(buf, "%s  invariant %s\n", ind, inv)
 	}
 
+	for _, fact := range g.rangeInvariants(s) {
+		g.inSpec = true
+		fmt.Fprintf(buf, "%s  invariant %s\n", ind, g.specExpr(fact))
+		g.inSpec = false
+	}
+
 	for invIdx, inv := range s.Invariants {
 		g.inSpec = true
 		invStr := g.specExpr(inv.Expr)

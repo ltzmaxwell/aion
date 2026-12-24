@@ -39,6 +39,7 @@ var conformancePassCases = []confPassCase{
 	{section: "§2", file: "s02_pass_types_generics_adt_iface.ao", wantOut: "S02_OK"},
 	{section: "§3", file: "s03_pass_arith_casts_wrap.ao", wantOut: "S03_OK"},
 	{section: "§4", file: "s04_pass_scoping_control_defer.ao", wantOut: "S04_OK"},
+	{section: "§4", file: "s04_pass_go_shapes.ao", wantOut: "S04_GO_OK"},
 	{section: "§5", file: "s05_pass_mvs_cow_with_region.ao", wantOut: "S05_OK", strictCaps: true},
 	{section: "§6", file: "s06_pass_caps_pure.ao", wantOut: "S06_OK", strictCaps: true},
 	{section: "§7", file: "s07_pass_contracts_cert_opt.ao", wantOut: "S07_OK", checkCert: true},
@@ -54,13 +55,13 @@ var conformancePassCases = []confPassCase{
 
 var conformanceCompileFailCases = []confCompileFailCase{
 	{section: "§1.2", file: "s01_fail_int_overflow_lit.ao", wantCode: "E001_PARSE_ERROR"},
-	{section: "§4.3", file: "s01_fail_nested_field_assign.ao", wantCode: "E001_PARSE_ERROR"},
 	{section: "§1.4", file: "s01_fail_nesting_depth.ao", wantCode: "E001_PARSE_ERROR"},
 	{section: "§2.2", file: "s02_fail_non_exhaustive_match.ao", wantCode: "E208_NON_EXHAUSTIVE_MATCH"},
 	{section: "§2.2", file: "s02_fail_missing_iface_method.ao", wantCode: "E209_MISSING_METHOD"},
 	{section: "§2.2", file: "s02_fail_recursive_value_struct.ao", wantCode: "E200_TYPE_ERROR"},
 	{section: "§4.2", file: "s04_fail_dup_var_same_block.ao", wantCode: "E200_TYPE_ERROR"},
 	{section: "§4.2", file: "s04_fail_error_dropped.ao", wantCode: "E319_ERROR_DROPPED"},
+	{section: "§4.3", file: "s04_fail_nested_assign_immutable.ao", wantCode: "E103_IMMUTABLE_MUT"},
 	{section: "§4.2", file: "s04_fail_immutable_assign.ao", wantCode: "E103_IMMUTABLE_MUT"},
 	{section: "§5.2", file: "s05_fail_use_after_move.ao", wantCode: "E101_USE_AFTER_MOVE"},
 	{section: "§5.2", file: "s05_fail_mut_alias.ao", wantCode: "E102_MUT_ALIAS"},

@@ -4322,6 +4322,28 @@ func (g *cgen) lazyBool(emit func() string) string {
 	return sb.String()
 }
 
+// sliceLiteral builds `[]T{a, b}`, element by element, from left to right.
+func (g *cgen) sliceLiteral(ex *CallExpr) (string, string) {
+	st := g.valTy(*ex.MakeType)
+	et := g.sliceElemValTy(st)
+	plain := scalarType(et) || isFloatType(et)
+	n := 0
+	if plain {
+		n = len(ex.Args)
+	}
+	s := g.hoistTemp(fmt.Sprintf("%s_new(%d)", cType(st), n), st)
+	for i, a := range ex.Args {
+		vc, vt := g.expr(a.Expr)
+		v := g.coerce(vc, vt, et)
+		if plain {
+			fmt.Fprintf(&g.stmtPre, "%s->data[%d] = %s;\n", s, i, v)
+		} else {
+			fmt.Fprintf(&g.stmtPre, "%s_push(%s, %s);\n", cType(st), s, v)
+		}
+	}
+	return s, st
+}
+
 // isBuiltinCall reports whether callee reaches the language's own function: a local
 // function value or a user function of the same name wins over it.
 func (g *cgen) isBuiltinCall(callee string) bool {
@@ -4400,6 +4422,8 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		}
 		sn := strings.TrimPrefix(vt, "struct:")
 		return g.hoistTemp(fmt.Sprintf("aion_ref_%s_new(%s)", sn, vc), "ref:"+sn), "ref:" + sn
+	case sliceLit:
+		return g.sliceLiteral(ex)
 	case weakNew:
 		c, _ := unary()
 		return g.hoistTemp(fmt.Sprintf("aion_weak_new((void*)(%s))", c), "weak"), "weak"

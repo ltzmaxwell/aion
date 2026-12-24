@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
+	"strings"
 )
 
 type Span struct {
@@ -21,11 +23,48 @@ type Diagnostic struct {
 	Message        string         `json:"message"`
 	Counterexample map[string]any `json:"counterexample,omitempty"`
 	SuggestedEdit  string         `json:"suggested_edit,omitempty"`
+
+	more []Diagnostic // other errors of the same run that do not follow from this one
+}
+
+// joinDiags makes one diagnostic of all: the first, which carries the others.
+func joinDiags(all []Diagnostic) *Diagnostic {
+	if len(all) == 0 {
+		return nil
+	}
+	d := all[0]
+	d.more = append(append([]Diagnostic(nil), d.more...), all[1:]...)
+	return &d
+}
+
+// each returns d without its companions, followed by them.
+func (d Diagnostic) each() []Diagnostic {
+	all := append([]Diagnostic{d}, d.more...)
+	all[0].more = nil
+	return all
 }
 
 func (d Diagnostic) Error() string {
 	d = d.withSourceNames()
-	return fmt.Sprintf("%s:%d:%d: [%s] %s", d.File, d.Span.Line, d.Span.Col, d.ErrorCode, d.Message)
+	return fmt.Sprintf("%s:%d:%d: [%s] %s%s", d.File, d.Span.Line, d.Span.Col, d.ErrorCode, d.Message, exampleText(d.Counterexample))
+}
+
+// exampleText lists the values of a counterexample: `; for example a=0, b=1`.
+func exampleText(ce map[string]any) string {
+	if len(ce) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(ce))
+	for k, v := range ce {
+		if !strings.HasPrefix(k, "tmp__") { // the parser's own names
+			parts = append(parts, fmt.Sprintf("%s=%v", k, v))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	sort.Strings(parts)
+	return "; for example " + strings.Join(parts, ", ")
 }
 
 // withSourceNames hides the compiler's internal local names (see scope_names.go).
@@ -48,13 +87,21 @@ func (d Diagnostic) MarshalJSON() ([]byte, error) {
 	return json.Marshal(plain(d.withSourceNames()))
 }
 
+// printDiagnostic prints d and the errors found with it, one line (or JSON object) each.
 func printDiagnostic(d Diagnostic, asJSON bool) {
-	if asJSON {
-		b, _ := json.Marshal(d)
-		fmt.Fprintln(os.Stdout, string(b))
-		return
+	const most = 20 // of the text form; more help nobody
+	for i, one := range d.each() {
+		switch {
+		case asJSON:
+			b, _ := json.Marshal(one)
+			fmt.Fprintln(os.Stdout, string(b))
+		case i == most:
+			fmt.Fprintf(os.Stderr, "and %d more errors\n", len(d.more)+1-most)
+			return
+		default:
+			fmt.Fprintln(os.Stderr, one.Error())
+		}
 	}
-	fmt.Fprintln(os.Stderr, d.Error())
 }
 
 var codegenPos = regexp.MustCompile(`^(\d+):(\d+): (?:codegen: )?(.*)$`)

@@ -93,7 +93,7 @@
       "patterns": [
         {
           "name": "keyword.control.aion",
-          "match": "\\b(if|else|for|while|switch|case|default|match|return|break|continue|defer)\\b"
+          "match": "\\b(if|else|for|range|while|switch|case|default|match|return|break|continue|defer)\\b"
         },
         {
           "name": "keyword.control.contract.aion",

@@ -19,7 +19,7 @@
 <a id="chapter-0"></a>
 ## Chapter 0: Quick Start: Go → Aion in 5 Minutes
 
-If you read Go, you already read 80% of Aion: `package`, `import`, `func`, `type T struct`, `if`/`else`, `for`, `switch`, `defer`, slices `[]T`, maps `Map[K,V]`, multiple return values, and structural `interface`s all work the way you expect.
+If you read Go, you already read 80% of Aion: `package`, `import`, `func`, `type T struct`, `if`/`else`, `for`, `switch`, `defer`, slices `[]T`, maps `Map[K,V]`, multiple return values, and structural `interface`s all work the way you expect. So do `for i, x := range xs`, `[]i64{1, 2, 3}` and `a.b.c = v`. A `for` header has no `i := 0; i < n; i++` form: write `var i = 0`, `for i < n { ... i++ }`.
 
 **The 6 things Aion changes** (and why each exists):
 

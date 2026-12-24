@@ -31,7 +31,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | implication-right | yes | yes | part | yes | yes | yes | yes |
 | or-looser-than-and | yes | yes | part | yes | yes | yes | yes |
 | implication-loosest | yes | yes | silent | yes | yes | yes | yes |
-| compare-looser-than-bits | yes | yes | silent | silent | yes | refused | refused |
+| compare-looser-than-bits | yes | yes | silent | part | yes | refused | refused |
 | or-xor-and-levels | yes | yes | silent | silent | yes | refused | refused |
 | shift-level | yes | yes | silent | silent | yes | refused | refused |
 | and-looser-than-shift | yes | yes | silent | silent | yes | refused | refused |
@@ -98,6 +98,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | weak-not-send | yes | - | - | - | - | - | - |
 | idmap-identity | yes | - | part | refused | refused | refused | refused |
 | idmap-no-ops | yes | - | - | - | - | - | - |
+| slice-literal | yes | - | silent | yes | yes | refused | refused |
 
 
 ## §3
@@ -128,7 +129,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | cast-sign | yes | yes | part | yes | yes | yes | yes |
 | cast-float-to-int | yes | yes | silent | silent | yes | refused | refused |
 | cast-float-narrow | yes | yes | silent | silent | yes | refused | refused |
-| cast-nan | yes | - | silent | silent | yes | refused | refused |
+| cast-nan | yes | - | silent | yes | yes | refused | refused |
 | mixed-needs-cast | yes | - | - | - | - | - | - |
 | mixed-small | yes | yes | silent | silent | yes | refused | refused |
 | compare-exact | yes | yes | silent | silent | yes | refused | refused |
@@ -182,7 +183,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | field-assign | yes | - | yes | yes | yes | refused | yes |
 | field-assign-overflow | yes | - | yes | yes | yes | refused | yes |
 | element-assign | yes | - | silent | yes | yes | refused | refused |
-| nested-field-refused | yes | - | - | - | - | - | - |
+| nested-field | yes | - | silent | yes | refused | refused | refused |
+| nested-field-map-refused | yes | - | - | - | - | - | - |
 | ref-slot-refused | yes | - | - | - | - | - | - |
 | if-else-chain | yes | - | yes | yes | yes | yes | yes |
 | loop-break-continue | yes | - | silent | silent | yes | refused | refused |
@@ -209,7 +211,11 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | defer-reads-late | yes | - | silent | silent | yes | refused | refused |
 | defer-after-result | yes | - | yes | yes | refused | refused | refused |
 | defer-in-loop | yes | - | silent | refused | yes | refused | refused |
-| recursion-limit | yes | - | part | refused | yes | refused | refused |
+| recursion-limit | yes | - | part | part | yes | refused | refused |
+| range-loop | yes | - | silent | silent | yes | refused | refused |
+| range-changes | yes | - | silent | silent | yes | refused | refused |
+| range-both-refused | yes | - | - | - | - | - | - |
+| range-bounds | yes | - | yes | yes | yes | refused | refused |
 
 
 ## §5

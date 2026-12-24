@@ -94,6 +94,7 @@ Stmt        := Ident ":=" Expr
              | "return" Expr ("," Expr)*
              | "if" Expr Block ("else" (IfStmt | Block))?
              | "for" Expr ("invariant" Expr | "decreases" Expr)* Block
+             | "for" (Ident ("," Ident)? ":=")? "range" Expr ("invariant" Expr | "decreases" Expr)* Block
              | "switch" Expr? "{" ("case" Expr ("," Expr)* ":" Stmt* | "default" ":" Stmt*)* "}"
              | "match" Expr "{" MatchArm* "}"
              | "with" "mut"? Ident ":=" Expr Block
@@ -101,6 +102,10 @@ Stmt        := Ident ":=" Expr
              | "defer" Stmt
              | "break" | "continue"
              | Expr
+
+LValue      := Ident (("." Ident) | "[" Expr "]")*
+SliceLit    := "[" "]" Type "{" (Element ("," Element)* ","?)? "}"
+Element     := Expr | "{" ... "}"   ; the inner type name may be left out for a struct or slice
 ```
 
 - **Operators (exact precedence, low → high, see `SPEC.md §1.3`):**
@@ -114,7 +119,7 @@ Stmt        := Ident ":=" Expr
   8. `<<`, `>>` *(checked shifts in `[0, 64)`)*
   9. `+`, `-` *(checked trapping)*
   10. `*`, `/`, `%` *(checked trapping)*
-  11. unary `-`, `!`; postfix `.field`, `(...)`, `[i]`, `[lo:hi]`, `T{...}`
+  11. unary `-`, `!`; postfix `.field`, `(...)`, `[i]`, `[lo:hi]`, `T{...}`, `[]T{...}`
 
 ---
 
@@ -127,7 +132,7 @@ Stmt        := Ident ":=" Expr
 | `f32`, `f64` | IEEE-754 floats (`-ffp-contract=off`) |
 | `bool` | `true` / `false` |
 | `str` | Perceus-RC UTF-8 string |
-| `[]T` | Copy-on-Write Perceus-RC slice |
+| `[]T` | Copy-on-Write Perceus-RC slice: `make([]T, n)`, `[]T{a, b}` |
 | `Map[K, V]` | Deterministically sorted Copy-on-Write Perceus-RC map |
 | `Ref[T]` | Perceus-RC heap reference (`new(T{...})`, `nil`, `is_nil(r)`), runtime exclusivity, `!Send` |
 | `Chan[T]`, `Mutex[T]` | Typed concurrency handles (`T` must be `Send`) |

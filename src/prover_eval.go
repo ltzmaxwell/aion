@@ -1179,6 +1179,8 @@ func (p *prover) builtinCall(x *CallExpr, vals []symVal) symVal {
 			p.guards = append(p.guards, cons{n.num, ">="})
 			return symVal{ty: ty, ln: n.num, hasLen: true}
 		}
+	case x.Callee == sliceLit:
+		return symVal{ty: ty, ln: linConst(int64(len(vals))), hasLen: true}
 	case x.Callee == "append" && len(vals) == 2 && vals[0].hasLen:
 		p.bx.tighten(cons{vals[0].ln, ">="})
 		return symVal{ty: ty, ln: p.oneLonger(vals[0].ln), hasLen: true}

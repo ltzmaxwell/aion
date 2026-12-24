@@ -1,0 +1,11 @@
+package main
+
+// SPEC §4.3: a field at any depth can be assigned to, but only below a mutable variable (E103_IMMUTABLE_MUT).
+type Inner struct { v i64 }
+type Outer struct { in Inner }
+
+func main() i64 {
+    o := Outer{in: Inner{v: 1}}
+    o.in.v = 2
+    return o.in.v
+}

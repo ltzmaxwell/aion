@@ -301,7 +301,11 @@ func fmtLineTokens(lineToks []fmtTok, braceDepth int, inBracketStack []byte) (st
 		if cur.Kind == fTokPunct {
 			switch cur.Raw {
 			case "(", "[", "{":
-				stack = append(stack, cur.Raw[0])
+				open := cur.Raw[0]
+				if isSliceLitLBrace(lineToks, i, stack) {
+					open = sliceLitOpen
+				}
+				stack = append(stack, open)
 			case ")", "]", "}":
 				if len(stack) > 0 {
 					stack = stack[:len(stack)-1]
@@ -313,6 +317,74 @@ func fmtLineTokens(lineToks []fmtTok, braceDepth int, inBracketStack []byte) (st
 		prev = &cCopy
 	}
 	return b.String(), stack
+}
+
+// sliceLitOpen marks the `{` of a slice literal, or of an element without its type, on the bracket stack.
+const sliceLitOpen = 'L'
+
+// isSliceLitLBrace: token i opens the elements of `[]T{…}`, or an element `{…}` inside them.
+// stack holds what is open before token i.
+func isSliceLitLBrace(toks []fmtTok, i int, stack []byte) bool {
+	if toks[i].Raw != "{" {
+		return false
+	}
+	if len(stack) > 0 && stack[len(stack)-1] == sliceLitOpen && (i == 0 || toks[i-1].Raw == "," || toks[i-1].Raw == "{") {
+		return true
+	}
+	for k := i - 2; k >= 0; k-- {
+		if toks[k].Raw != "[" || toks[k+1].Raw != "]" || skipFmtType(toks, k) != i {
+			continue
+		}
+		if k == 0 {
+			return true
+		}
+		switch p := toks[k-1]; {
+		case p.Raw == "]":
+			continue // the inside of `[][]T`
+		case p.Raw == ")":
+			return false // a result type
+		case p.Kind == fTokIdent:
+			return p.Raw == "return" || p.Raw == "range" || p.Raw == "old"
+		}
+		return true
+	}
+	return false
+}
+
+// skipFmtType is the index after the type that starts at token i.
+func skipFmtType(toks []fmtTok, i int) int {
+	closing := func(i int) int { // after the bracket that closes the one at i
+		for depth := 0; i < len(toks); i++ {
+			switch toks[i].Raw {
+			case "(", "[":
+				depth++
+			case ")", "]":
+				if depth--; depth == 0 {
+					return i + 1
+				}
+			}
+		}
+		return i
+	}
+	for i+1 < len(toks) && toks[i].Raw == "[" && toks[i+1].Raw == "]" {
+		i += 2
+	}
+	if i < len(toks) && toks[i].Raw == "scoped" {
+		i++
+	}
+	if i+1 < len(toks) && toks[i].Raw == "func" && toks[i+1].Raw == "(" {
+		if i = closing(i + 1); i < len(toks) && (toks[i].Kind == fTokIdent || toks[i].Raw == "[") {
+			return skipFmtType(toks, i)
+		}
+		return i
+	}
+	for i++; i+1 < len(toks) && toks[i].Raw == "."; {
+		i += 2
+	}
+	if i < len(toks) && toks[i].Raw == "[" {
+		i = closing(i)
+	}
+	return i
 }
 
 func isStructLitLBrace(lineToks []fmtTok, lbraceIdx int, isCaseLine bool) bool {
@@ -380,6 +452,9 @@ func shouldSpaceBetween(lineToks []fmtTok, pi, ci int, braceDepth int, stack []b
 	if p.Raw == "{" && c.Raw == "}" {
 		return false
 	}
+	if (p.Raw == "{" || c.Raw == "}") && len(stack) > 0 && stack[len(stack)-1] == sliceLitOpen {
+		return false
+	}
 	if p.Raw == "{" {
 		return !isStructLitLBrace(lineToks, pi, isCaseLine)
 	}
@@ -402,6 +477,10 @@ func shouldSpaceBetween(lineToks []fmtTok, pi, ci int, braceDepth int, stack []b
 	// Space after `,` and `;`
 	if p.Raw == "," || p.Raw == ";" {
 		return true
+	}
+
+	if c.Raw == "{" && isSliceLitLBrace(lineToks, ci, stack) {
+		return false
 	}
 
 	// Colon spacing: `s[lo:hi]` has no space after `:`, except `[D: dim]`; struct field `a: 1` has space after `:`.

@@ -238,6 +238,8 @@ func generateLoopInvCandidates(fn *FnDecl, lp *WhileStmt) []string {
 							lenVars[s.Name] = id.Name
 						}
 					}
+				} else if ce, ok := s.Init.(*CallExpr); ok && ce.Callee == sliceLit {
+					varTypes[s.Name] = *ce.MakeType
 				} else if ce, ok := s.Init.(*CallExpr); ok && strings.HasPrefix(ce.Callee, "make_slice_") {
 					varTypes[s.Name] = TypeRef{Name: "Slice", DType: strings.TrimPrefix(ce.Callee, "make_slice_")}
 				}

@@ -138,16 +138,17 @@ func (c *Checker) noteErrorVar(decl Stmt, name string, sp Span, ty TypeRef) {
 // checkErrorsRead refuses a variable that holds an error and is never read. Giving it a new value
 // is not reading it.
 func checkErrorsRead(f *File) *Diagnostic {
+	var bad []Diagnostic
 	for _, fn := range f.Funcs {
 		file := fn.File
 		if file == "" {
 			file = f.Path
 		}
 		if d := errorsReadIn(f, file, fn.Body); d != nil {
-			return d
+			bad = append(bad, *d)
 		}
 	}
-	return nil
+	return joinDiags(bad)
 }
 
 func errorsReadIn(f *File, file string, body []Stmt) (bad *Diagnostic) {

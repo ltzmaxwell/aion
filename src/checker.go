@@ -427,6 +427,18 @@ func (c *Checker) checkBuiltinArgs(ex *CallExpr, types []TypeRef) *Diagnostic {
 		return c.checkArgWords("make([]T)", "i64", ex.Args, types, ex.Span)
 	}
 	switch name {
+	case sliceLit:
+		el := c.elemType(*ex.MakeType, ex.Span)
+		for i, t := range types {
+			what := fmt.Sprintf("element %d of the slice", i)
+			if err := c.checkStore(ex.Args[i].Expr, t, el, ex.Args[i].Span, what); err != nil {
+				return err
+			}
+			if err := c.checkNotScopedEscape(t, ex.Args[i].Span, what); err != nil {
+				return err
+			}
+		}
+		return nil
 	case "assert":
 		if len(types) == 0 || len(types) > 2 {
 			return c.typeErr(ex.Span, "assert expects a condition and an optional message")
@@ -626,7 +638,7 @@ func isPureBuiltin(name string) bool {
 	case "new", "is_nil", "len", "cap", "append", "push",
 		"slice_u8", "slice_i64", "slice_f32", "slice_str",
 		"make_map_str_i64", "make_map_str_str", "map_set", "map_get", "map_has", "map_del", "map_keys",
-		"idmap_new", "idmap_put", "idmap_get", "idmap_len", weakNew,
+		"idmap_new", "idmap_put", "idmap_get", "idmap_len", weakNew, sliceLit,
 		"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
 		"wrap_add", "wrap_sub", "wrap_mul",
 		"rsqrt", "sqrt", "exp", "log", "cos", "sin", "pow",
@@ -887,6 +899,9 @@ func (c *Checker) inferExprTypeBestEffort(e Expr, localTypes map[string]TypeRef)
 			if argTy, ok := c.inferExprTypeBestEffort(ex.Args[0].Expr, localTypes); ok && argTy.Name != "" {
 				return TypeRef{Name: "Ref", DType: argTy.Name, Span: ex.Span}, true
 			}
+		}
+		if ex.Callee == sliceLit {
+			return *ex.MakeType, true
 		}
 		if strings.HasPrefix(ex.Callee, "make_slice_") {
 			return TypeRef{Name: "Slice", DType: strings.TrimPrefix(ex.Callee, "make_slice_"), Span: ex.Span}, true
@@ -1351,14 +1366,20 @@ func checkFileRaw(f *File, strictCaps bool) *Diagnostic {
 		}
 		c.typeRulesDone = false
 	}
+	var bad []Diagnostic
 	for _, fn := range f.Funcs {
 		if len(fn.TypeParams) > 0 {
 			continue
 		}
 		c.inFile(fn.File)
+		clean := *c
 		if err := c.checkFn(fn); err != nil {
-			return err
+			bad = append(bad, err.each()...)
+			*c = clean
 		}
+	}
+	if len(bad) > 0 {
+		return joinDiags(bad)
 	}
 	for _, fn := range f.Funcs {
 		if len(fn.TypeParams) > 0 {
@@ -1968,10 +1989,8 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 	if err := c.checkContractTypes(fn.Contracts, retExtra); err != nil {
 		return err
 	}
-	for _, st := range fn.Body {
-		if err := c.checkStmt(st); err != nil {
-			return err
-		}
+	if err := c.checkBody(fn.Body); err != nil {
+		return err
 	}
 	if err := c.checkExits(fn, fn.Span); err != nil {
 		return err
@@ -1980,6 +1999,69 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		return err
 	}
 	return nil
+}
+
+// checkBody checks the statements of a named function. After an error it goes on with those
+// that do not use a name the failed statement declares, so each error stands on its own.
+func (c *Checker) checkBody(body []Stmt) *Diagnostic {
+	var bad []Diagnostic
+	unknown := map[string]bool{}
+	for _, st := range body {
+		if len(unknown) > 0 && usesAny(st, unknown) {
+			declaredBy(st, unknown)
+			continue
+		}
+		clean := *c
+		err := c.checkStmt(st)
+		if err == nil {
+			continue
+		}
+		bad = append(bad, err.each()...)
+		*c = clean
+		for _, vi := range c.vars {
+			vi.lockedMut, vi.lockedRead = false, false // a `with` that failed inside
+		}
+		declaredBy(st, unknown)
+	}
+	return joinDiags(bad)
+}
+
+// declaredBy adds the names that st declares for the statements after it.
+func declaredBy(st Stmt, names map[string]bool) {
+	switch s := st.(type) {
+	case *VarDeclStmt:
+		names[s.Name] = true
+	case *MultiVarDeclStmt:
+		for _, nm := range s.Names {
+			names[nm] = true
+		}
+	}
+}
+
+// usesAny reports whether st mentions one of names.
+func usesAny(st Stmt, names map[string]bool) bool {
+	found := false
+	see := func(nm string) { found = found || names[head(nm)] }
+	visitStmts([]Stmt{st}, func(e Expr) {
+		see(exprBaseName(e))
+		if ce, ok := e.(*CallExpr); ok {
+			see(ce.Callee)
+		}
+	}, func(s Stmt) {
+		switch x := s.(type) {
+		case *AssignStmt:
+			see(x.Name)
+		case *MultiAssignStmt:
+			for _, nm := range x.Names {
+				see(nm)
+			}
+		case *IndexAssignStmt:
+			see(x.Base)
+		case *FieldAssignStmt:
+			see(x.Base)
+		}
+	})
+	return found
 }
 
 // idmapInContainer reports an IdMap used as a slice/map/channel element (unsupported).
@@ -2595,6 +2677,8 @@ func (c *Checker) checkRefBuiltinArgs(callee string, args []CallArg, argTypes []
 			ok = i == 1
 		case weakNew:
 			ok = i == 0
+		case sliceLit:
+			ok = true // the element type was checked
 		case "push", "append":
 			ok = i == 1 && len(argTypes) > 0 && argTypes[0].Name == "Slice" &&
 				!scalarSlot(c.elemTypeFromKey(argTypes[0].DType, at.Span))
@@ -3285,6 +3369,11 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		prevGhost := c.inGhost
 		if isGhostDecl {
 			c.inGhost = true
+		}
+		if s.RangeOf {
+			if err := c.checkRange(s); err != nil {
+				return err
+			}
 		}
 		ty, err := c.checkExpr(s.Init)
 		c.inGhost = prevGhost
@@ -4117,6 +4206,11 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if root != "" {
 			rootVar = c.vars[root]
 		}
+		if s.Assign && isMutex {
+			d := diagAt(c.file, s.Span, "E200_TYPE_ERROR", "cannot assign to a part of a Mutex: what it holds changes only while it is locked")
+			d.SuggestedEdit = "lock it first: `with mut v := m { ... }`"
+			return d
+		}
 		if s.IsMut && !isMutex {
 			switch s.Target.(type) {
 			case *IdentExpr, *FieldExpr, *IndexExpr:
@@ -4130,11 +4224,15 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				}
 			}
 			if rootVar == nil || !rootVar.mutable {
+				msg := fmt.Sprintf("cannot create mutable projection `with mut %s` from immutable binding %q", s.Name, root)
+				if s.Assign {
+					msg = fmt.Sprintf("cannot assign to a part of immutable binding %q", root)
+				}
 				return &Diagnostic{
 					ErrorCode:     "E103_IMMUTABLE_MUT",
 					File:          c.file,
 					Span:          s.Span,
-					Message:       fmt.Sprintf("cannot create mutable projection `with mut %s` from immutable binding %q", s.Name, root),
+					Message:       msg,
 					SuggestedEdit: fmt.Sprintf("declare %q with `var` or pass it as `mut`", root),
 				}
 			}
@@ -4146,11 +4244,15 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			prevLockedRead = rootVar.lockedRead
 			if s.IsMut || isMutex {
 				if rootVar.lockedMut || rootVar.lockedRead {
+					msg := fmt.Sprintf("cannot project/lock %q while already locked by an outer `with` block", root)
+					if s.Assign {
+						msg = fmt.Sprintf("cannot assign to a part of %q while projected by an active `with` block", root)
+					}
 					return &Diagnostic{
 						ErrorCode:     "E102_MUT_ALIAS",
 						File:          c.file,
 						Span:          s.Span,
-						Message:       fmt.Sprintf("cannot project/lock %q while already locked by an outer `with` block", root),
+						Message:       msg,
 						SuggestedEdit: "finish the outer `with` block before re-acquiring",
 					}
 				}
@@ -5627,8 +5729,12 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{}, nil
 		}
 		// Built-ins that keep a value (push, map_set, chan_send, new, ...) would hide the closure.
+		into := fmt.Sprintf("built-in %q", ex.Callee)
+		if ex.Callee == sliceLit {
+			into = "a slice"
+		}
 		for i, at := range argTypes {
-			if err := c.refuseCapClosure(at, args[i].Span, fmt.Sprintf("built-in %q", ex.Callee)); err != nil {
+			if err := c.refuseCapClosure(at, args[i].Span, into); err != nil {
 				return TypeRef{}, err
 			}
 		}
@@ -5641,7 +5747,8 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			}
 		}
 		if mk := strings.TrimPrefix(ex.Callee, "make_slice_"); strings.HasPrefix(ex.Callee, "make_") &&
-			idmapInContainer(TypeRef{Name: "Slice", DType: mk[strings.IndexByte(mk, ':')+1:]}) {
+			idmapInContainer(TypeRef{Name: "Slice", DType: mk[strings.IndexByte(mk, ':')+1:]}) ||
+			ex.Callee == sliceLit && idmapInContainer(*ex.MakeType) {
 			return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
 				Message: "IdMap cannot be an element of a slice, map or channel"}
 		}
@@ -5672,6 +5779,11 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		}
 		if err := c.checkBuiltinArgs(ex, argTypes); err != nil {
 			return TypeRef{}, err
+		}
+		if ex.Callee == sliceLit {
+			sl := *ex.MakeType
+			sl.Span = ex.Span
+			return sl, nil
 		}
 		if strings.HasPrefix(ex.Callee, "make_slice_") {
 			elemKey := strings.TrimPrefix(ex.Callee, "make_slice_")

@@ -19,6 +19,7 @@ type Parser struct {
 	noStructLit            bool
 	allowFuncTypeContracts bool
 	depth                  int
+	fnStart                int    // the token that opens the body of the current function
 	pending                []Stmt // temporaries the current statement needs declared before it
 }
 
@@ -956,6 +957,7 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 		return fn, nil
 	}
 
+	p.fnStart = p.pos
 	body, err := p.parseBlock()
 	if err != nil {
 		return nil, err
@@ -991,6 +993,10 @@ func innerKey(t TypeRef) string {
 	}
 	return containerElemKey(*t.Inner[0])
 }
+
+// sliceLit is the call `[]T{a, b}` becomes: MakeType is []T, the arguments are the elements.
+// No source can write a name that starts with `#`.
+const sliceLit = "#slice"
 
 // makeCallee is the function that `make(t, …)` calls.
 func makeCallee(t TypeRef) string {
@@ -1306,6 +1312,18 @@ func exprCalls(e Expr) bool {
 	return found
 }
 
+// exprReadsInside reports whether e reads a field or an element.
+func exprReadsInside(e Expr) bool {
+	found := false
+	visitExpr(e, func(x Expr) {
+		switch x.(type) {
+		case *FieldExpr, *IndexExpr:
+			found = true
+		}
+	}, nil)
+	return found
+}
+
 func exprMentions(e Expr, name string) bool {
 	found := false
 	visitExpr(e, func(x Expr) { found = found || exprBaseName(x) == name }, nil)
@@ -1341,23 +1359,23 @@ func (p *Parser) onceTarget(lhs Expr, later bool) {
 	}
 }
 
-// assignInner lowers `base[i] = v`, where base is itself a field or element, to a `with mut` projection.
-func (p *Parser) assignInner(x *IndexExpr, val Expr, sp Span) (Stmt, *Diagnostic) {
-	root := rootIdent(x.BaseExpr)
-	if root == nil || len(x.Rest) > 0 {
-		return nil, p.fail(sp, "E001_PARSE_ERROR", "invalid assignment target")
+// assignInner lowers an assignment inside a field or element (`a.b.c = v`, `a.b[i] = v`) to a
+// `with mut` projection of base; store builds the assignment to the projection's name.
+func (p *Parser) assignInner(target, base Expr, idx *Expr, val Expr, sp Span, store func(name string, val Expr) Stmt) (Stmt, *Diagnostic) {
+	root := rootIdent(base)
+	if root == nil {
+		return nil, p.fail(sp, "E001_PARSE_ERROR", "only a variable, or a field or element of one, can be assigned to")
 	}
-	p.onceTarget(x, exprCalls(val))
-	idx := x.Index
-	if exprMentions(idx, root.Name) {
-		idx = p.hoist(idx)
+	p.onceTarget(target, exprCalls(val))
+	if idx != nil && exprMentions(*idx, root.Name) {
+		*idx = p.hoist(*idx)
 	}
-	if exprCalls(val) || exprMentions(val, root.Name) {
-		val = p.hoist(val)
+	if exprCalls(val) || exprMentions(val, root.Name) || exprReadsInside(val) {
+		val = p.hoist(val) // while base is held, a Ref to the same object cannot be read
 	}
 	name := p.unusedName(fmt.Sprintf("tmp__%d_%d_at", sp.Line, sp.Col))
-	st := &IndexAssignStmt{Base: name, Index: idx, Value: val, Span: x.Span}
-	return &WithStmt{Name: name, IsMut: true, Target: x.BaseExpr, Body: []Stmt{st}, Span: x.Span, NameSpan: x.Span}, nil
+	at := target.exprSpan()
+	return &WithStmt{Name: name, IsMut: true, Assign: true, Target: base, Body: []Stmt{store(name, val)}, Span: at, NameSpan: at}, nil
 }
 
 func (p *Parser) parseBlock() ([]Stmt, *Diagnostic) {
@@ -1382,6 +1400,23 @@ func (p *Parser) parseBlock() ([]Stmt, *Diagnostic) {
 	return stmts, nil
 }
 
+// parseLoopContracts parses the `invariant` and `decreases` lines between a loop header and its body.
+func (p *Parser) parseLoopContracts() (invs, decs []Contract, err *Diagnostic) {
+	for p.peek().Kind == TokIdent && (p.peek().Text == "invariant" || p.peek().Text == "decreases") {
+		it := p.next()
+		ie, err := p.parseCondExpr()
+		if err != nil {
+			return nil, nil, err
+		}
+		if it.Text == "decreases" {
+			decs = append(decs, Contract{Kind: "decreases", Expr: ie, Span: it.Span})
+		} else {
+			invs = append(invs, Contract{Kind: "invariant", Expr: ie, Span: it.Span})
+		}
+	}
+	return invs, decs, nil
+}
+
 func (p *Parser) parseCondExpr() (Expr, *Diagnostic) {
 	prev := p.noStructLit
 	p.noStructLit = true
@@ -1396,13 +1431,20 @@ func (p *Parser) makeAssign(lhs Expr, val Expr, sp Span) (Stmt, *Diagnostic) {
 		return &AssignStmt{Name: x.Name, Value: val, Span: x.Span}, nil
 	case *IndexExpr:
 		if x.BaseExpr != nil {
-			return p.assignInner(x, val, sp)
+			if len(x.Rest) > 0 {
+				return nil, p.fail(sp, "E001_PARSE_ERROR", "invalid assignment target")
+			}
+			return p.assignInner(x, x.BaseExpr, &x.Index, val, sp, func(name string, val Expr) Stmt {
+				return &IndexAssignStmt{Base: name, Index: x.Index, Value: val, Span: x.Span}
+			})
 		}
 		return &IndexAssignStmt{Base: x.Base, Index: x.Index, Rest: x.Rest, Value: val, Span: x.Span}, nil
 	case *FieldExpr:
 		id, ok := x.X.(*IdentExpr)
 		if !ok {
-			return nil, p.fail(sp, "E001_PARSE_ERROR", "nested struct field assignment is not supported yet")
+			return p.assignInner(x, x.X, nil, val, sp, func(name string, val Expr) Stmt {
+				return &FieldAssignStmt{Base: name, Field: x.Field, Value: val, Span: x.Span, FieldSpan: x.FieldSpan}
+			})
 		}
 		return &FieldAssignStmt{Base: id.Name, Field: x.Field, Value: val, Span: x.Span, FieldSpan: x.FieldSpan}, nil
 	default:
@@ -1593,23 +1635,22 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 
 		case "while", "for":
 			p.next()
+			if t.Text == "for" && p.rangeAhead() {
+				return p.parseRange(t.Span)
+			}
 			cond, err := p.parseCondExpr()
 			if err != nil {
 				return nil, err
 			}
-			var invs []Contract
-			var decs []Contract
-			for p.peek().Kind == TokIdent && (p.peek().Text == "invariant" || p.peek().Text == "decreases") {
-				it := p.next()
-				ie, err := p.parseCondExpr()
-				if err != nil {
-					return nil, err
-				}
-				if it.Text == "decreases" {
-					decs = append(decs, Contract{Kind: "decreases", Expr: ie, Span: it.Span})
-				} else {
-					invs = append(invs, Contract{Kind: "invariant", Expr: ie, Span: it.Span})
-				}
+			switch nt := p.peek(); {
+			case nt.Kind == TokColonAssign:
+				return nil, p.fail(nt.Span, "E001_PARSE_ERROR", "a `for` header has only a condition: write `var i = 0` before the loop and `i++` in its body, or `for i, x := range xs`")
+			case nt.Kind == TokIdent && nt.Text == "in":
+				return nil, p.fail(nt.Span, "E001_PARSE_ERROR", "write `for i, x := range xs` to run over a slice")
+			}
+			invs, decs, err := p.parseLoopContracts()
+			if err != nil {
+				return nil, err
 			}
 			body, err := p.parseBlock()
 			if err != nil {
@@ -2371,6 +2412,23 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			return nil, err
 		}
 		expr = e
+	case TokLBracket:
+		if p.peekAt(1).Kind != TokRBracket {
+			return nil, p.fail(t.Span, "E001_PARSE_ERROR", "a slice is written with the type of its elements: `[]i64{1, 2}`")
+		}
+		ty, err := p.parseType()
+		if err != nil {
+			return nil, err
+		}
+		if p.peek().Kind == TokLParen && ty.DType == "u8" {
+			return nil, p.fail(t.Span, "E001_PARSE_ERROR", "a type is not a function here: to turn a str into bytes, write `str_to_bytes(s)`")
+		}
+		if p.peek().Kind != TokLBrace {
+			return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", fmt.Sprintf("expected '{' with the elements after %s, got %q", formatTypeRef(ty), p.peek().Text))
+		}
+		if expr, err = p.parseSliceLit(ty, t.Span); err != nil {
+			return nil, err
+		}
 	default:
 		return nil, p.fail(t.Span, "E001_PARSE_ERROR", fmt.Sprintf("unexpected token %q", t.Text))
 	}
@@ -2563,42 +2621,102 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			if !ok {
 				return expr, nil
 			}
-			p.next()
-			prev := p.noStructLit
-			p.noStructLit = false
-			var fields []StructLitField
-			for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF {
-				fsp := p.peek().Span
-				fname := ""
-				var fNameSpan Span
-				if p.peek().Kind == TokIdent && p.peekAt(1).Kind == TokColon {
-					nt := p.next()
-					fname = nt.Text
-					fNameSpan = nt.Span
-					p.next() // :
-				}
-				val, err := p.parseExpr()
-				if err != nil {
-					p.noStructLit = prev
-					return nil, err
-				}
-				fields = append(fields, StructLitField{Name: fname, Value: val, Span: fsp, NameSpan: fNameSpan})
-				if p.peek().Kind == TokComma {
-					p.next()
-				} else if p.peek().Kind != TokRBrace && p.peek().Span.Line == p.prevLine() {
-					p.noStructLit = prev
-					return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", fmt.Sprintf("expected ',' or '}', got %q", p.peek().Text))
-				}
-			}
-			p.noStructLit = prev
-			if _, err := p.expectKind(TokRBrace, "}"); err != nil {
+			lit, err := p.parseStructLit(id)
+			if err != nil {
 				return nil, err
 			}
-			expr = &StructLitExpr{TypeName: id.Name, TypeArgs: id.TypeArgs, Fields: fields, Span: id.Span, MemberSpan: id.MemberSpan}
+			expr = lit
 		default:
 			return expr, nil
 		}
 	}
+}
+
+// parseSliceLit parses the `{a, b}` of a slice of type ty. An element that is a slice or a struct
+// may leave out its type, as in Go: `[]P{{X: 1}}`.
+func (p *Parser) parseSliceLit(ty TypeRef, sp Span) (Expr, *Diagnostic) {
+	p.next() // {
+	prev := p.noStructLit
+	p.noStructLit = false
+	defer func() { p.noStructLit = prev }()
+	elem := *ty.Inner[0]
+	var args []CallArg
+	for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF {
+		at := p.peek().Span
+		e, err := p.parseElement(elem)
+		if err != nil {
+			return nil, err
+		}
+		if p.peek().Kind == TokColon {
+			return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", "a slice literal lists its elements in order; an index before an element is not supported")
+		}
+		args = append(args, CallArg{Expr: e, Span: at})
+		if p.peek().Kind == TokComma {
+			p.next()
+		} else if p.peek().Kind != TokRBrace && p.peek().Span.Line == p.prevLine() {
+			return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", fmt.Sprintf("expected ',' or '}', got %q", p.peek().Text))
+		}
+	}
+	end, err := p.expectKind(TokRBrace, "}")
+	if err != nil {
+		return nil, err
+	}
+	return &CallExpr{Callee: sliceLit, MakeType: &ty, Args: args, Span: sp, EndSpan: end.Span}, nil
+}
+
+// parseElement parses one element of a slice literal whose elements have type elem.
+func (p *Parser) parseElement(elem TypeRef) (Expr, *Diagnostic) {
+	at := p.peek().Span
+	if p.peek().Kind != TokLBrace {
+		return p.parseExpr()
+	}
+	if err := p.enterDepth(at); err != nil {
+		return nil, err
+	}
+	defer func() { p.depth-- }()
+	if elem.Name == "Slice" {
+		return p.parseSliceLit(elem, at)
+	}
+	if isBuiltinType(elem.Name) {
+		return nil, p.fail(at, "E001_PARSE_ERROR", fmt.Sprintf("write the element out: `{…}` alone stands for a struct or a slice, not for %s", formatTypeRef(elem)))
+	}
+	return p.parseStructLit(&IdentExpr{Name: elem.Name, TypeArgs: elem.TypeArgs, Span: at})
+}
+
+// parseStructLit parses the `{ … }` of a struct literal of type id.
+func (p *Parser) parseStructLit(id *IdentExpr) (Expr, *Diagnostic) {
+	p.next()
+	prev := p.noStructLit
+	p.noStructLit = false
+	var fields []StructLitField
+	for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF {
+		fsp := p.peek().Span
+		fname := ""
+		var fNameSpan Span
+		if p.peek().Kind == TokIdent && p.peekAt(1).Kind == TokColon {
+			nt := p.next()
+			fname = nt.Text
+			fNameSpan = nt.Span
+			p.next() // :
+		}
+		val, err := p.parseExpr()
+		if err != nil {
+			p.noStructLit = prev
+			return nil, err
+		}
+		fields = append(fields, StructLitField{Name: fname, Value: val, Span: fsp, NameSpan: fNameSpan})
+		if p.peek().Kind == TokComma {
+			p.next()
+		} else if p.peek().Kind != TokRBrace && p.peek().Span.Line == p.prevLine() {
+			p.noStructLit = prev
+			return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", fmt.Sprintf("expected ',' or '}', got %q", p.peek().Text))
+		}
+	}
+	p.noStructLit = prev
+	if _, err := p.expectKind(TokRBrace, "}"); err != nil {
+		return nil, err
+	}
+	return &StructLitExpr{TypeName: id.Name, TypeArgs: id.TypeArgs, Fields: fields, Span: id.Span, MemberSpan: id.MemberSpan}, nil
 }
 
 // sliceOf builds `base[lo:hi]`; on a base that is not a variable it is a call that

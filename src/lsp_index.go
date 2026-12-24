@@ -1451,7 +1451,10 @@ func (a *fileAnalyzer) addOcc(occ SymOcc) {
 		return
 	}
 	if t := a.doc.Toks.list[i]; t.Kind == TokIdent && t.Text != occ.Name {
-		return
+		if t.Text != sourceNames(occ.Name) {
+			return
+		}
+		occ.Name = t.Text
 	}
 	if j, dup := a.occAt[i]; dup {
 		old := &a.res.Occs[j]
@@ -1846,13 +1849,24 @@ func (a *fileAnalyzer) walkStmt(st Stmt) {
 
 	case *WhileStmt:
 		a.walkExpr(s.Cond)
-		for _, cs := range [][]Contract{s.Invariants, s.Decreases} {
-			for _, ct := range cs {
-				a.walkExpr(ct.Expr)
+		contracts := func() {
+			for _, cs := range [][]Contract{s.Invariants, s.Decreases} {
+				for _, ct := range cs {
+					a.walkExpr(ct.Expr)
+				}
 			}
+		}
+		index, counter := rangeIndex(s)
+		if index == "" {
+			contracts()
 		}
 		a.pushScope()
 		a.walkStmts(s.Body)
+		if index != "" { // the parser wrote the counter where the contracts say the index
+			scope := a.scopes[len(a.scopes)-1]
+			scope[counter] = scope[index]
+			contracts()
+		}
 		a.popScope()
 
 	case *SwitchStmt:
@@ -2274,6 +2288,9 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 		var argTypes []TypeRef
 		for _, arg := range ex.Args {
 			argTypes = append(argTypes, a.walkExpr(arg.Expr))
+		}
+		if ex.Callee == sliceLit {
+			return *ex.MakeType
 		}
 		if strings.HasPrefix(ex.Callee, "make_slice_") {
 			a.addOcc(SymOcc{Span: ex.Span, SymID: "builtin:make", Name: "make", Resolved: true})

@@ -1,0 +1,24 @@
+package main
+
+// SPEC §2.2, §4.3, §4.4: slice literals, assignment at any depth, and `range` loops.
+type Inner struct { v i64 }
+type Outer struct { in Inner }
+
+func main() i64 {
+    var os = []Outer{{in: Inner{v: 1}}, {in: Inner{v: 2}}}
+    before := os
+    for i, o := range os {
+        os[i].in.v = o.in.v * 10 + i
+    }
+    assert(os[0].in.v == 10 && os[1].in.v == 21, "assign at depth")
+    assert(before[1].in.v == 2, "a copy keeps its value")
+
+    var seen = 0
+    for i := range [][]i64{{1, 2}, {}, {3}} {
+        if i == 1 { continue }
+        seen += i + 1
+    }
+    assert(seen == 4, "continue goes to the next element")
+    print_str("S04_GO_OK")
+    return 0
+}

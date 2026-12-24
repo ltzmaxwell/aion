@@ -202,6 +202,7 @@ type VarDeclStmt struct {
 	Secret    bool // true for `@secret var`/`@secret let` (static non-interference / taint tracking)
 	OrderTemp bool // true for compiler-hoisted evaluation-order temporaries
 	MoveTemp  bool // true for compiler-generated single-use ownership transfer from an inner-scope temp
+	RangeOf   bool // Init is the length of what a `range` loop runs over, which must be a slice
 	Name      string
 	Type      *TypeRef
 	Init      Expr
@@ -464,6 +465,7 @@ func (s *DeferStmt) stmtSpan() Span { return s.Span }
 type WithStmt struct {
 	Name     string
 	IsMut    bool
+	Assign   bool // made by the parser for one assignment such as `a.b.c = v`
 	Target   Expr
 	Body     []Stmt
 	Span     Span

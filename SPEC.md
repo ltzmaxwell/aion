@@ -65,7 +65,8 @@ Canonical syntax uses `func`, `:=` / `var`, `for`, `move`, and `pure func`. Olde
 | `str` | Perceus-RC UTF-8 byte sequence (`AionStr`) | Immutable value; `len(s)` is byte length |
 
 ### §2.2 Composite, Generic & Reference Types
-- **Slices (`[]T`):** Copy-on-Write Perceus-RC dynamic arrays created with `make([]T, n)`. Negative length or `cap * sizeof(T)` overflow traps at runtime. Indexing `s[i]` is bounds-checked (`0 <= i < len(s)`). Sub-slicing `s[lo:hi]` clamps bounds and produces a fresh slice. `cap(s)` is the number of elements the storage has room for, at least `len(s)` and equal to it for a mapped file (`mmap_bytes`). It needs no ticket and may be used in `@pure` functions, but not in `@kernel` ones. Two slices with equal elements may have different capacities.
+- **Slices (`[]T`):** Copy-on-Write Perceus-RC dynamic arrays created with `make([]T, n)`, or with the elements written out: `[]T{a, b, c}`, and `[]T{}` for none. Negative length or `cap * sizeof(T)` overflow traps at runtime. Indexing `s[i]` is bounds-checked (`0 <= i < len(s)`). Sub-slicing `s[lo:hi]` clamps bounds and produces a fresh slice. `cap(s)` is the number of elements the storage has room for, at least `len(s)` and equal to it for a mapped file (`mmap_bytes`). It needs no ticket and may be used in `@pure` functions, but not in `@kernel` ones. Two slices with equal elements may have different capacities.
+  - **Slice literals:** the elements are computed from left to right, and each must fit `T` as in a store (§4.3). Where `T` is a struct or a slice, its name may be left out: `[]P{{X: 1}, {X: 2}}`, `[][]i64{{1, 2}, {}}`. There are no arrays (`[3]T{…}`) and no element positions (`{0: a}`).
 - **Maps (`Map[K, V]`):** Copy-on-Write Perceus-RC ordered maps (`make(Map[K, V])`). Keys are maintained in **canonical deterministic sorted order** (`map_keys` always returns sorted keys). `K` is `str` or `i64`.
 - **Structs (`type Name struct { field Type ... }`):** Product value types with positional or named construction (`T{a: 1, b: 2}`, `T{1, 2}`, or zero-initialized `T{}`). Structs may declare type-level invariants (`invariant (x) <expr>`).
 - **Tagged Enums (`enum Name { Unit, Tagged(T) }` or `type Name enum { ... }`):** Disjoint sum types with zero or one payload per variant, constructed via `Name.Variant` or `Name.Variant(val)`. Inspected with exhaustive `match` (`E208_NON_EXHAUSTIVE_MATCH`).
@@ -161,13 +162,17 @@ A `.ao` file contains:
 Every value flowing into a typed slot MUST be assignable to the slot's type (`E200_TYPE_ERROR`): declarations, assignments, slice element stores, struct literal fields (named, positional, generic instances), enum payloads, returns, and arguments of every call form (direct, method, closure, function value, interface method, and builtin element/key/value slots, including `chan_send`, `mutex_set` and `make(Mutex[T], v)`). Every builtin number argument (e.g. `wrap_add`, `i64_to_str`, the `str_byte` / `str_slice` offsets) accepts number types only, and slice lengths, channel capacities and indices MUST be integers. Arithmetic, bitwise and ordering operators (and compound assignment) accept number operands only; `+` also concatenates two `str`. `==` / `!=` (including a `switch` case against its scrutinee, and `requires` / `ensures` clauses) accept two numbers, two `str`, two `bool`, two same-type `Ref`/`Chan`/`Mutex`/capability handles, or a nullable handle compared with `nil`; otherwise `E200_TYPE_ERROR`. `requires` / `ensures` clauses are type-checked by the same expression rules as function bodies; unresolved callees are refused. No heap value (slice, map, channel, mutex, `Ref`, closure, interface) ever becomes a number.
 Supported assignment targets (binding MUST be mutable `var` or `mut` param, otherwise `E103_IMMUTABLE_MUT`):
 - Identifier: `x = v`, `x += v`, `x -= v`, `x++`, `x--`.
-- Single-level struct / `Ref[T]` field: `s.f = v`, `s.f += v`, `s.f++`, `s.f--`.
+- Struct / `Ref[T]` field: `s.f = v`, `s.f += v`, `s.f++`, `s.f--`.
 - Slice element: `xs[i] = v`, `xs[i] += v`, `xs[i]++`, `xs[i]--` (triggers CoW detachment on shared slices).
-- **Nested field assignment (`a.b.c = v`) is explicitly rejected at parse time (`E001_PARSE_ERROR`)** — use `with mut b := a.b { b.c = v }` or copy-modify-writeback.
+- A field or element at any depth, starting at a variable: `a.b.c = v`, `xs[i].f += v`, `a.xs[i]++`. It means `with mut p := a.b { p.c = v }` with indices and `v` computed first, each once and from left to right. A value inside a map cannot be changed in place: store the whole value again. `emit-gno` refuses the deeper forms.
 
 ### §4.4 Control Flow, `defer` & Recursion Guard
 - `if cond { ... } else if cond2 { ... } else { ... }`
 - `for cond [invariant <expr>]* [decreases <expr>]* { ... }` with RC-safe `break` and `continue`. `decreases` is explained in §7.1.
+- `for i, x := range xs [invariant <expr>]* [decreases <expr>]* { ... }`, also `for i := range xs` and `for range xs`: one pass for each element of a **slice**, in order. For the bytes of a `str` use `str_to_bytes(s)`, for a map `map_keys(m)`.
+  - `xs` is computed once, and its length is read once, before the first pass. `i` (`i64`) and `x` are new immutable bindings in each pass; `_` leaves one out.
+  - When the body changes elements of `xs`, a later `x` shows the change. When it gives `xs` a new value, the loop still runs over the old one. A body that does both is refused (`E102_MUT_ALIAS`). When it makes `xs` shorter through a `mut` argument, reading a missing element stops the program.
+  - The prover knows that `0 <= i < len(xs)` in the body. In an `invariant` or `decreases`, `i` is the number of passes done, `0` to `len(xs)`, and `x` cannot be used.
 - `switch [expr] { case v1, v2: ... default: ... }` (value switch or tagless boolean switch; **no implicit fallthrough**). The values are computed from left to right, and none after the first match. A case value matches when `==` says so, also between two number types. `break` leaves the innermost loop or switch; a `match` does not count.
 - `match expr { Variant(b) => ..., _ => ... }` (exhaustive over all variants of the scrutinee `enum`; missing variants fail with `E208_NON_EXHAUSTIVE_MATCH`).
 - `defer <stmt>`: schedules `<stmt>` for execution in **LIFO** order when the enclosing function returns (including early `return`), cleaning up RC locals safely. The whole statement, arguments included, is evaluated at that point and reads variables as they are then. Inside a loop it registers once per pass; `--viper` refuses `defer` in a loop.
@@ -400,10 +405,12 @@ A value that depends on `@secret` data must not reach output, a public variable 
 }
 ```
 
+`check` reports every independent error: one JSON object per line, or one line of text each. An error that only follows from another one is left out.
+
 ### §9.2 Authoritative Error Code Registry
 | Code | Phase | Meaning |
 | :--- | :--- | :--- |
-| `E001_PARSE_ERROR` | Lexer / Parser | Syntax error, literal overflow, nested field assignment, or nesting depth `> 256` |
+| `E001_PARSE_ERROR` | Lexer / Parser | Syntax error, literal overflow, or nesting depth `> 256` |
 | `E100_UNBOUND_VAR` | Checker | Reference to undefined identifier |
 | `E101_USE_AFTER_MOVE` | Checker | Use or assignment of a binding after `move` / `sink` |
 | `E102_MUT_ALIAS` | Checker | Overlapping mutable borrow in a call or mutation/closure conflict with active `with` |
