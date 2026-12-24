@@ -201,6 +201,11 @@ func TestViperServerDeadline(t *testing.T) {
 	for job, want := range map[string]int{"unit.vpr": 2, "slow.vpr": 1} {
 		t.Run(job, func(t *testing.T) {
 			dir, cfg := fakeViperServers(t, 1, "hang")
+			st, err := ensureViperDaemonRunning(cfg) // its start must not use up the deadline
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaveViperDaemon(st, false)
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			short := cfg
@@ -208,8 +213,7 @@ func TestViperServerDeadline(t *testing.T) {
 			if _, _, _, err := execViperBackendReal(fakeJob(t, dir, job), "silicon", short); err == nil {
 				t.Fatal("the job had no time to finish")
 			}
-			st, err := ensureViperDaemonRunning(cfg)
-			if err != nil {
+			if st, err = ensureViperDaemonRunning(cfg); err != nil {
 				t.Fatal(err)
 			}
 			leaveViperDaemon(st, false)
