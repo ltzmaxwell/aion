@@ -936,6 +936,10 @@ func hashStructDecl(sd *StructDecl) string {
 	buf.WriteString("struct:")
 	buf.WriteString(sd.Name)
 	writeCanonDerives(&buf, sd.Derives, sd.DeriveExpanded)
+	if sd.WeakOf != nil {
+		buf.WriteString("weak:")
+		writeCanonType(&buf, *sd.WeakOf)
+	}
 	buf.WriteByte('{')
 	for _, f := range sd.Fields {
 		if f.Secret {

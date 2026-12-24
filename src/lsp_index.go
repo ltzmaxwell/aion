@@ -2359,14 +2359,13 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 		}
 		if b, ok := a.ws.builtins[ex.Callee]; ok {
 			ret := b.Type
+			if ex.Callee == "Weak" && len(argTypes) == 1 && argTypes[0].Name == "Ref" && argTypes[0].DType != "" {
+				ret = TypeRef{Name: "Weak", TypeArgs: []TypeRef{{Name: argTypes[0].DType}}, Span: ex.Span}
+			}
 			switch ex.Callee {
 			case "new":
 				if len(argTypes) >= 1 && argTypes[0].Name != "" {
 					ret = TypeRef{Name: "Ref", DType: argTypes[0].Name, Span: ex.Span}
-				}
-			case "Weak":
-				if len(argTypes) == 1 && argTypes[0].Name == "Ref" && argTypes[0].DType != "" {
-					ret = TypeRef{Name: "Weak", TypeArgs: []TypeRef{{Name: argTypes[0].DType}}, Span: ex.Span}
 				}
 			case "append":
 				if len(argTypes) >= 1 && argTypes[0].Name != "" {
