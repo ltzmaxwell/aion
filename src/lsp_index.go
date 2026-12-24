@@ -206,6 +206,7 @@ func (ws *LSPWorkspace) initBuiltins() {
 	addBuiltin("make", "func make([]T, n i64) []T | func make(Map[K, V]) Map[K, V]", "Allocates a new slice or sorted map.", TypeRef{Name: "Slice"})
 	addBuiltin("new", "func new(v T) Ref[T]", "Allocates a reference-counted heap `Ref[T]` initialized with value `v`.", TypeRef{Name: "Ref"})
 	addBuiltin("is_nil", "func is_nil(r Ref[T]) bool", "Returns `true` if the `Ref[T]` is `nil`.", TypeRef{Name: "bool"})
+	addBuiltin("Weak", "func Weak(r Ref[T]) Weak[T]", weakDoc, TypeRef{Name: "Weak"})
 	addBuiltin("append", "func append(s []T, elem T) []T", "Returns a slice with `elem` appended (Copy-on-Write if aliased).", TypeRef{Name: "Slice"})
 	addBuiltin("push", "func push(mut s []T, elem T) i64", "Appends `elem` in-place to a mutable slice.", TypeRef{Name: "i64"})
 	addBuiltin("map_get", "func map_get(m Map[K, V], key K) V", "Returns the value associated with `key` in sorted map `m` (zero value if absent).", TypeRef{Name: "i64"})
@@ -1155,6 +1156,9 @@ func (pkg *LSPPackage) lookupIfaceMethod(ifaceName, methName string) *SymDef {
 }
 
 func (pkg *LSPPackage) lookupMethod(typeName, methName string) *SymDef {
+	if typeName == "Weak" && methName == "Value" && pkg.lookupType(typeName) == nil {
+		return weakValueSym
+	}
 	return pkg.lookup(typeName, func(p *LSPPackage, t string) *SymDef {
 		if fn, ok := p.Funcs[t+"."+methName]; ok {
 			return fn
@@ -2360,6 +2364,10 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 				if len(argTypes) >= 1 && argTypes[0].Name != "" {
 					ret = TypeRef{Name: "Ref", DType: argTypes[0].Name, Span: ex.Span}
 				}
+			case "Weak":
+				if len(argTypes) == 1 && argTypes[0].Name == "Ref" && argTypes[0].DType != "" {
+					ret = TypeRef{Name: "Weak", TypeArgs: []TypeRef{{Name: argTypes[0].DType}}, Span: ex.Span}
+				}
 			case "append":
 				if len(argTypes) >= 1 && argTypes[0].Name != "" {
 					ret = argTypes[0]
@@ -2404,7 +2412,12 @@ func (a *fileAnalyzer) methodCall(ex *CallExpr, recv TypeRef, name string, sp Sp
 		return call(im, im.Type)
 	}
 	sn := unwrapRefTypeName(recv)
-	if mfn := a.pkg.lookupMethod(sn, name); mfn != nil {
+	if mfn := a.pkg.lookupMethod(sn, name); mfn == weakValueSym {
+		if args := typeArgsOf(recv); len(args) == 1 {
+			return call(mfn, TypeRef{Name: "Ref", DType: args[0].Name, Inner: []*TypeRef{&args[0]}, Span: ex.Span})
+		}
+		return call(mfn, mfn.Type)
+	} else if mfn != nil {
 		return call(mfn, callResultType(mfn, recv, ex.TypeArgs))
 	}
 	if fd := a.pkg.lookupField(sn, name); fd != nil {
@@ -2887,7 +2900,30 @@ func preludeEnumSym(name string) *SymDef {
 	return nil
 }
 
+const weakDoc = "Points to an object without keeping it alive. `Value()` gives the object, or `nil` once it is gone."
+
+var weakValueSym = &SymDef{
+	ID:        "prelude:Weak.Value",
+	Kind:      SymMethod,
+	Name:      "Value",
+	Detail:    "func (w Weak[T]) Value() Ref[T]",
+	Container: "Weak",
+	Doc:       "Returns the object, or `nil` once nothing else keeps it alive.",
+	Type:      TypeRef{Name: "Ref"},
+}
+
 func preludeStructSym(name string) *SymDef {
+	if name == "Weak" {
+		return &SymDef{
+			ID:         "prelude:Weak",
+			Kind:       SymStruct,
+			Name:       "Weak",
+			Detail:     "type Weak[T] struct",
+			Doc:        weakDoc,
+			Type:       TypeRef{Name: "Weak"},
+			StructDecl: &StructDecl{Name: "Weak", TypeParams: []string{"T"}},
+		}
+	}
 	if name == "Unit" {
 		sd := &StructDecl{Name: "Unit"}
 		return &SymDef{

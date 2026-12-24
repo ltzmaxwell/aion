@@ -27,6 +27,7 @@ var cBuiltins = func() map[string]bool {
 		ownsAll readsAll slice_u8 slice_i64 slice_f32 slice_str`) {
 		m[n] = true
 	}
+	m[weakNew], m[weakGet] = true, true
 	return m
 }()
 
@@ -136,6 +137,10 @@ func builtinRetType(ce *CallExpr, arg func(int) TypeRef) TypeRef {
 	switch n {
 	case "idmap_new":
 		return TypeRef{Name: "IdMap"}
+	case weakNew:
+		return TypeRef{Name: weakCell}
+	case weakGet:
+		return arg(1)
 	case "len", "str_cmp", "str_eq", "str_find", "str_byte", "str_to_i64", "map_has", "map_set", "map_del",
 		"idmap_put", "idmap_len",
 		"push", "args_len", "time_ms", "chan_len", "wrap_add", "wrap_sub", "wrap_mul", "f32_to_bits", "f64_to_bits",

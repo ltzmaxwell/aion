@@ -124,6 +124,7 @@ type StructDecl struct {
 	File           string
 	Pkg            string
 	Imported       bool
+	WeakOf         *TypeRef // T, when this is the built-in Weak[T]
 }
 
 // Import is `import "<path>"`; Name is the path's last segment (the call qualifier).

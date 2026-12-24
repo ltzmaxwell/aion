@@ -4999,6 +4999,9 @@ func (g *vipergen) evalCallExpr(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 	} else {
 		callee = g.funcs[ex.Callee]
 	}
+	if callee != nil && callee.Pkg == preludeOriginPkg {
+		return g.refuseExprAt(ex.Span, "Weak[T]"), callee.RetType
+	}
 	if callee != nil {
 		g.recordClosureArgChecks(buf, ind, callee, ex)
 		if callee.Ghost && callee.Attr == "pure" {
@@ -6394,8 +6397,10 @@ func (g *vipergen) refuse(sp Span, reason string) {
 }
 
 // refuseExpr is refuse for a value position; the returned term only keeps the output well formed.
-func (g *vipergen) refuseExpr(reason string) string {
-	g.refuse(Span{}, reason)
+func (g *vipergen) refuseExpr(reason string) string { return g.refuseExprAt(Span{}, reason) }
+
+func (g *vipergen) refuseExprAt(sp Span, reason string) string {
+	g.refuse(sp, reason)
 	return "0"
 }
 

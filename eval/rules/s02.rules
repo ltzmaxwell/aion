@@ -485,6 +485,54 @@ func f(pos i64) i64 {
 > f(1) stops "simd_store_u8x16 bounds check failed"
 > f(-1) stops "simd_store_u8x16 bounds check failed"
 
+== weak-gone
+: **Weak References (`Weak[T]`):**
+type N struct { v i64 }
+func f(drop i64) i64 {
+    var r Ref[N] = new(N{v: 5})
+    w := Weak(r)
+    if drop != 0 { r = nil }
+    p := w.Value()
+    if p == nil { return -1 }
+    return p.v
+}
+> f(0) = 5
+> f(1) = -1
+
+== weak-parent-no-leak
+: **When the object is gone:**
+type Node struct { v i64  kids []Ref[Node]  up Weak[Node] }
+func tree() Weak[Node] {
+    var root Ref[Node] = new(Node{v: 7})
+    push(mut root.kids, new(Node{v: 1, up: Weak(root)}))
+    print_i64(root.kids[0].up.Value().v)
+    return Weak(root)
+}
+func main() i64 {
+    w := tree()
+    if w.Value() == nil { print_str(" gone") }
+    return 0
+}
+> prints "7 gone"
+
+== weak-not-in-contract
+: `Value()` may answer differently from one call to the next
+type N struct { v i64 }
+func g(w Weak[N]) i64
+    requires w.Value() != nil
+{ return 1 }
+func main() i64 { return g(Weak(new(N{v: 1}))) }
+> refused E106_IMPURE_EFFECT
+
+== weak-not-send
+: A `Weak[T]` can be held wherever a struct can
+type N struct { v i64 }
+func main() i64 {
+    ch := make(Chan[Weak[N]], 1)
+    return 0
+}
+> refused E112_THREAD_UNSAFE_CAPTURE
+
 == idmap-identity
 : **Identity Maps (`IdMap`):**
 type N struct { v i64 }

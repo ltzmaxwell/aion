@@ -147,7 +147,7 @@ func isBuiltinType(name string) bool {
 	switch name {
 	case "bool", "str", "IdMap", "Slice", "Ref", "Chan", "Mutex", "Map", "Func",
 		"u8x16", "u8x32", "f32x4", "i32x4",
-		"Unit", "Option", "Result":
+		"Unit", "Option", "Result", "Weak":
 		return true
 	}
 	return isNumType(name) || isCapType(name)
@@ -380,6 +380,9 @@ func (n *typeNamer) walk(v reflect.Value) {
 			}
 		case *CallExpr:
 			n.at(&x.Callee, x.Span, "")
+			if x.Callee == "Weak" && n.prelude != nil {
+				n.prelude["Weak"] = true
+			}
 		case *StructLitExpr:
 			x.TypeName = n.name(x.TypeName, x.Span, false)
 		}

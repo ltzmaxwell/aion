@@ -32,7 +32,9 @@ const (
 )
 
 // isPreludeType: these names mean the built-in type wherever the package has no type of that name.
-func isPreludeType(name string) bool { return name == "Unit" || name == "Option" || name == "Result" }
+func isPreludeType(name string) bool {
+	return name == "Unit" || name == "Option" || name == "Result" || name == "Weak"
+}
 
 // isBuiltinResult reports whether ed is a stamped instance of prelude or std/result Result[T, E].
 func isBuiltinResult(ed *EnumDecl) bool {
@@ -163,7 +165,7 @@ func injectPrelude(f *File) *Diagnostic {
 			}
 		}
 	}
-	for _, pname := range []string{"Unit", "Option", "Result"} {
+	for _, pname := range []string{"Unit", "Option", "Result", "Weak"} {
 		if sp, shadowedLocally := localDeclSpan[pname]; shadowedLocally {
 			if f.preludeUses[pname] {
 				return &Diagnostic{
@@ -211,7 +213,7 @@ func injectPrelude(f *File) *Diagnostic {
 			},
 		})
 	}
-	return nil
+	return addWeak(f, hasType["Weak"])
 }
 
 func exprHasTryOrCoalesce(e Expr) bool {
