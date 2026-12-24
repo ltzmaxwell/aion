@@ -54,15 +54,16 @@ func poly_load_le32_i64(b []u8, off i64) i64 {
     return i64(b[off]) | (i64(b[off + 1]) << 8) | (i64(b[off + 2]) << 16) | (i64(b[off + 3]) << 24)
 }
 
-func Poly1305Mac(key []u8, msg []u8) ([]u8, bool) {
-    if len(key) != 32 {
+func Poly1305Mac(@secret key []u8, msg []u8) ([]u8, bool) {
+    key_raw := declassify(key)
+    if len(key_raw) != 32 {
         return make([]u8, 0), false
     }
     // Clamp r (first 16 bytes of key) per RFC 8439 Section 2.5.
     var rb []u8 = make([]u8, 16)
     var i i64 = 0
     for i < 16 {
-        rb[i] = key[i]
+        rb[i] = key_raw[i]
         i++
     }
     rb[3] = u8(i64(rb[3]) & 15)
@@ -196,10 +197,10 @@ func Poly1305Mac(key []u8, msg []u8) ([]u8, bool) {
     w2 := ((h2 >> 12) | (h3 << 14)) & 0xffffffff
     w3 := ((h3 >> 18) | (h4 << 8)) & 0xffffffff
 
-    f0 := w0 + poly_load_le32_i64(key, 16)
-    f1 := w1 + poly_load_le32_i64(key, 20) + (f0 >> 32)
-    f2 := w2 + poly_load_le32_i64(key, 24) + (f1 >> 32)
-    f3 := w3 + poly_load_le32_i64(key, 28) + (f2 >> 32)
+    f0 := w0 + poly_load_le32_i64(key_raw, 16)
+    f1 := w1 + poly_load_le32_i64(key_raw, 20) + (f0 >> 32)
+    f2 := w2 + poly_load_le32_i64(key_raw, 24) + (f1 >> 32)
+    f3 := w3 + poly_load_le32_i64(key_raw, 28) + (f2 >> 32)
 
     var tag []u8 = make([]u8, 0)
     push_le32(mut tag, u64(f0 & 0xffffffff))
@@ -209,11 +210,11 @@ func Poly1305Mac(key []u8, msg []u8) ([]u8, bool) {
     return tag, true
 }
 
-func Poly1305Verify(key []u8, msg []u8, tag []u8) bool {
+func Poly1305Verify(@secret key []u8, msg []u8, tag []u8) bool {
     if len(tag) != 16 {
         return false
     }
-    calc, ok := Poly1305Mac(key, msg)
+    calc, ok := Poly1305Mac(declassify(key), msg)
     if !ok {
         return false
     }
@@ -270,12 +271,13 @@ func chacha20poly1305_otk(key []u8, nonce []u8) []u8 {
 
 // Chacha20poly1305Seal encrypts `plaintext` with `aad` under 32-byte `key` and 12-byte `nonce`,
 // returning `ciphertext || 16-byte tag` per RFC 8439 Section 2.8.
-func Chacha20poly1305Seal(key []u8, nonce []u8, plaintext []u8, aad []u8) ([]u8, bool) {
-    if !aead_valid_params(len(key), len(nonce)) {
+func Chacha20poly1305Seal(@secret key []u8, nonce []u8, plaintext []u8, aad []u8) ([]u8, bool) {
+    key_raw := declassify(key)
+    if !aead_valid_params(len(key_raw), len(nonce)) {
         return make([]u8, 0), false
     }
-    otk := chacha20poly1305_otk(key, nonce)
-    ct, cok := Chacha20Xor(key, nonce, u32(1), plaintext)
+    otk := chacha20poly1305_otk(key_raw, nonce)
+    ct, cok := Chacha20Xor(key_raw, nonce, u32(1), plaintext)
     if !cok {
         return make([]u8, 0), false
     }
@@ -300,8 +302,9 @@ func Chacha20poly1305Seal(key []u8, nonce []u8, plaintext []u8, aad []u8) ([]u8,
 
 // Chacha20poly1305Open authenticates and decrypts `sealed` (`ciphertext || 16-byte tag`)
 // in constant time before exposing any plaintext bytes.
-func Chacha20poly1305Open(key []u8, nonce []u8, sealed []u8, aad []u8) ([]u8, bool) {
-    if !aead_valid_params(len(key), len(nonce)) || len(sealed) < 16 {
+func Chacha20poly1305Open(@secret key []u8, nonce []u8, sealed []u8, aad []u8) ([]u8, bool) {
+    key_raw := declassify(key)
+    if !aead_valid_params(len(key_raw), len(nonce)) || len(sealed) < 16 {
         return make([]u8, 0), false
     }
     ct_len := len(sealed) - 16
@@ -317,10 +320,10 @@ func Chacha20poly1305Open(key []u8, nonce []u8, sealed []u8, aad []u8) ([]u8, bo
         got_tag[i] = sealed[ct_len + i]
         i++
     }
-    otk := chacha20poly1305_otk(key, nonce)
+    otk := chacha20poly1305_otk(key_raw, nonce)
     mac_in := aead_build_mac_data(aad, ct)
     if !Poly1305Verify(otk, mac_in, got_tag) {
         return make([]u8, 0), false
     }
-    return Chacha20Xor(key, nonce, u32(1), ct)
+    return Chacha20Xor(key_raw, nonce, u32(1), ct)
 }

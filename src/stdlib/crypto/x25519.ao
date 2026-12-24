@@ -163,14 +163,15 @@ func fe_pack(n []i64) []u8 {
 }
 
 // X25519ScalarMult computes X25519(scalar, point) per RFC 7748 Section 5.
-func X25519ScalarMult(scalar []u8, point []u8) ([]u8, bool) {
-    if !x25519_key_len_ok(len(scalar)) || !x25519_key_len_ok(len(point)) {
+func X25519ScalarMult(@secret scalar []u8, point []u8) ([]u8, bool) {
+    scalar_raw := declassify(scalar)
+    if !x25519_key_len_ok(len(scalar_raw)) || !x25519_key_len_ok(len(point)) {
         return make([]u8, 0), false
     }
     var z []u8 = make([]u8, 32)
     var i i64 = 0
     for i < 32 {
-        z[i] = scalar[i]
+        z[i] = scalar_raw[i]
         i++
     }
     z[0] = u8(i64(z[0]) & 248)
@@ -219,15 +220,15 @@ func X25519ScalarMult(scalar []u8, point []u8) ([]u8, bool) {
 }
 
 // X25519Pubkey derives the 32-byte X25519 public key for a 32-byte private scalar.
-func X25519Pubkey(priv []u8) ([]u8, bool) {
+func X25519Pubkey(@secret priv []u8) ([]u8, bool) {
     var base []u8 = make([]u8, 32)
     base[0] = u8(9)
-    return X25519ScalarMult(priv, base)
+    return X25519ScalarMult(declassify(priv), base)
 }
 
 // X25519Dh computes a shared secret and rejects all-zero low-order outputs per RFC 7748 Section 6.1.
-func X25519Dh(priv []u8, peer_pub []u8) ([]u8, bool) {
-    shared, ok := X25519ScalarMult(priv, peer_pub)
+func X25519Dh(@secret priv []u8, peer_pub []u8) ([]u8, bool) {
+    shared, ok := X25519ScalarMult(declassify(priv), peer_pub)
     if !ok {
         return make([]u8, 0), false
     }
@@ -244,15 +245,16 @@ func X25519Dh(priv []u8, peer_pub []u8) ([]u8, bool) {
 }
 
 // X25519KeypairFromSeed derives a (priv, pub) 32-byte keypair from a 32-byte seed.
-func X25519KeypairFromSeed(seed []u8) ([]u8, []u8, bool) {
-    if !x25519_key_len_ok(len(seed)) {
+func X25519KeypairFromSeed(@secret seed []u8) ([]u8, []u8, bool) {
+    seed_raw := declassify(seed)
+    if !x25519_key_len_ok(len(seed_raw)) {
         return make([]u8, 0), make([]u8, 0), false
     }
-    pub, ok := X25519Pubkey(seed)
+    pub, ok := X25519Pubkey(seed_raw)
     if !ok {
         return make([]u8, 0), make([]u8, 0), false
     }
-    return seed, pub, true
+    return seed_raw, pub, true
 }
 
 // X25519GenerateKeypair generates an ephemeral (priv, pub) 32-byte keypair via the OS capability CSPRNG.

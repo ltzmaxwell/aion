@@ -305,12 +305,13 @@ func aes_gcm_ctr_xor(rk []i64, nr i64, sb []u8, nonce []u8, inp []u8) []u8 {
     return out
 }
 
-func AesGcmSeal(key []u8, nonce []u8, plaintext []u8, aad []u8) ([]u8, bool) {
-    if !aes_gcm_valid_params(len(key), len(nonce)) {
+func AesGcmSeal(@secret key []u8, nonce []u8, plaintext []u8, aad []u8) ([]u8, bool) {
+    key_raw := declassify(key)
+    if !aes_gcm_valid_params(len(key_raw), len(nonce)) {
         return make([]u8, 0), false
     }
     var sb []u8 = aes_build_sbox()
-    rk, nr := aes_expand_key(key, sb)
+    rk, nr := aes_expand_key(key_raw, sb)
     var zero16 []u8 = make([]u8, 16)
     var h []u8 = aes_encrypt_block_with(rk, nr, sb, zero16)
 
@@ -340,8 +341,9 @@ func AesGcmSeal(key []u8, nonce []u8, plaintext []u8, aad []u8) ([]u8, bool) {
     return out, true
 }
 
-func AesGcmOpen(key []u8, nonce []u8, sealed []u8, aad []u8) ([]u8, bool) {
-    if !aes_gcm_valid_params(len(key), len(nonce)) {
+func AesGcmOpen(@secret key []u8, nonce []u8, sealed []u8, aad []u8) ([]u8, bool) {
+    key_raw := declassify(key)
+    if !aes_gcm_valid_params(len(key_raw), len(nonce)) {
         return make([]u8, 0), false
     }
     if len(sealed) < 16 {
@@ -362,7 +364,7 @@ func AesGcmOpen(key []u8, nonce []u8, sealed []u8, aad []u8) ([]u8, bool) {
     }
 
     var sb []u8 = aes_build_sbox()
-    rk, nr := aes_expand_key(key, sb)
+    rk, nr := aes_expand_key(key_raw, sb)
     var zero16 []u8 = make([]u8, 16)
     var h []u8 = aes_encrypt_block_with(rk, nr, sb, zero16)
 
@@ -388,30 +390,34 @@ func AesGcmOpen(key []u8, nonce []u8, sealed []u8, aad []u8) ([]u8, bool) {
     return pt, true
 }
 
-func Aes128GcmSeal(key []u8, nonce []u8, plaintext []u8, aad []u8) ([]u8, bool) {
-    if len(key) != 16 {
+func Aes128GcmSeal(@secret key []u8, nonce []u8, plaintext []u8, aad []u8) ([]u8, bool) {
+    key_raw := declassify(key)
+    if len(key_raw) != 16 {
         return make([]u8, 0), false
     }
-    return AesGcmSeal(key, nonce, plaintext, aad)
+    return AesGcmSeal(key_raw, nonce, plaintext, aad)
 }
 
-func Aes128GcmOpen(key []u8, nonce []u8, sealed []u8, aad []u8) ([]u8, bool) {
-    if len(key) != 16 {
+func Aes128GcmOpen(@secret key []u8, nonce []u8, sealed []u8, aad []u8) ([]u8, bool) {
+    key_raw := declassify(key)
+    if len(key_raw) != 16 {
         return make([]u8, 0), false
     }
-    return AesGcmOpen(key, nonce, sealed, aad)
+    return AesGcmOpen(key_raw, nonce, sealed, aad)
 }
 
-func Aes256GcmSeal(key []u8, nonce []u8, plaintext []u8, aad []u8) ([]u8, bool) {
-    if len(key) != 32 {
+func Aes256GcmSeal(@secret key []u8, nonce []u8, plaintext []u8, aad []u8) ([]u8, bool) {
+    key_raw := declassify(key)
+    if len(key_raw) != 32 {
         return make([]u8, 0), false
     }
-    return AesGcmSeal(key, nonce, plaintext, aad)
+    return AesGcmSeal(key_raw, nonce, plaintext, aad)
 }
 
-func Aes256GcmOpen(key []u8, nonce []u8, sealed []u8, aad []u8) ([]u8, bool) {
-    if len(key) != 32 {
+func Aes256GcmOpen(@secret key []u8, nonce []u8, sealed []u8, aad []u8) ([]u8, bool) {
+    key_raw := declassify(key)
+    if len(key_raw) != 32 {
         return make([]u8, 0), false
     }
-    return AesGcmOpen(key, nonce, sealed, aad)
+    return AesGcmOpen(key_raw, nonce, sealed, aad)
 }

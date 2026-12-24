@@ -249,6 +249,7 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
 
 ### §6.4 `@secret` values
 A value that depends on `@secret` data must not reach output, a public variable or field, a result, or a branch that others can observe (`E109_SECRET_FLOW_LEAK`). Only `declassify(...)`, `sha256_hex`, `ed25519_sign` and `ed25519_pubkey` end this, and only the built-ins themselves.
+- **Calls:** a secret argument needs a `@secret` parameter, and all results of that call are secret in the caller, so a key made from a key stays one. `std/crypto` takes its keys this way.
 - **Shared objects:** a public `Ref`, `Mutex` or `Chan` gets no `@secret` name, also not through a container, a literal or a call that takes it and returns its kind of object.
 - **C functions:** a value with a `@secret` field anywhere inside goes to `extern "C"` only through a `@secret` parameter or `declassify(...)`.
 
@@ -281,6 +282,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
 - `proof_assert(<expr>)`: Inline verification assertion checked statically against the current path facts.
 - `nopanic` / `nopanic if <expr>`: The function never stops the program (when `<expr>` is true on entry). It is proven, or the program is refused (`E314_NOPANIC_UNPROVEN`); there is no run-time fallback.
   - **What must be proven:** every check in the body: index, overflow, division, shift, `nil`, object in use elsewhere, `assert`, invariants, its own `ensures`, struct rules, negative `make` size. Every function it calls must be `nopanic` too, with its `requires` (and the condition of its `nopanic if`) proven at the call. Built-ins that can stop (files, network, threads, locks, channels, arguments, random keys) are refused.
+  - **Known without a promise:** a length is never negative; a byte read by `str_byte` is 0 to 255; `str_find` gives `-1` or a place inside the text (the empty text is found at 0, even in an empty text).
   - **The caller's part:** its own `requires` are assumed. A call that breaks one still stops with `"precondition failed"`; that is the caller's fault, and a `nopanic` caller must prove it.
   - **Who decides:** the built-in prover; with `--viper` also Viper, for the operations it modelled. `--gnoprove` does not count, because it proves the Gno translation. `sim`, `sandbox` and `mcp-sandbox` use the built-in prover only. `emit-gno`, `emit-vpr` and `emit-smt` only warn.
   - **Function values and interface methods** cannot carry `nopanic`, so a `nopanic` function cannot call them; use a named function or a type parameter. A generic function is judged for each use. In a `defer`, nothing proven earlier is used.

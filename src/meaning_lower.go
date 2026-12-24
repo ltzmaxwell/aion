@@ -1468,6 +1468,11 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 			}
 		}
 		return "i64"
+	case "declassify":
+		if len(argTys) == 1 {
+			return argTys[0]
+		}
+		return "i64"
 	case "assert":
 		kind := CheckAssert
 		var condExpr, msgExpr Expr

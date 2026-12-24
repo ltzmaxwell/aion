@@ -5126,13 +5126,16 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 					if strings.HasPrefix(ty, "struct:") || strings.HasPrefix(ty, "structptr:") || strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "enum:") {
 						sn := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(ty, "structptr:"), "struct:"), "ref:"), "enum:")
 						if mfn := g.findIfaceMethod(sn, methName); mfn != nil {
+							cm := g.meaning.Calls[ex]
+							if cm == nil || cm.MethodRecv == nil {
+								g.fail(ex.Span, "internal: missing lowered method receiver")
+								return "0", "i64"
+							}
 							desugared := *ex
 							desugared.Callee = mfn.Name
-							desugared.Args = append([]CallArg{{
-								Mode: mfn.Params[0].Mode,
-								Expr: &IdentExpr{Name: recvName, Span: ex.Span},
-								Span: ex.Span,
-							}}, ex.Args...)
+							// The checks were lowered for this receiver node and this call.
+							desugared.Args = append([]CallArg{{Mode: mfn.Params[0].Mode, Expr: cm.MethodRecv, Span: ex.Span}}, ex.Args...)
+							g.meaning.Calls[&desugared] = cm
 							return g.call(&desugared)
 						}
 					}

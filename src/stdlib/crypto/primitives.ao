@@ -29,15 +29,17 @@ func ConstantTimeSelect(v i64, x i64, y i64) i64
     return (x & mask) | (y & (mask ^ -1))
 }
 
-func ConstantTimeEq(a []u8, b []u8) bool {
-    var na i64 = len(a)
-    if na != len(b) {
+func ConstantTimeEq(@secret a []u8, @secret b []u8) bool {
+    b_raw := declassify(b)
+    a_raw := declassify(a)
+    var na i64 = len(a_raw)
+    if na != len(b_raw) {
         return false
     }
     var diff i64 = 0
     var i i64 = 0
     for i < na {
-        diff = diff | (i64(a[i]) ^ i64(b[i]))
+        diff = diff | (i64(a_raw[i]) ^ i64(b_raw[i]))
         i++
     }
     return diff == 0
@@ -461,8 +463,8 @@ func Sha512SumHex(data []u8) str {
 
 // --- HMAC-SHA256 & HMAC-SHA512 (RFC 2104 / RFC 4231) ---
 
-func HmacSha256(key []u8, msg []u8) []u8 {
-    var k []u8 = key
+func HmacSha256(@secret key []u8, msg []u8) []u8 {
+    var k []u8 = declassify(key)
     if len(k) > 64 {
         k = Sha256Sum(k)
     }
@@ -492,8 +494,8 @@ func HmacSha256(key []u8, msg []u8) []u8 {
     return Sha256Sum(outer)
 }
 
-func HmacSha512(key []u8, msg []u8) []u8 {
-    var k []u8 = key
+func HmacSha512(@secret key []u8, msg []u8) []u8 {
+    var k []u8 = declassify(key)
     if len(k) > 128 {
         k = Sha512Sum(k)
     }
@@ -525,15 +527,16 @@ func HmacSha512(key []u8, msg []u8) []u8 {
 
 // --- HKDF-SHA256 (RFC 5869) ---
 
-func HkdfExtractSha256(salt []u8, ikm []u8) []u8 {
-    var s []u8 = salt
+// The salt may be an earlier key, as in TLS 1.3.
+func HkdfExtractSha256(@secret salt []u8, @secret ikm []u8) []u8 {
+    var s []u8 = declassify(salt)
     if len(s) == 0 {
         s = make([]u8, 32)
     }
-    return HmacSha256(s, ikm)
+    return HmacSha256(s, declassify(ikm))
 }
 
-func HkdfExpandSha256(prk []u8, info []u8, length i64) ([]u8, bool) {
+func HkdfExpandSha256(@secret prk []u8, info []u8, length i64) ([]u8, bool) {
     if length < 0 || length > 255 * 32 {
         return make([]u8, 0), false
     }
@@ -553,7 +556,7 @@ func HkdfExpandSha256(prk []u8, info []u8, length i64) ([]u8, bool) {
             i++
         }
         push(mut inp, u8(counter))
-        prev = HmacSha256(prk, inp)
+        prev = HmacSha256(declassify(prk), inp)
         i = 0
         for i < len(prev) && len(okm) < length {
             push(mut okm, prev[i])
@@ -632,8 +635,9 @@ func chacha20_block(key []u8, counter u64, nonce []u8) []u8 {
     return out
 }
 
-func Chacha20Xor(key []u8, nonce []u8, counter u32, plaintext []u8) ([]u8, bool) {
-    if len(key) != 32 || len(nonce) != 12 {
+func Chacha20Xor(@secret key []u8, nonce []u8, counter u32, plaintext []u8) ([]u8, bool) {
+    key_raw := declassify(key)
+    if len(key_raw) != 32 || len(nonce) != 12 {
         return make([]u8, 0), false
     }
     var out []u8 = make([]u8, 0)
@@ -641,7 +645,7 @@ func Chacha20Xor(key []u8, nonce []u8, counter u32, plaintext []u8) ([]u8, bool)
     var blk u64 = u64(counter)
     var off i64 = 0
     for off < n {
-        ks := chacha20_block(key, blk, nonce)
+        ks := chacha20_block(key_raw, blk, nonce)
         var j i64 = 0
         for j < 64 && off + j < n {
             push(mut out, u8(i64(plaintext[off + j]) ^ i64(ks[j])))

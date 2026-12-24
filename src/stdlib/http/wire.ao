@@ -35,41 +35,81 @@ type HttpFramer struct {
     headers     Map[str, str]
     cookies     []str
     body        []u8
+} invariant (f) f.pos >= 0 && f.pos <= len(f.buf) && f.need >= 0 && f.max_body >= -2
+
+// body_limit: a missing length counts as -1, so -2 acts like every smaller limit.
+func body_limit(n i64) i64
+    nopanic
+    ensures result >= -2
+{
+    if n < -2 {
+        return -2
+    }
+    return n
 }
 
-func RequestFramer(max_body i64) HttpFramer {
-    return HttpFramer{buf: make([]u8, 0), max_body: max_body, headers: make(Map[str, str]), cookies: make([]str, 0), body: make([]u8, 0)}
+func RequestFramer(max_body i64) HttpFramer
+    nopanic
+{
+    return HttpFramer{buf: make([]u8, 0), max_body: body_limit(max_body), headers: make(Map[str, str]), cookies: make([]str, 0), body: make([]u8, 0)}
 }
 
 // ResponseFramer reads a response; `no_body` is set for the answer to a HEAD request.
-func ResponseFramer(max_body i64, no_body bool) HttpFramer {
-    return HttpFramer{buf: make([]u8, 0), max_body: max_body, is_response: true, no_body: no_body, headers: make(Map[str, str]), cookies: make([]str, 0), body: make([]u8, 0)}
+func ResponseFramer(max_body i64, no_body bool) HttpFramer
+    nopanic
+{
+    return HttpFramer{buf: make([]u8, 0), max_body: body_limit(max_body), is_response: true, no_body: no_body, headers: make(Map[str, str]), cookies: make([]str, 0), body: make([]u8, 0)}
 }
 
-func (f mut HttpFramer) Feed(data []u8) {
+func (f mut HttpFramer) Feed(data []u8)
+    nopanic
+{
     var i i64 = 0
-    for i < len(data) {
+    for i < len(data)
+        invariant f.pos <= len(f.buf)
+    {
         push(mut f.buf, data[i])
         i++
     }
 }
 
-func (f mut HttpFramer) FeedStr(s str) {
+func (f mut HttpFramer) FeedStr(s str)
+    nopanic
+{
     var i i64 = 0
-    for i < len(s) {
+    for i < len(s)
+        invariant f.pos <= len(f.buf)
+    {
         push(mut f.buf, u8(str_byte(s, i)))
         i++
     }
 }
 
-func bytes_between(b []u8, lo i64, hi i64) []u8 {
+func bytes_between(b []u8, lo i64, hi i64) []u8
+    nopanic
+{
     return b[lo:hi]
 }
 
+// append_range adds src[lo:hi] to dst.
+func append_range(mut dst []u8, src []u8, lo i64, hi i64)
+    nopanic
+    requires lo >= 0 && hi <= len(src)
+{
+    var i i64 = lo
+    for i < hi {
+        push(mut dst, src[i])
+        i++
+    }
+}
+
 // Next drops the finished message and keeps the bytes that follow it.
-func (f mut HttpFramer) Next() {
-    f.buf = bytes_between(f.buf, f.pos, len(f.buf))
+func (f mut HttpFramer) Next()
+    nopanic
+{
+    rest := bytes_between(f.buf, f.pos, len(f.buf))
     f.pos = 0
+    f.buf = rest
     f.stage = STAGE_HEAD
     f.need = 0
     f.skipped = false
@@ -77,9 +117,12 @@ func (f mut HttpFramer) Next() {
 }
 
 // find_line_end returns the index of the first CRLF in buf[from:], or -1.
-func find_line_end(buf []u8, from i64) i64 {
+func find_line_end(buf []u8, from i64) i64
+    nopanic
+    requires from >= 0
+{
     var i i64 = from
-    for i + 1 < len(buf) {
+    for i < len(buf) - 1 {
         if i64(buf[i]) == 13 && i64(buf[i + 1]) == 10 {
             return i
         }
@@ -90,7 +133,9 @@ func find_line_end(buf []u8, from i64) i64 {
 
 // find_head_end returns the index just past the blank line that ends the head, or -1; the search
 // may resume at `from` once the bytes before it have been checked.
-func find_head_end(buf []u8, from i64) i64 {
+func find_head_end(buf []u8, from i64) i64
+    nopanic
+{
     var i i64 = 3
     if from > 3 {
         i = from
@@ -104,7 +149,9 @@ func find_head_end(buf []u8, from i64) i64 {
     return -1
 }
 
-func lower_byte(b i64) i64 {
+func lower_byte(b i64) i64
+    nopanic
+{
     if b >= 65 && b <= 90 {
         return b + 32
     }
@@ -112,7 +159,9 @@ func lower_byte(b i64) i64 {
 }
 
 // same_name compares header names and tokens without regard to ASCII case.
-func same_name(a str, b str) bool {
+func same_name(a str, b str) bool
+    nopanic
+{
     if len(a) != len(b) {
         return false
     }
@@ -126,7 +175,9 @@ func same_name(a str, b str) bool {
     return true
 }
 
-func is_token_byte(b i64) bool {
+func is_token_byte(b i64) bool
+    nopanic
+{
     if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 94 && b <= 122) {
         return true
     }
@@ -134,7 +185,9 @@ func is_token_byte(b i64) bool {
 }
 
 // is_token reports whether s is a valid method or header name (RFC 9110 "token").
-func is_token(s str) bool {
+func is_token(s str) bool
+    nopanic
+{
     var i i64 = 0
     for i < len(s) {
         if !is_token_byte(str_byte(s, i)) {
@@ -146,7 +199,9 @@ func is_token(s str) bool {
 }
 
 // has_ctl reports control bytes; `and_space` also rejects the blank.
-func has_ctl(s str, and_space bool) bool {
+func has_ctl(s str, and_space bool) bool
+    nopanic
+{
     var i i64 = 0
     for i < len(s) {
         b := str_byte(s, i)
@@ -158,7 +213,9 @@ func has_ctl(s str, and_space bool) bool {
     return false
 }
 
-func trim_blanks(s str) str {
+func trim_blanks(s str) str
+    nopanic
+{
     var lo i64 = 0
     var hi i64 = len(s)
     for lo < hi && (str_byte(s, lo) == 32 || str_byte(s, lo) == 9) {
@@ -171,7 +228,9 @@ func trim_blanks(s str) str {
 }
 
 // is_single lists the headers that hold one value, which a second line would contradict.
-func is_single(name str) bool {
+func is_single(name str) bool
+    nopanic
+{
     all := "|host|content-length|content-type|content-range|authorization|proxy-authorization|location|origin|" +
         "referer|from|range|if-range|if-modified-since|if-unmodified-since|last-modified|etag|date|expires|" +
         "age|max-forwards|retry-after|"
@@ -186,13 +245,15 @@ func is_single(name str) bool {
 
 // AddHeader stores one header line; a repeated name joins its values as RFC 9110 5.3 says.
 // Set-Cookie cannot be joined, so its last value stays. False: a second value for a single-value header.
-func AddHeader(mut headers Map[str, str], name str, value str) bool {
+func AddHeader(mut headers Map[str, str], name str, value str) bool
+    nopanic
+{
     ks := map_keys(headers)
     var i i64 = 0
     for i < len(ks) && !same_name(ks[i], name) {
         i++
     }
-    if i == len(ks) {
+    if i >= len(ks) {
         map_set(mut headers, name, value)
         return true
     }
@@ -210,7 +271,9 @@ func AddHeader(mut headers Map[str, str], name str, value str) bool {
 }
 
 // split_field splits a header or trailer line into name and value; false when it is malformed.
-func split_field(line str) (str, str, bool) {
+func split_field(line str) (str, str, bool)
+    nopanic
+{
     col := str_find(line, ":")
     if col <= 0 || has_ctl(line, false) || !is_token(str_slice(line, 0, col)) {
         return "", "", false
@@ -219,7 +282,9 @@ func split_field(line str) (str, str, bool) {
 }
 
 // Header returns the value of a header, matching its name without regard to case; "" if absent.
-func Header(headers Map[str, str], name str) str {
+func Header(headers Map[str, str], name str) str
+    nopanic
+{
     ks := map_keys(headers)
     var i i64 = 0
     for i < len(ks) {
@@ -231,7 +296,9 @@ func Header(headers Map[str, str], name str) str {
     return ""
 }
 
-func HasHeader(headers Map[str, str], name str) bool {
+func HasHeader(headers Map[str, str], name str) bool
+    nopanic
+{
     ks := map_keys(headers)
     var i i64 = 0
     for i < len(ks) {
@@ -244,12 +311,14 @@ func HasHeader(headers Map[str, str], name str) bool {
 }
 
 // header_has_token looks for `token` in a comma-separated header such as Connection.
-func header_has_token(headers Map[str, str], name str, token str) bool {
+func header_has_token(headers Map[str, str], name str, token str) bool
+    nopanic
+{
     v := Header(headers, name)
     var start i64 = 0
     var i i64 = 0
-    for i <= len(v) {
-        if i == len(v) || str_byte(v, i) == 44 {
+    for i < len(v) {
+        if str_byte(v, i) == 44 {
             if same_name(trim_blanks(str_slice(v, start, i)), token) {
                 return true
             }
@@ -257,11 +326,12 @@ func header_has_token(headers Map[str, str], name str, token str) bool {
         }
         i++
     }
-    return false
+    return same_name(trim_blanks(str_slice(v, start, len(v))), token)
 }
 
 // parse_length reads a Content-Length value; -1 when it is not a plain number of at most 18 digits.
 func parse_length(s str) i64
+    nopanic
     ensures result >= -1
 {
     if len(s) == 0 || len(s) > 18 {
@@ -286,7 +356,9 @@ func parse_length(s str) i64
 }
 
 // parse_chunk_size reads the hex size before any ";extension"; -1 when malformed or over 15 digits.
-func parse_chunk_size(line str) i64 {
+func parse_chunk_size(line str) i64
+    nopanic
+{
     if has_ctl(line, false) {
         return -1
     }
@@ -302,7 +374,7 @@ func parse_chunk_size(line str) i64 {
         if d < 0 || digits >= 15 {
             return -1
         }
-        v = v * 16 + d
+        v = (v << 4) | d
         digits++
         i++
     }
@@ -318,13 +390,19 @@ func parse_chunk_size(line str) i64 {
 }
 
 // read_head parses the start line and headers of buf[0:end] and chooses how the body is framed.
-func (f mut HttpFramer) read_head(end i64) i64 {
+func (f mut HttpFramer) read_head(end i64) i64
+    nopanic
+    requires end >= 0 && end <= len(f.buf) && end <= MAX_HEAD_BYTES
+{
     head := bytes_to_str(bytes_between(f.buf, 0, end))
     f.head = head
     f.pos = end
     f.http10 = false
     f.expects = false
     line_end := str_find(head, "\r\n")
+    if line_end < 0 || line_end > end {
+        return 400
+    }
     line := str_slice(head, 0, line_end)
     var status i64 = 0
     if f.is_response {
@@ -355,7 +433,9 @@ func (f mut HttpFramer) read_head(end i64) i64 {
     var length i64 = -1
     var chunked bool = false
     var start i64 = line_end + 2
-    for start < end - 2 {
+    for start < end - 2
+        invariant start >= 0
+    {
         eol := find_line_end(f.buf, start)
         if eol < 0 || eol >= end {
             return 400
@@ -418,10 +498,14 @@ func (f mut HttpFramer) read_head(end i64) i64 {
 }
 
 // read_chunks consumes the complete chunks in buf; it returns 0, or an error status.
-func (f mut HttpFramer) read_chunks() i64 {
-    for true {
+func (f mut HttpFramer) read_chunks() i64
+    nopanic
+{
+    for true
+        invariant f.pos >= 0 && f.pos <= len(f.buf) && f.need >= 0 && f.max_body >= -2
+    {
         eol := find_line_end(f.buf, f.pos)
-        if eol < 0 || eol - f.pos > MAX_CHUNK_LINE {
+        if eol < 0 || eol > len(f.buf) - 2 || eol - f.pos > MAX_CHUNK_LINE {
             if len(f.buf) - f.pos > MAX_CHUNK_LINE {
                 return 400
             }
@@ -438,34 +522,35 @@ func (f mut HttpFramer) read_chunks() i64 {
             return 0
         }
         // The second limit bounds the framing bytes of many tiny chunks.
-        if size > f.max_body - len(f.body) || f.pos > 2 * f.max_body + MAX_HEAD_BYTES {
+        if f.max_body < 0 || size > f.max_body - len(f.body) || (f.pos - MAX_HEAD_BYTES + 1) / 2 > f.max_body {
             return 413
         }
         start := eol + 2
-        if len(f.buf) - start < size + 2 {
+        if size > len(f.buf) - start - 2 {
             return 0
         }
-        if i64(f.buf[start + size]) != 13 || i64(f.buf[start + size + 1]) != 10 {
+        end := start + size
+        if i64(f.buf[end]) != 13 || i64(f.buf[end + 1]) != 10 {
             return 400
         }
-        var i i64 = 0
-        for i < size {
-            push(mut f.body, f.buf[start + i])
-            i++
-        }
-        f.pos = start + size + 2
+        append_range(mut f.body, f.buf, start, end)
+        f.pos = end + 2
     }
     return 0
 }
 
 // read_trailer checks and drops trailer lines up to the blank line that ends a chunked message.
-func (f mut HttpFramer) read_trailer() i64 {
-    for f.stage == STAGE_TRAILER {
+func (f mut HttpFramer) read_trailer() i64
+    nopanic
+{
+    for f.stage == STAGE_TRAILER
+        invariant f.pos >= 0 && f.pos <= len(f.buf) && f.need >= 0 && f.max_body >= -2
+    {
         eol := find_line_end(f.buf, f.pos)
         if len(f.buf) - f.need > MAX_HEAD_BYTES && (eol < 0 || eol - f.need > MAX_HEAD_BYTES) {
             return 431
         }
-        if eol < 0 {
+        if eol < 0 || eol > len(f.buf) - 2 {
             return 0
         }
         if eol == f.pos {
@@ -481,54 +566,103 @@ func (f mut HttpFramer) read_trailer() i64 {
     return 0
 }
 
-// Advance works through the buffered bytes. It returns 0 when more input is needed, 1 when a whole
-// message is ready, or the HTTP status describing the error; `eof` says no more bytes will come.
-func (f mut HttpFramer) Advance(eof bool) i64 {
-    if f.stage == STAGE_HEAD {
-        if !f.is_response && !f.skipped && len(f.buf) >= 2 && i64(f.buf[0]) == 13 && i64(f.buf[1]) == 10 {
-            // RFC 9112 2.2: ignore one empty line before the request line.
-            f.buf = bytes_between(f.buf, 2, len(f.buf))
-            f.need = 0
-            f.skipped = true
-        }
-        end := find_head_end(f.buf, f.need)
-        f.need = len(f.buf)
-        if end > MAX_HEAD_BYTES || (end < 0 && len(f.buf) > MAX_HEAD_BYTES) {
-            return 431
-        }
-        if end >= 0 {
-            bad := f.read_head(end)
-            if bad != 0 {
-                return bad
-            }
-        }
+// skip_empty_line drops one empty line before the request line (RFC 9112 2.2).
+func (f mut HttpFramer) skip_empty_line()
+    nopanic
+{
+    if f.is_response || f.skipped || len(f.buf) < 2 || i64(f.buf[0]) != 13 || i64(f.buf[1]) != 10 {
+        return
     }
-    if f.stage == STAGE_CHUNKED {
-        bad := f.read_chunks()
-        if bad != 0 {
-            return bad
-        }
+    rest := bytes_between(f.buf, 2, len(f.buf))
+    f.pos = 0
+    f.buf = rest
+    f.need = 0
+    f.skipped = true
+}
+
+// start_head looks for the end of the head and reads it once it is there.
+func (f mut HttpFramer) start_head() i64
+    nopanic
+{
+    f.skip_empty_line()
+    end := find_head_end(f.buf, f.need)
+    f.need = len(f.buf)
+    if end > MAX_HEAD_BYTES || (end < 0 && len(f.buf) > MAX_HEAD_BYTES) {
+        return 431
     }
-    if f.stage == STAGE_TRAILER {
-        bad := f.read_trailer()
-        if bad != 0 {
-            return bad
-        }
+    if end < 0 || end > len(f.buf) {
+        return 0
     }
-    if f.stage == STAGE_FIXED && len(f.buf) - f.pos >= f.need {
-        f.body = bytes_between(f.buf, f.pos, f.pos + f.need)
-        f.pos = f.pos + f.need
+    return f.read_head(end)
+}
+
+// read_fixed takes a body of known length once all of it is there.
+func (f mut HttpFramer) read_fixed()
+    nopanic
+{
+    if f.need > len(f.buf) - f.pos {
+        return
+    }
+    end := f.pos + f.need
+    f.body = bytes_between(f.buf, f.pos, end)
+    f.pos = end
+    f.stage = STAGE_DONE
+}
+
+// read_until_close takes everything up to the end of the input as the body.
+func (f mut HttpFramer) read_until_close(eof bool) i64
+    nopanic
+{
+    if len(f.buf) - f.pos > f.max_body {
+        return 413
+    }
+    if eof {
+        f.body = bytes_between(f.buf, f.pos, len(f.buf))
+        f.pos = len(f.buf)
         f.stage = STAGE_DONE
     }
+    return 0
+}
+
+func (f mut HttpFramer) run_stage(eof bool) i64
+    nopanic
+{
+    if f.stage == STAGE_HEAD {
+        return f.start_head()
+    }
+    if f.stage == STAGE_CHUNKED {
+        return f.read_chunks()
+    }
+    if f.stage == STAGE_TRAILER {
+        return f.read_trailer()
+    }
+    if f.stage == STAGE_FIXED {
+        f.read_fixed()
+        return 0
+    }
     if f.stage == STAGE_UNTIL_CLOSE {
-        if len(f.buf) - f.pos > f.max_body {
-            return 413
+        return f.read_until_close(eof)
+    }
+    return 0
+}
+
+// Advance works through the buffered bytes. It returns 0 when more input is needed, 1 when a whole
+// message is ready, or the HTTP status describing the error; `eof` says no more bytes will come.
+func (f mut HttpFramer) Advance(eof bool) i64
+    nopanic
+{
+    // At most three stages follow each other: head, chunks, trailer.
+    var i i64 = 0
+    for i < 3 {
+        stage := f.stage
+        bad := f.run_stage(eof)
+        if bad != 0 {
+            return bad
         }
-        if eof {
-            f.body = bytes_between(f.buf, f.pos, len(f.buf))
-            f.pos = len(f.buf)
-            f.stage = STAGE_DONE
+        if f.stage == stage {
+            break
         }
+        i++
     }
     if f.stage == STAGE_DONE {
         return 1
@@ -539,7 +673,9 @@ func (f mut HttpFramer) Advance(eof bool) i64 {
     return 0
 }
 
-func (f HttpFramer) Request() Request {
+func (f HttpFramer) Request() Request
+    nopanic
+{
     tgt := ParseTarget(f.head)
     return Request{
         Method: ParseMethod(f.head),
@@ -551,7 +687,9 @@ func (f HttpFramer) Request() Request {
     }
 }
 
-func (f HttpFramer) Response() Response {
+func (f HttpFramer) Response() Response
+    nopanic
+{
     return Response{
         Status: parse_status_code(f.head),
         Reason: parse_reason(f.head),
@@ -563,7 +701,9 @@ func (f HttpFramer) Response() Response {
 
 // ParseRequestChecked reads exactly one request from raw. The status is 0, or the HTTP status to
 // answer with: 400 malformed or cut off, 413 body too large, 431 head too large, 501, 505.
-func ParseRequestChecked(raw str) (Request, i64) {
+func ParseRequestChecked(raw str) (Request, i64)
+    nopanic
+{
     var f HttpFramer = RequestFramer(MAX_REQUEST_BODY)
     f.FeedStr(raw)
     r := f.Advance(true)
@@ -574,13 +714,17 @@ func ParseRequestChecked(raw str) (Request, i64) {
 }
 
 // is_final is false for interim responses; 101 ends HTTP on the connection, so it is final.
-func is_final(status i64) bool {
+func is_final(status i64) bool
+    nopanic
+{
     return status >= 200 || status == 101
 }
 
 // ParseResponseChecked reads one final response from raw (1xx responses before it are skipped);
 // ok is false when it is malformed, cut off or too large.
-func ParseResponseChecked(raw str, head_request bool) (Response, bool) {
+func ParseResponseChecked(raw str, head_request bool) (Response, bool)
+    nopanic
+{
     var f HttpFramer = ResponseFramer(MAX_RESPONSE_BODY, head_request)
     f.FeedStr(raw)
     for true {
@@ -598,7 +742,9 @@ func ParseResponseChecked(raw str, head_request bool) (Response, bool) {
 // read_message reads from the socket until one message is complete: 1, an error status, or 0 when
 // the peer closed before sending anything.
 func read_message(n Net, fd i64, mut f HttpFramer) i64 {
-    for true {
+    for true
+        invariant f.pos >= 0 && f.pos <= len(f.buf) && f.need >= 0 && f.max_body >= -2
+    {
         r := f.Advance(false)
         if r != 0 {
             return r

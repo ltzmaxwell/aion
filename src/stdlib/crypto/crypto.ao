@@ -6,11 +6,11 @@ package crypto
 // - BIP-173 Bech32 codec & `aion1...` address derivation
 // - SHA-256 hex digest
 
-func DerivePubkey(seed_hex str) str {
+func DerivePubkey(@secret seed_hex str) str {
     return ed25519_pubkey(seed_hex)
 }
 
-func SignMsg(seed_hex str, msg str) str {
+func SignMsg(@secret seed_hex str, msg str) str {
     return ed25519_sign(seed_hex, msg)
 }
 
