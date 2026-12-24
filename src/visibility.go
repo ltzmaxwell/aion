@@ -17,7 +17,11 @@ func privateName(file string, sp Span, kind, name, owner, pkg string, others []s
 	if owner != "" {
 		what += " of " + owner
 	}
-	d := diagAt(file, sp, "E316_PRIVATE_NAME", fmt.Sprintf("%s is private to package %q", what, strings.TrimSuffix(pkg, ownMark)))
+	where := fmt.Sprintf("package %q", strings.TrimSuffix(pkg, ownMark))
+	if pkg == preludeOriginPkg {
+		where = "the compiler"
+	}
+	d := diagAt(file, sp, "E316_PRIVATE_NAME", what+" is private to "+where)
 	d.SuggestedEdit = "use a public name of the package; public names start with a capital letter"
 	return withNearName(d, name, others)
 }

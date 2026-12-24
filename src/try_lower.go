@@ -27,7 +27,7 @@ import (
 //                                  nopanic, ends, Viper, C11, IncStore) sees ONLY match + return.
 
 const (
-	preludeOriginPkg = "prelude"
+	preludeOriginPkg = "#prelude" // no source can name a package so
 	stdResultPkg     = "std/result"
 )
 

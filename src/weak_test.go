@@ -142,6 +142,31 @@ func main() i64 {
     live(first)
     return 0
 }`, "10"},
+	{"locals of that name", `func each(Weak func(Ref[N]), n Ref[N]) { Weak(n) }
+
+func main() i64 {
+    each(func(r Ref[N]) { print_i64(r.V) }, mk(7))
+    Weak := func(r Ref[N]) i64 { return 9 }
+    print_i64(Weak(mk(1)))
+    return 0
+}`, "79"},
+	{"left to right", `func set(w Weak[N], v i64) i64 {
+    var p Ref[N] = w.Value()
+    p.V = v
+    return v
+}
+
+func get(w Weak[N]) i64 { return w.Value().V }
+
+func add(a i64, b i64, c i64) i64 { return a * 100 + b * 10 + c }
+
+func main() i64 {
+    r := mk(1)
+    w := Weak(r)
+    print_i64(add(get(w), set(w, 5), get(w)))
+    print_i64(get(w) * 100 + set(w, 2) * 10 + get(w))
+    return 0
+}`, "155522"},
 	{"interface", `type Holder interface { Value() Ref[N] }
 
 func get(h Holder) i64 { return h.Value().V }
@@ -204,6 +229,12 @@ func TestWeakRefused(t *testing.T) {
 		{"pure", "@pure\nfunc f(w Weak[N]) bool { return w.Value() == nil }\n\nfunc main() i64 { return 0 }", `"Weak.Value"`},
 		{"kernel", "@kernel\nfunc k(w Weak[N], mut x []f32) { x[0] = 1.0 }\n\nfunc main() i64 { return 0 }", "E108_KERNEL_UNSUPPORTED"},
 		{"secret behind it", "type K struct { @secret S i64 }\n\nfunc f(w Weak[K]) { print_i64(w.Value().S) }\n\nfunc main() i64 { return 0 }", "E109_SECRET_FLOW_LEAK"},
+		{"secret written through it", "func f(@secret s i64) {\n    r := mk(0)\n" + "    w := Weak(r)\n    @secret var p Ref[N] = w.Value()\n    p.V = s\n    print_i64(r.V)\n}\n\nfunc main() i64 { return 0 }", "E109_SECRET_FLOW_LEAK"},
+		{"secret for C", "type K struct { @secret S i64 }\n\nextern \"C\" func peek(w Weak[K]) i64\n\nfunc main() i64 { return peek(Weak(new(K{S: 1}))) }", "E109_SECRET_FLOW_LEAK"},
+		{"unknown type in a field", "type Q struct { Up Weak[Nope] }\n\nfunc main() i64 { return 0 }", `unknown type "Nope"`},
+		{"unknown type in a call", "func main() i64 {\n    w := Weak[Nope]{}\n    return 0\n}", `main.ao:18:10: [E200_TYPE_ERROR] unknown type "Nope"`},
+		{"unknown type in a conversion", "func main() i64 {\n    w := Weak[Nope](nil)\n    return 0\n}", `main.ao:18:10: [E200_TYPE_ERROR] unknown type "Nope"`},
+		{"no type", "func f(w Weak) {}\n\nfunc main() i64 { return 0 }", "e.g. `Weak[Node]`"},
 		{"two answers", "func f(w Weak[N]) i64 {\n    a := w.Value() == nil\n    b := w.Value() == nil\n    proof_assert(a == b)\n    return 0\n}\n\nfunc main() i64 { return 0 }", "E301_CONTRACT_VIOLATION"},
 		{"write through it", "func main() i64 {\n    var r Ref[N] = mk(1)\n    var p Ref[N] = Weak(r).Value()\n    r.V = 1\n    p.V = 2\n    proof_assert(r.V == 1)\n    return 0\n}", "E301_CONTRACT_VIOLATION"},
 		{"nopanic use", "func f(w Weak[N]) i64 nopanic { return w.Value().V }\n\nfunc main() i64 { return 0 }", "E314_NOPANIC_UNPROVEN"},
@@ -214,6 +245,26 @@ func TestWeakRefused(t *testing.T) {
 			_, errs, code := runAionc(t, writeTree(t, map[string]string{"main.ao": weakTypes + c.src + "\n"}), "check", "main.ao")
 			if code == 0 || !strings.Contains(errs, c.want) {
 				t.Errorf("exit %d, want %s\n%s", code, c.want, errs)
+			}
+		})
+	}
+}
+
+// A package called `prelude` is a user's package: its generic code is judged, the hidden cell stays hidden.
+func TestPackageNamedPrelude(t *testing.T) {
+	for _, c := range []struct{ name, lib, want string }{
+		{"cell", "type A struct { V i64 }\n\ntype B struct { S str }\n\nfunc F(a Ref[A]) str { return Weak[B]{cell: Weak(a).cell}.Value().S }", "E316_PRIVATE_NAME"},
+		{"secret", "func F[T any](x T, @secret s i64) { print_i64(s) }\n\nfunc G(n i64) { F(n, n) }", "E109_SECRET_FLOW_LEAK"},
+		{"nopanic", "func F[T any](x T, xs []i64, n i64) i64 nopanic { return xs[n] }\n\nfunc G(xs []i64) i64 { return F(1, xs, 9) }", "E314_NOPANIC_UNPROVEN"},
+	} {
+		c := c
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			dir := writeTree(t, map[string]string{"aion.mod": "module demo\n", "prelude/p.ao": "package prelude\n\n" + c.lib + "\n", "main.ao": "package main\n\nimport \"prelude\"\n\nfunc main() i64 { return 0 }\n"})
+			for _, args := range [][]string{{"check", "prelude"}, {"run", "main.ao"}} {
+				if _, errs, code := runAionc(t, dir, args...); code == 0 || !strings.Contains(errs, c.want) {
+					t.Errorf("%v: exit %d, want %s\n%s", args, code, c.want, errs)
+				}
 			}
 		})
 	}

@@ -295,7 +295,7 @@ func writesThroughPlace(stmts []Stmt) bool {
 func (g *cgen) tyIsShared(ty string, seen map[string]bool) bool {
 	base, rest, _ := strings.Cut(ty, ":")
 	switch base {
-	case "ref", "fn", "iface", "chan", "mutex", "cap":
+	case "ref", "weak", "fn", "iface", "chan", "mutex", "cap":
 		return true
 	case "slice":
 		return g.tyIsShared(g.sliceElemValTy(ty), seen)

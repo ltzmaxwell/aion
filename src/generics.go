@@ -475,7 +475,9 @@ func (m *monomorphizer) instantiateStruct(tmpl *StructDecl, args []TypeRef, sp S
 		Imported:   false,
 	}
 	if tmpl.WeakOf != nil {
-		inst.WeakOf = &args[0]
+		of := args[0]
+		of.Span = Span{} // each use reports its own place
+		inst.WeakOf = &of
 	}
 	m.nameCopy(cname, tmpl.Name, args)
 	// Register before rewriting fields to allow recursive Ref[Node[T]]!

@@ -137,11 +137,18 @@ func (c *Checker) checkTypeKnown(t TypeRef, sp Span) *Diagnostic {
 		}
 		return nil
 	}
+	if sd := c.structs[t.Name]; sd != nil && sd.WeakOf != nil {
+		return c.checkTypeKnown(*sd.WeakOf, sp)
+	}
 	if isIntType(t.Name) || isCapType(t.Name) || c.structs[t.Name] != nil || c.enums[t.Name] != nil || c.ifaces[t.Name] != nil {
 		return nil
 	}
 	if c.generic[t.Name] {
-		return c.typeErr(sp, "generic type %s needs type arguments, e.g. `%s[i64]`", t.Name, t.Name)
+		eg := "i64"
+		if t.Name == "Weak" {
+			eg = "Node"
+		}
+		return c.typeErr(sp, "generic type %s needs type arguments, e.g. `%s[%s]`", t.Name, t.Name, eg)
 	}
 	return c.typeErr(sp, "unknown type %q", t.Name)
 }
@@ -4638,6 +4645,11 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				Message:   fmt.Sprintf("unknown struct type %q", ex.TypeName),
 			}
 		}
+		if sd.WeakOf != nil {
+			if err := c.checkTypeKnown(*sd.WeakOf, ex.Span); err != nil {
+				return TypeRef{}, err
+			}
+		}
 		fieldSet := make(map[string]*StructField, len(sd.Fields))
 		for idx := range sd.Fields {
 			fieldSet[sd.Fields[idx].Name] = &sd.Fields[idx]
@@ -5264,6 +5276,13 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		calleeFn := c.funcs[ex.Callee]
 		if err := c.checkFnVisible(calleeFn, ex.Span); err != nil {
 			return TypeRef{}, err
+		}
+		if calleeFn != nil && calleeFn.Pkg == preludeOriginPkg {
+			ret := calleeFn.RetType
+			ret.Span = Span{}
+			if err := c.checkTypeKnown(ret, ex.Span); err != nil {
+				return TypeRef{}, err
+			}
 		}
 		if isBuiltinName(ex.Callee) {
 			// Later passes know built-ins by name. Locals were renamed, imported functions are qualified;

@@ -238,6 +238,9 @@ func (c *Checker) handles(ty TypeRef, out, seen map[string]bool) {
 		out[anyHandle] = true
 	}
 	if sd := c.structs[ty.Name]; sd != nil {
+		if sd.WeakOf != nil {
+			c.handles(TypeRef{Name: "Ref", DType: sd.WeakOf.Name, Span: ty.Span}, out, seen)
+		}
 		for _, f := range sd.Fields {
 			c.handles(f.Type, out, seen)
 		}
@@ -347,6 +350,9 @@ func (c *Checker) carriesSecret(ty TypeRef, seen map[string]bool) bool {
 		return ty.DType != "" && c.carriesSecret(c.mapValType(ty.DType, ty.Span), seen)
 	}
 	if sd := c.structs[ty.Name]; sd != nil {
+		if sd.WeakOf != nil && c.carriesSecret(*sd.WeakOf, seen) {
+			return true
+		}
 		for _, f := range sd.Fields {
 			if f.Secret || c.carriesSecret(f.Type, seen) {
 				return true
