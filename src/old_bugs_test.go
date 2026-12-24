@@ -222,10 +222,21 @@ func Use(s Shape) i64 { return s.Area() }
 func Unused(x i64) i64 { print_i64(x) return 1 }
 func id[A any](x A) A { return x }
 func Id[A any](x A) A { return id(x) }
+type Cell struct { N i64 }
+func (c Ref[Cell]) Area() i64 { return 2 }
+func (c Cell) Fill(mut xs []i64) { push(mut xs, c.N) }
+func NewCell() Ref[Cell] { return new(Cell{N: 3}) }
+func Calls() i64 { var h = Sq{S: 2} var xs = []i64{} Cell{N: 7}.Fill(mut xs) return wrap_add(h.Area(), len(xs)) }
+func Nil() i64 { var r Ref[Sq] = nil return r.Area() }
 `,
 		"a.ao": `package main
 import "demo/lib"
 import "std/errors"
+extern "C" func labs(x i64) i64
+type E enum { A(i64), B }
+func (e E) V() i64 { match e { A(c) => { return c } B => { return 0 } } }
+func Calls() i64 { e := E.A(4) return lib.Calls() * 100 + lib.Use(lib.NewCell()) * 10 + e.V() }
+func Nil() i64 { return lib.Nil() }
 func Run(n i64) i64 requires n >= 0 {
 	var t = lib.Mk(n)
 	t.Add(lib.Max)
@@ -233,7 +244,7 @@ func Run(n i64) i64 requires n >= 0 {
 	return t.Sum() + lib.Use(lib.Sq{S: 4}) + lib.Id(7)
 }
 func F(n i64) Result[i64, errors.Error] { if n > 0 { return Result[i64, errors.Error].Ok(n) } return Result[i64, errors.Error].Err(errors.Invalid("bad")) }
-func main() i64 { print_i64(Run(2)) return 0 }
+func main() i64 { print_i64(labs(Run(2))) return 0 }
 `,
 	})
 	gno, errOut, code := runAionc(t, dir, "emit-gno", "a.ao")
@@ -246,13 +257,14 @@ func main() i64 { print_i64(Run(2)) return 0 }
 	out := writeTree(t, map[string]string{
 		"go.mod":  "module x\n\ngo 1.21\n",
 		"gno.go":  gno,
-		"main.go": "package main\n\nfunc main() { print(Run(2), \" \", F(1).p_Ok, \" \", F(0).p_Err.Msg) }\n",
+		"main.go": "package main\n\nfunc main() { print(Run(2), \" \", F(1).p_Ok, \" \", F(0).p_Err.Msg, \" \", Calls())\n\tdefer func() { print(\" \", recover().(string)) }()\n\tNil()\n}\n",
 	})
 	cmd := exec.Command("go", "run", ".")
 	cmd.Dir, cmd.Env = out, append(os.Environ(), "GOFLAGS=-mod=mod", "GOWORK=off")
+	const want = "27 1 bad 524 nil Ref[T] dereference"
 	got, err := cmd.CombinedOutput()
-	if err != nil || string(got) != "27 1 bad" {
-		t.Fatalf("go run: %v, printed %q, want \"27 1 bad\"\n%s", err, got, gno)
+	if err != nil || string(got) != want {
+		t.Fatalf("go run: %v, printed %q, want %q\n%s", err, got, want, gno)
 	}
 
 	ext := `package main
@@ -266,7 +278,7 @@ func main() i64 { return 0 }
 	if err := os.WriteFile(filepath.Join(dir, "a.ao"), []byte(ext), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, errOut, code := runAionc(t, dir, "emit-gno", "a.ao"); code == 0 || !strings.Contains(errOut, "cannot call the C function") {
+	if _, errOut, code := runAionc(t, dir, "emit-gno", "a.ao"); code == 0 || !strings.Contains(errOut, "C function \"labs\" has no Gno equivalent") {
 		t.Errorf("emit-gno of a C function: exit %d: %s", code, errOut)
 	}
 }
@@ -296,4 +308,74 @@ func main() i64 { return 0 }
 			t.Errorf("false claim with %q: exit %d: %s", c[1], code, out)
 		}
 	}
+}
+
+// What a prover accepts must hold at run time, also with nil and with imported names.
+func TestNilAndNamesGiveNoFalseProof(t *testing.T) {
+	needLiveSilicon(t)
+	for _, src := range []string{
+		`func F(xs []i64) i64 ensures xs == nil || result == 1 { if len(xs) == 0 { return 2 } return 1 }`,
+		`func F() []i64 ensures result == nil { var xs = []i64{1, 2} return xs[1:1] }`,
+		`func F() Map[str, i64] ensures result == nil { return make(Map[str, i64]) }`,
+	} {
+		dir := writeTree(t, map[string]string{"a.ao": "package main\n" + src + "\nfunc main() i64 { return 0 }\n"})
+		if out, _, code := runAionc(t, dir, "check", "--viper", "a.ao"); code == 0 {
+			t.Errorf("a false claim passes: %s\n%s", src, out)
+		}
+	}
+	dir := writeTree(t, map[string]string{
+		"aion.mod": "module demo\n",
+		"lib/l.ao": "package lib\nfunc Abs(x i64) i64 { return 0 - 1 }\n",
+		"a.ao": `package main
+import "demo/lib"
+func Abs_in_lib(x i64) i64 ensures result >= 0 { return 3 }
+func F(x i64) i64 ensures result >= 0 { return lib.Abs(x) }
+func main() i64 { return Abs_in_lib(0) - 3 }
+`,
+	})
+	cert := b4ProveDir(t, filepath.Join(dir, "lib"), nil, filepath.Join(dir, "lib.json"))
+	u, d, err := loadUnit(filepath.Join(dir, "a.ao"), []string{cert})
+	if err != nil || d != nil {
+		t.Fatal(err, d)
+	}
+	if d := checkFile(u.File); d != nil {
+		t.Fatal(d.Message)
+	}
+	if out, err := emitGnoWithOptions(u.File, GnoEmitOptions{ForVerify: true}); err == nil && !strings.Contains(out, "return lib.Abs(x)") {
+		t.Errorf("the prover sees another function than lib.Abs:\n%s", out)
+	}
+	if out, _, code := runAionc(t, dir, "emit-gno", "a.ao"); code != 0 || strings.Count(out, "func Abs_in_lib(") != 1 {
+		t.Errorf("two functions of one name:\n%s", out)
+	}
+}
+
+func TestNilFunctionForThread(t *testing.T) {
+	const src = `package main
+func main() i64 {
+	var f func() i64 = nil
+	t := thread_spawn(f)
+	return thread_join(t)
+}
+`
+	if out, err := runAioncProg(t, toolsAionc(t), nil, src); err == nil || !strings.Contains(out, "nil function value call") {
+		t.Errorf("err %v, output %q", err, out)
+	}
+}
+
+func TestLocalNamedLikeItsGenericType(t *testing.T) {
+	runsWith(t, `package main
+type box[T any] struct { v T }
+type S struct { N i64 }
+func f(box box[i64]) i64 { b := box[i64]{v: 2} return b.v + box.v }
+func main() i64 {
+	box := box[i64]{v: 1}
+	b2 := box[i64]{v: 2}
+	print_i64(box.v + b2.v)
+	print_i64(f(b2))
+	print_i64(un(mk()).N)
+	return 0
+}
+func un[T any](b box[T]) T { return b.v }
+func mk() box[S] { return box[S]{v: S{N: 5}} }
+`, "345")
 }

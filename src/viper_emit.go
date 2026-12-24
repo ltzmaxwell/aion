@@ -4796,7 +4796,7 @@ func (g *vipergen) nilValue(ex *NilLitExpr) string {
 }
 
 // nilTest is `x == nil` or `x != nil` for a type that is no Viper reference, or "".
-// An empty slice and a nil one are the same sequence here, so the answer is left open.
+// An empty slice and a nil one are the same sequence here: code gets an open answer, a contract none.
 func (g *vipergen) nilTest(buf *bytes.Buffer, ind string, ex *BinaryExpr, v string) string {
 	lit, ok := ex.Right.(*NilLitExpr)
 	if !ok {
@@ -4815,7 +4815,7 @@ func (g *vipergen) nilTest(buf *bytes.Buffer, ind string, ex *BinaryExpr, v stri
 		return fmt.Sprintf("(%saionFuncIsNil(%s))", not, v)
 	case "Slice", "Map", "Chan", "Mutex":
 		if buf == nil {
-			return ""
+			return g.opaqueSpec()
 		}
 		tmp := g.freshTmp("nil")
 		fmt.Fprintf(buf, "%svar %s: Bool\n", ind, tmp)

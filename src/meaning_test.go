@@ -29,6 +29,7 @@ func TestCheckKindTableIntegrity(t *testing.T) {
 		"stack overflow: recursion depth limit exceeded",
 		"stack overflow: thread stack exhausted",
 		"nil interface method call",
+		"nil function value call",
 		"number too large in a struct invariant",
 	}
 	if !slices.Equal(viperLeavesOut, wantViper) {

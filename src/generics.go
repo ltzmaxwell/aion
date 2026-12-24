@@ -582,6 +582,9 @@ func (m *monomorphizer) instantiateEnum(tmpl *EnumDecl, args []TypeRef, sp Span)
 	for _, v := range tmpl.Variants {
 		vc := EnumVariant{Name: v.Name, HasType: v.HasType, Span: v.Span}
 		if v.HasType {
+			if v.Span.Line == 0 { // a built-in enum: point at its use
+				vc.Span = sp
+			}
 			vc.Type = m.rewriteType(v.Type, env)
 		}
 		inst.Variants = append(inst.Variants, vc)
@@ -1075,6 +1078,7 @@ func (m *monomorphizer) resolvePostfix(ex *CallExpr, vars map[string]TypeRef) {
 			ret = *ty.FnRet
 		}
 		name := "call__" + mangleTypeRef(ty)
+		copyTexts.Store(name, "a function value")
 		if len(ty.FnContracts) > 0 {
 			name += fmt.Sprintf("_%d_%d", ex.Span.Line, ex.Span.Col)
 		}
@@ -1140,7 +1144,8 @@ func (m *monomorphizer) inferCallTypeArgs(tmpl *FnDecl, args []CallArg, vars map
 	inferred := map[string]TypeRef{}
 	for i := 0; i < len(tmpl.Params) && i < len(args); i++ {
 		if actual, ok := m.inferExprType(args[i].Expr, vars); ok {
-			m.unifyType(tmpl.Params[i].Type, actual, tpSet, inferred)
+			// The result type of a function that is declared later still has its type arguments.
+			m.unifyType(tmpl.Params[i].Type, m.rewriteType(actual, nil), tpSet, inferred)
 		}
 	}
 	out := make([]TypeRef, len(tmpl.TypeParams))

@@ -369,8 +369,8 @@ func main(os OS) {
 		}
 	}
 	for _, c := range []struct{ cmd, at, want string }{
-		{"run", "main.ao", "precondition failed in need__netlib.Config"},
-		{"run", "one/main.ao", "precondition failed in need__netlib.Config"},
+		{"run", "main.ao", "precondition failed in need[netlib.Config]"},
+		{"run", "one/main.ao", "precondition failed in need[netlib.Config]"},
 		{"run", "rule.ao", "struct invariant of netlib.Config failed in main"},
 		{"check", "wrong/main.ao", "cannot assign netlib.Config to i64"},
 	} {

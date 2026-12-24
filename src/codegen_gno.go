@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -43,9 +44,21 @@ func emitGnoWithOptions(f *File, opts GnoEmitOptions) (string, error) {
 }
 
 func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) {
+	res, missing, err := emitGnoOnce(f, opts, "")
+	if err != nil && missing != "" && opts.Complete && len(opts.OnlyFns) == 0 {
+		if noMain, _, e := emitGnoOnce(f, opts, missing); e == nil {
+			return noMain, nil
+		}
+	}
+	return res, err
+}
+
+// emitGnoOnce also returns the first thing that Gno lacks. With noMain, what main needs and Gno
+// lacks, it leaves out main and the imported code that only main uses.
+func emitGnoOnce(f *File, opts GnoEmitOptions, noMain string) (*GnoEmitResult, string, error) {
 	m, err := requireMeaning(f, "emit-gno")
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	g := &gnogen{
 		file:            f,
@@ -74,6 +87,7 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 		needRules:       map[string]bool{},
 		needDeref:       map[string]string{},
 		needIfaceNonNil: map[string]bool{},
+		names:           map[string]string{},
 	}
 	for _, sd := range f.Structs {
 		if len(sd.TypeParams) > 0 {
@@ -125,7 +139,7 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 			if fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 {
 				continue
 			}
-			if opts.ForVerify && fn.Name == "main" && len(fn.Contracts) == 0 {
+			if fn.Name == "main" && (noMain != "" || opts.ForVerify && len(fn.Contracts) == 0) {
 				continue
 			}
 			keepFn(fn.Name)
@@ -203,15 +217,17 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 				}
 				// Only the interface names the methods a value is called through.
 				for sn := range keepStructs {
-					if fn := g.funcs[sn+"."+m.Name]; fn != nil && fn.Imported {
-						keepFn(fn.Name)
+					for _, recv := range []string{sn, "Ref_" + sn} {
+						if fn := g.funcs[recv+"."+m.Name]; fn != nil && fn.Imported {
+							keepFn(fn.Name)
+						}
 					}
 				}
 			}
 		}
 	}
-	// A prover reads one package; every other output is complete in one file.
-	skip := func(imported bool) bool { return imported && opts.ForVerify }
+	// A prover reads one package; only a complete output holds the imported code too.
+	skip := func(imported bool) bool { return imported && !opts.Complete }
 
 	var buf bytes.Buffer
 	pkg := f.Package
@@ -240,7 +256,7 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 				if ty == "" {
 					ty = "uint64"
 				}
-				fmt.Fprintf(&buf, "\t%s %s = %d\n", gnoName(cd.Name), ty, il.UVal)
+				fmt.Fprintf(&buf, "\t%s %s = %d\n", g.gnoName(cd.Name), ty, il.UVal)
 				continue
 			}
 			if cv, ok := g.constVals[cd.Name]; ok {
@@ -250,24 +266,24 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 					if ty == "" {
 						ty = "int64"
 					}
-					fmt.Fprintf(&buf, "\t%s %s = %d\n", gnoName(cd.Name), ty, cv.ival)
+					fmt.Fprintf(&buf, "\t%s %s = %d\n", g.gnoName(cd.Name), ty, cv.ival)
 				case ckBool:
-					fmt.Fprintf(&buf, "\t%s bool = %t\n", gnoName(cd.Name), cv.bval)
+					fmt.Fprintf(&buf, "\t%s bool = %t\n", g.gnoName(cd.Name), cv.bval)
 				case ckStr:
-					fmt.Fprintf(&buf, "\t%s string = %q\n", gnoName(cd.Name), cv.sval)
+					fmt.Fprintf(&buf, "\t%s string = %q\n", g.gnoName(cd.Name), cv.sval)
 				case ckFloat:
 					ty := declTy
 					if ty == "" {
 						ty = "float64"
 					}
-					fmt.Fprintf(&buf, "\t%s %s = %s\n", gnoName(cd.Name), ty, cv.ftext)
+					fmt.Fprintf(&buf, "\t%s %s = %s\n", g.gnoName(cd.Name), ty, cv.ftext)
 				}
 			} else if cd.Init != nil {
 				ty := declTy
 				if ty == "" {
 					ty = "int64"
 				}
-				fmt.Fprintf(&buf, "\t%s %s = %s\n", gnoName(cd.Name), ty, g.expr(cd.Init))
+				fmt.Fprintf(&buf, "\t%s %s = %s\n", g.gnoName(cd.Name), ty, g.expr(cd.Init))
 			}
 		}
 		buf.WriteString(")\n\n")
@@ -353,29 +369,18 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 	// Emit selected functions in deterministic declaration order into a separate buffer
 	// so any on-demand verified map helpers can be emitted ahead of them cleanly.
 	var fnBuf bytes.Buffer
-	mainLeftOut := ""
+	if noMain != "" {
+		fmt.Fprintf(&fnBuf, "// main is left out: Gno has no %s.\n\n", noMain)
+	}
 	for _, fn := range f.Funcs {
-		if keepFns[fn.Name] && fn.ExternABI != "" && opts.Complete {
-			g.failf("Gno cannot call the C function %q", fn.Name)
-		}
 		if skip(fn.Imported) || fn.ExternABI != "" || len(fn.TypeParams) > 0 || !keepFns[fn.Name] {
-			continue
-		}
-		if fn.Name == "main" {
-			mainLeftOut = g.missingIn(fn)
-		}
-		if name := mainLeftOut; fn.Name == "main" && name != "" {
-			fmt.Fprintf(&fnBuf, "// main is left out: Gno has no built-in %q.\n\n", name)
 			continue
 		}
 		g.emitFn(&fnBuf, fn)
 	}
-	if mainLeftOut != "" && callsMain.Match(fnBuf.Bytes()) {
-		g.failf("builtin %q has no Gno equivalent", mainLeftOut)
-	}
 	g.emitRuleHelpers(&buf)
 	if g.err != nil {
-		return nil, g.err
+		return nil, g.missing, g.err
 	}
 	// Emit verified `_aion_map_has_*` helpers for any `map_has(...)` calls encountered.
 	for _, kind := range sortedFnNames(g.needMapHas) {
@@ -401,11 +406,11 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 
 	formatted, err := format.Source(buf.Bytes())
 	if err != nil {
-		return &GnoEmitResult{Source: buf.String()}, fmt.Errorf("emit-gno formatting failed: %v\n%s", err, buf.String())
+		return &GnoEmitResult{Source: buf.String()}, "", fmt.Errorf("emit-gno formatting failed: %v\n%s", err, buf.String())
 	}
 	fmtStr := string(formatted)
 	sm := alignSourceMapAfterGofmt(hdrSrc, fnSrc, fmtStr, g.rawLocs)
-	return &GnoEmitResult{Source: fmtStr, SourceMap: sm}, nil
+	return &GnoEmitResult{Source: fmtStr, SourceMap: sm}, "", nil
 }
 
 type gnogen struct {
@@ -450,6 +455,7 @@ type gnogen struct {
 	needSubslice    map[string]TypeRef
 	needDeref       map[string]string // helper tag -> Go pointer type, see deref
 	needIfaceNonNil map[string]bool
+	names           map[string]string // see gnoName
 	needCallDepth   bool
 	needMakeLen     bool
 	needWide        bool
@@ -458,13 +464,21 @@ type gnogen struct {
 	needMapKeys     map[string][2]TypeRef
 	rawLocs         []rawGnoLocEntry
 	err             error
-	missing         string // the first built-in that Gno lacks
+	missing         string // the first thing used that Gno lacks
 }
 
 func (g *gnogen) failf(format string, args ...any) {
 	if g.err == nil {
 		g.err = errors.New(messageText(fmt.Sprintf("emit-gno: "+format, args...)))
 	}
+}
+
+// lacks reports the use of a built-in or a C function.
+func (g *gnogen) lacks(what string) {
+	if g.missing == "" {
+		g.missing = what
+	}
+	g.failf("%s has no Gno equivalent", what)
 }
 
 func (g *gnogen) markLine(buf *bytes.Buffer, section, file string, sp Span, kind, fnName string) {
@@ -558,12 +572,31 @@ func gnoMapHasName(kind string) string {
 	return "_aion_map_has_" + strings.NewReplacer(":", "_", "[]", "Slice_", "[", "_", "]", "_", "*", "Ref_", ".", "_").Replace(kind)
 }
 
-// gnoName is `f_in_pkg` for the function or constant `pkg.f`, as for types.
-func gnoName(name string) string {
-	if pkg, nm, ok := strings.Cut(name, "."); ok {
-		return nm + typeMark + pkg
+// gnoName is `f_in_pkg` for the function or constant `pkg.f`, as for types. Where imported code is
+// left out, its names stay as they are, so they can never mean something of the program.
+func (g *gnogen) gnoName(name string) string {
+	if !g.opts.Complete || !strings.Contains(name, ".") {
+		return name
 	}
-	return name
+	if out, ok := g.names[name]; ok {
+		return out
+	}
+	long := longTypeName(name)
+	out := long
+	for n := 2; g.nameTaken(out); n++ {
+		out = long + strconv.Itoa(n)
+	}
+	g.names[name] = out
+	return out
+}
+
+func (g *gnogen) nameTaken(name string) bool {
+	for _, used := range g.names {
+		if used == name {
+			return true
+		}
+	}
+	return g.funcs[name] != nil || g.consts[name] != nil || g.structs[name] != nil || g.enums[name] != nil || g.ifaces[name]
 }
 
 func (g *gnogen) markTypeRef(t TypeRef, keepStructs, keepEnums map[string]bool) {
@@ -998,7 +1031,10 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 	var params []string
 	startIdx := 0
 	recvStr := ""
-	fnName := gnoName(fn.Name)
+	fnName := fn.Name
+	if fn.Recv == nil {
+		fnName = g.gnoName(fn.Name)
+	}
 	if fn.Recv != nil && len(fn.Params) > 0 {
 		r := fn.Params[0]
 		if _, ok := g.structDeclForParam(r.Type); ok {
@@ -1808,7 +1844,7 @@ func (g *gnogen) expr(e Expr) string {
 				return "(*" + ex.Name + ")"
 			}
 		}
-		return gnoName(ex.Name)
+		return g.gnoName(ex.Name)
 	case *UnaryExpr:
 		op := ex.Op
 		if op == "~" {
@@ -2342,7 +2378,7 @@ func (g *gnogen) call(ex *CallExpr) string {
 	if dot := strings.IndexByte(ex.Callee, '.'); dot > 0 {
 		ename := ex.Callee[:dot]
 		vname := ex.Callee[dot+1:]
-		if ed, ok := g.enums[ename]; ok {
+		if ed, ok := g.enums[ename]; ok && g.funcs[ex.Callee] == nil {
 			if g.enumHasPayload(ed) {
 				if len(ex.Args) == 1 {
 					var pTy TypeRef
@@ -2627,8 +2663,15 @@ func (g *gnogen) call(ex *CallExpr) string {
 		return g.callThen(s, fnRets(callee), g.mutAround(callee, ex))
 	}
 	name := ex.Callee
+	if g.opts.Complete && !g.inSpec {
+		if callee != nil && callee.ExternABI != "" {
+			g.lacks(fmt.Sprintf("C function %q", name))
+		} else if recv, _, dotted := strings.Cut(name, "."); callee == nil && dotted && !g.ifaces[g.varTypes[recv].Name] {
+			g.lacks(fmt.Sprintf("method %q", name))
+		}
+	}
 	if callee != nil {
-		name = gnoName(name)
+		name = g.gnoName(name)
 	}
 	s := fmt.Sprintf("%s(%s)", name, strings.Join(args, ", "))
 	if callee != nil {
@@ -2663,7 +2706,7 @@ func (g *gnogen) emitAliasRefCheckedCall(callee *FnDecl, args []string) string {
 		}
 	}
 	if len(checks) == 0 {
-		return fmt.Sprintf("%s(%s)", gnoName(callee.Name), strings.Join(args, ", "))
+		return fmt.Sprintf("%s(%s)", g.gnoName(callee.Name), strings.Join(args, ", "))
 	}
 	var retTys []string
 	for _, r := range fnRets(callee) {
@@ -2672,7 +2715,7 @@ func (g *gnogen) emitAliasRefCheckedCall(callee *FnDecl, args []string) string {
 		}
 	}
 	checkStr := strings.Join(checks, "; ")
-	callStr := fmt.Sprintf("%s(%s)", gnoName(callee.Name), strings.Join(pNames, ", "))
+	callStr := fmt.Sprintf("%s(%s)", g.gnoName(callee.Name), strings.Join(pNames, ", "))
 	if len(retTys) == 0 {
 		return fmt.Sprintf("func(%s) { %s; %s }(%s)", strings.Join(pDecls, ", "), checkStr, callStr, strings.Join(args, ", "))
 	}

@@ -1993,10 +1993,10 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		return nil
 	}
 	if fn.Imported {
-		if !fnHasClosure(fn.Body) && !stmtsHaveTry(fn.Body) {
+		if !c.unit.readImported && !fnHasClosure(fn.Body) && !stmtsHaveTry(fn.Body) {
 			return nil
 		}
-		// Closures need their captures, and `?` and `??` the types of their values.
+		// Closures need their captures, `?` and `??` the types of their values, emit-gno every call.
 		prevStrict := c.strictCaps
 		prevPol := c.sandbox
 		c.strictCaps = false

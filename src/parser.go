@@ -2562,12 +2562,13 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			expr = &CallExpr{Callee: callee, TypeArgs: callTypeArgs, Args: args, Span: calleeSpan, MemberSpan: memberSpan, EndSpan: rpTok.Span, MakeType: makeType}
 		case TokLBracket:
 			id, isIdent := expr.(*IdentExpr)
-			// A local is never generic, so `Items[1].X` and `fs[i](x)` index it.
-			if isIdent && len(id.TypeArgs) == 0 && !slices.Contains(p.locals, id.Name) && p.peekAt(1).Kind != TokColon && p.peekAt(1).Kind != TokRBracket {
+			// A local is never generic, so `Items[1].X` and `fs[i](x)` index it. `{` can only follow a type.
+			isLocal := isIdent && slices.Contains(p.locals, id.Name)
+			if isIdent && len(id.TypeArgs) == 0 && p.peekAt(1).Kind != TokColon && p.peekAt(1).Kind != TokRBracket {
 				savePos := p.pos
 				if targs, ok := p.tryParseTypeArgs(); ok {
 					nxt := p.peek().Kind
-					if nxt == TokLParen || (nxt == TokLBrace && !p.noStructLit) || (nxt == TokDot && isCapitalizedTypeIdent(id.Name)) {
+					if nxt == TokLBrace && !p.noStructLit || !isLocal && (nxt == TokLParen || nxt == TokDot && isCapitalizedTypeIdent(id.Name)) {
 						idCopy := *id
 						idCopy.TypeArgs = targs
 						expr = &idCopy

@@ -139,6 +139,7 @@ A `.ao` file contains:
 1. Optional `package <ident>` declaration (mandatory for multi-file packages, where it MUST match the directory name).
 2. Zero or more `import "<path>"` declarations.
 3. Top-level `const`, `type ... struct`, `enum` / `type ... enum`, `type ... interface`, `func` (and methods `func (recv [mut] T) name(...)`), and `extern "C" func` declarations.
+   The compiler cannot compare an `extern "C"` signature with the C one, so a wrong one is undefined behaviour: `i64` is `int64_t`, `f64` is `double`, and `str`, slices and structs are C structs of Aion's own, never a `char*`.
 - There are **no mutable package-level global variables**.
 - An executable program MUST define `func main() i64` or `func main(os OS) i64`. Missing `main` is rejected with `E200_TYPE_ERROR`.
 - Every path through a function with a result MUST end in a `return`, `assert(false)` or a `for true` without `break`.

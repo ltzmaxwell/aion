@@ -5031,7 +5031,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		fc, ft := argv(0)
 		g.tempSeq++
 		tmp := fmt.Sprintf("_thr_%d", g.tempSeq)
-		fmt.Fprintf(&g.stmtPre, "%s %s = %s;\n", cType(ft), tmp, fc)
+		fmt.Fprintf(&g.stmtPre, "%s %s = %s;\nif (%s.fn == NULL) %s;\n", cType(ft), tmp, fc, tmp, formatCheckFailC(CheckNilFunc))
 		return fmt.Sprintf("aion_thread_spawn(%s.fn, %s.env, %s.inc, %s.dec)", tmp, tmp, tmp, tmp), "i64"
 	case "thread_join":
 		c, t := unary()
