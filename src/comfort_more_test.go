@@ -38,7 +38,8 @@ func main() i64 {
     var k = 1
     before := s
     a := func() { with mut w := s.g { w[0] = 9 } }
-    b := func(v i64) { m[0][k] = v }
+    old := k
+    b := func(v i64) { m[0][old] = v }
     a()
     assert(s.g[0] == 9, "s changed")
     b(5)
@@ -151,7 +152,8 @@ func bump(mut v i64) i64 {
     return v * 100
 }
 func each(h func(scoped func(i64) i64, i64) i64, mut s S) {
-    with mut w := s.n { w = h(func(y i64) i64 { return w }, bump(mut w)) }
+    var u = s.n
+    with mut w := s.n { w = h(func(y i64) i64 { return w }, bump(mut u)) }
 }
 func ap(q scoped func(i64) i64, n i64) i64 { return q(0) + n }
 type H struct { Run func(scoped func(i64) i64, i64) i64 }
@@ -164,7 +166,8 @@ func main() i64 {
     print_i64(j)
     each(ap, mut s)
     r := H{Run: ap}
-    with mut w := s.n { w = r.Run(func(y i64) i64 { return w }, bump(mut w)) }
+    var u = s.n
+    with mut w := s.n { w = r.Run(func(y i64) i64 { return w }, bump(mut u)) }
     print_i64(s.n)
     return 0
 }

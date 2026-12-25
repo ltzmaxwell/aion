@@ -297,8 +297,9 @@ func main(os OS) i64 {
     var m IdMap = idmap_new()
     idmap_put(mut m, a, 5)
     e := E.Has(m)
+    old := m
     f := func() i64 {
-        v, ok := idmap_get(m, a)
+        v, ok := idmap_get(old, a)
         return v
     }
     m = idmap_new()
