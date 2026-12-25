@@ -391,6 +391,9 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 				scanExpr(a.Expr, locals)
 			}
 		case *FnLitExpr:
+			if g.meaning.ClosureOwners[ex] == nil {
+				return // only in `ghost` code, which never runs
+			}
 			if _, seen := g.closID[ex]; !seen {
 				g.closID[ex] = len(lits)
 				lits = append(lits, ex)
