@@ -32,5 +32,6 @@ A rule about a whole program has a `main` and one of these instead:
 - Random programs instead of these files: `AION_RANDOM_N=500 AION_RANDOM_SEED=1 AION_RANDOM_TOOL=run go test -C src -v -run 'TestRandomPrograms$'`
   (`AION_RANDOM_TOOL` is one of run, prover, gno, smt, lean, viper; empty asks them all).
   When a random program finds a fault, add its shrunk form here as a rule.
+  `viper slow` counts programs without an answer in time. A few are normal; more than 5% fail the test.
 - A new rule, or a tool that knows more: write the table again with `AION_RULES_WRITE=1`.
 - `-short` leaves out Lean and Viper, which take most of the time.

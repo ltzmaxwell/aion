@@ -215,8 +215,9 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | defer-last-first | yes | - | silent | silent | yes | refused | refused |
 | defer-reads-late | yes | - | silent | silent | yes | refused | refused |
 | defer-after-result | yes | - | yes | yes | refused | refused | refused |
+| defer-below-return | yes | - | silent | silent | differs | refused | refused |
 | defer-in-loop | yes | - | silent | refused | yes | refused | refused |
-| recursion-limit | yes | - | part | part | yes | refused | refused |
+| recursion-limit | yes | - | part | refused | yes | refused | refused |
 | range-loop | yes | - | silent | silent | yes | refused | refused |
 | range-changes | yes | - | silent | silent | yes | refused | refused |
 | range-body-block | yes | - | silent | silent | yes | refused | refused |
@@ -226,6 +227,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | range-bounds | yes | - | yes | yes | yes | refused | refused |
 | stop-ends-every-thread | yes | - | yes | part | refused | refused | refused |
 
+- defer-below-return, gno: a bug: the Go program checks `ensures` before the defers run
 
 ## §5
 
@@ -238,7 +240,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | mut-struct | yes | - | yes | yes | yes | refused | refused |
 | mut-struct-whole | yes | - | yes | silent | yes | refused | refused |
 | mut-slice | yes | - | silent | silent | yes | refused | refused |
-| mut-map | yes | - | silent | part | yes | refused | refused |
+| mut-map | yes | - | silent | silent | yes | refused | refused |
 | mut-map-whole | yes | - | silent | silent | yes | refused | refused |
 | map-of-new-struct | yes | - | silent | silent | yes | refused | refused |
 | mut-element | yes | - | part | yes | refused | refused | refused |

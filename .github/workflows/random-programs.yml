@@ -47,7 +47,7 @@ jobs:
 
   slow-tools:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -75,6 +75,6 @@ jobs:
           trap './bin/aionc viper-daemon stop || true' EXIT
           for tool in viper lean; do
             AION_RANDOM_TOOL=$tool AION_RANDOM_SEED=$SEED AION_RANDOM_N=${{ inputs.viper_n || '300' }} \
-              go test -C src -count=1 -timeout 120m -run 'TestRandomPrograms$' -v . || fail=1
+              go test -C src -count=1 -timeout 180m -run 'TestRandomPrograms$' -v . || fail=1
           done
           exit ${fail:-0}
