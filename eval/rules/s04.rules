@@ -622,7 +622,6 @@ func f(early bool) i64 {
     r := g(mut q, early)
     return r * 10 + q[0]
 }
-~ gno: a bug: the Go program checks `ensures` before the defers run
 > f(true) = 13
 > f(false) = 27
 
