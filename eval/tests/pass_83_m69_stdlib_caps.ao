@@ -49,33 +49,38 @@ func run_m69(os OS) Result[Unit, errors.Error] {
     port := ln.BoundPort()
     assert(port > 0, "bound ephemeral port")
 
+    // The listener stays in this thread, so the client is the other one.
+    got := make(Chan[str], 1)
     tid := sp.run(func() i64 {
-        match ln.AcceptTimeout(200) {
-            Err(_) => { return 0 }
-            Ok(conn0) => {
-                var conn = conn0
-                res := conn.Read(4096)
-                if errors.IsErr(res.Err) {
-                    _ = conn.Close()
-                    return 2
-                }
-                req := http.ParseRequest(bytes_to_str(res.Data))
-                var hdrs = make(Map[str, str])
-                map_set(mut hdrs, "Transfer-Encoding", "chunked")
-                body := http.EncodeChunked("pong:" + req.Path + ":" + map_get(req.Query, "v"), 5)
-                wire := http.BuildResponse(200, hdrs, body)
-                _ = io.WriteString(conn, wire)
-                _ = conn.Close()
-                return 0
-            }
+        resp, hok := http.Get(net_cap, "127.0.0.1", port, "/ping?v=69")
+        if hok && resp.Status == 200 {
+            chan_send(got, resp.Body)
         }
+        return 0
     })
 
+    var served = false
+    match ln.AcceptTimeout(1000) {
+        Err(_) => {}
+        Ok(conn0) => {
+            var conn = conn0
+            res := conn.Read(4096)
+            assert(errors.IsOK(res.Err), "server read")
+            req := http.ParseRequest(bytes_to_str(res.Data))
+            var hdrs = make(Map[str, str])
+            map_set(mut hdrs, "Transfer-Encoding", "chunked")
+            body := http.EncodeChunked("pong:" + req.Path + ":" + map_get(req.Query, "v"), 5)
+            _ = io.WriteString(conn, http.BuildResponse(200, hdrs, body))
+            _ = conn.Close()
+            served = true
+        }
+    }
+    assert(sp.join(tid) == 0, "client thread exited 0")
+    ln.Close()?
+
     var final_body str = ""
-    resp, hok := http.Get(net_cap, "127.0.0.1", port, "/ping?v=69")
-    if hok {
-        assert(resp.Status == 200, "http status 200")
-        final_body = resp.Body
+    if served {
+        final_body = chan_recv(got)
     } else {
         // Network-isolated sandbox fallback: exercise identical HTTP/1.1 chunked wire codec
         req_wire := http.BuildRequest("GET", "127.0.0.1:" + i64_to_str(port), "/ping?v=69", make(Map[str, str]), "")
@@ -89,9 +94,6 @@ func run_m69(os OS) Result[Unit, errors.Error] {
         final_body = parsed.Body
     }
     assert(final_body == "pong:/ping:69", "chunked http body decoded")
-
-    assert(sp.join(tid) == 0, "server thread exited 0")
-    ln.Close()?
 
     var fields = make(Map[str, str])
     map_set(mut fields, "body", final_body)

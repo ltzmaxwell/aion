@@ -511,6 +511,15 @@ func (m *monomorphizer) nameCopy(cname, name string, args []TypeRef) {
 		m.file.copyNames = map[string]TypeRef{}
 	}
 	m.file.copyNames[cname] = TypeRef{Name: name, TypeArgs: args}
+	storeCopyText(cname, name, args)
+}
+
+func storeCopyText(cname, name string, args []TypeRef) {
+	in := make([]string, len(args))
+	for i, a := range args {
+		in[i] = writtenType(a)
+	}
+	copyTexts.Store(cname, sourceNames(name)+"["+strings.Join(in, ", ")+"]")
 }
 
 func (m *monomorphizer) instantiateMethod(tmpl *FnDecl, concreteStruct string, env map[string]TypeRef, sp Span) string {
@@ -573,6 +582,9 @@ func (m *monomorphizer) instantiateEnum(tmpl *EnumDecl, args []TypeRef, sp Span)
 	for _, v := range tmpl.Variants {
 		vc := EnumVariant{Name: v.Name, HasType: v.HasType, Span: v.Span}
 		if v.HasType {
+			if v.Span.Line == 0 { // a built-in enum: point at its use
+				vc.Span = sp
+			}
 			vc.Type = m.rewriteType(v.Type, env)
 		}
 		inst.Variants = append(inst.Variants, vc)
@@ -590,6 +602,7 @@ func (m *monomorphizer) instantiateFn(tmpl *FnDecl, args []TypeRef, sp Span) str
 	if _, exists := m.concreteFuncs[cname]; exists {
 		return cname
 	}
+	storeCopyText(cname, tmpl.Name, args)
 	m.instCount["fn:"+tmpl.Name]++
 	if m.instCount["fn:"+tmpl.Name] > maxMonoInstances {
 		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic instantiation limit exceeded for %q", tmpl.Name))
@@ -895,12 +908,6 @@ func (m *monomorphizer) rewriteExpr(e Expr, env map[string]TypeRef, vars map[str
 		for i := range ex.Args {
 			ex.Args[i].Expr = m.rewriteExpr(ex.Args[i].Expr, env, vars)
 		}
-		if len(ex.TypeArgs) == 1 {
-			// `fs[i](x)` parses like a generic call; with a variable `fs` it calls an element.
-			if _, isVar := vars[ex.Callee]; isVar {
-				callElement(ex)
-			}
-		}
 		if dot := strings.IndexByte(ex.Callee, '.'); dot > 0 {
 			if ty, isVar := vars[ex.Callee[:dot]]; isVar {
 				if fty, ok := m.fieldType(ty, ex.Callee[dot+1:]); ok && fty.Name == "Func" && m.methodOf(ty, ex.Callee[dot+1:]) == nil {
@@ -1015,18 +1022,6 @@ func (m *monomorphizer) methodOf(ty TypeRef, meth string) *FnDecl {
 
 // resolvePostfix turns a call on an expression into a named call: the receiver's method,
 // or a small generated function that binds the value to a parameter and uses it there.
-// callElement rewrites `fs[i](x)`, which parses like a generic call, to call an element of fs.
-func callElement(ex *CallExpr) {
-	var idx Expr = &IdentExpr{Name: ex.TypeArgs[0].Name, Span: ex.TypeArgs[0].Span}
-	if n := strings.TrimPrefix(ex.TypeArgs[0].Name, "#const:"); n != ex.TypeArgs[0].Name {
-		v, _ := strconv.ParseInt(n, 0, 64)
-		idx = &IntLitExpr{Val: v, UVal: uint64(v), Span: ex.TypeArgs[0].Span}
-	}
-	fv := &IndexExpr{Base: ex.Callee, Index: idx, Span: ex.Span}
-	ex.Callee, ex.TypeArgs = ".()", nil
-	ex.Args = append([]CallArg{{Expr: fv, Span: ex.Span}}, ex.Args...)
-}
-
 func (m *monomorphizer) resolvePostfix(ex *CallExpr, vars map[string]TypeRef) {
 	recv, op := &ex.Args[0], ex.Callee
 	ty, ok := m.inferExprType(recv.Expr, vars)
@@ -1083,6 +1078,7 @@ func (m *monomorphizer) resolvePostfix(ex *CallExpr, vars map[string]TypeRef) {
 			ret = *ty.FnRet
 		}
 		name := "call__" + mangleTypeRef(ty)
+		copyTexts.Store(name, "a function value")
 		if len(ty.FnContracts) > 0 {
 			name += fmt.Sprintf("_%d_%d", ex.Span.Line, ex.Span.Col)
 		}
@@ -1148,7 +1144,8 @@ func (m *monomorphizer) inferCallTypeArgs(tmpl *FnDecl, args []CallArg, vars map
 	inferred := map[string]TypeRef{}
 	for i := 0; i < len(tmpl.Params) && i < len(args); i++ {
 		if actual, ok := m.inferExprType(args[i].Expr, vars); ok {
-			m.unifyType(tmpl.Params[i].Type, actual, tpSet, inferred)
+			// The result type of a function that is declared later still has its type arguments.
+			m.unifyType(tmpl.Params[i].Type, m.rewriteType(actual, nil), tpSet, inferred)
 		}
 	}
 	out := make([]TypeRef, len(tmpl.TypeParams))
@@ -1213,6 +1210,14 @@ func (m *monomorphizer) unifyType(pat, actual TypeRef, tpSet map[string]bool, in
 		return
 	}
 	// Unify generic struct/enum pattern `Option[T]` against concrete `Option__i64`
+	if of, ok := m.file.copyNames[actual.Name]; ok && len(of.TypeArgs) == len(pat.TypeArgs) {
+		if stripPkgPrefix(of.Name) == stripPkgPrefix(pat.Name) {
+			for i := range pat.TypeArgs {
+				m.unifyType(pat.TypeArgs[i], of.TypeArgs[i], tpSet, inferred)
+			}
+		}
+		return
+	}
 	if len(pat.TypeArgs) > 0 {
 		base := stripPkgPrefix(pat.Name)
 		prefix := base + "__"

@@ -774,6 +774,7 @@ func main() {
 
 	tCheckStart := time.Now()
 	f := u.File
+	f.readImported = cmd == "emit-gno"
 	if diag := checkAndLower(f); diag != nil {
 		printDiagnostic(*diag, asJSON)
 		os.Exit(1)

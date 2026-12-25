@@ -503,7 +503,7 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 			fc, ft := argv(0)
 			g.tempSeq++
 			tmp := fmt.Sprintf("_thr_%d", g.tempSeq)
-			fmt.Fprintf(&g.stmtPre, "aion_cap_check_spawn(%s);\n%s %s = %s;\n", recvC, cType(ft), tmp, fc)
+			fmt.Fprintf(&g.stmtPre, "aion_cap_check_spawn(%s);\n%s %s = %s;\nif (%s.fn == NULL) %s;\n", recvC, cType(ft), tmp, fc, tmp, formatCheckFailC(CheckNilFunc))
 			return fmt.Sprintf("aion_thread_spawn(%s.fn, %s.env, %s.inc, %s.dec)", tmp, tmp, tmp, tmp), "i64"
 		case "join":
 			hc, ht := argv(0)

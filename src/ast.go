@@ -33,11 +33,12 @@ type File struct {
 	proved         []Obligation    // what the built-in prover said, before any other prover
 	// Sandbox is the policy this unit is checked and built under (nil outside sandbox mode).
 	// It travels with the unit so concurrent checks never share a mutable global.
-	Sandbox     *SandboxPolicy
-	preludeUses map[string]bool    // built-in types that imported packages use
-	errVars     map[Stmt][]errVar  // variables that hold an error, by their declaration
-	copyNames   map[string]TypeRef // a copy of a generic type -> the type as the source writes it
-	DeriveDiag  *Diagnostic        // deferred error from @derive expansion during lowerPackage
+	Sandbox      *SandboxPolicy
+	preludeUses  map[string]bool    // built-in types that imported packages use
+	errVars      map[Stmt][]errVar  // variables that hold an error, by their declaration
+	copyNames    map[string]TypeRef // a copy of a generic type -> the type as the source writes it
+	readImported bool               // emit-gno: also record calls and types in imported bodies
+	DeriveDiag   *Diagnostic        // deferred error from @derive expansion during lowerPackage
 }
 
 type ConstDecl struct {

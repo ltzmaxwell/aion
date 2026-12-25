@@ -57,4 +57,5 @@ The methods of a type are declared => needs two packages; visibility_test.go
 A local, a parameter or the name in a rule hides => needs two packages; visibility_test.go
 The name of a generic followed by `__` => needs two packages; visibility_test.go
 A generic function is checked where it is used => needs two packages; visibility_test.go
+The compiler cannot compare an `extern "C"` signature => says what is not checked
 Built-in functions and the methods of capability tickets => every program of the table uses them

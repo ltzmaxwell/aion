@@ -1308,12 +1308,17 @@ func genCSplit(f *File) (string, string, error) {
 			fmt.Fprintf(&out, "} AionRet_%s;\n", mangleIdent(fn.Name))
 		}
 	}
+	if slices.ContainsFunc(f.Funcs, func(fn *FnDecl) bool { return fn.ExternABI == "C" }) {
+		out.WriteString("#define AION_STR_(x) #x\n#define AION_STR(x) AION_STR_(x)\n")
+	}
 	for _, fn := range f.Funcs {
 		if fn.Ghost {
 			continue
 		}
 		if fn.ExternABI == "C" {
-			fmt.Fprintf(&out, "extern %s;\n", g.sig(fn, fn.Name))
+			// A name of its own in C, so that it cannot clash with a header or another package.
+			cn := fn.Name[strings.LastIndexByte(fn.Name, '.')+1:]
+			fmt.Fprintf(&out, "extern %s __asm__(AION_STR(__USER_LABEL_PREFIX__) %q);\n", g.sig(fn, cFuncName(fn.Name)), cn)
 		} else if reach[fn.Name] {
 			fmt.Fprintf(&out, "static %s;\n", g.sig(fn, cFuncName(fn.Name)))
 		}
@@ -2693,7 +2698,7 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	g.emitLineDirective(&buf, fnFile, fn.Span.Line)
 	fmt.Fprintf(&buf, "static %s {\n", g.sig(fn, cFuncName(fn.Name)))
 	if g.traceActive {
-		fmt.Fprintf(&buf, "    aion_trace_push(%s, %s, %dLL);\n", cStrLit(sourceNames(fn.Name)), cStrLit(g.traceFile(fnFile)), fn.Span.Line)
+		fmt.Fprintf(&buf, "    aion_trace_push(%s, %s, %dLL);\n", cStrLit(messageText(fn.Name)), cStrLit(g.traceFile(fnFile)), fn.Span.Line)
 	}
 	g.prologue(&buf, fn, needsCallGuard)
 	g.declareDefers(&buf)
@@ -3724,6 +3729,9 @@ func (g *cgen) coerce(c, t, want string) string {
 // val converts an expression of type t to a plain C value of type want.
 func (g *cgen) val(c, t, want string) string {
 	if t == "nil" {
+		if strings.HasPrefix(want, "fn:") {
+			return fmt.Sprintf("((%s){0})", cType(want))
+		}
 		return "NULL"
 	}
 	if strings.HasPrefix(t, "structptr:") && want == "struct:"+strings.TrimPrefix(t, "structptr:") {
@@ -4163,6 +4171,11 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			}
 		}
 		if (lt == "nil" || rt == "nil") && (ex.Op == "==" || ex.Op == "!=") {
+			if strings.HasPrefix(lt, "fn:") {
+				lc = "(" + lc + ").fn"
+			} else if strings.HasPrefix(rt, "fn:") {
+				rc = "(" + rc + ").fn"
+			}
 			return fmt.Sprintf("((%s) %s (%s))", lc, ex.Op, rc), "bool"
 		}
 		if lt == "str" && rt == "str" {
@@ -5018,7 +5031,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		fc, ft := argv(0)
 		g.tempSeq++
 		tmp := fmt.Sprintf("_thr_%d", g.tempSeq)
-		fmt.Fprintf(&g.stmtPre, "%s %s = %s;\n", cType(ft), tmp, fc)
+		fmt.Fprintf(&g.stmtPre, "%s %s = %s;\nif (%s.fn == NULL) %s;\n", cType(ft), tmp, fc, tmp, formatCheckFailC(CheckNilFunc))
 		return fmt.Sprintf("aion_thread_spawn(%s.fn, %s.env, %s.inc, %s.dec)", tmp, tmp, tmp, tmp), "i64"
 	case "thread_join":
 		c, t := unary()
@@ -5392,9 +5405,6 @@ func (g *cgen) callFnValue(ex *CallExpr, fty string) (string, string) {
 
 func (g *cgen) callUser(fn *FnDecl, ex *CallExpr) (string, string) {
 	name := cFuncName(fn.Name)
-	if fn.ExternABI == "C" {
-		name = fn.Name
-	}
 	retTy := g.valTy(fn.RetType)
 	defer g.pinCallArgs(nil, fn, ex.Args)()
 	if fn.ExternABI == "" && len(ex.Args) == len(fn.Params) && g.needsProtectedCall(fn, ex.Args) {

@@ -33,33 +33,36 @@ func main(o OS) i64 {
     match net.UnixListen(net_cap, sock_dir, "aion_m79_unix.sock") {
         Ok(ul0) => {
             var ul Ref[net.UnixListener] = ul0
-            srv_tid := sp.run(func() i64 {
-                match ul.AcceptTimeout(1000) {
-                    Ok(c0) => {
-                        var c Ref[net.Conn] = c0
-                        rr := c.ReadRaw(64)
-                        if errors.IsOK(rr.Err) {
-                            _ = c.WriteRaw(rr.Data)
-                        }
-                        _ = c.Close()
+            // The listener stays in this thread, so the client is the other one.
+            cli_tid := sp.run(func() i64 {
+                match net.UnixConnect(net_cap, sock_dir, "aion_m79_unix.sock") {
+                    Ok(cli0) => {
+                        var cli Ref[net.Conn] = cli0
+                        _ = cli.SetTimeout(1000)
+                        _ = cli.WriteRaw(str_to_bytes("unix-ping-79"))
+                        rr := cli.ReadRaw(64)
+                        assert(errors.IsOK(rr.Err) && bytes_to_str(rr.Data) == "unix-ping-79", "unix echo")
+                        _ = cli.Close()
+                        return 1
                     }
                     Err(_) => {}
                 }
                 return 0
             })
-            match net.UnixConnect(net_cap, sock_dir, "aion_m79_unix.sock") {
-                Ok(cli0) => {
-                    var cli Ref[net.Conn] = cli0
-                    _ = cli.SetTimeout(1000)
-                    _ = cli.WriteRaw(str_to_bytes("unix-ping-79"))
-                    rr := cli.ReadRaw(64)
-                    assert(errors.IsOK(rr.Err) && bytes_to_str(rr.Data) == "unix-ping-79", "unix echo")
-                    _ = cli.Close()
-                    unix_mode = "live"
+            match ul.AcceptTimeout(1000) {
+                Ok(c0) => {
+                    var c Ref[net.Conn] = c0
+                    rr := c.ReadRaw(64)
+                    if errors.IsOK(rr.Err) {
+                        _ = c.WriteRaw(rr.Data)
+                    }
+                    _ = c.Close()
                 }
                 Err(_) => {}
             }
-            _ = sp.join(srv_tid)
+            if sp.join(cli_tid) == 1 {
+                unix_mode = "live"
+            }
             _ = ul.Close()
         }
         Err(_) => {}

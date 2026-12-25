@@ -796,7 +796,7 @@ func runMCPViperVerify(code, fnFilter, backend string, mutate bool, mutateLimit 
 			"ok":         false,
 			"stage":      "viper",
 			"error_code": tdiag.ErrorCode,
-			"message":    sourceNames(tdiag.Message),
+			"message":    messageText(tdiag.Message),
 			"diagnostic": tdiag,
 		}
 	}
@@ -886,7 +886,7 @@ func runMCPViperAssist(code, fnFilter string, mutateSuggest bool, mutateLimit in
 			"ok":         false,
 			"stage":      "prove-assist",
 			"error_code": tdiag.ErrorCode,
-			"message":    sourceNames(tdiag.Message),
+			"message":    messageText(tdiag.Message),
 			"diagnostic": tdiag,
 		}
 	}

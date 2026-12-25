@@ -73,8 +73,8 @@ func exampleText(ce map[string]any) string {
 
 // withSourceNames hides the compiler's internal local names (see scope_names.go).
 func (d Diagnostic) withSourceNames() Diagnostic {
-	d.Message = sourceNames(d.Message)
-	d.SuggestedEdit = sourceNames(d.SuggestedEdit)
+	d.Message = messageText(d.Message)
+	d.SuggestedEdit = messageText(d.SuggestedEdit)
 	if len(d.Counterexample) > 0 {
 		ce := make(map[string]any, len(d.Counterexample))
 		for k, v := range d.Counterexample {

@@ -605,6 +605,8 @@ func typeSourceSpell(ty TypeRef) string {
 			return "[]" + typeSourceSpell(parseContainerElemKey(ty.DType, ty.Span))
 		}
 		return "[]u8"
+	case "Map":
+		return formatTypeRefShort(ty)
 	case "Ref":
 		if len(ty.Inner) == 1 && ty.Inner[0] != nil {
 			return "Ref[" + typeSourceSpell(*ty.Inner[0]) + "]"
@@ -1698,6 +1700,10 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 		if fieldNeedsOptionLocal(de, fld.Type) {
 			optNested = append(optNested, fld)
 		}
+	}
+	// Each one is a block inside the last, and the parser takes maxParseDepth blocks.
+	if most := maxParseDepth / 2; len(optNested) > most {
+		return diagAt(file, sd.DeriveSpan, "E200_TYPE_ERROR", fmt.Sprintf("@derive(Json) on %s takes at most %d fields that hold a struct or an enum, and it has %d: group some of them in a struct", de.label(sd.Name), most, len(optNested)))
 	}
 
 	var emitTail func(idx int, indent string)

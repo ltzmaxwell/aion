@@ -4371,7 +4371,7 @@ func (g *vipergen) evalExpr(buf *bytes.Buffer, ind string, e Expr) (string, Type
 		return "false", TypeRef{Name: "bool"}
 
 	case *NilLitExpr:
-		return "null", TypeRef{Name: "nil"}
+		return g.nilValue(ex), TypeRef{Name: "nil"}
 
 	case *StrLitExpr:
 		g.needStr = true
@@ -4385,17 +4385,13 @@ func (g *vipergen) evalExpr(buf *bytes.Buffer, ind string, e Expr) (string, Type
 			return g.constValToViper(cv)
 		}
 		if _, isFn := g.funcs[ex.Name]; isFn {
-			g.needDomains["AionFunc"] = true
-			g.needDefaultFns["AionFunc"] = true
-			return "__aion_default_AionFunc()", fnDeclAsType(g.funcs[ex.Name])
+			return g.someFunc(), fnDeclAsType(g.funcs[ex.Name])
 		}
 		return viperVarIdent(ex.Name), g.exprTypeOrI64(ex)
 
 	case *FnLitExpr:
 		g.recordClosureBody(buf, ind, ex)
-		g.needDomains["AionFunc"] = true
-		g.needDefaultFns["AionFunc"] = true
-		return "__aion_default_AionFunc()", fnLitAsType(ex)
+		return g.someFunc(), fnLitAsType(ex)
 
 	case *UnaryExpr:
 		xv, xty := g.evalExpr(buf, ind, ex.X)
@@ -4784,6 +4780,50 @@ func (g *vipergen) assertStructInv(buf *bytes.Buffer, ind string, sp Span, sd *S
 	fmt.Fprintf(buf, "%sassert %s(%s) // struct_inv\n", ind, viperStructInvFn(sd.Name), val)
 }
 
+// someFunc is a function that is not nil; the zero value of a function type is nil.
+func (g *vipergen) someFunc() string {
+	g.needDomains["AionFunc"] = true
+	g.needDefaultFns["AionFunc"] = true
+	return "__aion_some_AionFunc()"
+}
+
+// nilValue is `nil` as a value of the type it is stored in or compared with.
+func (g *vipergen) nilValue(ex *NilLitExpr) string {
+	if ty := g.file.ExprTypes[ex]; ty.Name == "Slice" || ty.Name == "Map" || ty.Name == "Chan" || ty.Name == "Mutex" || ty.Name == "Func" {
+		return g.viperDefaultVal(ty)
+	}
+	return "null"
+}
+
+// nilTest is `x == nil` or `x != nil` for a type that is no Viper reference, or "".
+// An empty slice and a nil one are the same sequence here: code gets an open answer, a contract none.
+func (g *vipergen) nilTest(buf *bytes.Buffer, ind string, ex *BinaryExpr, v string) string {
+	lit, ok := ex.Right.(*NilLitExpr)
+	if !ok {
+		lit, ok = ex.Left.(*NilLitExpr)
+	}
+	if !ok || ex.Op != "==" && ex.Op != "!=" {
+		return ""
+	}
+	not := strings.TrimSuffix(ex.Op, "=")
+	if not == "=" {
+		not = ""
+	}
+	switch g.file.ExprTypes[lit].Name {
+	case "Func":
+		g.someFunc()
+		return fmt.Sprintf("(%saionFuncIsNil(%s))", not, v)
+	case "Slice", "Map", "Chan", "Mutex":
+		if buf == nil {
+			return g.opaqueSpec()
+		}
+		tmp := g.freshTmp("nil")
+		fmt.Fprintf(buf, "%svar %s: Bool\n", ind, tmp)
+		return tmp
+	}
+	return ""
+}
+
 func (g *vipergen) evalBinaryExpr(buf *bytes.Buffer, ind string, ex *BinaryExpr) (string, TypeRef) {
 	// Short-circuit logical operators (SPEC.md §3.5): guard RHS checks under LHS outcome!
 	if ex.Op == "&&" || ex.Op == "||" || ex.Op == "==>" {
@@ -4822,6 +4862,13 @@ func (g *vipergen) evalBinaryExpr(buf *bytes.Buffer, ind string, ex *BinaryExpr)
 		lv = g.snapshotExprVal(buf, ind, "lhs", lv, lty)
 	}
 	rv, rty := g.evalExpr(buf, ind, ex.Right)
+	side := lv
+	if lty.Name == "nil" {
+		side = rv
+	}
+	if t := g.nilTest(buf, ind, ex, side); t != "" {
+		return t, TypeRef{Name: "bool"}
+	}
 
 	// String concatenation (`a + b`) and comparisons
 	if lty.Name == "str" || rty.Name == "str" {
@@ -5474,7 +5521,7 @@ func (g *vipergen) specExpr(e Expr) string {
 		}
 		return "false"
 	case *NilLitExpr:
-		return "null"
+		return g.nilValue(ex)
 	case *StrLitExpr:
 		g.needStr = true
 		return g.emitStrLitExpr(ex.Val)
@@ -5550,6 +5597,13 @@ func (g *vipergen) specExpr(e Expr) string {
 		r := g.specExpr(ex.Right)
 		lty := g.inferSpecExprType(ex.Left)
 		rty := g.inferSpecExprType(ex.Right)
+		side := l
+		if _, ok := ex.Left.(*NilLitExpr); ok {
+			side = r
+		}
+		if t := g.nilTest(nil, "", ex, side); t != "" {
+			return t
+		}
 		if isViperFloatType(lty.Name) || isViperFloatType(rty.Name) {
 			g.needFloat = true
 			if res, _, ok := viperFloatBinary(ex.Op, l, lty.Name, r, rty.Name); ok {

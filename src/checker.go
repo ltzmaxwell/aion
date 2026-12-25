@@ -118,6 +118,9 @@ func (c *Checker) checkTypeKnown(t TypeRef, sp Span) *Diagnostic {
 				return err
 			}
 		}
+		if el := inner[0]; t.Name == "Ref" && c.structs[el.Name] == nil {
+			return c.typeErr(sp, "a `Ref` points to a struct, and %s is not one: put the value in a struct field", formatTypeRefShort(*el))
+		}
 		// A missing key or a closed channel yields a zero value, which would forge a ticket.
 		if val := inner[len(inner)-1]; (t.Name == "Map" || t.Name == "Chan") && !c.lenient && c.typeContainsCap(*val, nil) {
 			return &Diagnostic{
@@ -259,7 +262,7 @@ func (c *Checker) mapIndexType(ex *IndexExpr, m TypeRef) (TypeRef, *Diagnostic) 
 
 func (c *Checker) nullable(t TypeRef) bool {
 	switch t.Name {
-	case "nil", "Ref", "Slice", "Map", "Chan", "Mutex":
+	case "nil", "Ref", "Slice", "Map", "Chan", "Mutex", "Func":
 		return true
 	}
 	return false
@@ -324,6 +327,8 @@ func (c *Checker) binaryType(ex *BinaryExpr, lt, rt TypeRef) (TypeRef, *Diagnost
 		switch {
 		case nums, l == "str" && r == "str", l == "bool" && r == "bool":
 		case l == "nil" && c.nullable(rt), r == "nil" && c.nullable(lt):
+			c.noteNil(ex.Left, rt)
+			c.noteNil(ex.Right, lt)
 		case l == r && (l == "Ref" || l == "Chan" || l == "Mutex") && lt.DType == rt.DType:
 		case isCapType(l) && l == r:
 		default:
@@ -378,7 +383,21 @@ func (c *Checker) checkStore(e Expr, got, want TypeRef, sp Span, where string) *
 		return err
 	}
 	c.noteStore(e, got, want, sp)
+	c.noteNil(e, want)
 	return nil
+}
+
+// noteNil records which type a `nil` stands for.
+func (c *Checker) noteNil(e Expr, want TypeRef) {
+	if _, ok := e.(*NilLitExpr); ok && c.exprTypes != nil {
+		c.exprTypes[e] = want
+	}
+}
+
+// checkArg is checkAssignType for an argument written in a call.
+func (c *Checker) checkArg(a CallArg, got, want TypeRef, where string) *Diagnostic {
+	c.noteNil(a.Expr, want)
+	return c.checkAssignType(got, want, a.Span, where)
 }
 
 // elemType is the element type of a container, keeping function signatures when they are known.
@@ -1974,10 +1993,10 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		return nil
 	}
 	if fn.Imported {
-		if !fnHasClosure(fn.Body) && !stmtsHaveTry(fn.Body) {
+		if !c.unit.readImported && !fnHasClosure(fn.Body) && !stmtsHaveTry(fn.Body) {
 			return nil
 		}
-		// Closures need their captures, and `?` and `??` the types of their values.
+		// Closures need their captures, `?` and `??` the types of their values, emit-gno every call.
 		prevStrict := c.strictCaps
 		prevPol := c.sandbox
 		c.strictCaps = false
@@ -2615,13 +2634,15 @@ func formatTypeRefShort(t TypeRef) string {
 		return t.Name + "[" + strings.Join(in, ", ") + "]"
 	}
 	if t.DType != "" {
+		of := func(key string) string { return formatTypeRefShort(parseContainerElemKey(key, t.Span)) }
 		switch t.Name {
 		case "Slice":
-			return "[]" + t.DType
+			return "[]" + of(t.DType)
 		case "Map":
-			return "Map[" + strings.ReplaceAll(t.DType, ":", ", ") + "]"
+			key, val, _ := strings.Cut(t.DType, ":")
+			return "Map[" + key + ", " + of(val) + "]"
 		default:
-			return t.Name + "[" + t.DType + "]"
+			return t.Name + "[" + of(t.DType) + "]"
 		}
 	}
 	return t.Name
@@ -2931,20 +2952,20 @@ func (c *Checker) checkBuiltinSlots(callee string, args []CallArg, argTypes []Ty
 		}
 	case "chan_send", "chan_try_send", "mutex_set":
 		if len(argTypes) == 2 && (argTypes[0].Name == "Chan" || argTypes[0].Name == "Mutex") {
-			return c.checkAssignType(argTypes[1], c.elemType(argTypes[0], args[1].Span), args[1].Span, callee+" value")
+			return c.checkArg(args[1], argTypes[1], c.elemType(argTypes[0], args[1].Span), callee+" value")
 		}
 	case "push", "append":
 		if len(argTypes) == 2 && argTypes[0].Name == "Slice" {
-			return c.checkAssignType(argTypes[1], c.elemType(argTypes[0], args[1].Span), args[1].Span, callee+" element")
+			return c.checkArg(args[1], argTypes[1], c.elemType(argTypes[0], args[1].Span), callee+" element")
 		}
 	case "map_set", "map_get", "map_has", "map_del":
 		if len(argTypes) >= 2 && argTypes[0].Name == "Map" {
 			kv := strings.SplitN(argTypes[0].DType, ":", 2)
-			if err := c.checkAssignType(argTypes[1], c.elemTypeFromKey(kv[0], args[1].Span), args[1].Span, callee+" key"); err != nil {
+			if err := c.checkArg(args[1], argTypes[1], c.elemTypeFromKey(kv[0], args[1].Span), callee+" key"); err != nil {
 				return err
 			}
 			if callee == "map_set" && len(argTypes) == 3 {
-				return c.checkAssignType(argTypes[2], c.elemType(argTypes[0], args[2].Span), args[2].Span, "map_set value")
+				return c.checkArg(args[2], argTypes[2], c.elemType(argTypes[0], args[2].Span), "map_set value")
 			}
 		}
 	}
@@ -3928,7 +3949,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				ErrorCode: "E200_TYPE_ERROR",
 				File:      c.file,
 				Span:      s.Span,
-				Message:   fmt.Sprintf("type %q is not a struct", vi.ty.Name),
+				Message:   fmt.Sprintf("type %q is not a struct", writtenType(vi.ty)),
 			}
 		}
 		found := false
@@ -4034,7 +4055,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				ErrorCode: "E200_TYPE_ERROR",
 				File:      c.file,
 				Span:      s.Span,
-				Message:   fmt.Sprintf("match scrutinee has non-enum type %q", sty.Name),
+				Message:   fmt.Sprintf("match scrutinee has non-enum type %q", writtenType(sty)),
 			}
 		}
 		variants := make(map[string]EnumVariant, len(ed.Variants))
@@ -4801,7 +4822,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				File:          c.file,
 				Span:          ex.Span,
 				Message:       "`??` only works on `Option[T]`, not `Result[T, E]`",
-				SuggestedEdit: "propagate errors with `?`, handle with `match`, or use `unwrap_result_or`",
+				SuggestedEdit: "propagate errors with `?`, handle with `match`, or use `UnwrapResultOr` of `std/result`",
 			}
 		}
 		if !isBuiltinOption(lEd) {
@@ -4818,6 +4839,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{}, err
 		}
 		if err := c.checkStore(ex.Right, rTy, valTy, ex.Span, "`??` fallback"); err != nil {
+			return TypeRef{}, err
+		}
+		if err := c.checkNotScopedEscape(rTy, ex.Span, "the fallback of `??`"); err != nil {
 			return TypeRef{}, err
 		}
 		return capMarked(valTy, c.typeContainsCap(valTy, nil)), nil
@@ -4860,7 +4884,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				ErrorCode: "E200_TYPE_ERROR",
 				File:      c.file,
 				Span:      ex.Span,
-				Message:   fmt.Sprintf("cannot access field %q on non-struct type %q", ex.Field, ty.Name),
+				Message:   fmt.Sprintf("cannot access field %q on non-struct type %q", ex.Field, writtenType(ty)),
 			}
 		}
 		for _, fld := range sd.Fields {
@@ -5181,7 +5205,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		}
 		if vi.ty.Name != "Slice" && vi.ty.Name != "str" {
 			return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
-				Message: fmt.Sprintf("cannot slice %q of type %s", ex.Base, vi.ty.Name)}
+				Message: fmt.Sprintf("cannot slice %q of type %s", ex.Base, writtenType(vi.ty))}
 		}
 		if err := c.checkIndexValue(ex.Lo); err != nil {
 			return TypeRef{}, err
@@ -5485,7 +5509,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 									ErrorCode: "E200_TYPE_ERROR",
 									File:      c.file,
 									Span:      ex.Span,
-									Message:   fmt.Sprintf("type %q has no method %q", vi.ty.Name, methName),
+									Message:   fmt.Sprintf("type %q has no method %q", writtenType(vi.ty), methName),
 								}, methName, c.methodsOf(vi.ty.Name))
 							}
 							if mfn.Params[0].Mode == ModeMut && !vi.mutable {
@@ -5729,7 +5753,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 							if err := c.checkStore(args[0].Expr, argTypes[0], v.Type, args[0].Span, fmt.Sprintf("payload of %s.%s", ed.Name, v.Name)); err != nil {
 								return TypeRef{}, err
 							}
-							if err := c.checkAssignType(argTypes[0], v.Type, args[0].Span, fmt.Sprintf("payload of %s.%s", ed.Name, v.Name)); err != nil {
+							if err := c.checkArg(args[0], argTypes[0], v.Type, fmt.Sprintf("payload of %s.%s", ed.Name, v.Name)); err != nil {
 								return TypeRef{}, err
 							}
 							return TypeRef{Name: ed.Name, Span: ex.Span}, nil
@@ -5876,7 +5900,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				if (at.Scoped || (at.Name == "Func" && at.NonSend)) && !vi.ty.FnParams[i].Scoped {
 					return TypeRef{}, c.checkNotScopedEscape(at, args[i].Span, "non-scoped function call")
 				}
-				if err := c.checkAssignType(at, vi.ty.FnParams[i], args[i].Span, fmt.Sprintf("argument %d of %s", i+1, ex.Callee)); err != nil {
+				if err := c.checkArg(args[i], at, vi.ty.FnParams[i], fmt.Sprintf("argument %d of %s", i+1, ex.Callee)); err != nil {
 					return TypeRef{}, err
 				}
 			}
@@ -5984,7 +6008,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 					ErrorCode:     "E107_CAPABILITY_FORGE",
 					File:          c.file,
 					Span:          ex.Span,
-					Message:       fmt.Sprintf("cannot create Map with capability-bearing value type %q (missing-key lookups would forge zero-initialized tickets)", valTy.Name),
+					Message:       fmt.Sprintf("cannot create Map with capability-bearing value type %q (missing-key lookups would forge zero-initialized tickets)", writtenType(valTy)),
 					SuggestedEdit: "store capability tickets in explicit struct fields or function parameters rather than Map values",
 				}
 			}
@@ -6016,7 +6040,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			elemKey := strings.TrimPrefix(ex.Callee, "make_mutex:")
 			elemTy := c.elemTypeFromKey(elemKey, ex.Span)
 			if len(argTypes) >= 1 {
-				if err := c.checkAssignType(argTypes[0], elemTy, args[0].Span, "Mutex initial value"); err != nil {
+				if err := c.checkArg(args[0], argTypes[0], elemTy, "Mutex initial value"); err != nil {
 					return TypeRef{}, err
 				}
 			}
@@ -6377,7 +6401,7 @@ func (c *Checker) indexableVar(name string, sp Span, write bool) (*varInfo, *Dia
 		return vi, nil
 	}
 	return nil, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: sp,
-		Message: fmt.Sprintf("cannot index %q of type %s", name, vi.ty.Name)}
+		Message: fmt.Sprintf("cannot index %q of type %s", name, writtenType(vi.ty))}
 }
 
 type borrowedPlace struct {

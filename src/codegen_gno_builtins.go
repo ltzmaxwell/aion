@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"fmt"
-	"maps"
-	"regexp"
 	"strings"
 )
 
@@ -81,6 +79,9 @@ var gnoBuiltinSrc = map[string]string{
 	return int64(s[i])
 }
 `, gnoPanicMsg(CheckStrBounds)),
+	"nil_test": `// @ nopanic
+func _aion_nil_test() bool { return true }
+`,
 	"str_to_bytes": `func _aion_str_to_bytes(s string) []uint8 { return []uint8(s) }
 `,
 	"bytes_to_str": `func _aion_bytes_to_str(b []uint8) string { return string(b) }
@@ -140,24 +141,6 @@ var gnoBuiltinArgTypes = map[string][]string{
 	"str_byte": {"", "i64"}, "i64_to_str": {"i64"},
 }
 
-var callsMain = regexp.MustCompile(`\bmain\(`)
-
-// missingIn names a built-in of fn that Gno lacks. It tries the function on a copy of g.
-func (g *gnogen) missingIn(fn *FnDecl) string {
-	if !g.opts.Complete || g.err != nil {
-		return ""
-	}
-	t := *g
-	t.needMapHas, t.needBuiltins, t.needHelpers = maps.Clone(g.needMapHas), maps.Clone(g.needBuiltins), maps.Clone(g.needHelpers)
-	t.needSliceClone, t.needMapClone, t.needStructClone = maps.Clone(g.needSliceClone), maps.Clone(g.needMapClone), maps.Clone(g.needStructClone)
-	t.needMapAt, t.needMapFill = maps.Clone(g.needMapAt), maps.Clone(g.needMapFill)
-	t.needSubslice, t.needRules, t.needMapKeys = maps.Clone(g.needSubslice), maps.Clone(g.needRules), maps.Clone(g.needMapKeys)
-	t.needDeref, t.needIfaceNonNil = maps.Clone(g.needDeref), maps.Clone(g.needIfaceNonNil)
-	t.varMapTypes, t.varTypes = maps.Clone(g.varMapTypes), maps.Clone(g.varTypes)
-	t.emitFn(&bytes.Buffer{}, fn)
-	return t.missing
-}
-
 // builtinCall lowers a builtin through a helper defined in the output. ok is false when ex is not
 // a builtin; a builtin that Gno cannot express makes the whole emission fail.
 func (g *gnogen) builtinCall(ex *CallExpr) (string, bool) {
@@ -188,10 +171,7 @@ func (g *gnogen) builtinCall(ex *CallExpr) (string, bool) {
 		return fmt.Sprintf("_aion_%s(%s)", nm, strings.Join(args, ", ")), true
 	}
 	if isPureBuiltin(ex.Callee) || g.opts.Complete && isBuiltinName(ex.Callee) {
-		if g.missing == "" {
-			g.missing = ex.Callee
-		}
-		g.failf("builtin %q has no Gno equivalent", ex.Callee)
+		g.lacks(fmt.Sprintf("built-in %q", ex.Callee))
 		return "0", true
 	}
 	return "", false

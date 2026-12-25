@@ -801,7 +801,11 @@ func (g *vipergen) emitViperPrelude(buf *bytes.Buffer) {
 	// Abstract domains for capabilities, interfaces, concurrency handles, closures, tensors.
 	domNames := sortedFnNames(g.needDomains)
 	for _, dom := range domNames {
-		fmt.Fprintf(buf, "domain %s {}\n", dom)
+		body := "{}"
+		if dom == "AionFunc" {
+			body = "{ function aionFuncIsNil(f: AionFunc): Bool }"
+		}
+		fmt.Fprintf(buf, "domain %s %s\n", dom, body)
 	}
 	if len(domNames) > 0 {
 		buf.WriteString("\n")
@@ -810,6 +814,11 @@ func (g *vipergen) emitViperPrelude(buf *bytes.Buffer) {
 	// Default value constructors for abstract domains when needed.
 	defTypes := sortedFnNames(g.needDefaultFns)
 	for _, vt := range defTypes {
+		if vt == "AionFunc" {
+			buf.WriteString("function __aion_default_AionFunc(): AionFunc ensures aionFuncIsNil(result)\n")
+			buf.WriteString("function __aion_some_AionFunc(): AionFunc ensures !aionFuncIsNil(result)\n")
+			continue
+		}
 		fmt.Fprintf(buf, "function __aion_default_%s(): %s\n", viperTypeTag(vt), vt)
 	}
 	if len(defTypes) > 0 {
