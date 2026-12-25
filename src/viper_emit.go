@@ -155,6 +155,7 @@ type vipergen struct {
 	usedRetEnd         bool
 	defers             []viperDeferEntry
 	deferByNode        map[*DeferStmt]string
+	deferSeen          map[*DeferStmt]bool // already written, see emitPendingDefers
 	writebacks         []viperWriteback
 	loopStack          []*viperLoopCtx
 	breakStack         []*viperLoopCtx // enclosing loops and switches, innermost last
@@ -1659,6 +1660,7 @@ func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool)
 	g.usedRetEnd = false
 	g.defers = nil
 	g.deferByNode = map[*DeferStmt]string{}
+	g.deferSeen = map[*DeferStmt]bool{}
 	g.writebacks = nil
 	g.loopStack, g.breakStack = nil, nil
 
@@ -2692,6 +2694,8 @@ func (g *vipergen) emitBlock(buf *bytes.Buffer, stmts []Stmt, ind string) {
 	}
 }
 
+// emitPendingDefers runs the defers that may be armed at an exit. One written further down never is
+// (no `defer` stands in a loop), and its variables do not exist yet.
 func (g *vipergen) emitPendingDefers(buf *bytes.Buffer, ind string) {
 	if len(g.defers) == 0 {
 		return
@@ -2700,6 +2704,9 @@ func (g *vipergen) emitPendingDefers(buf *bytes.Buffer, ind string) {
 	g.defers = nil
 	for i := len(saved) - 1; i >= 0; i-- {
 		d := saved[i]
+		if !g.deferSeen[d.node] {
+			continue
+		}
 		fmt.Fprintf(buf, "%sif (%s) {\n", ind, d.armedVar)
 		g.emitStmt(buf, d.stmt, ind+"  ")
 		fmt.Fprintf(buf, "%s}\n", ind)
@@ -3277,6 +3284,7 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 			}
 		}
 		if av, ok := g.deferByNode[s]; ok {
+			g.deferSeen[s] = true
 			fmt.Fprintf(buf, "%s%s := true\n", ind, av)
 		}
 
