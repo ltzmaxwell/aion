@@ -66,6 +66,7 @@ var conformanceCompileFailCases = []confCompileFailCase{
 	{section: "§5.2", file: "s05_fail_use_after_move.ao", wantCode: "E101_USE_AFTER_MOVE"},
 	{section: "§5.2", file: "s05_fail_mut_alias.ao", wantCode: "E102_MUT_ALIAS"},
 	{section: "§5.7", file: "s05_fail_scoped_escape.ao", wantCode: "E105_SCOPED_ESCAPE"},
+	{section: "§5.7", file: "s05_fail_closure_copy_changed.ao", wantCode: "E320_CLOSURE_COPY_CHANGED"},
 	{section: "§5.8", file: "s05_fail_ref_non_send.ao", wantCode: "E112_THREAD_UNSAFE_CAPTURE"},
 	{section: "§6.1", file: "s06_fail_cap_forge.ao", wantCode: "E107_CAPABILITY_FORGE"},
 	{section: "§6.2", file: "s06_fail_strict_caps_ambient.ao", wantCode: "E107_CAPABILITY_MISSING", strictCaps: true},

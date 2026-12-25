@@ -168,8 +168,8 @@ func main() i64 {
 	cases := []struct{ name, body, want string }{
 		{"defer", "show(late())", "1;22;10;"},
 		{"defer_block", "show(lateBlock(6))", "708;7;"},
-		{"closure_copy", "show(app(func() i64 { return x }, inc(mut x)))", "102;"},
-		{"closure_variable", "f := func() i64 { return x }\n\tshow(two(x, inc(mut x)) + f())", "103;"},
+		{"closure_copy", "old := x\n\tshow(app(func() i64 { return old }, inc(mut x)))", "102;"},
+		{"closure_variable", "old := x\n\tf := func() i64 { return old }\n\tshow(two(x, inc(mut x)) + f())", "103;"},
 		{"ghost_arg", "ghost g := 1\n\tshow(gf(g + 1, x, inc(mut x)))", "102;"},
 		{"switch_value", "show(pick(mut x))\n\tshow(x)", "1;2;"},
 		{"user_tmp", "tmp__s1001 := 5\n\tshow(two(x, inc(mut x)) + tmp__s1001)", "107;"},

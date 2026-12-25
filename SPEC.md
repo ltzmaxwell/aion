@@ -224,7 +224,13 @@ Each `Ref[T]` header stores `borrow_state` (`0` = unlocked, `-1` = exclusive mut
 
 ### §5.7 Closures & `scoped func`
 - Regular `func(...)` closures capture outer bindings by value (or shared cell when needed) and are Perceus-RC managed.
-- A captured variable that the closure only reads is copied when the closure is created: it does not see a later change (for a `Ref` or an interface the copy points to the same object, so a change to the object is seen). One that the closure changes is shared with the code around it.
+- A captured variable that the closure only reads is copied when the closure is created (for a `Ref` or an interface the copy points to the same object, so a change to the object is seen). One that the closure changes is shared with the code around it.
+- **A copied variable may not change while the closure can still run (`E320_CLOSURE_COPY_CHANGED`):** Go would show the closure the new value, Aion the old one, so the program must say which it means: make the closure after the change, pass the value as a parameter, or let the closure use a copy (`old := v`).
+  - A change is any write to the variable or a part of it: an assignment, a `mut` argument or receiver, or a run of another closure that writes it. A write into the object behind a `Ref`, an interface or a `Mutex` is not one.
+  - A closure can still run while something that holds it is used later. One that is given to a thread or a channel, or stored behind a `Ref`, can always still run; one given to a `scoped` parameter only during that call.
+  - The parts of a variable are not told apart: a closure put into a field or an element counts until the whole variable gets a new value, and a change of one part is a change of the variable.
+  - A `mut` parameter belongs to the caller, so a closure that copies it may not outlive the call.
+  - A variable declared inside a loop is a new one in each pass.
 - A closure may change a part of an outer `var` (`s.a.b = v`, `m[0][j] = v`, `with mut w := s.f`); the whole variable is then shared.
 - A closure's own parameters cannot be `mut` or `move`: a function value takes its arguments by value.
 - `scoped func(...)` parameters accept stack-allocated callbacks that may capture mutable local variables by reference without heap allocation. A `scoped func` value CANNOT escape via `return`, assignment to a non-scoped variable/field, slice/map/enum/struct construction, or non-scoped call (`E105_SCOPED_ESCAPE`).
@@ -459,6 +465,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
 | `E317_FOREIGN_METHOD` | Packages | A method is declared on a type of another package |
 | `E318_TYPE_NEEDS_PACKAGE` | Packages | A type of another package is written without its package: `Config` instead of `netlib.Config` |
 | `E319_ERROR_DROPPED` | Checker | A value that is or holds an error is ignored by a statement, or kept in a variable that is never read |
+| `E320_CLOSURE_COPY_CHANGED` | Checker | A variable changes although a closure that copied it can still run |
 | `E400`–`E406_PORT_*` | Tooling *(exp)* | `port-eval` mismatch, leak, or a tolerance that is not a finite number >= 0 |
 
 ---

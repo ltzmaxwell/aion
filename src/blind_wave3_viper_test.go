@@ -263,9 +263,10 @@ func main() i64 { return closure_byref_mut() }
 func closure_byval_stale() i64 {
     xs := make([]i64, 1)
     var idx i64 = 5
-    f := func() i64 { return idx }
+    old := idx
+    f := func() i64 { return old }
     idx = 0
-    return xs[f()]
+    return xs[f() + idx]
 }
 func main() i64 { return closure_byval_stale() }
 `,

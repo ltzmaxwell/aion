@@ -493,7 +493,7 @@ func TestR3ClosureAliasing(t *testing.T) {
 		{"assigned_in_branch", h + r3Body(xs+"var n = 0\nvar g scoped func() i64 = func() i64 { xs = make([]i64, 0)\nreturn 1 }\nif len(xs) > 5 { g = func() i64 { return 2 } }\nprint_i64(hold(mut xs, g) + n)"), "E102"},
 
 		{"other_variable", h + r3Body(xs+"var n = 0\nprint_i64(hold(mut xs, func() i64 { n = n + 1\nreturn n }))"), ""},
-		{"reading_closure", h + r3Body(xs+"print_i64(hold(mut xs, func() i64 { return len(xs) }))"), ""},
+		{"reading_closure", h + r3Body(xs+"print_i64(hold(mut xs, func() i64 { return len(xs) }))"), "E320"},
 		{"replaced", h + r3Body(xs+"var g scoped func() i64 = func() i64 { xs = make([]i64, 0)\nreturn 1 }\nprint_i64(g())\ng = func() i64 { return 2 }\nprint_i64(hold(mut xs, g))"), ""},
 	})
 }

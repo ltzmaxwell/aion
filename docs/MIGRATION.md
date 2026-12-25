@@ -57,6 +57,7 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | `E317_FOREIGN_METHOD` | a method on a type of another package: write a function that takes the value, or wrap the value in a type of your own |
 | `E318_TYPE_NEEDS_PACKAGE` | write the package before its types, as in Go: `errors.Error`, `http.Request{...}`, and in `match`: `netlib.Mode.Fast(n) =>`. The message names what to write |
 | `E319_ERROR_DROPPED` | an error was ignored: `save(x)`, `defer f.Close()`, or `n, err := parse(s)` with `err` never read. Look at it, pass it on with `?`, or drop it on purpose: `_ = save(x)`, `defer _ = f.Close()`, `n, _ := parse(s)`. An ignored `Result` was `E200_TYPE_ERROR` before |
+| `E320_CLOSURE_COPY_CHANGED` | a closure copied a variable that changes later: `g := func() i64 { return v }`, `v = 2`, `g()` gave the old `v`, where Go gives 2. Make the closure after the change, pass `v` to it, or keep the old value on purpose: `old := v` and use `old` in the closure. In a loop, `id := i` before the closure is enough. The same `old := v` is needed for a closure that copies a `mut` parameter and is returned or kept |
 | "is a name the compiler keeps for copies of the generic" | `Pair__i64` and the like cannot be written: use `Pair[i64]`, or choose another name |
 
 ## Proofs and certificates

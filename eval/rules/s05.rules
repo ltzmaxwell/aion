@@ -439,9 +439,120 @@ func f(a i64) i64 {
     }, 0))
     return x * 1000 + ap(func(y i64) i64 { return v }, bump(mut v))
 }
-> f(1) = 61706
+> refused E320_CLOSURE_COPY_CHANGED
+
+== closure-sees-the-last-change-before-it
+: copied when the closure is created
+func f(a i64) i64 {
+    var v i64 = a
+    v = v + 1
+    g := func(y i64) i64 { return v * 10 + y }
+    x := g(3)
+    v = 100
+    return x + v
+}
+> f(2) = 133
+
+== closure-copy-may-not-change
+: A copied variable may not change while the closure can still run
+func f(a i64) i64 {
+    var v i64 = a
+    g := func(y i64) i64 { return v + y }
+    v = 2
+    return g(0)
+}
+> refused E320_CLOSURE_COPY_CHANGED
+
+== closure-copy-mut-argument
+: A change is any write to the variable or a part of it
+func bump(mut v []i64) { v[0] = 7 }
+func f(a i64) i64 {
+    var v = []i64{a}
+    g := func(y i64) i64 { return v[0] + y }
+    bump(mut v)
+    return g(0)
+}
+> refused E320_CLOSURE_COPY_CHANGED
+
+== closure-copy-held-by-a-slice
+: A closure can still run while something that holds it is used later
+func f(a i64) i64 {
+    var v i64 = a
+    gs := []func(i64) i64{func(y i64) i64 { return v + y }}
+    v = 2
+    return gs[0](0)
+}
+> refused E320_CLOSURE_COPY_CHANGED
+
+== closure-copy-of-another-part
+: The parts of a variable are not told apart
+type S struct { a i64  b i64 }
+func f(a i64) i64 {
+    var s = S{a: a, b: 1}
+    g := func(y i64) i64 { return s.a + y }
+    s.b = 2
+    return g(0)
+}
+> refused E320_CLOSURE_COPY_CHANGED
+
+== closure-copies-mut-parameter
+: A `mut` parameter belongs to the caller
+func over(mut v i64) func(i64) i64 { return func(y i64) i64 { return v + y } }
+func f(a i64) i64 {
+    var v i64 = a
+    g := over(mut v)
+    return g(0)
+}
+> refused E320_CLOSURE_COPY_CHANGED
+
+== closure-used-inside-with-mut-parameter
+: A `mut` parameter belongs to the caller
+func twice(mut v i64) i64 {
+    g := func(y i64) i64 { return v + y }
+    r := g(1)
+    v = v * 2
+    return r
+}
+func f(a i64) i64 {
+    var v i64 = a
+    r := twice(mut v)
+    return r * 100 + v
+}
+> f(3) = 406
+
+== closure-over-loop-variable
+: A variable declared inside a loop is a new one in each pass
+func f(a i64) i64 {
+    var gs = []func(i64) i64{}
+    var i i64 = 0
+    for i < 3 {
+        id := i
+        push(mut gs, func(y i64) i64 { return id + y })
+        i++
+    }
+    return gs[0](a) * 100 + gs[2](a)
+}
+> f(1) = 103
 
 == with-name-in-lent-closure
+type S struct { n i64 }
+func ap(q scoped func(i64) i64, n i64) i64 { return q(0) + n }
+func bump(mut v i64) i64 {
+    v = v + 1
+    return v * 100
+}
+func f(a i64) i64 {
+    var s S = S{n: a % 10}
+    var t i64 = a
+    with mut w := s.n {
+        w = ap(func(y i64) i64 { return w }, bump(mut t))
+    }
+    return s.n
+}
+> f(1) = 201
+
+== with-name-changes-after-the-copy
+: A change is any write to the variable or a part of it
 type S struct { n i64 }
 func ap(q scoped func(i64) i64, n i64) i64 { return q(0) + n }
 func bump(mut v i64) i64 {
@@ -455,7 +566,7 @@ func f(a i64) i64 {
     }
     return s.n
 }
-> f(1) = 201
+> refused E320_CLOSURE_COPY_CHANGED
 
 == with-name-in-lent-closure-method
 type S struct { n i64 }
@@ -467,8 +578,9 @@ func bump(mut v i64) i64 {
 func f(a i64) i64 {
     k := S{n: 5000}
     var s S = S{n: a % 10}
+    var t i64 = a
     with mut w := s.n {
-        w = k.ap(func(y i64) i64 { return w }, bump(mut w))
+        w = k.ap(func(y i64) i64 { return w }, bump(mut t))
     }
     return s.n
 }
@@ -486,9 +598,10 @@ func bump(mut v i64) i64 {
 func f(a i64) i64 {
     h := H{k: K{z: 5000}}
     var s S = S{n: a % 10}
+    var t i64 = a
     with k := h.k {
         with mut w := s.n {
-            w = k.ap(func(y i64) i64 { return w }, bump(mut w))
+            w = k.ap(func(y i64) i64 { return w }, bump(mut t))
         }
     }
     return s.n
@@ -504,9 +617,9 @@ func f(a i64) i64 {
     r.n = 7
     seen := g(0)
     r = new(S{n: 9})
-    return seen * 100 + g(0) * 10 + r.n
+    return seen * 100 + r.n
 }
-> f(1) = 779
+> f(1) = 709
 
 == with-name-in-kept-closure
 func ap(q func(i64) i64, n i64) i64 { return q(0) + n }
