@@ -1103,13 +1103,14 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 	}
 
 	checks := g.exitRules(fn)
-	if len(checks) > 0 {
+	after := len(checks) > 0 || len(g.curEnsures) > 0 && hasDefer(fn.Body) // a check comes after the defers
+	if after {
 		g.bodyThenRules(buf, fn, ret, checks)
 	} else {
 		g.block(buf, fn.Body, "\t")
 		g.closePath(buf, fn.Body, ret, "\t")
 	}
-	if len(checks) == 0 && !g.opts.ForVerify && len(g.curEnsures) > 0 && ret == "" {
+	if !after && !g.opts.ForVerify && len(g.curEnsures) > 0 && ret == "" {
 		endsWithRet := false
 		if len(fn.Body) > 0 {
 			_, endsWithRet = fn.Body[len(fn.Body)-1].(*ReturnStmt)

@@ -215,7 +215,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | defer-last-first | yes | - | silent | silent | yes | refused | refused |
 | defer-reads-late | yes | - | silent | silent | yes | refused | refused |
 | defer-after-result | yes | - | yes | yes | refused | refused | refused |
-| defer-below-return | yes | - | silent | silent | differs | refused | refused |
+| defer-below-return | yes | - | silent | silent | yes | refused | refused |
 | defer-in-loop | yes | - | silent | refused | yes | refused | refused |
 | recursion-limit | yes | - | part | refused | yes | refused | refused |
 | range-loop | yes | - | silent | silent | yes | refused | refused |
@@ -227,7 +227,6 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | range-bounds | yes | - | yes | yes | yes | refused | refused |
 | stop-ends-every-thread | yes | - | yes | part | refused | refused | refused |
 
-- defer-below-return, gno: a bug: the Go program checks `ensures` before the defers run
 
 ## §5
 

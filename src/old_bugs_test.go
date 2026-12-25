@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -426,6 +427,67 @@ func TestViperReturnBeforeDefer(t *testing.T) {
 		dir := writeTree(t, map[string]string{"a.ao": "package main\n" + c.src + "\nfunc main() i64 { return 0 }\n"})
 		if out, errs, code := runAionc(t, dir, "check", "--viper", "a.ao"); (code == 0) != c.want {
 			t.Errorf("accepted: %v, want %v: %s\n%s%s", code == 0, c.want, c.src, out, errs)
+		}
+	}
+}
+
+// `ensures` is judged after the defers have run, in the Go output too.
+func TestGnoEnsuresAfterDefers(t *testing.T) {
+	t.Parallel()
+	src := `package main
+func early(mut q []i64, c bool) i64 requires len(q) == 1 ensures len(q) == 1 && (c || q[0] == 7) {
+    if c { return 1 }
+    defer q[0] = 7
+    return 2
+}
+func broken(mut q []i64) i64 requires len(q) == 1 ensures len(q) == 1 && q[0] == 0 {
+    defer q[0] = 7
+    return q[0]
+}
+func two(mut q []i64) (i64, bool) requires len(q) == 1 ensures len(q) == 1 && q[0] == old(q[0]) + 1 && r0 == old(q[0]) && r1 {
+    defer q[0] = q[0] + 1
+    return q[0], true
+}
+func pass(mut q []i64) (i64, bool) requires len(q) == 1 ensures len(q) == 1 && q[0] == 9 {
+    defer q[0] = 9
+    return two(mut q)
+}
+func none(mut q []i64, c bool) requires len(q) == 1 ensures len(q) == 1 && (!c || q[0] == 5) {
+    if c { defer q[0] = 5 }
+    if len(q) == 1 { return }
+    q[0] = 4
+}
+func loop(mut q []i64) requires len(q) == 1 ensures len(q) == 1 && q[0] == 3 {
+    for i := range []i64{4, 5, 6} { defer q[0] = q[0] + 1 }
+    q[0] = 0
+}
+func prog(k i64) i64 {
+    var q = []i64{0}
+    if k == 0 { r := early(mut q, true) return r * 10 + q[0] }
+    if k == 1 { r := early(mut q, false) return r * 10 + q[0] }
+    if k == 2 { r := broken(mut q) return r * 10 + q[0] }
+    if k == 3 { a, b := two(mut q) if b { return a * 10 + q[0] } }
+    if k == 4 { a, b := pass(mut q) if b { return a * 10 + q[0] } }
+    if k == 5 { none(mut q, true) }
+    if k == 6 { none(mut q, false) }
+    if k == 7 { loop(mut q) }
+    return q[0]
+}
+`
+	want := []string{"10", "27", "postcondition failed", "1", "9", "5", "0", "3"}
+	body := ""
+	for k := range want {
+		body += fmt.Sprintf("\ttry(func() { fmt.Print(prog(%d)) })\n", k)
+	}
+	got, err := runGnoRules(t, src, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, w := range want {
+		main := src + fmt.Sprintf("func main() i64 { print_i64(prog(%d)) return 0 }\n", k)
+		out, _ := runAioncProg(t, toolsAionc(t), nil, main)
+		if k >= len(got) || got[k] != w+" => <nil>" && got[k] != " => "+w || !strings.Contains(out, w) {
+			t.Errorf("prog(%d): want %q\ngo: %q\naion: %s", k, w, got, out)
 		}
 	}
 }
