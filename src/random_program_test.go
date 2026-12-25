@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"math/big"
 	"math/rand"
@@ -421,7 +422,10 @@ func (rb *randomBench) ask(cases []*randomCase, only string) (faults []randomFau
 			group("gno", good, func(h *ruleHall) { h.askGno() })
 		}
 		if rb.viper && use("viper") {
-			group("viper", good, func(h *ruleHall) { h.askViper() })
+			group("viper", good, func(h *ruleHall) {
+				h.slow = func(b *ruleBench) { b.says["viper"] = saysSlow }
+				h.askViper()
+			})
 		}
 	}
 	for i, b := range all {
@@ -436,6 +440,9 @@ func (rb *randomBench) ask(cases []*randomCase, only string) (faults []randomFau
 			if b.ok {
 				rb.count(tool + " " + s)
 			}
+		}
+		if b.says["viper"] == saysSlow {
+			rb.t.Logf("seed %d: Viper gave no answer in time", cases[i].seed)
 		}
 	}
 	return faults
@@ -479,6 +486,13 @@ func TestRandomPrograms(t *testing.T) {
 		}
 	}
 	t.Logf("%v", rb.tally)
+	// A few slow programs are normal. Many mean that Viper is stuck, and then this test shows nothing.
+	if slow := rb.tally["viper "+saysSlow]; slow > max(2, n/20) {
+		t.Errorf("Viper gave no answer in time on %d of %d programs", slow, n)
+	}
+	for k, fs := range byKind { // before the shrinking, which may run out of time
+		t.Logf("%d times %s, first seed %d", len(fs), k, fs[0].c.seed)
+	}
 	shown := 0
 	for k, fs := range byKind {
 		f, seeds := fs[0], ""
@@ -492,5 +506,54 @@ func TestRandomPrograms(t *testing.T) {
 			f = rb.shrink(f, number("AION_RANDOM_SHRINK", 600))
 		}
 		t.Errorf("%d times %s (seeds%s)\n%s\n%swants %v", len(fs), k, seeds, f.text, f.c.rule.code, f.c.rule.wants)
+	}
+}
+
+// A program without an answer in time is asked again alone and counted, and hides no wrong answer.
+func TestRandomProgramsCountSlowViper(t *testing.T) {
+	t.Setenv("AION_CACHE_DIR", t.TempDir())
+	real := viperExecFn
+	defer func() { viperExecFn = real }()
+	var cases []*randomCase
+	for seed := int64(9200034); len(cases) < 4; seed++ {
+		c := randomProg(seed).answer(seed, len(cases))
+		if c == nil {
+			continue
+		}
+		if ok, _ := c.allowed(t.TempDir()); ok {
+			cases = append(cases, c)
+		}
+	}
+	slow := map[string]bool{cases[1].rule.fn: true}
+	viperExecFn = func(path, backend string, _ ViperConfig) (string, string, int, error) {
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return "", "", 1, err
+		}
+		for fn := range slow {
+			if regexp.MustCompile(`\bfn_` + fn + `\b`).Match(src) {
+				return "Silicon 1.1\n", "", 1, fmt.Errorf("viper %s timed out after 3m0s: %w", backend, context.DeadlineExceeded)
+			}
+		}
+		return "Silicon finished verification successfully in 1s.\n", "", 0, nil // also for false claims
+	}
+	ask := func() (map[string]int, []randomFault) {
+		rb := &randomBench{t: t, viper: true, tally: map[string]int{}}
+		return rb.tally, rb.ask(cases, "viper")
+	}
+	tally, faults := ask()
+	if tally["viper "+saysSlow] != 1 || len(faults) != 3 {
+		t.Errorf("one slow program among three wrong answers: %v, %d faults", tally, len(faults))
+	}
+	for _, f := range faults {
+		if f.c == cases[1] {
+			t.Errorf("the slow program counts as wrong: %s", f.text)
+		}
+	}
+	for _, c := range cases {
+		slow[c.rule.fn] = true
+	}
+	if tally, faults = ask(); tally["viper "+saysSlow] != 4 || len(faults) != 0 {
+		t.Errorf("four slow programs: %v, %d faults", tally, len(faults))
 	}
 }

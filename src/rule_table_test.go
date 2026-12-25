@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -40,7 +41,8 @@ const (
 	saysNothing = "silent"  // it proves neither the result nor a false one
 	saysRefused = "refused" // it says that it does not cover this
 	saysWrong   = "WRONG"
-	saysNoTool  = "" // not installed here, or the question makes no sense
+	saysSlow    = "slow" // no answer within its time limit (random programs only)
+	saysNoTool  = ""     // not installed here, or the question makes no sense
 )
 
 var ruleTools = []string{"run", "constant", "prover", "viper", "gno", "smt", "lean"}
@@ -601,6 +603,8 @@ type ruleHall struct {
 	t   interface{ Errorf(string, ...any) }
 	dir string
 	all []*ruleBench
+	// slow, if set, takes a rule on which Viper reached its time limit. Else that is a failure.
+	slow func(*ruleBench)
 }
 
 func (h *ruleHall) accepted() (out []*ruleBench) {
@@ -800,20 +804,32 @@ func (h *ruleHall) askViper() {
 		batches[len(batches)-1] = append(batches[len(batches)-1], b)
 		size += n
 	}
-	sideBySide(len(batches), func(k int) {
+	var late []*ruleBench // in a batch that ran out of time
+	var mu sync.Mutex
+	judge := func(batch []*ruleBench) {
 		src := ""
-		for _, b := range batches[k] {
+		for _, b := range batch {
 			src += b.r.claims()
 		}
-		f, d := batches[k][0].check("batch", src+ruleMain)
+		f, d := batch[0].check("batch", src+ruleMain)
 		if d != nil {
 			h.t.Errorf("viper: %s %s", d.ErrorCode, d.Message)
 			return
 		}
 		_, info, _, d := runViperVerify(f, cfg)
+		if h.slow != nil && viperRanOutOfTime(info, d) {
+			if len(batch) == 1 {
+				h.slow(batch[0])
+				return
+			}
+			mu.Lock()
+			late = append(late, batch...)
+			mu.Unlock()
+			return
+		}
 		if d != nil && (d.ErrorCode != "E311_VIPER_FAILED" || info == nil || len(info.Diagnostics) == 0) {
 			names := ""
-			for _, b := range batches[k] {
+			for _, b := range batch {
 				names += " " + b.r.name
 			}
 			h.t.Errorf("viper: %s %.600s (rules:%s)", d.ErrorCode, d.Message, names)
@@ -835,7 +851,7 @@ func (h *ruleHall) askViper() {
 				failed[at] = true
 			}
 		}
-		for _, b := range batches[k] {
+		for _, b := range batch {
 			helper := false // a function that is not one of the claims, and fails
 			for _, fn := range f.Funcs {
 				own := strings.HasSuffix(fn.Name, strings.TrimPrefix(b.r.fn, "f")) && !claimRe.MatchString(fn.Name)
@@ -850,7 +866,14 @@ func (h *ruleHall) askViper() {
 				return yes, !yes || viperModelsStop(stop[fn])
 			})
 		}
-	})
+	}
+	sideBySide(len(batches), func(k int) { judge(batches[k]) })
+	sideBySide(len(late), func(i int) { judge(late[i : i+1]) })
+}
+
+// viperRanOutOfTime tells "no answer in time" from an answer: Viper then lists no error at all.
+func viperRanOutOfTime(info *ViperInfo, d *Diagnostic) bool {
+	return d != nil && info != nil && len(info.Diagnostics) == 0 && strings.Contains(d.Message, " timed out after ")
 }
 
 // TestRuleTable asks every tool about every rule. AION_RULES_ONLY picks rules by file and name.

@@ -606,6 +606,26 @@ func f(a i64) i64 {
 }
 > f(0) = 15
 
+== defer-below-return
+func g(mut q []i64, early bool) i64
+    requires len(q) == 1
+    ensures len(q) == 1
+    ensures early || q[0] == 7
+{
+    if early { return 1 }
+    var k i64 = 7
+    defer q[0] = k
+    return 2
+}
+func f(early bool) i64 {
+    var q = []i64{3}
+    r := g(mut q, early)
+    return r * 10 + q[0]
+}
+~ gno: a bug: the Go program checks `ensures` before the defers run
+> f(true) = 13
+> f(false) = 27
+
 == defer-in-loop
 func g(mut xs []i64, n i64) {
     var i i64 = 0
