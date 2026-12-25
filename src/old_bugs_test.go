@@ -408,3 +408,24 @@ func TestGnoproveAssumesNoNil(t *testing.T) {
 		}
 	}
 }
+
+// An early return comes before a `defer` whose variables do not exist yet.
+func TestViperReturnBeforeDefer(t *testing.T) {
+	needLiveSilicon(t)
+	for _, c := range []struct {
+		src  string
+		want bool
+	}{
+		{"func f(mut q []i64, c bool) i64 requires len(q) == 3 ensures len(q) == 3 && (c || q[2] == 7) { if c { return 1 } var k i64 = 7 defer q[2] = k return 2 }", true},
+		{"func f(mut q []i64, c bool) i64 requires len(q) == 3 ensures len(q) == 3 && q[2] == 7 { if c { return 1 } var k i64 = 7 defer q[2] = k return 2 }", false},
+		{"func f(mut q []i64) i64 ensures result == 1 { return 1 var k i64 = 0 defer q[2] = q[k] }", true},
+		{"func f(mut q []i64, k i64, c bool) i64 requires len(q) == 3 ensures len(q) == 3 && q[0] == k { defer q[0] = k if c { k := 9 return k } j := 5 defer q[0] = j return 1 }", true},
+		{"func f(mut q []i64, k i64, c bool) i64 requires len(q) == 3 ensures len(q) == 3 && q[0] == 9 { defer q[0] = k if c { k := 9 return k } return 1 }", false},
+		{"func f(mut q []i64, c bool) i64 requires len(q) == 3 ensures len(q) == 3 && (!c || q[0] == 4) { a := 4 if c { defer q[0] = a } if len(q) == 3 { return 1 } b := 5 defer q[0] = b return 2 }", true},
+	} {
+		dir := writeTree(t, map[string]string{"a.ao": "package main\n" + c.src + "\nfunc main() i64 { return 0 }\n"})
+		if out, errs, code := runAionc(t, dir, "check", "--viper", "a.ao"); (code == 0) != c.want {
+			t.Errorf("accepted: %v, want %v: %s\n%s%s", code == 0, c.want, c.src, out, errs)
+		}
+	}
+}
