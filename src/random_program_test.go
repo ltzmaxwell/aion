@@ -343,6 +343,8 @@ type randomBench struct {
 	tally map[string]int
 }
 
+const saysCopied = "refused: a closure copied a variable that changes"
+
 func (rb *randomBench) count(what string) {
 	rb.mu.Lock()
 	rb.tally[what]++
@@ -363,6 +365,10 @@ func (rb *randomBench) ask(cases []*randomCase, only string) (faults []randomFau
 		all[i] = b
 		_ = os.MkdirAll(b.dir, 0o755)
 		ok, wrong := cases[i].allowed(b.dir)
+		if strings.Contains(wrong, "E320_CLOSURE_COPY_CHANGED") { // the language refuses these on purpose
+			rb.count(saysCopied)
+			return
+		}
 		if wrong != "" {
 			b.bad("check", "%s", wrong)
 		}
@@ -489,6 +495,9 @@ func TestRandomPrograms(t *testing.T) {
 	// A few slow programs are normal. Many mean that Viper is stuck, and then this test shows nothing.
 	if slow := rb.tally["viper "+saysSlow]; slow > max(2, n/20) {
 		t.Errorf("Viper gave no answer in time on %d of %d programs", slow, n)
+	}
+	if copied := rb.tally[saysCopied]; copied > max(4, n/20) {
+		t.Errorf("%d of %d programs change a variable that a closure copied: too few are left to compare", copied, n)
 	}
 	for k, fs := range byKind { // before the shrinking, which may run out of time
 		t.Logf("%d times %s, first seed %d", len(fs), k, fs[0].c.seed)

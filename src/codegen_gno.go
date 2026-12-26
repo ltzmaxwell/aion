@@ -86,6 +86,7 @@ func emitGnoOnce(f *File, opts GnoEmitOptions, noMain string) (*GnoEmitResult, s
 		needDeref:       map[string]string{},
 		needIfaceNonNil: map[string]bool{},
 		names:           map[string]string{},
+		ghostNames:      map[*FnDecl]map[*string]bool{},
 	}
 	for _, sd := range f.Structs {
 		if len(sd.TypeParams) > 0 {
@@ -134,7 +135,7 @@ func emitGnoOnce(f *File, opts GnoEmitOptions, noMain string) (*GnoEmitResult, s
 	}
 	if len(opts.OnlyFns) == 0 {
 		for _, fn := range f.Funcs {
-			if fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 {
+			if fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 || g.isGhostFn(fn.Name) {
 				continue
 			}
 			if fn.Name == "main" && (noMain != "" || opts.ForVerify && len(fn.Contracts) == 0) {
@@ -172,17 +173,24 @@ func emitGnoOnce(f *File, opts GnoEmitOptions, noMain string) (*GnoEmitResult, s
 		for len(queue) > 0 {
 			fn := g.funcs[queue[0]]
 			queue = queue[1:]
-			for _, p := range fn.Params {
-				g.markTypeRef(p.Type, keepStructs, keepEnums)
+			g.ghost = g.ghostNamesOf(fn)
+			for i, p := range fn.Params {
+				if !g.isGhostParam(fn, i) {
+					g.markTypeRef(p.Type, keepStructs, keepEnums)
+				}
 			}
 			g.markTypeRef(fn.RetType, keepStructs, keepEnums)
 			for _, rt := range fn.RetTypes {
 				g.markTypeRef(rt, keepStructs, keepEnums)
 			}
 			for _, ct := range fn.Contracts {
+				if g.usesGhost(ct.Expr) {
+					continue
+				}
 				g.collectRefsExpr(ct.Expr, keepFns, keepStructs, keepEnums, keepConsts, &queue)
 			}
 			g.collectRefsStmts(fn.Body, keepFns, keepStructs, keepEnums, keepConsts, &queue)
+			g.ghost = nil
 		}
 		for _, sd := range f.Structs {
 			if !keepStructs[sd.Name] {
@@ -192,6 +200,9 @@ func emitGnoOnce(f *File, opts GnoEmitOptions, noMain string) (*GnoEmitResult, s
 				g.markTypeRef(fld.Type, keepStructs, keepEnums)
 			}
 			for _, inv := range sd.Invariants {
+				if g.usesGhost(inv.Expr) {
+					continue
+				}
 				g.collectRefsExpr(inv.Expr, keepFns, keepStructs, keepEnums, keepConsts, &queue)
 			}
 		}
@@ -320,6 +331,9 @@ func emitGnoOnce(f *File, opts GnoEmitOptions, noMain string) (*GnoEmitResult, s
 			continue
 		}
 		for _, inv := range sd.Invariants {
+			if g.leftOut(&buf, "", "invariant", inv.Expr, inv.Span) {
+				continue
+			}
 			g.inSpec = true
 			invStr := g.expr(inv.Expr)
 			g.inSpec = false
@@ -454,6 +468,8 @@ type gnogen struct {
 	needDeref       map[string]string // helper tag -> Go pointer type, see deref
 	needIfaceNonNil map[string]bool
 	names           map[string]string // see gnoName
+	ghostNames      map[*FnDecl]map[*string]bool
+	ghost           map[*string]bool // ghostNamesOf the current function
 	needCallDepth   bool
 	needMakeLen     bool
 	needWide        bool
@@ -625,6 +641,9 @@ func (g *gnogen) markTypeRef(t TypeRef, keepStructs, keepEnums map[string]bool) 
 
 func (g *gnogen) collectRefsStmts(stmts []Stmt, keepFns, keepStructs, keepEnums, keepConsts map[string]bool, queue *[]string) {
 	for _, st := range stmts {
+		if g.isGhostStmt(st) {
+			continue
+		}
 		switch s := st.(type) {
 		case *VarDeclStmt:
 			if s.Type != nil {
@@ -653,11 +672,10 @@ func (g *gnogen) collectRefsStmts(stmts []Stmt, keepFns, keepStructs, keepEnums,
 			g.collectRefsStmts(s.Else, keepFns, keepStructs, keepEnums, keepConsts, queue)
 		case *WhileStmt:
 			g.collectRefsExpr(s.Cond, keepFns, keepStructs, keepEnums, keepConsts, queue)
-			for _, inv := range s.Invariants {
-				g.collectRefsExpr(inv.Expr, keepFns, keepStructs, keepEnums, keepConsts, queue)
-			}
-			for _, dec := range s.Decreases {
-				g.collectRefsExpr(dec.Expr, keepFns, keepStructs, keepEnums, keepConsts, queue)
+			for _, ct := range append(s.Invariants[:len(s.Invariants):len(s.Invariants)], s.Decreases...) {
+				if !g.usesGhost(ct.Expr) {
+					g.collectRefsExpr(ct.Expr, keepFns, keepStructs, keepEnums, keepConsts, queue)
+				}
 			}
 			g.collectRefsStmts(s.Body, keepFns, keepStructs, keepEnums, keepConsts, queue)
 		case *SwitchStmt:
@@ -686,6 +704,9 @@ func (g *gnogen) collectRefsStmts(stmts []Stmt, keepFns, keepStructs, keepEnums,
 		case *DeferStmt:
 			g.collectRefsStmts([]Stmt{s.Stmt}, keepFns, keepStructs, keepEnums, keepConsts, queue)
 		case *ExprStmt:
+			if cx, ok := s.Expr.(*CallExpr); ok && cx.Callee == "proof_assert" && g.usesGhost(cx) {
+				continue
+			}
 			g.collectRefsExpr(s.Expr, keepFns, keepStructs, keepEnums, keepConsts, queue)
 		}
 	}
@@ -748,7 +769,10 @@ func (g *gnogen) collectRefsExpr(e Expr, keepFns, keepStructs, keepEnums, keepCo
 		if ex.MakeType != nil {
 			g.markTypeRef(*ex.MakeType, keepStructs, keepEnums)
 		}
-		for _, a := range ex.Args {
+		for i, a := range ex.Args {
+			if g.isGhostParam(g.funcs[ex.Callee], i) {
+				continue
+			}
 			g.collectRefsExpr(a.Expr, keepFns, keepStructs, keepEnums, keepConsts, queue)
 		}
 	}
@@ -866,6 +890,8 @@ func (g *gnogen) structDeclForParam(t TypeRef) (*StructDecl, bool) {
 
 func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 	g.curFn = fn
+	g.ghost = g.ghostNamesOf(fn)
+	defer func() { g.ghost = nil }()
 	g.fnRules = rulesOf(g.file).of(fn)
 	g.curFramePerms = nil
 	g.varMapTypes = map[string]string{}
@@ -903,7 +929,7 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 	quantSlicesInLoops := map[string]bool{}
 	var scanQuantExpr func(e Expr, dst map[string]bool)
 	scanQuantExpr = func(e Expr, dst map[string]bool) {
-		if e == nil {
+		if e == nil || g.usesGhost(e) {
 			return
 		}
 		switch x := e.(type) {
@@ -946,7 +972,10 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 
 	// Ownership/readability predicates derived automatically from Aion borrow modes.
 	isExportedFn := len(fn.Name) > 0 && fn.Name[0] >= 'A' && fn.Name[0] <= 'Z'
-	for _, p := range fn.Params {
+	for i, p := range fn.Params {
+		if g.isGhostParam(fn, i) {
+			continue
+		}
 		if sd, ok := g.structDeclForParam(p.Type); ok && len(sd.Fields) > 0 {
 			// For exported entries receiving a struct with a type invariant, gnoprove already
 			// attaches field permissions from the type invariant; emitting `owns` again would double-grant.
@@ -1005,6 +1034,9 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 		fnFile = g.rootFile
 	}
 	for _, ct := range fn.Contracts {
+		if g.leftOut(buf, "", ct.Kind, ct.Expr, ct.Span) {
+			continue
+		}
 		switch ct.Kind {
 		case "nopanic":
 			g.markLine(buf, "fn", fnFile, ct.Span, "nopanic", fn.Name)
@@ -1044,7 +1076,10 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 		}
 		startIdx = 1
 	}
-	for _, p := range fn.Params[startIdx:] {
+	for i, p := range fn.Params[startIdx:] {
+		if g.isGhostParam(fn, startIdx+i) {
+			continue
+		}
 		if _, ok := g.structDeclForParam(p.Type); ok {
 			g.ptrParams[p.Name] = true
 		}
@@ -1154,9 +1189,18 @@ func (g *gnogen) readNames(body []Stmt) map[*string]bool {
 			read[&x.Base] = true
 		case *CallExpr:
 			read[&x.Callee] = true
+			for i, a := range x.Args {
+				if g.isGhostParam(g.funcs[x.Callee], i) {
+					hide(a.Expr)
+				}
+			}
 		}
 	}
 	visitStmts(body, names, func(st Stmt) {
+		if g.isGhostStmt(st) {
+			visitStmts([]Stmt{st}, func(e Expr) { proofOnly[e] = true }, nil)
+			return
+		}
 		switch s := st.(type) {
 		case *WhileStmt:
 			for invIdx, c := range s.Invariants {
@@ -1347,6 +1391,9 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 		fnName = g.curFn.Name
 	}
 	for _, st := range stmts {
+		if g.isGhostStmt(st) {
+			continue
+		}
 		switch s := st.(type) {
 		case *WhileStmt:
 			g.emitLoopInvChecks(buf, s, 0, ind)
@@ -1357,6 +1404,9 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				fmt.Fprintf(buf, "%s// @ invariant %s\n", ind, perm)
 			}
 			for _, inv := range s.Invariants {
+				if g.leftOut(buf, ind, "invariant", inv.Expr, inv.Span) {
+					continue
+				}
 				g.inSpec = true
 				invStr := g.expr(inv.Expr)
 				g.inSpec = false
@@ -1364,6 +1414,9 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				fmt.Fprintf(buf, "%s// @ invariant %s\n", ind, invStr)
 			}
 			for _, dec := range s.Decreases {
+				if g.leftOut(buf, ind, "decreases", dec.Expr, dec.Span) {
+					continue
+				}
 				g.inSpec = true
 				decStr := g.expr(dec.Expr)
 				g.inSpec = false
@@ -1381,6 +1434,9 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 			continue
 		case *ExprStmt:
 			if cx, ok := s.Expr.(*CallExpr); ok && cx.Callee == "proof_assert" && len(cx.Args) == 1 {
+				if g.leftOut(buf, ind, cx.Callee, cx, s.Span) {
+					continue
+				}
 				g.inSpec = true
 				as := g.expr(cx.Args[0].Expr)
 				g.inSpec = false
@@ -1452,7 +1508,13 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				g.keepUnread(buf, ind, &s.Names[i])
 			}
 		case *MultiAssignStmt:
-			fmt.Fprintf(buf, "%s%s = %s\n", ind, strings.Join(s.Names, ", "), g.expr(s.Init))
+			names := append([]string{}, s.Names...)
+			for i := range names {
+				if g.ghost[&s.Names[i]] {
+					names[i] = "_"
+				}
+			}
+			fmt.Fprintf(buf, "%s%s = %s\n", ind, strings.Join(names, ", "), g.expr(s.Init))
 		case *AssignStmt:
 			if s.Name == "_" {
 				if cx, ok := s.Value.(*CallExpr); ok && g.emitMutBuiltinStmt(buf, cx, ind) {
@@ -2716,6 +2778,9 @@ func (g *gnogen) call(ex *CallExpr) string {
 		}
 		var margs []string
 		for i := 1; i < len(ex.Args); i++ {
+			if g.isGhostParam(callee, i) {
+				continue
+			}
 			if i < len(callee.Params) {
 				margs = append(margs, g.passCallArg(ex.Args[i].Expr, callee.Params[i]))
 			} else {
@@ -2729,6 +2794,9 @@ func (g *gnogen) call(ex *CallExpr) string {
 	}
 	var args []string
 	for i, a := range ex.Args {
+		if g.isGhostParam(callee, i) {
+			continue
+		}
 		var argStr string
 		if callee != nil && i < len(callee.Params) {
 			argStr = g.passCallArg(a.Expr, callee.Params[i])
@@ -2773,7 +2841,13 @@ func (g *gnogen) call(ex *CallExpr) string {
 
 func (g *gnogen) emitAliasRefCheckedCall(callee *FnDecl, args []string) string {
 	var pDecls, pNames, checks []string
+	var params []Param // those that have an argument in args
 	for i, p := range callee.Params {
+		if !g.isGhostParam(callee, i) {
+			params = append(params, p)
+		}
+	}
+	for i, p := range params {
 		if i >= len(args) {
 			break
 		}
@@ -2782,15 +2856,15 @@ func (g *gnogen) emitAliasRefCheckedCall(callee *FnDecl, args []string) string {
 		pDecls = append(pDecls, fmt.Sprintf("%s %s", nm, g.gnoParamType(p)))
 	}
 	msg := gnoPanicMsg(CheckAliasedRef, callee.Name)
-	for i := 0; i < len(callee.Params) && i < len(args); i++ {
-		if callee.Params[i].Type.Name != "Ref" {
+	for i := 0; i < len(params) && i < len(args); i++ {
+		if params[i].Type.Name != "Ref" {
 			continue
 		}
-		for j := i + 1; j < len(callee.Params) && j < len(args); j++ {
-			if callee.Params[j].Type.Name != "Ref" || callee.Params[i].Type.DType != callee.Params[j].Type.DType {
+		for j := i + 1; j < len(params) && j < len(args); j++ {
+			if params[j].Type.Name != "Ref" || params[i].Type.DType != params[j].Type.DType {
 				continue
 			}
-			if callee.Params[i].Mode != ModeMut && callee.Params[j].Mode != ModeMut {
+			if params[i].Mode != ModeMut && params[j].Mode != ModeMut {
 				continue
 			}
 			checks = append(checks, fmt.Sprintf("if _a%d != nil && _a%d == _a%d { panic(%q) }", i, i, j, msg))
@@ -3531,44 +3605,6 @@ func (g *gnogen) wrapSubslice(baseStr, loStr, hiStr string, elemTy TypeRef) stri
 		}
 	}
 	return fmt.Sprintf("_aion_subslice_%s(%s, %s, %s)", tag, baseStr, loStr, hiStr)
-}
-
-func (g *gnogen) isRuntimeCheckableContract(e Expr, allowOld bool) bool {
-	if e == nil || isSpecOnlyExpr(e) || g.exprUsesGhost(e) {
-		return false
-	}
-	if !allowOld && len(g.collectOldCalls(e)) > 0 {
-		return false
-	}
-	return true
-}
-
-func (g *gnogen) exprUsesGhost(e Expr) bool {
-	if e == nil {
-		return false
-	}
-	switch x := e.(type) {
-	case *UnaryExpr:
-		return g.exprUsesGhost(x.X)
-	case *BinaryExpr:
-		return g.exprUsesGhost(x.Left) || g.exprUsesGhost(x.Right)
-	case *FieldExpr:
-		return g.exprUsesGhost(x.X)
-	case *IndexExpr:
-		return g.exprUsesGhost(x.BaseExpr) || g.exprUsesGhost(x.Index)
-	case *SliceExpr:
-		return g.exprUsesGhost(x.Lo) || g.exprUsesGhost(x.Hi)
-	case *CallExpr:
-		if fn, ok := g.funcs[x.Callee]; ok && (fn.Ghost || fn.IsLemma) {
-			return true
-		}
-		for _, a := range x.Args {
-			if g.exprUsesGhost(a.Expr) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func (g *gnogen) collectOldCalls(e Expr) []*CallExpr {

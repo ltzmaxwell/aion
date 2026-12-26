@@ -3624,6 +3624,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		return nil
 
 	case *MultiVarDeclStmt:
+		if err := c.checkNoGhostInExpr(s.Init, "a call whose results are kept"); err != nil {
+			return err
+		}
 		c.wholeCall, _ = s.Init.(*CallExpr)
 		c.multiInit = s.Init
 		_, err := c.checkExpr(s.Init)
@@ -3660,13 +3663,16 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				if err := c.declareInBlock(nm, sp); err != nil {
 					return err
 				}
-				c.vars[nm] = &varInfo{ty: retTypes[i], mutable: s.Mutable, scopeDepth: len(c.blockDecls), capturesCap: retCap}
+				c.vars[nm] = &varInfo{ty: retTypes[i], mutable: s.Mutable, ghost: c.inGhost, scopeDepth: len(c.blockDecls), capturesCap: retCap}
 				c.noteErrorVar(s, nm, sp, retTypes[i])
 			}
 		}
 		return nil
 
 	case *MultiAssignStmt:
+		if err := c.checkNoGhostInExpr(s.Init, "a call whose results are kept"); err != nil {
+			return err
+		}
 		c.wholeCall, _ = s.Init.(*CallExpr)
 		c.multiInit = s.Init
 		_, err := c.checkExpr(s.Init)
@@ -3725,6 +3731,10 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				return &Diagnostic{ErrorCode: "E103_IMMUTABLE_MUT", File: c.file, Span: s.Span,
 					Message:       fmt.Sprintf("cannot rebind `mut Ref[T]` parameter %q", nm),
 					SuggestedEdit: fmt.Sprintf("mutate fields of %q instead of reassigning the reference parameter", nm)}
+			}
+			if c.inGhost && !vi.ghost {
+				return c.ghostErr(s.Span, fmt.Sprintf("ghost code cannot mutate non-ghost variable %q", nm),
+					"only assign to `ghost var` variables inside `ghost { ... }` or `lemma`")
 			}
 			if err := c.checkStore(nil, retTypes[i], vi.ty, s.Span, fmt.Sprintf("assignment to %q", nm)); err != nil {
 				return err
@@ -3932,6 +3942,11 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				Span:          s.Span,
 				Message:       fmt.Sprintf("ghost code cannot mutate field %q of non-ghost variable %q", s.Field, s.Base),
 				SuggestedEdit: "only mutate `ghost var` bindings inside `ghost` blocks or lemmas",
+			}
+		}
+		if vi.ty.Name == "Ref" {
+			if err := c.checkGhostRefWrite(s.Base, vi.ghost, vi.ty, s.Span); err != nil {
+				return err
 			}
 		}
 		if !vi.ghost {
@@ -4344,6 +4359,11 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		return c.checkScopedBlock(s.Body, nil)
 
 	case *GhostBlockStmt:
+		if !c.inGhost {
+			if err := c.checkGhostStays(s.Body, false); err != nil {
+				return err
+			}
+		}
 		prevGhost := c.inGhost
 		c.inGhost = true
 		err := c.checkScopedBlock(s.Body, nil)
@@ -5654,6 +5674,10 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 							Span:          arg.Span,
 							Message:       fmt.Sprintf("ghost code cannot pass non-ghost variable %q as `mut`/`sink`", root),
 							SuggestedEdit: "pass non-ghost values by value/borrow in ghost code, or mutate only `ghost var` bindings",
+						}
+					} else if exists && calleeFn != nil {
+						if err := c.checkGhostRefWrite(root, true, vi.ty, arg.Span); err != nil {
+							return TypeRef{}, err
 						}
 					}
 				}

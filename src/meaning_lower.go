@@ -560,6 +560,9 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 	case *MultiAssignStmt:
 		l.lowerExpr(s.Init)
 	case *FieldAssignStmt:
+		if v, ok := l.lookup(s.Base); ok && v.ghost {
+			return
+		}
 		l.lowerExpr(s.Value)
 		if v, ok := l.lookup(s.Base); ok {
 			if sn, isRef := refBaseOf(v.ty); isRef {
@@ -588,6 +591,9 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 			}
 		}
 	case *IndexAssignStmt:
+		if v, ok := l.lookup(s.Base); ok && v.ghost {
+			return
+		}
 		l.lowerExpr(s.Index)
 		for _, r := range s.Rest {
 			l.lowerExpr(r)

@@ -860,6 +860,10 @@ func (g *cgen) isErasedGhostStmt(st Stmt) bool {
 		return s.Ghost
 	case *AssignStmt:
 		return g.isGhostVar(s.Name)
+	case *FieldAssignStmt:
+		return g.isGhostVar(s.Base)
+	case *IndexAssignStmt:
+		return g.isGhostVar(s.Base)
 	case *ExprStmt:
 		if ce, ok := s.Expr.(*CallExpr); ok {
 			if fn := g.funcs[ce.Callee]; fn != nil {
@@ -2894,7 +2898,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			}
 			for i, nm := range s.Names {
 				fld := fmt.Sprintf("%s.r%d", mr, i)
-				if nm == "_" {
+				if nm == "_" || g.isGhostVar(nm) {
 					g.dropResult(fld, tys[i], indent)
 					continue
 				}

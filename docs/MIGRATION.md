@@ -58,6 +58,7 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | `E318_TYPE_NEEDS_PACKAGE` | write the package before its types, as in Go: `errors.Error`, `http.Request{...}`, and in `match`: `netlib.Mode.Fast(n) =>`. The message names what to write |
 | `E319_ERROR_DROPPED` | an error was ignored: `save(x)`, `defer f.Close()`, or `n, err := parse(s)` with `err` never read. Look at it, pass it on with `?`, or drop it on purpose: `_ = save(x)`, `defer _ = f.Close()`, `n, _ := parse(s)`. An ignored `Result` was `E200_TYPE_ERROR` before |
 | `E320_CLOSURE_COPY_CHANGED` | a closure copied a variable that changes later: `g := func() i64 { return v }`, `v = 2`, `g()` gave the old `v`, where Go gives 2. Make the closure after the change, pass `v` to it, or keep the old value on purpose: `old := v` and use `old` in the closure. In a loop, `id := i` before the closure is enough. The same `old := v` is needed for a closure that copies a `mut` parameter and is returned or kept |
+| `E306`: "cannot leave a `ghost` block", "through its reference", "cannot mutate non-ghost variable" | `ghost` code does not run, so it must not end the function or a loop, or change real values. Such code gave proofs that the program broke: move it out of `ghost`, or change a `ghost var` copy |
 | "is a name the compiler keeps for copies of the generic" | `Pair__i64` and the like cannot be written: use `Pair[i64]`, or choose another name |
 
 ## Proofs and certificates
@@ -105,6 +106,7 @@ Some helper functions that were never documented are gone, mainly in `regexp`, `
 - `check` prints the errors of all function bodies, one per line, not only the first. `check --json` prints one JSON object per line in the same way. The text error now ends with the example values: `; for example a=0, b=1`.
 - `check --report` now prints how many run-time checks were removed, with a new count: "proven but kept (not confirmed by the separate checker)". The line is left out when both are 0. Before, it needed `--report-elided`. In the JSON report the count is `proven_but_kept`.
 - `emit-gno` refuses what Gno does not have. A `main` that uses such built-ins is left out, with a comment.
+- `emit-gno` leaves `ghost` code out, as the C build does. A contract that names it becomes a comment: `// left out, it uses ghost code: ensures, line 6`.
 - `emit-metal`, `emit-cuda`, `emit-mlir`: only loops whose passes are shown to be independent.
 - `sim`: an old seed may give another schedule.
 - `aion 0.8` in `aion.mod` decides nothing; you can leave it. New projects get `aion 0.1`.
