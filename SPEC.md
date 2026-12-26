@@ -450,7 +450,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
 | `E305_CERT_UNPROVEN` | Certs | Certificate status is not `"proven"` where a proven cert is required |
 | `E306_DEP_CERT_MISSING` | Certs | Imported package has contracted functions but no `--dep-cert` was supplied *(shared `E306_*` prefix)* |
 | `E306_CERT_SIGNATURE_INVALID` | Certs | Certificate Ed25519 signature missing, malformed, or fails `--pubkey` verification *(shared `E306_*` prefix)* |
-| `E306_GHOST_INTERFERENCE` | Checker | `ghost` variable, `ghost` block, or `lemma` interferes with runtime values, control flow, or effects: also a `return`/`break`/`continue` that leaves a `ghost` block, and a change through a ghost `Ref` *(shared `E306_*` prefix)* |
+| `E306_GHOST_INTERFERENCE` | Checker | `ghost` variable, `ghost` block, or `lemma` interferes with runtime values, control flow, or effects: also a `return`/`break`/`continue` that leaves a `ghost` block, a change through a ghost `Ref`, and a function that is ghost or has a `ghost` parameter behind an interface or a function value *(shared `E306_*` prefix)* |
 | `E307_PKG_CYCLE` / `E307_PKG_INVALID` | Packages | Import cycle or invalid package directory/name |
 | `E308_INVARIANT_UNPROVEN` | Prover | Loop `invariant` fails entry or inductive step *(shared `E308_*` prefix)* |
 | `E308_CERT_VACUOUS` | Certs | Certificate has fewer proven obligations than `--min-obligations` *(shared `E308_*` prefix)* |

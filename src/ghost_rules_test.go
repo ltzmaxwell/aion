@@ -53,3 +53,54 @@ func f(k i64, ghost gn i64) i64 {
 		{"ghost var s C = C{N: 1}\n    s.N = 2\n    ghost { s.Add(3) }", ""},
 	})
 }
+
+const ghostCalleeSrc = `package main
+type I interface { Get(n i64) i64 }
+type S struct { a i64 }
+type G struct { a i64 }
+type T struct { a i64 }
+type H struct { X I }
+func (s S) Get(ghost n i64) i64 requires n > 5 { return s.a }
+ghost func (g G) Get(n i64) i64 { return g.a }
+func (t T) Get(n i64) i64 { return n }
+func use(i I) i64 { return i.Get(3) }
+func ap(f func(i64) i64) i64 { return f(1) }
+func gp(ghost n i64) i64 { return 5 }
+ghost func gf(n i64) i64 { return n }
+ghost func two() (G, i64) { return G{a: 2}, 1 }
+func real(ghost i I, v i64) i64 { return v }
+`
+
+// A caller through an interface or a function value knows nothing about ghost.
+func TestGhostNotBehindInterfaceOrValue(t *testing.T) {
+	const param, code = "has a `ghost` parameter \"n\"", "is ghost code, so it cannot be used as"
+	refusals(t, ghostCalleeSrc+"func main() {\n    ", "\n}\n", [][2]string{
+		{"print_i64(use(S{a: 4}))", param},
+		{"ghost var i I = S{a: 4}", param},
+		{"print_i64(ap(gp))", param},
+		{"f := gp\n    print_i64(f(1))", param},
+		{"print_i64(use(G{a: 4}))", code},
+		{"var i I = T{a: 1}\n    i = G{a: 1}", code},
+		{"var h = H{X: T{a: 1}}\n    h.X = G{a: 1}", code},
+		{"var xs = []I{T{a: 1}}\n    xs[0] = G{a: 1}", code},
+		{"print_i64(ap(gf))", code},
+		{"f := gf\n    print_i64(f(1))", code},
+	})
+}
+
+// S and G have the method's name but never stand behind I; ghost places may hold ghost code.
+func TestGhostCalleeInGhostPlaces(t *testing.T) {
+	runsWith(t, ghostCalleeSrc+`func main() {
+    ghost var i I = G{a: 1}
+    i = G{a: 2}
+    ghost var h = H{X: G{a: 3}}
+    h.X = G{a: 4}
+    ghost var xs = []I{G{a: 1}}
+    ghost { xs[0] = G{a: 2}
+        var k = 1
+        i, k = two() }
+    ghost var f func(i64) i64 = gf
+    print_i64(use(T{a: 4}) * 10 + S{a: 1}.Get(7) + real(G{a: 1}, 5))
+}
+`, "36")
+}

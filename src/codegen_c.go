@@ -1986,7 +1986,7 @@ func (g *cgen) findIfaceMethod(structName, methName string) *FnDecl {
 func (g *cgen) implementsIface(structName string, id *InterfaceDecl) bool {
 	for _, m := range id.Methods {
 		mfn := g.findIfaceMethod(structName, m.Name)
-		if mfn == nil || len(mfn.Params)-1 != len(m.Params) {
+		if mfn == nil || len(mfn.Params)-1 != len(m.Params) || ghostParam(mfn) != nil {
 			return false
 		}
 		if len(mfn.RetTypes) != len(m.RetTypes) || cType(g.valTy(mfn.RetType)) != cType(g.valTy(m.RetType)) {
