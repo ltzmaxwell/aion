@@ -40,6 +40,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | unary-level | yes | - | yes | yes | yes | yes | yes |
 | minus-literal-power | yes | yes | yes | yes | yes | yes | yes |
 | old-spellings | yes | - | - | - | - | - | - |
+| coalesce-precedence | yes | - | silent | silent | yes | refused | refused |
 
 
 ## §2
@@ -103,6 +104,20 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | idmap-identity | yes | - | part | refused | refused | refused | refused |
 | idmap-no-ops | yes | - | - | - | - | - | - |
 | slice-literal | yes | - | silent | yes | yes | refused | refused |
+| derive-debug | yes | - | - | - | - | - | - |
+| derive-to-json | yes | - | - | - | - | - | - |
+| derive-from-json | yes | - | - | - | - | - | - |
+| derive-json-depth | yes | - | - | - | - | - | - |
+| derive-invariant-too-hard | yes | - | - | - | - | - | - |
+| derive-secret-field | yes | - | - | - | - | - | - |
+| derive-field-without | yes | - | - | - | - | - | - |
+| derive-ref-field | yes | - | - | - | - | - | - |
+| derive-json-option-option | yes | - | - | - | - | - | - |
+| derive-own-debug | yes | - | - | - | - | - | - |
+| derive-name-taken | yes | - | - | - | - | - | - |
+| derive-generic | yes | - | - | - | - | - | - |
+| derive-generic-from-json | yes | - | - | - | - | - | - |
+| derive-generic-expression | yes | - | - | - | - | - | - |
 
 
 ## §3
@@ -226,6 +241,24 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | range-both-refused | yes | - | - | - | - | - | - |
 | range-bounds | yes | - | yes | yes | yes | refused | refused |
 | stop-ends-every-thread | yes | - | yes | part | refused | refused | refused |
+| try-result | yes | - | silent | silent | yes | refused | refused |
+| try-option | yes | - | silent | silent | yes | refused | refused |
+| try-defer | yes | - | - | - | - | - | - |
+| try-in-closure | yes | - | silent | silent | refused | refused | refused |
+| coalesce-lazy | yes | - | part | part | yes | refused | refused |
+| coalesce-chain | yes | - | silent | silent | yes | refused | refused |
+| try-order | yes | - | - | - | - | - | - |
+| try-other-error | yes | - | - | - | - | - | - |
+| try-other-kind | yes | - | - | - | - | - | - |
+| try-two-results | yes | - | - | - | - | - | - |
+| coalesce-result | yes | - | - | - | - | - | - |
+| try-in-contract | yes | - | - | - | - | - | - |
+| try-in-loop-condition | yes | - | - | - | - | - | - |
+| try-in-defer | yes | - | - | - | - | - | - |
+| try-right-of-and | yes | - | - | - | - | - | - |
+| coalesce-right-of-or | yes | - | - | - | - | - | - |
+| try-right-of-coalesce | yes | - | - | - | - | - | - |
+| coalesce-in-case | yes | - | - | - | - | - | - |
 
 
 ## §5

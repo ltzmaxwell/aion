@@ -90,6 +90,7 @@ Aion looks Go/Gno-like on the surface, but enforces Rust-class memory/alias safe
      - `Unit{}`
    - `?` propagates `Err` (or `None`) early while running active `defer`s cleanly.
    - `opt ?? fallback` evaluates `fallback` lazily when `opt` is `None`.
+   - Neither may stand in a loop condition, a contract, a `defer`, or to the right of `&&` / `||`: compute the value in a statement before (`SPEC.md` §4.5; `@derive` is §2.3).
    - `@derive(Json, Debug)` generates `TypeName_from_json(raw)` (validating struct `invariant`s and returning `Result[TypeName, str]` without trapping), `.to_json()`, and `.debug()`. Use `aionc expand <file.ao>` to inspect the exact generated Aion code.
 
 8. **Zero-Leak Testing Rules (`*_test.ao`)**
