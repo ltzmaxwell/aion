@@ -88,13 +88,13 @@ Canonical syntax uses `func`, `:=` / `var`, `for`, `move`, and `pure func`. Olde
 ### §2.3 `@derive(Json, Debug)`
 Written directly before a `type`, with one name or both, it adds methods to that type. `aionc expand <file.ao>` shows their code.
 - **`x.debug()`** (`Debug`, for structs and enums) gives a `str` for people to read: `P{X: 1, Name: "a"}`, `Color.Mix(4)`, `[1, 2]`, `Some(1)`, `None`. Types are named without their package and type arguments.
-- **`x.to_json()`** (`Json`, for structs) gives one JSON object without spaces: every field in the order it is declared, under its own name. `[]T` is an array, `Unit` is `{}`, and an `Option` is its value or `null`. JSON has no `Inf` or `NaN`, so they become `null` too.
+- **`x.to_json()`** (`Json`, for structs) gives one JSON object without spaces: every field in the order it is declared, under its own name. `[]T` is an array, `Unit` is `{}`, and an `Option` is its value or `null`. JSON has no `Inf` or `NaN`: they become `null`, which `P_from_json` refuses.
 - **`P_from_json(raw)`** (`Json`) gives a `Result[P, str]`: `Err` with a message when `raw` is not exactly a `P`, never a stop.
   - The fields may come in any order. An unknown field, a field given twice and a missing field are errors; only an `Option` may be missing, and is then `None`. `null` is accepted for an `Option` only.
   - An integer is written without `.` or exponent and must fit its type; a float must be finite in its type.
   - Text after the object is an error, and so are more than 1048576 bytes and more than 64 arrays and objects inside each other.
   - The `invariant`s of the struct are checked before the value is made. They may use only fields, literals, comparisons, `&&`, `||`, `!` and `len`: any other is refused (`E200_TYPE_ERROR`).
-- **Fields:** a field of a struct or enum type needs the same `@derive` on that type; for `Debug` a method `debug() str` of its own will do. Refused are a `@secret` field (`E109_SECRET_FLOW_LEAK`), a capability ticket (`E107_CAPABILITY_FORGE`), and `Map`, `IdMap`, `Ref`, `Weak`, `Chan`, `Mutex`, function and interface fields (`E200_TYPE_ERROR`). `Json` also refuses enums, `Result`, `Option[Option[T]]` (one `null` for two values), and more than 128 fields that hold a struct.
+- **Fields:** a field of a struct or enum type needs the same `@derive` on that type; for `Debug` a method `debug() str` of its own will do. Refused are a `@secret` field (`E109_SECRET_FLOW_LEAK`), a capability ticket (`E107_CAPABILITY_FORGE`), and `Map`, `IdMap`, `Ref`, `Weak`, `Chan`, `Mutex`, function and interface fields (`E200_TYPE_ERROR`). `Json` also refuses enums, `Result`, `Option[Option[T]]`, `Option[f64]` and `Option[f32]` (one `null` would stand for two values), and more than 128 fields that hold a struct.
 - A type that already has a method of that name is refused (`E200_TYPE_ERROR`).
 - **Generic types:** the methods are called on a variable (`g.to_json()`), not on an expression such as `G[i64]{A: 1}` (`E200_TYPE_ERROR`). No name exists for reading a `G[i64]` alone: make it a field of another struct and read that.
 

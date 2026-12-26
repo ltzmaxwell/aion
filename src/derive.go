@@ -668,6 +668,15 @@ func (de *deriveExpander) checkDeriveSecurity(file string, sp Span, target, owne
 		if _, twice := de.unwrapOptionType(elem); twice && target == "Json" {
 			return diagAt(file, sp, "E200_TYPE_ERROR", fmt.Sprintf("@derive(Json) on %s: field %q is an Option of an Option, and Json has one null for both", ownerName, fieldName))
 		}
+		if target == "Json" && (elem.Name == "f32" || elem.Name == "f64") {
+			return &Diagnostic{
+				ErrorCode:     "E200_TYPE_ERROR",
+				File:          file,
+				Span:          sp,
+				Message:       fmt.Sprintf("@derive(Json) on %s: field %q is an %s, and Json has one null for None and for Inf or NaN", ownerName, fieldName, typeSourceSpell(ty)),
+				SuggestedEdit: fmt.Sprintf("use a plain %s field and a bool, or an Option of a struct that holds the %s", elem.Name, elem.Name),
+			}
+		}
 		return de.checkDeriveSecurity(file, sp, target, ownerName, elem, fieldName, false, seen)
 	}
 	if tOk, tErr, ok := de.unwrapResultType(ty); ok {

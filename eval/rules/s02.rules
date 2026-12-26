@@ -766,6 +766,31 @@ type P struct { X Option[Option[i64]] }
 func main() i64 { return 0 }
 > refused E200_TYPE_ERROR "one null for both"
 
+== derive-json-option-float
+: `Option[f64]` and `Option[f32]` (one `null` would stand for two values)
+@derive(Json)
+type P struct { X []Option[f64] }
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "one null for None and for Inf or NaN"
+
+== derive-json-inf
+: they become `null`, which `P_from_json` refuses
+@derive(Json)
+type F struct { V f64 }
+@derive(Json)
+type P struct { X Option[F] }
+func main() i64 {
+    zero := 0.0
+    p := P{X: Option[F].Some(F{V: f64(1.0) / f64(zero)})}
+    print_str(p.to_json() + " ")
+    match P_from_json(p.to_json()) {
+        Ok(q) => { print_str("read") }
+        Err(e) => { print_str(e) }
+    }
+    return 0
+}
+> prints "{\"X\":{\"V\":null}} expected digit in json number"
+
 == derive-own-debug
 : **Fields:** a field of a struct or enum type needs
 type In struct { A i64 }
