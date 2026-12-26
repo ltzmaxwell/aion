@@ -3886,7 +3886,10 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		g.unknownVar(ex.Span, "variable", ex.Name)
 		return "0", "i64"
 	case *FnLitExpr:
-		cid := g.closID[ex]
+		cid, ok := g.closID[ex]
+		if !ok {
+			g.fail(ex.Span, "internal: missing lowered FnMeaning for a closure")
+		}
 		fnTy := g.fnValTyOfLit(ex)
 		cname := fnCType(fnTy)
 		if len(ex.Captures) == 0 {
