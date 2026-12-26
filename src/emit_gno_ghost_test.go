@@ -121,7 +121,7 @@ func TestGhostRunsNative(t *testing.T) {
 // The text for the prover keeps every ghost part.
 func TestEmitGnoForProverKeepsGhost(t *testing.T) {
 	t.Parallel()
-	src := "package main\nlemma l(v i64) ensures v == v { }\nfunc f(v i64, ghost n i64) i64 requires n > 0 ensures result == v {\n ghost var g i64 = n\n l(g)\n return v }\n"
+	src := "package main\nlemma l(v i64) ensures v == v { }\nfunc f(v i64, ghost n i64) i64 requires n > 0 ensures result == v {\n u := v\n ghost var g i64 = n\n l(g)\n ghost { l(u) }\n return v }\n"
 	gno, err := emitGnoWithOptions(compileAndParseForGnoTest(t, "m.ao", src), GnoEmitOptions{ForVerify: true})
 	if err != nil {
 		t.Fatal(err)
@@ -130,5 +130,8 @@ func TestEmitGnoForProverKeepsGhost(t *testing.T) {
 		if !strings.Contains(gno, want) {
 			t.Errorf("%q is missing:\n%s", want, gno)
 		}
+	}
+	if strings.Contains(gno, "_ = u") {
+		t.Errorf("a name that a ghost block reads counts as unread:\n%s", gno)
 	}
 }

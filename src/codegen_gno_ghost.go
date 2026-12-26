@@ -79,7 +79,7 @@ func (g *gnogen) usesGhost(e Expr) bool {
 func (g *gnogen) isGhostStmt(st Stmt) bool {
 	switch s := st.(type) {
 	case *GhostBlockStmt:
-		return true
+		return !g.opts.ForVerify
 	case *VarDeclStmt:
 		return g.ghost[&s.Name]
 	case *AssignStmt:
