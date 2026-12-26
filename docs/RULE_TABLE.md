@@ -113,6 +113,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | derive-field-without | yes | - | - | - | - | - | - |
 | derive-ref-field | yes | - | - | - | - | - | - |
 | derive-json-option-option | yes | - | - | - | - | - | - |
+| derive-json-option-float | yes | - | - | - | - | - | - |
+| derive-json-inf | yes | - | - | - | - | - | - |
 | derive-own-debug | yes | - | - | - | - | - | - |
 | derive-name-taken | yes | - | - | - | - | - | - |
 | derive-generic | yes | - | - | - | - | - | - |
