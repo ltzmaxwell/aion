@@ -1791,7 +1791,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 						vName += "." + p.next().Text
 					}
 					if p.peek().Kind == TokLBracket {
-						if targs, ok := p.tryParseTypeArgs(); ok && p.peek().Kind == TokDot {
+						if targs, ok := p.tryParseTypeArgs(); ok {
 							arm.EnumTypeArgs = targs
 						}
 					}

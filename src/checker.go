@@ -4125,6 +4125,13 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 						Message:   fmt.Sprintf("case of %q in a match on %q", arm.EnumName, ed.Name),
 					}
 				}
+				armOwner := arm.EnumName
+				if armOwner == "" {
+					armOwner = arm.Variant
+				}
+				if err := c.noTypeArgs(armOwner, arm.EnumTypeArgs, arm.Span); err != nil {
+					return err
+				}
 				if covered[arm.Variant] {
 					if err := c.typeErr(arm.Span, "variant %s.%s is matched twice", ed.Name, arm.Variant); err != nil {
 						return err
@@ -4723,10 +4730,51 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 	if err == nil && idmapInContainer(ty) {
 		return TypeRef{}, c.idmapContainerErr(ty)
 	}
+	if err == nil {
+		err = c.checkLeftTypeArgs(e)
+	}
 	if err == nil && c.exprTypes != nil && e != nil {
 		c.exprTypes[e] = ty
 	}
 	return ty, err
+}
+
+// checkLeftTypeArgs refuses `f[str](3)` when f is not generic. A use of a generic was replaced
+// by its copy, so type arguments that are still here would be ignored.
+func (c *Checker) checkLeftTypeArgs(e Expr) *Diagnostic {
+	switch ex := e.(type) {
+	case *CallExpr:
+		name := ex.Callee
+		if dot := strings.LastIndexByte(name, '.'); dot > 0 && c.enums[name[:dot]] != nil {
+			name = name[:dot]
+		}
+		if ex.MakeType != nil {
+			name = "make"
+		}
+		return c.noTypeArgs(name, ex.TypeArgs, ex.Span)
+	case *StructLitExpr:
+		return c.noTypeArgs(ex.TypeName, ex.TypeArgs, ex.Span)
+	case *FieldExpr:
+		if id, ok := ex.X.(*IdentExpr); ok {
+			return c.noTypeArgs(id.Name, id.TypeArgs, id.Span)
+		}
+	}
+	return nil
+}
+
+func (c *Checker) noTypeArgs(name string, targs []TypeRef, sp Span) *Diagnostic {
+	if len(targs) == 0 {
+		return nil
+	}
+	return c.typeErr(sp, "%s", notGenericText(name, targs))
+}
+
+func notGenericText(name string, targs []TypeRef) string {
+	written := make([]string, len(targs))
+	for i, ta := range targs {
+		written[i] = strings.TrimPrefix(typeSourceSpell(ta), "#const:")
+	}
+	return fmt.Sprintf("%q is not generic; remove `[%s]` after it", sourceNames(name), strings.Join(written, ", "))
 }
 
 func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
