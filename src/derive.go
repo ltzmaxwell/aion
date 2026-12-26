@@ -1500,12 +1500,17 @@ func formatInvariantExpr(e Expr, binder string, fieldLocals map[string]string) (
 	return "", false
 }
 
+// jsonReaderName is the function that @derive(Json) writes to read an sd: `P_from_json`.
+func jsonReaderName(sd *StructDecl) string {
+	if sd.Imported {
+		return sourceNames(sd.Name) + "_from_json"
+	}
+	return sd.Name + "_from_json"
+}
+
 func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnostic {
 	toJsonName := sd.Name + ".to_json"
-	fromJsonName := sd.Name + "_from_json"
-	if sd.Imported {
-		fromJsonName = sourceNames(sd.Name) + "_from_json"
-	}
+	fromJsonName := jsonReaderName(sd)
 	posFnName := "_aion_json_from_pos_" + sd.Name
 	writeFnName := "_aion_json_write_" + sd.Name
 	if de.funcs[toJsonName] != nil {

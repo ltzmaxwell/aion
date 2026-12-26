@@ -813,7 +813,7 @@ func main() i64 { return 0 }
 > refused E200_TYPE_ERROR "conflicts with existing method"
 
 == derive-generic
-: **Generic types:** the methods are called on a variable
+: **Generic types:** each use has its own copy
 @derive(Json, Debug)
 type G[T] struct { A T }
 @derive(Json, Debug)
@@ -830,7 +830,28 @@ func main() i64 {
 > prints "{\"A\":1}P{X: G{A: 2}}"
 
 == derive-generic-from-json
-: **Generic types:** the methods are called on a variable
+: `G_from_json[i64](raw)` gives a `Result[G[i64], str]`
+@derive(Json, Debug)
+type G[T] struct { A T }
+func load[T](raw str) Result[G[T], str] { return G_from_json[T](raw) }
+func show(raw str) Result[str, str] {
+    a := G_from_json[i64](raw)?
+    b := load[i64](raw)?
+    return Result[str, str].Ok(a.debug() + b.to_json())
+}
+func main() i64 {
+    for _, raw := range []str{"{\"A\":2}", "{\"A\":\"x\"}"} {
+        match show(raw) {
+            Ok(s) => { print_str(s) }
+            Err(e) => { print_str(" " + e) }
+        }
+    }
+    return 0
+}
+> prints "G{A: 2}{\"A\":2} expected digit in json integer"
+
+== derive-generic-from-json-no-type
+: Without them the call is refused
 @derive(Json)
 type G[T] struct { A T }
 func main() i64 {
@@ -840,14 +861,30 @@ func main() i64 {
     }
     return 0
 }
-> refused E100_UNBOUND_VAR
+> refused E200_TYPE_ERROR "needs the type to read"
 
-== derive-generic-expression
-: **Generic types:** the methods are called on a variable
-@derive(Debug)
+== derive-generic-own-function
+: A function of the program named `G_from_json` is called instead
+@derive(Json)
 type G[T] struct { A T }
+func G_from_json(x i64) i64 { return x + 1 }
 func main() i64 {
-    print_str(G[i64]{A: 1}.debug())
+    print_i64(G_from_json(3))
     return 0
 }
-> refused E200_TYPE_ERROR "that can be called on an expression"
+> prints "4"
+
+== derive-generic-expression
+: each use has its own copy
+@derive(Debug)
+type G[T] struct { A T }
+@derive(Debug)
+type W struct { X G[i64] }
+func main() i64 {
+    print_str(G[i64]{A: 1}.debug())
+    print_str(mk().debug())
+    return 0
+}
+func mk() W { return W{X: G[i64]{A: 2}} }
+> prints "G{A: 1}W{X: G{A: 2}}"
+
