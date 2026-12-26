@@ -764,3 +764,245 @@ func f(i i64) i64 {
 }
 > f(1) = 7
 > f(2) stops "slice index out of bounds"
+
+== try-result
+: **`x?`** takes the value out of
+func half(n i64) Result[i64, str] {
+    if n % 2 == 1 { return Result[i64, str].Err("odd") }
+    return Result[i64, str].Ok(n / 2)
+}
+func quarter(n i64) Result[i64, str] { return Result[i64, str].Ok(half(half(n)?)?) }
+func f(n i64) i64 {
+    match quarter(n) {
+        Ok(v) => { return v }
+        Err(e) => { return -len(e) }
+    }
+}
+> f(8) = 2
+> f(6) = -3
+> f(5) = -3
+
+== try-option
+: **`x?`** takes the value out of
+func odd(n i64) Option[i64] {
+    if n % 2 == 1 { return Option[i64].Some(n) }
+    return Option[i64].None
+}
+func add(a i64, b i64) Option[i64] { return Option[i64].Some(odd(a)? + odd(b)?) }
+func f(a i64, b i64) i64 {
+    return add(a, b) ?? -1
+}
+> f(3, 5) = 8
+> f(3, 4) = -1
+> f(2, 5) = -1
+
+== try-defer
+: its `defer`s run as for any `return`
+func half(n i64) Result[i64, str] {
+    if n % 2 == 1 { return Result[i64, str].Err("odd") }
+    return Result[i64, str].Ok(n / 2)
+}
+func g(n i64) Result[i64, str] {
+    defer print_str("last")
+    h := half(n)?
+    print_str("not here")
+    return Result[i64, str].Ok(h)
+}
+func main() i64 {
+    match g(3) {
+        Ok(v) => { print_i64(v) }
+        Err(e) => { print_str(" " + e) }
+    }
+    return 0
+}
+> prints "last odd"
+
+== try-in-closure
+: In a closure, `?` returns from the closure
+func half(n i64) Result[i64, str] {
+    if n % 2 == 1 { return Result[i64, str].Err("odd") }
+    return Result[i64, str].Ok(n / 2)
+}
+func f(n i64) i64 {
+    g := func(k i64) Result[i64, str] { return Result[i64, str].Ok(half(k)? + 1) }
+    match g(n) {
+        Ok(v) => { return v }
+        Err(e) => { return -1 }
+    }
+}
+> f(4) = 3
+> f(5) = -1
+
+== coalesce-lazy
+: **`o ?? d`** is `v` when
+func odd(n i64) Option[i64] {
+    if n % 2 == 1 { return Option[i64].Some(n) }
+    return Option[i64].None
+}
+func f(a i64) i64 {
+    return odd(a) ?? 10 / (a - 2)
+}
+> f(3) = 3
+> f(4) = 5
+> f(2) stops "division by zero"
+
+== coalesce-chain
+: `a ?? b ?? 0` is `a ?? (b ?? 0)`
+func odd(n i64) Option[i64] {
+    if n % 2 == 1 { return Option[i64].Some(n) }
+    return Option[i64].None
+}
+func f(a i64, b i64) i64 {
+    return odd(a) ?? odd(b) ?? 1 + 2
+}
+> f(3, 5) = 3
+> f(2, 5) = 5
+> f(2, 4) = 3
+
+== try-order
+: Both keep the order of §3.5
+func odd(n i64) Option[i64] {
+    if n % 2 == 1 { return Option[i64].Some(n) }
+    return Option[i64].None
+}
+func half(n i64) Result[i64, str] {
+    if n % 2 == 1 { return Result[i64, str].Err("odd") }
+    return Result[i64, str].Ok(n / 2)
+}
+func note(n i64) i64 {
+    print_i64(n)
+    return n
+}
+func g(n i64) Result[i64, str] { return Result[i64, str].Ok(note(1) + half(n)? + note(2) + (odd(n) ?? note(3)) + note(4)) }
+func main() i64 {
+    match g(2) {
+        Ok(v) => { print_str(" ") print_i64(v) print_str(" ") }
+        Err(e) => {}
+    }
+    match g(3) {
+        Ok(v) => {}
+        Err(e) => { print_str(" " + e) }
+    }
+    return 0
+}
+> prints "1234 11 1 odd"
+
+== try-other-error
+: The function around it must have exactly one result
+func half(n i64) Result[i64, str] {
+    if n % 2 == 1 { return Result[i64, str].Err("odd") }
+    return Result[i64, str].Ok(n / 2)
+}
+func g(n i64) Result[i64, i64] { return Result[i64, i64].Ok(half(n)?) }
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "error type mismatch"
+
+== try-other-kind
+: The function around it must have exactly one result
+func half(n i64) Result[i64, str] {
+    if n % 2 == 1 { return Result[i64, str].Err("odd") }
+    return Result[i64, str].Ok(n / 2)
+}
+func g(n i64) Option[i64] { return Option[i64].Some(half(n)?) }
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "cannot use `?` on `Result[T, E]`"
+
+== try-two-results
+: The function around it must have exactly one result
+func odd(n i64) Option[i64] {
+    if n % 2 == 1 { return Option[i64].Some(n) }
+    return Option[i64].None
+}
+func g(n i64) (Option[i64], i64) { return Option[i64].Some(odd(n)?), 1 }
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "can only be used inside a function"
+
+== coalesce-result
+: **`o ?? d`** is `v` when
+func half(n i64) Result[i64, str] {
+    if n % 2 == 1 { return Result[i64, str].Err("odd") }
+    return Result[i64, str].Ok(n / 2)
+}
+func g(n i64) i64 { return half(n) ?? 1 }
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "only works on `Option[T]`"
+
+== try-in-contract
+: **Not allowed** (`E200_TYPE_ERROR`): in a contract
+func odd(n i64) Option[i64] {
+    if n % 2 == 1 { return Option[i64].Some(n) }
+    return Option[i64].None
+}
+func g(n i64) Option[i64] requires odd(n)? > 0 { return odd(n) }
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "a function contract"
+
+== try-in-loop-condition
+: **Not allowed** (`E200_TYPE_ERROR`): in a contract
+func odd(n i64) Option[i64] {
+    if n % 2 == 1 { return Option[i64].Some(n) }
+    return Option[i64].None
+}
+func g(n i64) Option[i64] {
+    var i i64 = 0
+    for i < odd(n)? { i++ }
+    return odd(i)
+}
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "a loop condition"
+
+== try-in-defer
+: **Not allowed** (`E200_TYPE_ERROR`): in a contract
+func odd(n i64) Option[i64] {
+    if n % 2 == 1 { return Option[i64].Some(n) }
+    return Option[i64].None
+}
+func g(n i64) Option[i64] {
+    defer print_i64(odd(n)?)
+    return odd(n)
+}
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "a defer statement"
+
+== try-right-of-and
+: **Not allowed** (`E200_TYPE_ERROR`): in a contract
+func odd(n i64) Option[i64] {
+    if n % 2 == 1 { return Option[i64].Some(n) }
+    return Option[i64].None
+}
+func g(n i64) Option[bool] { return Option[bool].Some(n > 0 && odd(n)? > 1) }
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "right-hand side of `&&`"
+
+== coalesce-right-of-or
+: **Not allowed** (`E200_TYPE_ERROR`): in a contract
+func odd(n i64) Option[i64] {
+    if n % 2 == 1 { return Option[i64].Some(n) }
+    return Option[i64].None
+}
+func g(n i64) bool { return n > 0 || (odd(n) ?? 1) > 1 }
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "right-hand side of `||`"
+
+== try-right-of-coalesce
+: **Not allowed** (`E200_TYPE_ERROR`): in a contract
+func odd(n i64) Option[i64] {
+    if n % 2 == 1 { return Option[i64].Some(n) }
+    return Option[i64].None
+}
+func g(n i64) Option[i64] { return Option[i64].Some(odd(n) ?? odd(3)?) }
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "right-hand side of `??`"
+
+== coalesce-in-case
+: **Not allowed** (`E200_TYPE_ERROR`): in a contract
+func odd(n i64) Option[i64] {
+    if n % 2 == 1 { return Option[i64].Some(n) }
+    return Option[i64].None
+}
+func g(n i64) i64 {
+    switch n { case odd(3) ?? 1: return 1 }
+    return 0
+}
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "a switch case expression"

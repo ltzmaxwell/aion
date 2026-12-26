@@ -628,3 +628,201 @@ func f(v i64) i64 {
     return xs[0] * 100 + ps[1].x * 10 + g[0][1] + len(g[1])
 }
 > f(4) = 442
+
+== derive-debug
+: Written directly before a `type`
+: **`x.debug()`** (`Debug`, for structs and enums)
+@derive(Debug)
+type Color enum { Red, Mix(i64) }
+@derive(Debug)
+type P struct {
+    X i64
+    Name str
+    C Color
+    L []Color
+    O Option[i64]
+}
+func main() i64 {
+    p := P{X: -1, Name: "a\"b", C: Color.Mix(4), L: []Color{Color.Red}, O: Option[i64].Some(1)}
+    print_str(p.debug())
+    return 0
+}
+> prints "P{X: -1, Name: \"a\\\"b\", C: Color.Mix(4), L: [Color.Red], O: Some(1)}"
+
+== derive-to-json
+: **`x.to_json()`** (`Json`, for structs)
+@derive(Json)
+type In struct { A u64 }
+@derive(Json)
+type P struct {
+    Name str
+    Xs []In
+    O Option[i64]
+    Q Option[i64]
+    U Unit
+    F f64
+}
+func main() i64 {
+    zero := 0.0
+    p := P{Name: "a\nb", Xs: []In{{A: 1}, {A: 18446744073709551615}}, O: Option[i64].Some(1), Q: Option[i64].None, U: Unit{}, F: f64(1.0) / f64(zero)}
+    print_str(p.to_json())
+    return 0
+}
+> prints "{\"Name\":\"a\\nb\",\"Xs\":[{\"A\":1},{\"A\":18446744073709551615}],\"O\":1,\"Q\":null,\"U\":{},\"F\":null}"
+
+== derive-from-json
+: **`P_from_json(raw)`** (`Json`)
+: The fields may come in any order
+: An integer is written without `.` or exponent
+: Text after the object is an error
+: The `invariant`s of the struct are checked
+@derive(Json, Debug)
+type P struct {
+    A u8
+    B Option[i64]
+    G f32
+} invariant (p) p.A < 100
+func try(s str) {
+    match P_from_json(s) {
+        Ok(p) => { print_str(p.debug() + "\n") }
+        Err(e) => { print_str(e + "\n") }
+    }
+}
+func main() i64 {
+    try(" { \"G\" : 5e-1, \"B\" : -7, \"A\" : 5 } ")
+    try("{\"A\":5,\"G\":1,\"B\":null}")
+    try("{\"A\":5,\"G\":1}")
+    try("{\"A\":5}")
+    try("{\"A\":5,\"A\":5,\"G\":1}")
+    try("{\"A\":5,\"C\":5,\"G\":1}")
+    try("{\"A\":null,\"G\":1}")
+    try("{\"A\":256,\"G\":1}")
+    try("{\"A\":5.0,\"G\":1}")
+    try("{\"A\":5,\"G\":1e39}")
+    try("{\"A\":5,\"G\":1} 2")
+    try("{\"A\":100,\"G\":1}")
+    return 0
+}
+> prints "P{A: 5, B: Some(-7), G: 0.5}\nP{A: 5, B: None, G: 1}\nP{A: 5, B: None, G: 1}\nmissing required json field: G\nduplicate json field: A\nunknown json field: \"C\"\nexpected unsigned digit in json integer\njson unsigned integer overflow\nexpected unsigned integer, got floating-point json number\njson number out of f32 range\ntrailing garbage after json value\njson failed struct invariant for P\n"
+
+== derive-json-depth
+: more than 64 arrays and objects inside each other
+@derive(Json)
+type T struct { Kids []T }
+func nest(n i64) str {
+    var s str = "{\"Kids\":[]}"
+    for i := range make([]i64, n) { s = "{\"Kids\":[" + s + "]}" }
+    return s
+}
+func main() i64 {
+    for i := range make([]i64, 40) {
+        match T_from_json(nest(i)) {
+            Ok(t) => {}
+            Err(e) => {
+                print_i64(i)
+                print_str(" " + e)
+                return 0
+            }
+        }
+    }
+    return 0
+}
+> prints "32 json nesting depth exceeds limit (64)"
+
+== derive-invariant-too-hard
+: The `invariant`s of the struct are checked
+@derive(Json)
+type P struct { A i64 } invariant (p) p.A + 1 > 0
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "only supports trap-free field invariants"
+
+== derive-secret-field
+: **Fields:** a field of a struct or enum type needs
+@derive(Debug)
+type P struct { @secret Key i64 }
+func main() i64 { return 0 }
+> refused E109_SECRET_FLOW_LEAK
+
+== derive-field-without
+: **Fields:** a field of a struct or enum type needs
+type In struct { A i64 }
+@derive(Json)
+type P struct { X In }
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "does not implement Json"
+
+== derive-ref-field
+: **Fields:** a field of a struct or enum type needs
+type In struct { A i64 }
+@derive(Debug)
+type P struct { X []Ref[In] }
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "does not support field"
+
+== derive-json-option-option
+: **Fields:** a field of a struct or enum type needs
+@derive(Json)
+type P struct { X Option[Option[i64]] }
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "one null for both"
+
+== derive-own-debug
+: **Fields:** a field of a struct or enum type needs
+type In struct { A i64 }
+func (x In) debug() str { return "mine" }
+@derive(Debug)
+type P struct { X In }
+func main() i64 {
+    p := P{X: In{A: 1}}
+    print_str(p.debug())
+    return 0
+}
+> prints "P{X: mine}"
+
+== derive-name-taken
+: A type that already has a method of that name is refused
+@derive(Debug)
+type P struct { X i64 }
+func (p P) debug() str { return "mine" }
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "conflicts with existing method"
+
+== derive-generic
+: **Generic types:** the methods are called on a variable
+@derive(Json, Debug)
+type G[T] struct { A T }
+@derive(Json, Debug)
+type P struct { X G[i64] }
+func main() i64 {
+    g := G[i64]{A: 1}
+    print_str(g.to_json())
+    match P_from_json("{\"X\":{\"A\":2}}") {
+        Ok(p) => { print_str(p.debug()) }
+        Err(e) => { print_str(e) }
+    }
+    return 0
+}
+> prints "{\"A\":1}P{X: G{A: 2}}"
+
+== derive-generic-from-json
+: **Generic types:** the methods are called on a variable
+@derive(Json)
+type G[T] struct { A T }
+func main() i64 {
+    match G_from_json("{\"A\":2}") {
+        Ok(p) => {}
+        Err(e) => {}
+    }
+    return 0
+}
+> refused E100_UNBOUND_VAR
+
+== derive-generic-expression
+: **Generic types:** the methods are called on a variable
+@derive(Debug)
+type G[T] struct { A T }
+func main() i64 {
+    print_str(G[i64]{A: 1}.debug())
+    return 0
+}
+> refused E200_TYPE_ERROR "that can be called on an expression"

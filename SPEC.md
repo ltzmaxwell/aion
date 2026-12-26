@@ -27,21 +27,22 @@ This document is the **single authoritative specification** of the Aion core lan
 - **Boolean literals:** `true`, `false`.
 
 ### §1.3 Operator Precedence & Associativity
-From **lowest** (`1`) to **highest** (`11`) precedence, matching `src/parser.go`:
+From **lowest** (`1`) to **highest** (`12`) precedence, matching `src/parser.go`:
 
 | Level | Operators | Associativity | Notes |
 | :---: | :--- | :--- | :--- |
 | 1 | `==>` | Right | Short-circuiting logical implication (`!(a) \|\| b`) |
-| 2 | `\|\|` | Left | Short-circuiting logical OR |
-| 3 | `&&` | Left | Short-circuiting logical AND |
-| 4 | `==`, `!=`, `<`, `<=`, `>`, `>=` | Left | Comparisons (bind looser than bitwise ops) |
-| 5 | `\|` | Left | Bitwise OR |
-| 6 | `^` | Left | Bitwise XOR |
-| 7 | `&` | Left | Bitwise AND |
-| 8 | `<<`, `>>` | Left | Checked bit shifts |
-| 9 | `+`, `-` | Left | Checked additive operators |
-| 10 | `*`, `/`, `%` | Left | Checked multiplicative operators |
-| 11 | unary `-`, `!`; postfix `.f`, `(...)`, `[...]`, `[lo:hi]`, `T{...}` | Prefix / Postfix | Highest precedence |
+| 2 | `??` | Right | The value in an `Option`, or else the right side (§4.5) |
+| 3 | `\|\|` | Left | Short-circuiting logical OR |
+| 4 | `&&` | Left | Short-circuiting logical AND |
+| 5 | `==`, `!=`, `<`, `<=`, `>`, `>=` | Left | Comparisons (bind looser than bitwise ops) |
+| 6 | `\|` | Left | Bitwise OR |
+| 7 | `^` | Left | Bitwise XOR |
+| 8 | `&` | Left | Bitwise AND |
+| 9 | `<<`, `>>` | Left | Checked bit shifts |
+| 10 | `+`, `-` | Left | Checked additive operators |
+| 11 | `*`, `/`, `%` | Left | Checked multiplicative operators |
+| 12 | unary `-`, `!`; postfix `.f`, `(...)`, `[...]`, `[lo:hi]`, `T{...}`, `?` | Prefix / Postfix | Highest precedence |
 
 > **Precedence note:** Unlike C, bitwise and shift operators (`|`, `^`, `&`, `<<`, `>>`) bind **tighter** than comparisons (`==`, `!=`, `<`, ...), so `x & 3 == 0` parses as `(x & 3) == 0`. Additive operators (`+`, `-`) bind tighter than shifts (`<<`, `>>`), so `a + 1 << 2` parses as `(a + 1) << 2`.
 
@@ -83,6 +84,19 @@ Canonical syntax uses `func`, `:=` / `var`, `for`, `move`, and `pure func`. Olde
 - **Function Values (`func(P...) R` and `scoped func(P...) R`):** First-class closures. Escaping `func(...)` closures are Perceus-RC heap-allocated; `scoped func(...)` closures are stack-allocated and statically barred from escaping (`E105_SCOPED_ESCAPE`). Both may be `nil`, also the zero value, and may be compared with `nil` only; calling `nil` traps (`"nil function value call"`).
 - **Compile-Time Generics:** Functions, structs, and enums support type parameters (`[T, U]` with optional `any`/`comparable` markers) and integer const parameters (`[const N i64]`). Generics are monomorphized at compile time with zero boxing overhead.
 - **Recursive Value Cycle Rejection:** Direct infinite-size value cycles across structs and enums (e.g., `type A struct { next A }`) are rejected statically with `E200_TYPE_ERROR`. Recursive structures MUST use heap indirection (`Ref[T]` or `[]T`).
+
+### §2.3 `@derive(Json, Debug)`
+Written directly before a `type`, with one name or both, it adds methods to that type. `aionc expand <file.ao>` shows their code.
+- **`x.debug()`** (`Debug`, for structs and enums) gives a `str` for people to read: `P{X: 1, Name: "a"}`, `Color.Mix(4)`, `[1, 2]`, `Some(1)`, `None`. Types are named without their package and type arguments.
+- **`x.to_json()`** (`Json`, for structs) gives one JSON object without spaces: every field in the order it is declared, under its own name. `[]T` is an array, `Unit` is `{}`, and an `Option` is its value or `null`. JSON has no `Inf` or `NaN`, so they become `null` too.
+- **`P_from_json(raw)`** (`Json`) gives a `Result[P, str]`: `Err` with a message when `raw` is not exactly a `P`, never a stop.
+  - The fields may come in any order. An unknown field, a field given twice and a missing field are errors; only an `Option` may be missing, and is then `None`. `null` is accepted for an `Option` only.
+  - An integer is written without `.` or exponent and must fit its type; a float must be finite in its type.
+  - Text after the object is an error, and so are more than 1048576 bytes and more than 64 arrays and objects inside each other.
+  - The `invariant`s of the struct are checked before the value is made. They may use only fields, literals, comparisons, `&&`, `||`, `!` and `len`: any other is refused (`E200_TYPE_ERROR`).
+- **Fields:** a field of a struct or enum type needs the same `@derive` on that type; for `Debug` a method `debug() str` of its own will do. Refused are a `@secret` field (`E109_SECRET_FLOW_LEAK`), a capability ticket (`E107_CAPABILITY_FORGE`), and `Map`, `IdMap`, `Ref`, `Weak`, `Chan`, `Mutex`, function and interface fields (`E200_TYPE_ERROR`). `Json` also refuses enums, `Result`, `Option[Option[T]]` (one `null` for two values), and more than 128 fields that hold a struct.
+- A type that already has a method of that name is refused (`E200_TYPE_ERROR`).
+- **Generic types:** the methods are called on a variable (`g.to_json()`), not on an expression such as `G[i64]{A: 1}` (`E200_TYPE_ERROR`). No name exists for reading a `G[i64]` alone: make it a field of another struct and read that.
 
 ---
 
@@ -183,6 +197,14 @@ Supported assignment targets (binding MUST be mutable `var` or `mut` param, othe
 - `defer <stmt>`: schedules `<stmt>` for execution in **LIFO** order when the enclosing function returns (including early `return`), cleaning up RC locals safely. The whole statement, arguments included, is evaluated at that point and reads variables as they are then. Inside a loop it registers once per pass; `--viper` refuses `defer` in a loop.
 - **A stop ends the whole program:** a check that fails at run time prints its message and the calls that led to it, then ends every thread, with exit code 1. No `defer` runs and nothing in the program can catch it (there is no `recover`), so nobody ever sees a half-done change. Work that may stop goes in a child program: `std/exec` starts it, limits its time (`Limit`) and starts it again (`KeepAlive`).
 - **Recursion depth guard:** Every function entry checks a thread-local call depth counter bounded by `AION_MAX_CALL_DEPTH = 2048`; exceeding it traps cleanly with `"stack overflow: recursion depth limit exceeded"`. The guard is part of the compiled C program: `emit-gno` output has none (a counter would be stored state in Gno), so there only gas ends a deep recursion.
+
+### §4.5 `?` and `??`
+- **`x?`** takes the value out of a `Result[T, E]` or an `Option[T]`: `v` for `Ok(v)` and `Some(v)`. For `Err(e)` or `None` the function returns that at once, and its `defer`s run as for any `return`.
+  - The function around it must have exactly one result, of the same kind: `Result[U, E]` with the same `E`, or `Option[U]`. Nothing is converted (`E200_TYPE_ERROR`). In a closure, `?` returns from the closure.
+- **`o ?? d`** is `v` when the `Option[T]` `o` is `Some(v)`, and `d` when it is `None`; `d` is computed only then, and must fit `T` (§4.3). A `Result` on the left is refused, since its error would be lost.
+  - `a ?? b ?? 0` is `a ?? (b ?? 0)`. Every other operator but `==>` binds tighter: `a ?? 1 + 2` is `a ?? (1 + 2)`, and `a ?? 1 == 2` is `a ?? (1 == 2)`.
+- Both keep the order of §3.5: what stands to the left is computed before, what stands to the right after, or not at all when `?` returns.
+- **Not allowed** (`E200_TYPE_ERROR`): in a contract, `invariant`, `decreases`, `proof_assert` or ghost code, in a loop condition, a `case` value, a `defer` or a `with` target, to the right of `&&`, `||` or `==>`, and a `?` to the right of `??`. Compute the value in a statement before.
 
 ---
 

@@ -220,3 +220,19 @@ func main() i64 {
     return 0
 }
 > prints "2"
+
+== coalesce-precedence
+: | 2 | `??` | Right |
+: Every other operator but `==>` binds tighter
+func odd(n i64) Option[i64] {
+    if n % 2 == 1 { return Option[i64].Some(n) }
+    return Option[i64].None
+}
+func f(a i64, b i64) i64 {
+    if b > 0 { return odd(a) ?? odd(b) ?? 1 + 8 }
+    return (odd(a) ?? 1) + 8
+}
+> f(3, 2) = 3
+> f(2, 5) = 5
+> f(2, 4) = 9
+> f(3, 0) = 11
