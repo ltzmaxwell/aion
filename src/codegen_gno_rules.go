@@ -205,8 +205,8 @@ func (g *gnogen) exitRules(fn *FnDecl) []string {
 	if !g.checksRules() {
 		return nil
 	}
-	for _, p := range fn.Params {
-		if p.Mode == ModeMut && g.fnRules.vars[p.Name].written && g.ruledStruct(p.Type) != nil {
+	for i, p := range fn.Params {
+		if !g.isGhostParam(fn, i) && p.Mode == ModeMut && g.fnRules.vars[p.Name].written && g.ruledStruct(p.Type) != nil {
 			out = append(out, fmt.Sprintf("%s(%s)", g.ruleFn("rulep", p.Type.Name), p.Name))
 		}
 	}
@@ -314,7 +314,7 @@ func fnRets(fn *FnDecl) []TypeRef {
 func (g *gnogen) mutAround(fn *FnDecl, ex *CallExpr) []string {
 	var out []string
 	for i, a := range ex.Args {
-		if i < len(fn.Params) && fn.Params[i].Mode == ModeMut {
+		if i < len(fn.Params) && fn.Params[i].Mode == ModeMut && !g.isGhostParam(fn, i) {
 			out = append(out, g.aroundChecks(a.Expr)...)
 		}
 	}
