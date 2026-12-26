@@ -96,7 +96,7 @@ Written directly before a `type`, with one name or both, it adds methods to that
   - The `invariant`s of the struct are checked before the value is made. They may use only fields, literals, comparisons, `&&`, `||`, `!` and `len`: any other is refused (`E200_TYPE_ERROR`).
 - **Fields:** a field of a struct or enum type needs the same `@derive` on that type; for `Debug` a method `debug() str` of its own will do. Refused are a `@secret` field (`E109_SECRET_FLOW_LEAK`), a capability ticket (`E107_CAPABILITY_FORGE`), and `Map`, `IdMap`, `Ref`, `Weak`, `Chan`, `Mutex`, function and interface fields (`E200_TYPE_ERROR`). `Json` also refuses enums, `Result`, `Option[Option[T]]`, `Option[f64]` and `Option[f32]` (one `null` would stand for two values), and more than 128 fields that hold a struct.
 - A type that already has a method of that name is refused (`E200_TYPE_ERROR`).
-- **Generic types:** the methods are called on a variable (`g.to_json()`), not on an expression such as `G[i64]{A: 1}` (`E200_TYPE_ERROR`). No name exists for reading a `G[i64]` alone: make it a field of another struct and read that.
+- **Generic types:** each use has its own copy, so the types are named to read one: `G_from_json[i64](raw)` gives a `Result[G[i64], str]`. Without them the call is refused (`E200_TYPE_ERROR`). A function of the program named `G_from_json` is called instead.
 
 ---
 

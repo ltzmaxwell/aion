@@ -355,6 +355,79 @@ func demo(u User, c Color, acc model.Account) str {
 	}
 }
 
+// What @derive writes for a generic type is known to the editor too, with its type parameters.
+func TestLSPDerivedOfGenericTypes(t *testing.T) {
+	tmp := t.TempDir()
+	code := `package main
+
+@derive(Json, Debug)
+type Box[T] struct {
+	Item T
+}
+
+type User struct {
+	Name str
+}
+
+func show(b Box[i64]) str {
+	return b.to_json()
+}
+
+func read(raw str) Result[i64, str] {
+	got := Box_from_json[i64](raw)?
+	return Result[i64, str].Ok(got.Item)
+}
+`
+	path := filepath.Join(tmp, "main.ao")
+	if err := os.WriteFile(path, []byte(code), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	uri := pathToURI(path)
+	h := startTestLSP(t, tmp)
+	_ = h.notify("textDocument/didOpen", map[string]any{
+		"textDocument": map[string]any{"uri": uri, "languageId": "aion", "version": 1, "text": code},
+	})
+	at := func(needle string, plus int) map[string]any {
+		pos := findPosInText(t, code, needle)
+		pos.Character += plus
+		return map[string]any{"textDocument": map[string]any{"uri": uri}, "position": pos}
+	}
+	for _, c := range []struct {
+		needle string
+		plus   int
+		want   string
+	}{
+		{"to_json()", 1, "to_json() str"},
+		{"Box_from_json", 1, "func Box_from_json[T](raw str) Result[Box[T], str]"},
+		{"got :=", 1, "Box[i64]"},
+		{"got.Item", 5, "T"},
+	} {
+		var hov LSPHover
+		_ = json.Unmarshal(h.call("textDocument/hover", at(c.needle, c.plus)), &hov)
+		if !strings.Contains(hov.Contents.Value, c.want) {
+			t.Errorf("hover on %q: want %q, got %q", c.needle, c.want, hov.Contents.Value)
+		}
+	}
+	for needle, want := range map[string][]string{"b.": {"Item", "to_json", "debug"}, "got.": {"Item", "to_json", "debug"}} {
+		var comp struct {
+			Items []LSPCompletionItem `json:"items"`
+		}
+		_ = json.Unmarshal(h.call("textDocument/completion", at(needle, len(needle))), &comp)
+		have := map[string]bool{}
+		for _, it := range comp.Items {
+			have[it.Label] = true
+		}
+		for _, w := range want {
+			if !have[w] {
+				t.Errorf("after %q: no %q in %+v", needle, w, comp.Items)
+			}
+		}
+	}
+	if _, msg := h.callExpectError("textDocument/prepareRename", at("Box[T]", 0)); !strings.Contains(msg, "Box_from_json") {
+		t.Errorf("rename of Box while Box_from_json is used: %q", msg)
+	}
+}
+
 func TestM87LSPPreludeResultOptionAndUnit(t *testing.T) {
 	tmp := t.TempDir()
 	code := `package main

@@ -119,6 +119,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | derive-name-taken | yes | - | - | - | - | - | - |
 | derive-generic | yes | - | - | - | - | - | - |
 | derive-generic-from-json | yes | - | - | - | - | - | - |
+| derive-generic-from-json-no-type | yes | - | - | - | - | - | - |
+| derive-generic-own-function | yes | - | - | - | - | - | - |
 | derive-generic-expression | yes | - | - | - | - | - | - |
 
 

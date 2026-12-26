@@ -637,3 +637,87 @@ func main() i64 { return 0 }
 		})
 	}
 }
+
+// Calls of what @derive writes for a generic type are resolved before that code exists.
+func TestDerivedOfGenericTypes(t *testing.T) {
+	dir, aionc := t.TempDir(), toolsAionc(t)
+	run := func(path string) (string, error) {
+		cmd := exec.Command(aionc, "run", path)
+		cmd.Env = append(os.Environ(), "AION_CACHE_DIR="+filepath.Join(dir, ".aion-cache"))
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	write := func(name, src string) string {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	write("box/box.ao", `package box
+
+@derive(Debug, Json)
+type G[T] struct { A T }
+@derive(Debug, Json)
+type hid[T] struct { A T }
+func Hid() hid[i64] { return hid[i64]{A: 1} }
+func Read() i64 {
+    match hid_from_json[i64]("{\"A\":8}") {
+        Ok(v) => { return v.A }
+        Err(e) => { return 0 }
+    }
+}
+`)
+	good := write("good.ao", `package main
+
+import "box"
+
+@derive(Json, Debug)
+type G[T] struct { B T }
+@derive(Debug)
+type E[T] enum { No, Has(T) }
+type H struct { G G[i64] }
+func id[T](x T) T { return x }
+func read(s str) Result[str, str] {
+    far := box.G_from_json[str](s)?
+    own := id(G_from_json[G[i64]]("{\"B\":{\"B\":7}}")?)
+    return Result[str, str].Ok(far.to_json() + own.debug() + id(own.B.debug()))
+}
+func main() i64 {
+    match read("{\"A\":\"k\"}") {
+        Ok(v) => { print_str(v) }
+        Err(e) => { print_str(e) }
+    }
+    print_str(E[i64].Has(3).debug())
+    print_str(late().debug())
+    print_str(H{G: late()}.Get().to_json())
+    a, b := two()
+    print_i64(id(b.B) + id(a.B))
+    print_i64(box.Read())
+    return 0
+}
+func two() (G[i64], G[i64]) { return late(), late() }
+func (h H) Get() G[i64] { return h.G }
+func late() G[i64] { return G[i64]{B: 5} }
+`)
+	want := `{"A":"k"}G{B: G{B: 7}}G{B: 7}E.Has(3)G{B: 5}{"B":5}108`
+	if out, err := run(good); err != nil || !strings.Contains(out, want) {
+		t.Errorf("want %s, got %s", want, out)
+	}
+	for call, want := range map[string]string{
+		`box.hid_from_json[i64]("x")`:         "E316_PRIVATE_NAME",
+		`box.Hid().debug()`:                   "E316_PRIVATE_NAME",
+		`box.G_from_json("x")`:                "write box.G_from_json[T](...)",
+		`box.G_from_json[i64, i64]("x")`:      "expects 1 type arg(s), got 2",
+		`box.G_from_json[i64](3)`:             "cannot assign i64 to str",
+		`box.G_from_json[Map[str, i64]]("x")`: "@derive",
+	} {
+		p := write("bad.ao", "package main\n\nimport \"box\"\n\nfunc main() i64 {\n    _ = "+call+"\n    return 0\n}\n")
+		if out, err := run(p); err == nil || !strings.Contains(out, want) {
+			t.Errorf("%s: want %q, got %s", call, want, out)
+		}
+	}
+}

@@ -20,7 +20,8 @@ type monomorphizer struct {
 	structTemplates map[string]*StructDecl
 	enumTemplates   map[string]*EnumDecl
 	fnTemplates     map[string]*FnDecl
-	methodTemplates map[string][]*FnDecl // structTemplateName -> generic methods
+	methodTemplates map[string][]*FnDecl   // structTemplateName -> generic methods
+	jsonReaders     map[string]*StructDecl // `G_from_json` -> the generic struct that @derive(Json) reads
 
 	concreteStructs map[string]*StructDecl
 	concreteEnums   map[string]*EnumDecl
@@ -118,6 +119,7 @@ func monomorphizeFile(f *File) *Diagnostic {
 		enumTemplates:   map[string]*EnumDecl{},
 		fnTemplates:     map[string]*FnDecl{},
 		methodTemplates: map[string][]*FnDecl{},
+		jsonReaders:     map[string]*StructDecl{},
 		concreteStructs: map[string]*StructDecl{},
 		concreteEnums:   map[string]*EnumDecl{},
 		concreteFuncs:   map[string]*FnDecl{},
@@ -129,6 +131,9 @@ func monomorphizeFile(f *File) *Diagnostic {
 	for _, sd := range f.Structs {
 		if len(sd.TypeParams) > 0 {
 			m.structTemplates[sd.Name] = sd
+			if hasDerive(sd.Derives, "Json") {
+				m.jsonReaders[jsonReaderName(sd)] = sd
+			}
 			hasGenerics = true
 		} else {
 			m.concreteStructs[sd.Name] = sd
@@ -160,6 +165,17 @@ func monomorphizeFile(f *File) *Diagnostic {
 	}
 	if !hasGenerics {
 		return nil
+	}
+
+	for _, sd := range f.Structs {
+		if len(sd.TypeParams) == 0 && !sd.DeriveExpanded {
+			m.announceDerived(sd.Name, jsonReaderName(sd), sd.Derives)
+		}
+	}
+	for _, ed := range f.Enums {
+		if len(ed.TypeParams) == 0 && !ed.DeriveExpanded {
+			m.announceDerived(ed.Name, "", ed.Derives)
+		}
 	}
 
 	// 1. Rewrite generic type references inside all existing concrete structs & enums
@@ -503,7 +519,30 @@ func (m *monomorphizer) instantiateStruct(tmpl *StructDecl, args []TypeRef, sp S
 	for _, mtmpl := range m.methodTemplates[tmpl.Name] {
 		m.instantiateMethod(mtmpl, cname, env, sp)
 	}
+	m.announceDerived(cname, jsonReaderName(inst), inst.Derives)
+	if hasDerive(inst.Derives, "Json") {
+		storeCopyText(jsonReaderName(inst), jsonReaderName(tmpl), args)
+	}
 	return cname
+}
+
+// announceDerived gives the signatures of what expandDerives writes for ty after this pass,
+// so calls of them are resolved now. A function that exists already stays.
+func (m *monomorphizer) announceDerived(ty, reader string, derives []string) {
+	announce := func(name string, param Param, ret TypeRef) {
+		if m.concreteFuncs[name] == nil {
+			m.concreteFuncs[name] = &FnDecl{Name: name, Params: []Param{param}, RetType: ret, Derived: true}
+		}
+	}
+	self, str := Param{Name: "self", Type: TypeRef{Name: ty}}, TypeRef{Name: "str"}
+	if hasDerive(derives, "Debug") {
+		announce(ty+".debug", self, str)
+	}
+	if hasDerive(derives, "Json") {
+		announce(ty+".to_json", self, str)
+		result := TypeRef{Name: "Result", TypeArgs: []TypeRef{{Name: ty}, str}}
+		announce(reader, Param{Name: "raw", Type: str}, m.rewriteType(result, nil))
+	}
 }
 
 func (m *monomorphizer) nameCopy(cname, name string, args []TypeRef) {
@@ -590,6 +629,7 @@ func (m *monomorphizer) instantiateEnum(tmpl *EnumDecl, args []TypeRef, sp Span)
 		inst.Variants = append(inst.Variants, vc)
 	}
 	m.file.Enums = append(m.file.Enums, inst)
+	m.announceDerived(cname, "", inst.Derives)
 	return cname
 }
 
@@ -712,13 +752,13 @@ func (m *monomorphizer) rewriteStmts(stmts []Stmt, env map[string]TypeRef, vars 
 				if fn, ok2 := m.concreteFuncs[ce.Callee]; ok2 && len(fn.RetTypes) == len(s.Names) {
 					for idx, nm := range s.Names {
 						if nm != "_" {
-							vars[nm] = fn.RetTypes[idx]
+							vars[nm] = m.rewriteType(fn.RetTypes[idx], nil)
 						}
 					}
 				} else if fn2, ok3 := m.lookupMethodOnExpr(ce.Callee, vars); ok3 && len(fn2.RetTypes) == len(s.Names) {
 					for idx, nm := range s.Names {
 						if nm != "_" {
-							vars[nm] = fn2.RetTypes[idx]
+							vars[nm] = m.rewriteType(fn2.RetTypes[idx], nil)
 						}
 					}
 				} else if recv, meth, dotted := strings.Cut(ce.Callee, "."); dotted {
@@ -956,6 +996,22 @@ func (m *monomorphizer) rewriteExpr(e Expr, env map[string]TypeRef, vars map[str
 			}
 			ex.Callee = m.instantiateFn(tmpl, targs, ex.Span)
 			ex.TypeArgs = nil
+			return ex
+		}
+		// 5. Reading a generic struct from JSON: `G_from_json[i64](raw)`
+		_, local := vars[ex.Callee]
+		if sd := m.jsonReaders[ex.Callee]; sd != nil && !local && m.concreteFuncs[ex.Callee] == nil {
+			if len(ex.TypeArgs) == 0 {
+				m.fail(ex.Span, "E200_TYPE_ERROR", fmt.Sprintf("%q needs the type to read; write %s[%s](...) with real types", ex.Callee, ex.Callee, strings.Join(sd.TypeParams, ", ")))
+				return ex
+			}
+			targs := make([]TypeRef, len(ex.TypeArgs))
+			for i, ta := range ex.TypeArgs {
+				targs[i] = m.rewriteType(ta, env)
+			}
+			if cname := m.instantiateStruct(sd, targs, ex.Span); m.err == nil {
+				ex.Callee, ex.TypeArgs = jsonReaderName(m.concreteStructs[cname]), nil
+			}
 		}
 		return ex
 	}
@@ -1337,7 +1393,7 @@ func (m *monomorphizer) inferExprType(e Expr, vars map[string]TypeRef) (TypeRef,
 			for _, p := range fn.Params {
 				ty.FnParams = append(ty.FnParams, p.Type)
 			}
-			return ty, true
+			return m.rewriteType(ty, nil), true
 		}
 		return TypeRef{}, false
 	case *UnaryExpr:
@@ -1475,11 +1531,12 @@ func (m *monomorphizer) inferExprType(e Expr, vars map[string]TypeRef) (TypeRef,
 				return TypeRef{Name: ex.Callee[:dot]}, true
 			}
 		}
+		// A function further down is not rewritten yet: its type may still say `G[i64]`.
 		if fn, ok := m.concreteFuncs[ex.Callee]; ok && fn.RetType.Name != "" {
-			return fn.RetType, true
+			return m.rewriteType(fn.RetType, nil), true
 		}
 		if fn, ok := m.lookupMethodOnExpr(ex.Callee, vars); ok && fn.RetType.Name != "" {
-			return fn.RetType, true
+			return m.rewriteType(fn.RetType, nil), true
 		}
 		switch ex.Callee {
 		case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64":
