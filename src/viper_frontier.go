@@ -350,7 +350,7 @@ func (g *vipergen) structImplementsIface(sn string, id *InterfaceDecl) bool {
 		if mfn == nil {
 			mfn = g.funcs["Ref_"+sn+"."+m.Name]
 		}
-		if mfn == nil || len(mfn.Params)-1 != len(m.Params) {
+		if mfn == nil || len(mfn.Params)-1 != len(m.Params) || ghostParam(mfn) != nil {
 			return false
 		}
 	}

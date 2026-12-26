@@ -2779,7 +2779,11 @@ func (c *Checker) checkIfaceSatisfied(concrete TypeRef, ifaceName string, sp Spa
 				SuggestedEdit: fmt.Sprintf("change return type of `%s.%s` to `%s`", sn, m.Name, formatTypeRefShort(m.RetType)),
 			}
 		}
-		if d := c.secretResultHidden(mfn, sp, fmt.Sprintf("the interface method `%s.%s`", ifaceName, m.Name)); d != nil {
+		as := fmt.Sprintf("the interface method `%s.%s`", ifaceName, m.Name)
+		if d := c.secretResultHidden(mfn, sp, as); d != nil {
+			return d
+		}
+		if d := c.checkGhostCallee(mfn, sp, as); d != nil {
 			return d
 		}
 		for i := range m.RetTypes {
@@ -3573,7 +3577,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			if ty.Scoped && !s.Type.Scoped {
 				return c.checkNotScopedEscape(ty, s.Span, fmt.Sprintf("non-scoped variable %q", s.Name))
 			}
-			if err := c.checkStore(s.Init, ty, *s.Type, s.Span, fmt.Sprintf("declaration of %q", s.Name)); err != nil {
+			if err := c.checkStoreIn(isGhostDecl, s.Init, ty, *s.Type, s.Span, fmt.Sprintf("declaration of %q", s.Name)); err != nil {
 				return err
 			}
 			rhsNonSend := ty.NonSend
@@ -3736,7 +3740,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				return c.ghostErr(s.Span, fmt.Sprintf("ghost code cannot mutate non-ghost variable %q", nm),
 					"only assign to `ghost var` variables inside `ghost { ... }` or `lemma`")
 			}
-			if err := c.checkStore(nil, retTypes[i], vi.ty, s.Span, fmt.Sprintf("assignment to %q", nm)); err != nil {
+			if err := c.checkStoreIn(vi.ghost, nil, retTypes[i], vi.ty, s.Span, fmt.Sprintf("assignment to %q", nm)); err != nil {
 				return err
 			}
 			if rt := capMarked(retTypes[i], retCap); rt.CapCapture && (!vi.capturesCap || vi.capFixed) {
@@ -3896,7 +3900,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				vi.capturedByRef = append(vi.capturedByRef, ci.Name)
 			}
 		}
-		return c.checkStore(s.Value, vty, vi.ty, s.Span, fmt.Sprintf("assignment to %q", s.Name))
+		return c.checkStoreIn(vi.ghost, s.Value, vty, vi.ty, s.Span, fmt.Sprintf("assignment to %q", s.Name))
 
 	case *FieldAssignStmt:
 		vi, ok := c.vars[s.Base]
@@ -3999,7 +4003,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				return err
 			}
 		}
-		return c.checkStore(s.Value, vty, fldType, s.Span, fmt.Sprintf("assignment to field %s.%s", s.Base, s.Field))
+		return c.checkStoreIn(vi.ghost, s.Value, vty, fldType, s.Span, fmt.Sprintf("assignment to field %s.%s", s.Base, s.Field))
 
 	case *IndexAssignStmt:
 		vi, err := c.indexableVar(s.Base, s.Span, true)
@@ -4054,7 +4058,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if err := c.refuseCapClosure(vty, s.Span, fmt.Sprintf("an element of %q", s.Base)); err != nil {
 			return err
 		}
-		return c.checkStore(s.Value, vty, c.elemType(vi.ty, s.Span), s.Span, fmt.Sprintf("element of %q", s.Base))
+		return c.checkStoreIn(vi.ghost, s.Value, vty, c.elemType(vi.ty, s.Span), s.Span, fmt.Sprintf("element of %q", s.Base))
 
 	case *MatchStmt:
 		if err := c.checkNoGhostInExpr(s.Expr, "non-ghost `match` scrutinee"); err != nil {
@@ -5316,6 +5320,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				if d := c.secretResultHidden(fn, ex.Span, "a function value"); d != nil {
 					return TypeRef{}, d
 				}
+				if d := c.checkGhostCallee(fn, ex.Span, "a function value"); d != nil {
+					return TypeRef{}, d
+				}
 				c.noteRef(fn, fn.Name, ex.Span)
 				rt := fn.RetType
 				return TypeRef{Name: "Func", Scoped: false, FnParams: ptypes, FnRet: &rt, Span: ex.Span}, nil
@@ -5844,7 +5851,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				}
 				isAutoDerefRecv := i == 0 && fn.Recv != nil && at.Name == "Ref" && at.DType == pt.Name
 				if !isAutoDerefRecv {
-					if err := c.checkStore(args[i].Expr, at, pt, args[i].Span, fmt.Sprintf("argument %d of %s", i+1, fn.Name)); err != nil {
+					if err := c.checkStoreIn(fn.Params[i].Ghost, args[i].Expr, at, pt, args[i].Span, fmt.Sprintf("argument %d of %s", i+1, fn.Name)); err != nil {
 						return TypeRef{}, err
 					}
 				}
