@@ -1,0 +1,140 @@
+// Translated by src/go2ao from Go's test/intcvt.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const ci8 = ((-1) << 7)
+const ci16 = (((-1) << 15) + 100)
+const ci32 = (((-1) << 31) + 100000)
+const ci64 = -9223372026854775807
+const cu8 = ((1 << 8) - 1)
+const cu16 = ((1 << 16) - 1234)
+const cu32 = ((1 << 32) - 1234567)
+const cf32 f64 = 1.000000005e+08
+const cf64 f64 = -9.99999995e+07
+func chki8(i i8, v i8) {
+    if (i != v) {
+        print_str(i64_to_str(i) + " " + "!=" + " " + i64_to_str(v) + "\n")
+        assert(false, "panic: fail")
+    }
+}
+func chki16(v_i1 i16, v_v1 i16) {
+    if (v_i1 != v_v1) {
+        print_str(i64_to_str(v_i1) + " " + "!=" + " " + i64_to_str(v_v1) + "\n")
+        assert(false, "panic: fail")
+    }
+}
+func chki32(v_i2 i32, v_v2 i32) {
+    if (v_i2 != v_v2) {
+        print_str(i64_to_str(v_i2) + " " + "!=" + " " + i64_to_str(v_v2) + "\n")
+        assert(false, "panic: fail")
+    }
+}
+func chki64(v_i3 i64, v_v3 i64) {
+    if (v_i3 != v_v3) {
+        print_str(i64_to_str(v_i3) + " " + "!=" + " " + i64_to_str(v_v3) + "\n")
+        assert(false, "panic: fail")
+    }
+}
+func chku8(v_i4 u8, v_v4 u8) {
+    if (v_i4 != v_v4) {
+        print_str(i64_to_str(v_i4) + " " + "!=" + " " + i64_to_str(v_v4) + "\n")
+        assert(false, "panic: fail")
+    }
+}
+func chku16(v_i5 u16, v_v5 u16) {
+    if (v_i5 != v_v5) {
+        print_str(i64_to_str(v_i5) + " " + "!=" + " " + i64_to_str(v_v5) + "\n")
+        assert(false, "panic: fail")
+    }
+}
+func chku32(v_i6 u32, v_v6 u32) {
+    if (v_i6 != v_v6) {
+        print_str(i64_to_str(v_i6) + " " + "!=" + " " + i64_to_str(v_v6) + "\n")
+        assert(false, "panic: fail")
+    }
+}
+func chku64(v_i7 u64, v_v7 u64) {
+    if (v_i7 != v_v7) {
+        print_str(go_u64(v_i7) + " " + "!=" + " " + go_u64(v_v7) + "\n")
+        assert(false, "panic: fail")
+    }
+}
+func main() {
+    var v_i81 i8 = ci8
+    var v_i161 i16 = ci16
+    var v_i321 i32 = ci32
+    var v_i641 i64 = ci64
+    var v_u81 u8 = cu8
+    var v_u161 u16 = cu16
+    var v_u321 u32 = cu32
+    var v_u641 u64 = 18446742839141661493
+    chki8(i8(v_i81), i8(((ci8 & 255) - (1 << 8))))
+    chki8(i8(v_i161), i8((ci16 & 255)))
+    chki8(i8(v_i321), i8(((ci32 & 255) - (1 << 8))))
+    chki8(i8(v_i641), i8((ci64 & 255)))
+    chki8(i8(v_u81), i8(((cu8 & 255) - (1 << 8))))
+    chki8(i8(v_u161), i8((cu16 & 255)))
+    chki8(i8(v_u321), i8((cu32 & 255)))
+    chki8(i8(v_u641), 53)
+    chki16(i16(v_i81), i16(((ci8 & 65535) - (1 << 16))))
+    chki16(i16(v_i161), i16(((ci16 & 65535) - (1 << 16))))
+    chki16(i16(v_i321), i16(((ci32 & 65535) - (1 << 16))))
+    chki16(i16(v_i641), i16(((ci64 & 65535) - (1 << 16))))
+    chki16(i16(v_u81), i16((cu8 & 65535)))
+    chki16(i16(v_u161), i16(((cu16 & 65535) - (1 << 16))))
+    chki16(i16(v_u321), i16((cu32 & 65535)))
+    chki16(i16(v_u641), -1227)
+    chki32(i32(v_i81), i32(((ci8 & 4294967295) - (1 << 32))))
+    chki32(i32(v_i161), i32(((ci16 & 4294967295) - (1 << 32))))
+    chki32(i32(v_i321), i32(((ci32 & 4294967295) - (1 << 32))))
+    chki32(i32(v_i641), i32((ci64 & 4294967295)))
+    chki32(i32(v_u81), i32((cu8 & 4294967295)))
+    chki32(i32(v_u161), i32((cu16 & 4294967295)))
+    chki32(i32(v_u321), i32(((cu32 & 4294967295) - (1 << 32))))
+    chki32(i32(v_u641), -1912276171)
+    chki64(i64(v_i81), -128)
+    chki64(i64(v_i161), -32668)
+    chki64(i64(v_i321), -2147383648)
+    chki64(i64(v_i641), -9223372026854775807)
+    chki64(i64(v_u81), 255)
+    chki64(i64(v_u161), 64302)
+    chki64(i64(v_u321), 4293732729)
+    chki64(i64(v_u641), -1234567890123)
+    chku8(u8(v_i81), u8((ci8 & 255)))
+    chku8(u8(v_i161), u8((ci16 & 255)))
+    chku8(u8(v_i321), u8((ci32 & 255)))
+    chku8(u8(v_i641), u8((ci64 & 255)))
+    chku8(u8(v_u81), u8((cu8 & 255)))
+    chku8(u8(v_u161), u8((cu16 & 255)))
+    chku8(u8(v_u321), u8((cu32 & 255)))
+    chku8(u8(v_u641), 53)
+    chku16(u16(v_i81), u16((ci8 & 65535)))
+    chku16(u16(v_i161), u16((ci16 & 65535)))
+    chku16(u16(v_i321), u16((ci32 & 65535)))
+    chku16(u16(v_i641), u16((ci64 & 65535)))
+    chku16(u16(v_u81), u16((cu8 & 65535)))
+    chku16(u16(v_u161), u16((cu16 & 65535)))
+    chku16(u16(v_u321), u16((cu32 & 65535)))
+    chku16(u16(v_u641), 64309)
+    chku32(u32(v_i81), u32((ci8 & 4294967295)))
+    chku32(u32(v_i161), u32((ci16 & 4294967295)))
+    chku32(u32(v_i321), u32((ci32 & 4294967295)))
+    chku32(u32(v_i641), u32((ci64 & 4294967295)))
+    chku32(u32(v_u81), u32((cu8 & 4294967295)))
+    chku32(u32(v_u161), u32((cu16 & 4294967295)))
+    chku32(u32(v_u321), u32((cu32 & 4294967295)))
+    chku32(u32(v_u641), 2382691125)
+    chku64(u64(v_i81), 18446744073709551488)
+    chku64(u64(v_i161), 18446744073709518948)
+    chku64(u64(v_i321), 18446744071562167968)
+    chku64(u64(v_i641), 9223372046854775809)
+    chku64(u64(v_u81), 255)
+    chku64(u64(v_u161), 64302)
+    chku64(u64(v_u321), 4293732729)
+    chku64(u64(v_u641), 18446742839141661493)
+}
+
+func go_u64(n u64) str {
+    if n < 10 {
+        return i64_to_str(i64(n))
+    }
+    return i64_to_str(i64(n / 10)) + i64_to_str(i64(n % 10))
+}

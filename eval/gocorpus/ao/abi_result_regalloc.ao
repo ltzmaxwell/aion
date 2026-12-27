@@ -1,0 +1,35 @@
+// Translated by src/go2ao from Go's test/abi/result_regalloc.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type bb struct {
+    r f64
+    x []f64
+}
+type I interface {
+    d() (i64, i64)
+}
+func B(v_r1 f64, v_x1 []f64) I {
+    return bb{r: v_r1, x: v_x1}
+}
+func (b bb) d() (i64, i64) {
+    if (b.r == 0.0) {
+        return 0, len(b.x)
+    }
+    return len(b.x), len(b.x)
+}
+func D(v_r2 I) (i64, i64) {
+    return v_r2.d()
+}
+func F() (i64, i64) {
+    var v_r3 f64 = 1.0
+    var v_x2 []f64 = []f64{0.0, 1.0, 2.0}
+    var v_b1 I = B(v_r3, v_x2)
+    return D(v_b1)
+}
+func main() {
+    go_t2, go_t3 := F()
+    var v_x3 i64 = go_t2
+    var y i64 = go_t3
+    if ((v_x3 != 3) || (y != 3)) {
+        assert(false, "panic: FAIL")
+    }
+}

@@ -1,0 +1,26 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue50854.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(p i64, x i64, y i64) bool {
+    return (((-x) <= p) && (p <= y))
+}
+func g(v_p1 i32, v_x1 i32, v_y1 i32) bool {
+    return (((-v_x1) <= v_p1) && (v_p1 <= v_y1))
+}
+func h(v_p2 i64, v_x2 i64, v_y2 i64) bool {
+    return (((-(i64(i64(v_x2) << i64(1)))) <= v_p2) && (v_p2 <= v_y2))
+}
+func k(v_p3 i32, v_x3 i32, v_y3 i32) bool {
+    return (((-(i32(i64(1) << i64(v_x3)))) <= v_p3) && (v_p3 <= v_y3))
+}
+func check(b bool) {
+    if b {
+        return
+    }
+    assert(false, "panic: FAILURE")
+}
+func main() {
+    check(f(1, -9223372036854775808, 9223372036854775807))
+    check(g(1, i32(((-1) << 31)), i32(((1 << 31) - 1))))
+    check(h(1, ((-1) << 62), 9223372036854775807))
+    check(k(1, 31, i32(((1 << 31) - 1))))
+}

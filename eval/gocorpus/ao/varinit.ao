@@ -1,0 +1,19 @@
+// Translated by src/go2ao from Go's test/varinit.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var x i64 = 1
+    if (x != 1) {
+        print_str("found " + i64_to_str(x) + ", expected 1\n")
+        assert(false, "panic: fail")
+    }
+    var v_x1 i64 = (x + 1)
+    if (v_x1 != 2) {
+        print_str("found " + i64_to_str(v_x1) + ", expected 2\n")
+        assert(false, "panic: fail")
+    }
+    var v_x2 i64 = (x + 1)
+    if (v_x2 != 2) {
+        print_str("found " + i64_to_str(v_x2) + ", expected 2\n")
+        assert(false, "panic: fail")
+    }
+}

@@ -1,0 +1,456 @@
+// Translated by src/go2ao from Go's test/ken/convert.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type t struct {
+    from i64
+    to i64
+    val f64
+}
+const ti8 = 1
+const tu8 = 2
+const ti16 = 3
+const tu16 = 4
+const ti32 = 5
+const tu32 = 6
+const ti64 = 7
+const tu64 = 8
+const tf32 = 9
+const tf64 = 10
+func main() {
+    var v_i81 i8 = 0
+    var v_u81 u8 = 0
+    var v_i161 i16 = 0
+    var v_u161 u16 = 0
+    var v_i321 i32 = 0
+    var v_u321 u32 = 0
+    var v_i641 i64 = 0
+    var v_u641 u64 = 0
+    var v_f321 f32 = 0.0
+    var v_f641 f64 = 0.0
+    var x []t = []t{t{from: ti8, to: ti8, val: 10.0}, t{from: ti8, to: tu8, val: 10.0}, t{from: ti8, to: ti16, val: 10.0}, t{from: ti8, to: tu16, val: 10.0}, t{from: ti8, to: ti32, val: 10.0}, t{from: ti8, to: tu32, val: 10.0}, t{from: ti8, to: ti64, val: 10.0}, t{from: ti8, to: tu64, val: 10.0}, t{from: ti8, to: tf32, val: 10.0}, t{from: ti8, to: tf64, val: 10.0}, t{from: tu8, to: ti8, val: 10.0}, t{from: tu8, to: tu8, val: 10.0}, t{from: tu8, to: ti16, val: 10.0}, t{from: tu8, to: tu16, val: 10.0}, t{from: tu8, to: ti32, val: 10.0}, t{from: tu8, to: tu32, val: 10.0}, t{from: tu8, to: ti64, val: 10.0}, t{from: tu8, to: tu64, val: 10.0}, t{from: tu8, to: tf32, val: 10.0}, t{from: tu8, to: tf64, val: 10.0}, t{from: ti16, to: ti8, val: 10.0}, t{from: ti16, to: tu8, val: 10.0}, t{from: ti16, to: ti16, val: 10.0}, t{from: ti16, to: tu16, val: 10.0}, t{from: ti16, to: ti32, val: 10.0}, t{from: ti16, to: tu32, val: 10.0}, t{from: ti16, to: ti64, val: 10.0}, t{from: ti16, to: tu64, val: 10.0}, t{from: ti16, to: tf32, val: 10.0}, t{from: ti16, to: tf64, val: 10.0}, t{from: tu16, to: ti8, val: 10.0}, t{from: tu16, to: tu8, val: 10.0}, t{from: tu16, to: ti16, val: 10.0}, t{from: tu16, to: tu16, val: 10.0}, t{from: tu16, to: ti32, val: 10.0}, t{from: tu16, to: tu32, val: 10.0}, t{from: tu16, to: ti64, val: 10.0}, t{from: tu16, to: tu64, val: 10.0}, t{from: tu16, to: tf32, val: 10.0}, t{from: tu16, to: tf64, val: 10.0}, t{from: ti32, to: ti8, val: 10.0}, t{from: ti32, to: tu8, val: 10.0}, t{from: ti32, to: ti16, val: 10.0}, t{from: ti32, to: tu16, val: 10.0}, t{from: ti32, to: ti32, val: 10.0}, t{from: ti32, to: tu32, val: 10.0}, t{from: ti32, to: ti64, val: 10.0}, t{from: ti32, to: tu64, val: 10.0}, t{from: ti32, to: tf32, val: 10.0}, t{from: ti32, to: tf64, val: 10.0}, t{from: tu32, to: ti8, val: 10.0}, t{from: tu32, to: tu8, val: 10.0}, t{from: tu32, to: ti16, val: 10.0}, t{from: tu32, to: tu16, val: 10.0}, t{from: tu32, to: ti32, val: 10.0}, t{from: tu32, to: tu32, val: 10.0}, t{from: tu32, to: ti64, val: 10.0}, t{from: tu32, to: tu64, val: 10.0}, t{from: tu32, to: tf32, val: 10.0}, t{from: tu32, to: tf64, val: 10.0}, t{from: ti64, to: ti8, val: 10.0}, t{from: ti64, to: tu8, val: 10.0}, t{from: ti64, to: ti16, val: 10.0}, t{from: ti64, to: tu16, val: 10.0}, t{from: ti64, to: ti32, val: 10.0}, t{from: ti64, to: tu32, val: 10.0}, t{from: ti64, to: ti64, val: 10.0}, t{from: ti64, to: tu64, val: 10.0}, t{from: ti64, to: tf32, val: 10.0}, t{from: ti64, to: tf64, val: 10.0}, t{from: tu64, to: ti8, val: 10.0}, t{from: tu64, to: tu8, val: 10.0}, t{from: tu64, to: ti16, val: 10.0}, t{from: tu64, to: tu16, val: 10.0}, t{from: tu64, to: ti32, val: 10.0}, t{from: tu64, to: tu32, val: 10.0}, t{from: tu64, to: ti64, val: 10.0}, t{from: tu64, to: tu64, val: 10.0}, t{from: tu64, to: tf32, val: 10.0}, t{from: tu64, to: tf64, val: 10.0}, t{from: tf32, to: ti8, val: 10.0}, t{from: tf32, to: tu8, val: 10.0}, t{from: tf32, to: ti16, val: 10.0}, t{from: tf32, to: tu16, val: 10.0}, t{from: tf32, to: ti32, val: 10.0}, t{from: tf32, to: tu32, val: 10.0}, t{from: tf32, to: ti64, val: 10.0}, t{from: tf32, to: tu64, val: 10.0}, t{from: tf32, to: tf32, val: 10.0}, t{from: tf32, to: tf64, val: 10.0}, t{from: tf64, to: ti8, val: 10.0}, t{from: tf64, to: tu8, val: 10.0}, t{from: tf64, to: ti16, val: 10.0}, t{from: tf64, to: tu16, val: 10.0}, t{from: tf64, to: ti32, val: 10.0}, t{from: tf64, to: tu32, val: 10.0}, t{from: tf64, to: ti64, val: 10.0}, t{from: tf64, to: tu64, val: 10.0}, t{from: tf64, to: tf32, val: 10.0}, t{from: tf64, to: tf64, val: 10.0}, t{from: ti8, to: ti8, val: -4.0}, t{from: ti8, to: ti16, val: -4.0}, t{from: ti8, to: ti32, val: -4.0}, t{from: ti8, to: ti64, val: -4.0}, t{from: ti8, to: tf32, val: -4.0}, t{from: ti8, to: tf64, val: -4.0}, t{from: ti16, to: ti8, val: -4.0}, t{from: ti16, to: ti16, val: -4.0}, t{from: ti16, to: ti32, val: -4.0}, t{from: ti16, to: ti64, val: -4.0}, t{from: ti16, to: tf32, val: -4.0}, t{from: ti32, to: ti8, val: -4.0}, t{from: ti32, to: ti16, val: -4.0}, t{from: ti32, to: ti32, val: -4.0}, t{from: ti32, to: ti64, val: -4.0}, t{from: ti32, to: tf32, val: -4.0}, t{from: ti32, to: tf64, val: -4.0}, t{from: ti64, to: ti8, val: -4.0}, t{from: ti64, to: ti16, val: -4.0}, t{from: ti64, to: ti32, val: -4.0}, t{from: ti64, to: ti64, val: -4.0}, t{from: ti64, to: tf32, val: -4.0}, t{from: tf32, to: ti8, val: -4.0}, t{from: tf32, to: ti16, val: -4.0}, t{from: tf32, to: ti32, val: -4.0}, t{from: tf32, to: ti64, val: -4.0}, t{from: tf32, to: tf32, val: -4.0}, t{from: tf64, to: ti8, val: -4.0}, t{from: tf64, to: ti16, val: -4.0}, t{from: tf64, to: ti32, val: -4.0}, t{from: tf64, to: ti64, val: -4.0}, t{from: tf64, to: tf32, val: -4.0}, t{from: tf64, to: tf64, val: -4.0}, t{from: tu8, to: tu8, val: 175.0}, t{from: tu8, to: ti16, val: 175.0}, t{from: tu8, to: tu16, val: 175.0}, t{from: tu8, to: ti32, val: 175.0}, t{from: tu8, to: tu32, val: 175.0}, t{from: tu8, to: ti64, val: 175.0}, t{from: tu8, to: tu64, val: 175.0}, t{from: tu8, to: tf32, val: 175.0}, t{from: tu8, to: tf64, val: 175.0}, t{from: ti16, to: tu8, val: 175.0}, t{from: ti16, to: ti16, val: 175.0}, t{from: ti16, to: tu16, val: 175.0}, t{from: ti16, to: ti32, val: 175.0}, t{from: ti16, to: tu32, val: 175.0}, t{from: ti16, to: ti64, val: 175.0}, t{from: ti16, to: tu64, val: 175.0}, t{from: ti16, to: tf32, val: 175.0}, t{from: ti16, to: tf64, val: 175.0}, t{from: tu16, to: tu8, val: 175.0}, t{from: tu16, to: ti16, val: 175.0}, t{from: tu16, to: tu16, val: 175.0}, t{from: tu16, to: ti32, val: 175.0}, t{from: tu16, to: tu32, val: 175.0}, t{from: tu16, to: ti64, val: 175.0}, t{from: tu16, to: tu64, val: 175.0}, t{from: tu16, to: tf32, val: 175.0}, t{from: tu16, to: tf64, val: 175.0}, t{from: ti32, to: tu8, val: 175.0}, t{from: ti32, to: ti16, val: 175.0}, t{from: ti32, to: tu16, val: 175.0}, t{from: ti32, to: ti32, val: 175.0}, t{from: ti32, to: tu32, val: 175.0}, t{from: ti32, to: ti64, val: 175.0}, t{from: ti32, to: tu64, val: 175.0}, t{from: ti32, to: tf32, val: 175.0}, t{from: ti32, to: tf64, val: 175.0}, t{from: tu32, to: tu8, val: 175.0}, t{from: tu32, to: ti16, val: 175.0}, t{from: tu32, to: tu16, val: 175.0}, t{from: tu32, to: ti32, val: 175.0}, t{from: tu32, to: tu32, val: 175.0}, t{from: tu32, to: ti64, val: 175.0}, t{from: tu32, to: tu64, val: 175.0}, t{from: tu32, to: tf32, val: 175.0}, t{from: tu32, to: tf64, val: 175.0}, t{from: ti64, to: tu8, val: 175.0}, t{from: ti64, to: ti16, val: 175.0}, t{from: ti64, to: tu16, val: 175.0}, t{from: ti64, to: ti32, val: 175.0}, t{from: ti64, to: tu32, val: 175.0}, t{from: ti64, to: ti64, val: 175.0}, t{from: ti64, to: tu64, val: 175.0}, t{from: ti64, to: tf32, val: 175.0}, t{from: ti64, to: tf64, val: 175.0}, t{from: tu64, to: tu8, val: 175.0}, t{from: tu64, to: ti16, val: 175.0}, t{from: tu64, to: tu16, val: 175.0}, t{from: tu64, to: ti32, val: 175.0}, t{from: tu64, to: tu32, val: 175.0}, t{from: tu64, to: ti64, val: 175.0}, t{from: tu64, to: tu64, val: 175.0}, t{from: tu64, to: tf32, val: 175.0}, t{from: tu64, to: tf64, val: 175.0}, t{from: tf32, to: tu8, val: 175.0}, t{from: tf32, to: ti16, val: 175.0}, t{from: tf32, to: tu16, val: 175.0}, t{from: tf32, to: ti32, val: 175.0}, t{from: tf32, to: tu32, val: 175.0}, t{from: tf32, to: ti64, val: 175.0}, t{from: tf32, to: tu64, val: 175.0}, t{from: tf32, to: tf32, val: 175.0}, t{from: tf32, to: tf64, val: 175.0}, t{from: tf64, to: tu8, val: 175.0}, t{from: tf64, to: ti16, val: 175.0}, t{from: tf64, to: tu16, val: 175.0}, t{from: tf64, to: ti32, val: 175.0}, t{from: tf64, to: tu32, val: 175.0}, t{from: tf64, to: ti64, val: 175.0}, t{from: tf64, to: tu64, val: 175.0}, t{from: tf64, to: tf32, val: 175.0}, t{from: tf64, to: tf64, val: 175.0}, t{from: tu16, to: tu16, val: 41259.0}, t{from: tu16, to: ti32, val: 41259.0}, t{from: tu16, to: ti64, val: 41259.0}, t{from: tu16, to: tu64, val: 41259.0}, t{from: tu16, to: tf32, val: 41259.0}, t{from: tu16, to: tf64, val: 41259.0}, t{from: ti32, to: tu16, val: 41259.0}, t{from: ti32, to: ti32, val: 41259.0}, t{from: ti32, to: tu32, val: 41259.0}, t{from: ti32, to: ti64, val: 41259.0}, t{from: ti32, to: tu64, val: 41259.0}, t{from: ti32, to: tf32, val: 41259.0}, t{from: ti32, to: tf64, val: 41259.0}, t{from: tu32, to: tu16, val: 41259.0}, t{from: tu32, to: ti32, val: 41259.0}, t{from: tu32, to: tu32, val: 41259.0}, t{from: tu32, to: ti64, val: 41259.0}, t{from: tu32, to: tu64, val: 41259.0}, t{from: tu32, to: tf32, val: 41259.0}, t{from: tu32, to: tf64, val: 41259.0}, t{from: ti64, to: tu16, val: 41259.0}, t{from: ti64, to: ti32, val: 41259.0}, t{from: ti64, to: tu32, val: 41259.0}, t{from: ti64, to: ti64, val: 41259.0}, t{from: ti64, to: tu64, val: 41259.0}, t{from: ti64, to: tf32, val: 41259.0}, t{from: ti64, to: tf64, val: 41259.0}, t{from: tu64, to: tu16, val: 41259.0}, t{from: tu64, to: ti32, val: 41259.0}, t{from: tu64, to: tu32, val: 41259.0}, t{from: tu64, to: ti64, val: 41259.0}, t{from: tu64, to: tu64, val: 41259.0}, t{from: tu64, to: tf32, val: 41259.0}, t{from: tu64, to: tf64, val: 41259.0}, t{from: tf32, to: tu16, val: 41259.0}, t{from: tf32, to: ti32, val: 41259.0}, t{from: tf32, to: tu32, val: 41259.0}, t{from: tf32, to: ti64, val: 41259.0}, t{from: tf32, to: tu64, val: 41259.0}, t{from: tf32, to: tf32, val: 41259.0}, t{from: tf32, to: tf64, val: 41259.0}, t{from: tf64, to: tu16, val: 41259.0}, t{from: tf64, to: ti32, val: 41259.0}, t{from: tf64, to: tu32, val: 41259.0}, t{from: tf64, to: ti64, val: 41259.0}, t{from: tf64, to: tu64, val: 41259.0}, t{from: tf64, to: tf32, val: 41259.0}, t{from: tf64, to: tf64, val: 41259.0}, t{from: tu32, to: tu32, val: 3.758096384e+09}, t{from: tu32, to: ti64, val: 3.758096384e+09}, t{from: tu32, to: tu64, val: 3.758096384e+09}, t{from: tu32, to: tf32, val: 3.758096384e+09}, t{from: tu32, to: tf64, val: 3.758096384e+09}, t{from: ti64, to: tu32, val: 3.758096384e+09}, t{from: ti64, to: ti64, val: 3.758096384e+09}, t{from: ti64, to: tu64, val: 3.758096384e+09}, t{from: ti64, to: tf32, val: 3.758096384e+09}, t{from: ti64, to: tf64, val: 3.758096384e+09}, t{from: tu64, to: tu32, val: 3.758096384e+09}, t{from: tu64, to: ti64, val: 3.758096384e+09}, t{from: tu64, to: tu64, val: 3.758096384e+09}, t{from: tu64, to: tf32, val: 3.758096384e+09}, t{from: tu64, to: tf64, val: 3.758096384e+09}, t{from: tf32, to: tu32, val: 3.758096384e+09}, t{from: tf32, to: ti64, val: 3.758096384e+09}, t{from: tf32, to: tu64, val: 3.758096384e+09}, t{from: tf32, to: tf32, val: 3.758096384e+09}, t{from: tf32, to: tf64, val: 3.758096384e+09}, t{from: tf64, to: tu32, val: 3.758096384e+09}, t{from: tf64, to: ti64, val: 3.758096384e+09}, t{from: tf64, to: tu64, val: 3.758096384e+09}, t{from: tf64, to: tf32, val: 3.758096384e+09}, t{from: tf64, to: tf64, val: 3.758096384e+09}, t{from: tu64, to: tu64, val: 1.6717361816799281e+19}, t{from: tu64, to: tf32, val: 1.6717361816799281e+19}, t{from: tu64, to: tf64, val: 1.6717361816799281e+19}, t{from: tf32, to: tu64, val: 1.6717361816799281e+19}, t{from: tf32, to: tf32, val: 1.6717361816799281e+19}, t{from: tf32, to: tf64, val: 1.6717361816799281e+19}, t{from: tf64, to: tu64, val: 1.6717361816799281e+19}, t{from: tf64, to: tf32, val: 1.6717361816799281e+19}, t{from: tf64, to: tf64, val: 1.6717361816799281e+19}}
+    var i i64 = 0
+    for (i < len(x)) {
+        var v f64 = x[i].val
+        var w f64 = 0.0
+        var f i64 = x[i].from
+        var v_t1 i64 = x[i].to
+        v_i81 = 0
+        v_u81 = 0
+        v_i161 = 0
+        v_u161 = 0
+        v_i321 = 0
+        v_u321 = 0
+        v_i641 = 0
+        v_u641 = 0
+        v_f321 = 0.0
+        v_f641 = 0.0
+        switch ((f * 100) + v_t1) {
+        default:
+            print_str("missing case" + " " + i64_to_str(i) + " " + "<go2ao: a float or complex number>" + " " + i64_to_str(f) + " " + i64_to_str(v_t1) + "\n")
+            w = v
+        case ((ti8 * 100) + ti8):
+            v_i81 = i8(v)
+            v_i81 = i8(v_i81)
+            w = f64(v_i81)
+        case ((ti8 * 100) + tu8):
+            v_i81 = i8(v)
+            v_u81 = u8(v_i81)
+            w = f64(v_u81)
+        case ((ti8 * 100) + ti16):
+            v_i81 = i8(v)
+            v_i161 = i16(v_i81)
+            w = f64(v_i161)
+        case ((ti8 * 100) + tu16):
+            v_i81 = i8(v)
+            v_u161 = u16(v_i81)
+            w = f64(v_u161)
+        case ((ti8 * 100) + ti32):
+            v_i81 = i8(v)
+            v_i321 = i32(v_i81)
+            w = f64(v_i321)
+        case ((ti8 * 100) + tu32):
+            v_i81 = i8(v)
+            v_u321 = u32(v_i81)
+            w = f64(v_u321)
+        case ((ti8 * 100) + ti64):
+            v_i81 = i8(v)
+            v_i641 = i64(v_i81)
+            w = f64(v_i641)
+        case ((ti8 * 100) + tu64):
+            v_i81 = i8(v)
+            v_u641 = u64(v_i81)
+            w = f64(v_u641)
+        case ((ti8 * 100) + tf32):
+            v_i81 = i8(v)
+            v_f321 = f32(v_i81)
+            w = f64(v_f321)
+        case ((ti8 * 100) + tf64):
+            v_i81 = i8(v)
+            v_f641 = f64(v_i81)
+            w = f64(v_f641)
+        case ((tu8 * 100) + ti8):
+            v_u81 = u8(v)
+            v_i81 = i8(v_u81)
+            w = f64(v_i81)
+        case ((tu8 * 100) + tu8):
+            v_u81 = u8(v)
+            v_u81 = u8(v_u81)
+            w = f64(v_u81)
+        case ((tu8 * 100) + ti16):
+            v_u81 = u8(v)
+            v_i161 = i16(v_u81)
+            w = f64(v_i161)
+        case ((tu8 * 100) + tu16):
+            v_u81 = u8(v)
+            v_u161 = u16(v_u81)
+            w = f64(v_u161)
+        case ((tu8 * 100) + ti32):
+            v_u81 = u8(v)
+            v_i321 = i32(v_u81)
+            w = f64(v_i321)
+        case ((tu8 * 100) + tu32):
+            v_u81 = u8(v)
+            v_u321 = u32(v_u81)
+            w = f64(v_u321)
+        case ((tu8 * 100) + ti64):
+            v_u81 = u8(v)
+            v_i641 = i64(v_u81)
+            w = f64(v_i641)
+        case ((tu8 * 100) + tu64):
+            v_u81 = u8(v)
+            v_u641 = u64(v_u81)
+            w = f64(v_u641)
+        case ((tu8 * 100) + tf32):
+            v_u81 = u8(v)
+            v_f321 = f32(v_u81)
+            w = f64(v_f321)
+        case ((tu8 * 100) + tf64):
+            v_u81 = u8(v)
+            v_f641 = f64(v_u81)
+            w = f64(v_f641)
+        case ((ti16 * 100) + ti8):
+            v_i161 = i16(v)
+            v_i81 = i8(v_i161)
+            w = f64(v_i81)
+        case ((ti16 * 100) + tu8):
+            v_i161 = i16(v)
+            v_u81 = u8(v_i161)
+            w = f64(v_u81)
+        case ((ti16 * 100) + ti16):
+            v_i161 = i16(v)
+            v_i161 = i16(v_i161)
+            w = f64(v_i161)
+        case ((ti16 * 100) + tu16):
+            v_i161 = i16(v)
+            v_u161 = u16(v_i161)
+            w = f64(v_u161)
+        case ((ti16 * 100) + ti32):
+            v_i161 = i16(v)
+            v_i321 = i32(v_i161)
+            w = f64(v_i321)
+        case ((ti16 * 100) + tu32):
+            v_i161 = i16(v)
+            v_u321 = u32(v_i161)
+            w = f64(v_u321)
+        case ((ti16 * 100) + ti64):
+            v_i161 = i16(v)
+            v_i641 = i64(v_i161)
+            w = f64(v_i641)
+        case ((ti16 * 100) + tu64):
+            v_i161 = i16(v)
+            v_u641 = u64(v_i161)
+            w = f64(v_u641)
+        case ((ti16 * 100) + tf32):
+            v_i161 = i16(v)
+            v_f321 = f32(v_i161)
+            w = f64(v_f321)
+        case ((ti16 * 100) + tf64):
+            v_i161 = i16(v)
+            v_f641 = f64(v_i161)
+            w = f64(v_f641)
+        case ((tu16 * 100) + ti8):
+            v_u161 = u16(v)
+            v_i81 = i8(v_u161)
+            w = f64(v_i81)
+        case ((tu16 * 100) + tu8):
+            v_u161 = u16(v)
+            v_u81 = u8(v_u161)
+            w = f64(v_u81)
+        case ((tu16 * 100) + ti16):
+            v_u161 = u16(v)
+            v_i161 = i16(v_u161)
+            w = f64(v_i161)
+        case ((tu16 * 100) + tu16):
+            v_u161 = u16(v)
+            v_u161 = u16(v_u161)
+            w = f64(v_u161)
+        case ((tu16 * 100) + ti32):
+            v_u161 = u16(v)
+            v_i321 = i32(v_u161)
+            w = f64(v_i321)
+        case ((tu16 * 100) + tu32):
+            v_u161 = u16(v)
+            v_u321 = u32(v_u161)
+            w = f64(v_u321)
+        case ((tu16 * 100) + ti64):
+            v_u161 = u16(v)
+            v_i641 = i64(v_u161)
+            w = f64(v_i641)
+        case ((tu16 * 100) + tu64):
+            v_u161 = u16(v)
+            v_u641 = u64(v_u161)
+            w = f64(v_u641)
+        case ((tu16 * 100) + tf32):
+            v_u161 = u16(v)
+            v_f321 = f32(v_u161)
+            w = f64(v_f321)
+        case ((tu16 * 100) + tf64):
+            v_u161 = u16(v)
+            v_f641 = f64(v_u161)
+            w = f64(v_f641)
+        case ((ti32 * 100) + ti8):
+            v_i321 = i32(v)
+            v_i81 = i8(v_i321)
+            w = f64(v_i81)
+        case ((ti32 * 100) + tu8):
+            v_i321 = i32(v)
+            v_u81 = u8(v_i321)
+            w = f64(v_u81)
+        case ((ti32 * 100) + ti16):
+            v_i321 = i32(v)
+            v_i161 = i16(v_i321)
+            w = f64(v_i161)
+        case ((ti32 * 100) + tu16):
+            v_i321 = i32(v)
+            v_u161 = u16(v_i321)
+            w = f64(v_u161)
+        case ((ti32 * 100) + ti32):
+            v_i321 = i32(v)
+            v_i321 = i32(v_i321)
+            w = f64(v_i321)
+        case ((ti32 * 100) + tu32):
+            v_i321 = i32(v)
+            v_u321 = u32(v_i321)
+            w = f64(v_u321)
+        case ((ti32 * 100) + ti64):
+            v_i321 = i32(v)
+            v_i641 = i64(v_i321)
+            w = f64(v_i641)
+        case ((ti32 * 100) + tu64):
+            v_i321 = i32(v)
+            v_u641 = u64(v_i321)
+            w = f64(v_u641)
+        case ((ti32 * 100) + tf32):
+            v_i321 = i32(v)
+            v_f321 = f32(v_i321)
+            w = f64(v_f321)
+        case ((ti32 * 100) + tf64):
+            v_i321 = i32(v)
+            v_f641 = f64(v_i321)
+            w = f64(v_f641)
+        case ((tu32 * 100) + ti8):
+            v_u321 = u32(v)
+            v_i81 = i8(v_u321)
+            w = f64(v_i81)
+        case ((tu32 * 100) + tu8):
+            v_u321 = u32(v)
+            v_u81 = u8(v_u321)
+            w = f64(v_u81)
+        case ((tu32 * 100) + ti16):
+            v_u321 = u32(v)
+            v_i161 = i16(v_u321)
+            w = f64(v_i161)
+        case ((tu32 * 100) + tu16):
+            v_u321 = u32(v)
+            v_u161 = u16(v_u321)
+            w = f64(v_u161)
+        case ((tu32 * 100) + ti32):
+            v_u321 = u32(v)
+            v_i321 = i32(v_u321)
+            w = f64(v_i321)
+        case ((tu32 * 100) + tu32):
+            v_u321 = u32(v)
+            v_u321 = u32(v_u321)
+            w = f64(v_u321)
+        case ((tu32 * 100) + ti64):
+            v_u321 = u32(v)
+            v_i641 = i64(v_u321)
+            w = f64(v_i641)
+        case ((tu32 * 100) + tu64):
+            v_u321 = u32(v)
+            v_u641 = u64(v_u321)
+            w = f64(v_u641)
+        case ((tu32 * 100) + tf32):
+            v_u321 = u32(v)
+            v_f321 = f32(v_u321)
+            w = f64(v_f321)
+        case ((tu32 * 100) + tf64):
+            v_u321 = u32(v)
+            v_f641 = f64(v_u321)
+            w = f64(v_f641)
+        case ((ti64 * 100) + ti8):
+            v_i641 = i64(v)
+            v_i81 = i8(v_i641)
+            w = f64(v_i81)
+        case ((ti64 * 100) + tu8):
+            v_i641 = i64(v)
+            v_u81 = u8(v_i641)
+            w = f64(v_u81)
+        case ((ti64 * 100) + ti16):
+            v_i641 = i64(v)
+            v_i161 = i16(v_i641)
+            w = f64(v_i161)
+        case ((ti64 * 100) + tu16):
+            v_i641 = i64(v)
+            v_u161 = u16(v_i641)
+            w = f64(v_u161)
+        case ((ti64 * 100) + ti32):
+            v_i641 = i64(v)
+            v_i321 = i32(v_i641)
+            w = f64(v_i321)
+        case ((ti64 * 100) + tu32):
+            v_i641 = i64(v)
+            v_u321 = u32(v_i641)
+            w = f64(v_u321)
+        case ((ti64 * 100) + ti64):
+            v_i641 = i64(v)
+            v_i641 = i64(v_i641)
+            w = f64(v_i641)
+        case ((ti64 * 100) + tu64):
+            v_i641 = i64(v)
+            v_u641 = u64(v_i641)
+            w = f64(v_u641)
+        case ((ti64 * 100) + tf32):
+            v_i641 = i64(v)
+            v_f321 = f32(v_i641)
+            w = f64(v_f321)
+        case ((ti64 * 100) + tf64):
+            v_i641 = i64(v)
+            v_f641 = f64(v_i641)
+            w = f64(v_f641)
+        case ((tu64 * 100) + ti8):
+            v_u641 = u64(v)
+            v_i81 = i8(v_u641)
+            w = f64(v_i81)
+        case ((tu64 * 100) + tu8):
+            v_u641 = u64(v)
+            v_u81 = u8(v_u641)
+            w = f64(v_u81)
+        case ((tu64 * 100) + ti16):
+            v_u641 = u64(v)
+            v_i161 = i16(v_u641)
+            w = f64(v_i161)
+        case ((tu64 * 100) + tu16):
+            v_u641 = u64(v)
+            v_u161 = u16(v_u641)
+            w = f64(v_u161)
+        case ((tu64 * 100) + ti32):
+            v_u641 = u64(v)
+            v_i321 = i32(v_u641)
+            w = f64(v_i321)
+        case ((tu64 * 100) + tu32):
+            v_u641 = u64(v)
+            v_u321 = u32(v_u641)
+            w = f64(v_u321)
+        case ((tu64 * 100) + ti64):
+            v_u641 = u64(v)
+            v_i641 = i64(v_u641)
+            w = f64(v_i641)
+        case ((tu64 * 100) + tu64):
+            v_u641 = u64(v)
+            v_u641 = u64(v_u641)
+            w = f64(v_u641)
+        case ((tu64 * 100) + tf32):
+            v_u641 = u64(v)
+            v_f321 = f32(v_u641)
+            w = f64(v_f321)
+        case ((tu64 * 100) + tf64):
+            v_u641 = u64(v)
+            v_f641 = f64(v_u641)
+            w = f64(v_f641)
+        case ((tf32 * 100) + ti8):
+            v_f321 = f32(v)
+            v_i81 = i8(v_f321)
+            w = f64(v_i81)
+        case ((tf32 * 100) + tu8):
+            v_f321 = f32(v)
+            v_u81 = u8(v_f321)
+            w = f64(v_u81)
+        case ((tf32 * 100) + ti16):
+            v_f321 = f32(v)
+            v_i161 = i16(v_f321)
+            w = f64(v_i161)
+        case ((tf32 * 100) + tu16):
+            v_f321 = f32(v)
+            v_u161 = u16(v_f321)
+            w = f64(v_u161)
+        case ((tf32 * 100) + ti32):
+            v_f321 = f32(v)
+            v_i321 = i32(v_f321)
+            w = f64(v_i321)
+        case ((tf32 * 100) + tu32):
+            v_f321 = f32(v)
+            v_u321 = u32(v_f321)
+            w = f64(v_u321)
+        case ((tf32 * 100) + ti64):
+            v_f321 = f32(v)
+            v_i641 = i64(v_f321)
+            w = f64(v_i641)
+        case ((tf32 * 100) + tu64):
+            v_f321 = f32(v)
+            v_u641 = u64(v_f321)
+            w = f64(v_u641)
+        case ((tf32 * 100) + tf32):
+            v_f321 = f32(v)
+            v_f321 = f32(v_f321)
+            w = f64(v_f321)
+        case ((tf32 * 100) + tf64):
+            v_f321 = f32(v)
+            v_f641 = f64(v_f321)
+            w = f64(v_f641)
+        case ((tf64 * 100) + ti8):
+            v_f641 = f64(v)
+            v_i81 = i8(v_f641)
+            w = f64(v_i81)
+        case ((tf64 * 100) + tu8):
+            v_f641 = f64(v)
+            v_u81 = u8(v_f641)
+            w = f64(v_u81)
+        case ((tf64 * 100) + ti16):
+            v_f641 = f64(v)
+            v_i161 = i16(v_f641)
+            w = f64(v_i161)
+        case ((tf64 * 100) + tu16):
+            v_f641 = f64(v)
+            v_u161 = u16(v_f641)
+            w = f64(v_u161)
+        case ((tf64 * 100) + ti32):
+            v_f641 = f64(v)
+            v_i321 = i32(v_f641)
+            w = f64(v_i321)
+        case ((tf64 * 100) + tu32):
+            v_f641 = f64(v)
+            v_u321 = u32(v_f641)
+            w = f64(v_u321)
+        case ((tf64 * 100) + ti64):
+            v_f641 = f64(v)
+            v_i641 = i64(v_f641)
+            w = f64(v_i641)
+        case ((tf64 * 100) + tu64):
+            v_f641 = f64(v)
+            v_u641 = u64(v_f641)
+            w = f64(v_u641)
+        case ((tf64 * 100) + tf32):
+            v_f641 = f64(v)
+            v_f321 = f32(v_f641)
+            w = f64(v_f321)
+        case ((tf64 * 100) + tf64):
+            v_f641 = f64(v)
+            v_f641 = f64(v_f641)
+            w = f64(v_f641)
+        }
+        if (v != w) {
+            print_str(i64_to_str(i) + " " + "<go2ao: a float or complex number>" + " " + "<go2ao: a float or complex number>" + " " + i64_to_str(f) + " " + i64_to_str(v_t1) + "\n")
+        }
+        i = (i + 1)
+    }
+}

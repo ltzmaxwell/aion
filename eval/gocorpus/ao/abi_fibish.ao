@@ -1,0 +1,21 @@
+// Translated by src/go2ao from Go's test/abi/fibish.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(x i64) (i64, i64) {
+    if (x < 3) {
+        return 0, x
+    }
+    go_t1, go_t2 := f((x - 2))
+    var a i64 = go_t1
+    var b i64 = go_t2
+    go_t3, go_t4 := f((x - 1))
+    var c i64 = go_t3
+    var d i64 = go_t4
+    return (a + d), (b + c)
+}
+func main() {
+    var v_x1 i64 = 40
+    go_t5, go_t6 := f(v_x1)
+    var v_a1 i64 = go_t5
+    var v_b1 i64 = go_t6
+    print_str(("f(" + i64_to_str(v_x1) + ")=" + i64_to_str(v_a1) + "," + i64_to_str(v_b1) + "\n"))
+}

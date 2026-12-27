@@ -1,0 +1,19 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug028.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func Alloc(i i64) i64 {
+    switch i {
+    default:
+        return 5
+    case 1:
+        return 1
+    case 10:
+        return 10
+    }
+    return 0
+}
+func main() {
+    var s i64 = Alloc(7)
+    if (s != 5) {
+        assert(false, "panic: bad")
+    }
+}

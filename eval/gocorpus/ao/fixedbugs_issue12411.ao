@@ -1,0 +1,11 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue12411.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var x i64 = f(4)
+    if (x != 0) {
+        print_str("BUG: x=" + " " + i64_to_str(x) + "\n")
+    }
+}
+func f(v_x1 i64) i64 {
+    return (((((2 * v_x1)) % 3)) % ((2 % (((i64(i64(v_x1) << i64(2))) ^ ((v_x1 % 3)))))))
+}

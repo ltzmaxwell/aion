@@ -1,0 +1,11 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug142.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func panic1(s str) bool {
+    print_str(s)
+    assert(false, "panic")
+    assert(false, "unreachable")
+}
+func main() {
+    var x bool = ((false && panic1("first")) && panic1("second"))
+    x = (((x == true) && panic1("first")) && panic1("second"))
+}

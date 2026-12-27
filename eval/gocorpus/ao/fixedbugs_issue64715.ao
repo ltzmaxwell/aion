@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue64715.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func boolInt32(b bool) i32 {
+    if b {
+        return 1
+    }
+    return 0
+}
+func f(left u16, right i32) u16 {
+    var r u16 = 0
+    return u16(i64(left) >> i64(right))
+}
+func main() {
+    var n u16 = 65535
+    print_str(i64_to_str(f(n, boolInt32((i64(u16(n ^ n)) > 1)))) + "\n")
+}

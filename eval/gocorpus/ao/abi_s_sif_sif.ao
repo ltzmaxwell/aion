@@ -1,0 +1,19 @@
+// Translated by src/go2ao from Go's test/abi/s_sif_sif.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type P struct {
+    a i8
+    x f64
+}
+type T struct {
+    d P
+    e P
+}
+func G(t T) f64 {
+    return ((f64((t.d.a + t.e.a)) + t.d.x) + t.e.x)
+}
+func main() {
+    var v_x1 f64 = G(T{d: P{a: 10, x: 20.0}, e: P{a: 30, x: 40.0}})
+    if (v_x1 != 100.0) {
+        print_str(("FAIL, Expected 100, got " + "<go2ao: verb f>" + "\n"))
+    }
+}

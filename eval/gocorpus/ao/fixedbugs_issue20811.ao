@@ -1,0 +1,11 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue20811.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var i i64 = g()
+    _ = u8(("x")[i32(i)])
+    var j i64 = g()
+    _ = ("x")[:i32(j)]
+}
+func g() i64 {
+    return 4398046511104
+}

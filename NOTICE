@@ -19,6 +19,9 @@ Third-Party Notices and Attributions
    library (`runtime/softfloat64.go`), Copyright 2009 The Go Authors,
    licensed under the BSD 3-Clause License.
 
+   The programs in `eval/gocorpus/` are translated from Go's `test/` folder,
+   Copyright The Go Authors, BSD 3-Clause (`eval/gocorpus/LICENSE`).
+
 2. TweetNaCl (Public Domain)
    The embedded Ed25519 / SHA-512 C runtime primitives in
    `src/runtime_crypto.go` are adapted from TweetNaCl (Daniel J. Bernstein,

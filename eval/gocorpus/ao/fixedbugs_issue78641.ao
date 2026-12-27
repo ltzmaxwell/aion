@@ -1,0 +1,17 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue78641.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const intSize = 64
+const minInt = -9223372036854775808
+func main() {
+    f()
+}
+func f() {
+    var i i64 = 0
+    for true {
+        if (i < 0) {
+            return
+        }
+        i = (i + minInt)
+    }
+    assert(false, "panic: unreachable")
+}

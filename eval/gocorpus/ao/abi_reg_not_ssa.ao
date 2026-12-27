@@ -1,0 +1,36 @@
+// Translated by src/go2ao from Go's test/abi/reg_not_ssa.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type T struct {
+    a i64
+    b i64
+    c i64
+    d i64
+    e i64
+}
+func F() {
+    var go_t1 T = g()
+    var go_t2 T = g()
+    var v_a1 T = go_t1
+    var v_b1 T = go_t2
+    h(v_b1, v_b1)
+    h(v_a1, g())
+    if (v_a1.a == 1) {
+        v_a1 = g()
+    }
+    h(v_a1, v_a1)
+}
+func g() T {
+    return T{a: 1, b: 2, c: 3, d: 4, e: 5}
+}
+func h(s T, t T) {
+    if !go_eq_T(s, t) {
+        print_str("NEQ" + "\n")
+    }
+}
+func main() {
+    F()
+}
+
+func go_eq_T(a T, b T) bool {
+    return true && (a.a == b.a) && (a.b == b.b) && (a.c == b.c) && (a.d == b.d) && (a.e == b.e)
+}

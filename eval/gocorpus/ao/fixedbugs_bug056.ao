@@ -1,0 +1,14 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug056.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func frexp() (i64, f64) {
+    var a i64 = 0
+    var b f64 = 0.0
+    return 1, 2.0
+}
+func main() {
+    go_t3, go_t4 := frexp()
+    var v_a1 i64 = go_t3
+    var v_b1 f64 = go_t4
+    var go_t5 i64 = v_a1
+    var go_t6 f64 = v_b1
+}

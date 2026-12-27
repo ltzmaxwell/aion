@@ -1,0 +1,28 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue24799.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const LevelBad str = "badvals"
+const LevelNone str = "No"
+const LevelMetadata str = "Metadata"
+const LevelRequest str = "Request"
+const LevelRequestResponse str = "RequestResponse"
+func ordLevel(l str) i64 {
+    switch l {
+    case LevelMetadata:
+        return 1
+    case LevelRequest:
+        return 2
+    case LevelRequestResponse:
+        return 3
+    default:
+        return 0
+    }
+    assert(false, "unreachable")
+}
+func v_test1(v_l1 str) {
+    if (ordLevel(v_l1) < ordLevel(LevelMetadata)) {
+        print_str(("OK\n"))
+    }
+}
+func main() {
+    v_test1(LevelMetadata)
+}

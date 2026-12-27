@@ -1,0 +1,20 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue12133.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var want u64 = 48
+    var got u64 = f1(48)
+    if (got != want) {
+        print_str("got" + " " + go_u64(got) + " " + ", wanted" + " " + go_u64(want) + "\n")
+        assert(false, "panic: bad")
+    }
+}
+func f1(v1 u64) u64 {
+    return u64(u64(v1) >> u64((((i64(i64(1) >> i64(v1))) + (i64(i64(1) >> i64(v1)))))))
+}
+
+func go_u64(n u64) str {
+    if n < 10 {
+        return i64_to_str(i64(n))
+    }
+    return i64_to_str(i64(n / 10)) + i64_to_str(i64(n % 10))
+}

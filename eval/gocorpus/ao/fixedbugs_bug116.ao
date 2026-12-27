@@ -1,0 +1,29 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug116.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var bad bool = false
+    if false {
+        print_str("-5>>1 =" + " " + i64_to_str(((-5) >> 1)) + " " + "want -3" + "\n")
+        bad = true
+    }
+    if false {
+        print_str("-4>>1 =" + " " + i64_to_str(((-4) >> 1)) + " " + "want -2" + "\n")
+        bad = true
+    }
+    if false {
+        print_str("-3>>1 =" + " " + i64_to_str(((-3) >> 1)) + " " + "want -2" + "\n")
+        bad = true
+    }
+    if false {
+        print_str("-2>>1 =" + " " + i64_to_str(((-2) >> 1)) + " " + "want -1" + "\n")
+        bad = true
+    }
+    if false {
+        print_str("-1>>1 =" + " " + i64_to_str(((-1) >> 1)) + " " + "want -1" + "\n")
+        bad = true
+    }
+    if bad {
+        print_str("errors" + "\n")
+        assert(false, "panic: fail")
+    }
+}

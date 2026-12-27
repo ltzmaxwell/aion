@@ -1,0 +1,78 @@
+// Translated by src/go2ao from Go's test/if.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func assertequal(is i64, shouldbe i64, msg str) {
+    if (is != shouldbe) {
+        print_str("assertion fail" + msg + "\n")
+        print_str(i64_to_str(1))
+        assert(false, "panic")
+    }
+}
+func main() {
+    var i5 i64 = 5
+    var i7 i64 = 7
+    var count i64 = 0
+    count = 0
+    if true {
+        count = (count + 1)
+    }
+    assertequal(count, 1, "if true")
+    count = 0
+    if false {
+        count = (count + 1)
+    }
+    assertequal(count, 0, "if false")
+    count = 0
+    var one i64 = 1
+    if true {
+        count = (count + one)
+    }
+    assertequal(count, 1, "if true one")
+    count = 0
+    var v_one1 i64 = 1
+    if false {
+        count = (count + 1)
+        _ = v_one1
+    }
+    assertequal(count, 0, "if false one")
+    count = 0
+    if (i5 < i7) {
+        count = (count + 1)
+    }
+    assertequal(count, 1, "if cond")
+    count = 0
+    if true {
+        count = (count + 1)
+    } else {
+        count = (count - 1)
+    }
+    assertequal(count, 1, "if else true")
+    count = 0
+    if false {
+        count = (count + 1)
+    } else {
+        count = (count - 1)
+    }
+    assertequal(count, (-1), "if else false")
+    count = 0
+    var t i64 = 1
+    if false {
+        count = (count + 1)
+        _ = t
+        var v_t1 i64 = 7
+        _ = v_t1
+    } else {
+        count = (count - t)
+    }
+    assertequal(count, (-1), "if else false var")
+    count = 0
+    var v_t2 i64 = 1
+    if false {
+        count = (count + 1)
+        var v_t3 i64 = 7
+        _ = v_t3
+    } else {
+        count = (count - v_t2)
+    }
+    _ = v_t2
+    assertequal(count, (-1), "if else false var outside")
+}

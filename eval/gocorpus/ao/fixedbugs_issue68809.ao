@@ -1,0 +1,15 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue68809.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var cnt i64 = 0
+    var i i64 = 1
+    for (i <= 11) {
+        if ((i - 6) > 4) {
+            cnt = (cnt + 1)
+        }
+        i = (i + 1)
+    }
+    if (cnt != 1) {
+        assert(false, "panic: bad")
+    }
+}

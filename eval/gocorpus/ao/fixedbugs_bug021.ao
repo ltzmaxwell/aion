@@ -1,0 +1,7 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug021.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var s1 str = "hi"
+    var s2 str = "ho"
+    s1 = (s1 + s2)
+}

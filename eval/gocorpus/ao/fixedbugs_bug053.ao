@@ -1,0 +1,6 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug053.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var v_len1 i64 = 0
+    _ = v_len1
+}

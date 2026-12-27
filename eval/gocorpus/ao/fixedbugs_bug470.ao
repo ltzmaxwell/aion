@@ -1,0 +1,11 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug470.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const F32 f64 = 0.009999999776482582
+const F64 f64 = 0.01
+func main() {
+    var F f64 = 0.009999999776482582
+    if (F != 0.009999999776482582) {
+        print_str(("F=" + "<go2ao: verb g>" + ", want " + "<go2ao: verb g>"))
+        assert(false, "panic")
+    }
+}

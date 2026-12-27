@@ -1,0 +1,10 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug048.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var m1 Map[i64, i64] = func() Map[i64, i64] {
+        var go_t1 = make(Map[i64, i64])
+        map_set(mut go_t1, 7, 8)
+        return go_t1
+    }()
+    _ = m1
+}

@@ -1,0 +1,17 @@
+// Translated by src/go2ao from Go's test/ken/simpvar.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var x i64 = 0
+    var y i64 = 0
+    x = 15
+    y = 20
+    var v_x1 i64 = 0
+    v_x1 = 25
+    y = 25
+    _ = v_x1
+    x = (x + y)
+    if ((x != 40)) {
+        print_str(i64_to_str(x))
+        assert(false, "panic")
+    }
+}

@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug368.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(n i64) i64 {
+    var s i64 = 0
+    var i i64 = 0
+    for (i < n) {
+        s = (s + i64(i64(i) >> i64(1)))
+        i = (i + 1)
+    }
+    return s
+}
+func main() {
+    var x i64 = (-f(100))
+    if (x != (-2450)) {
+        print_str(i64_to_str(x) + "\n")
+        assert(false, "panic: broken")
+    }
+}

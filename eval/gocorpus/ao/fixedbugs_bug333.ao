@@ -1,0 +1,6 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug333.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var ts str = ""
+    _ = str_to_bytes(ts)
+}

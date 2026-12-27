@@ -1,0 +1,31 @@
+// Translated by src/go2ao from Go's test/abi/leaf2.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type i4 struct {
+    a i64
+    b i64
+    c i64
+    d i64
+}
+func F(x i4) i4 {
+    var ab i64 = (x.a + x.b)
+    var bc i64 = (x.b + x.c)
+    var cd i64 = (x.c + x.d)
+    var ad i64 = (x.a + x.d)
+    var ba i64 = (x.a - x.b)
+    var cb i64 = (x.b - x.c)
+    var dc i64 = (x.c - x.d)
+    var da i64 = (x.a - x.d)
+    return i4{a: ((ab * bc) + da), b: ((cd * ad) + cb), c: ((ba * cb) + ad), d: ((dc * da) + bc)}
+}
+func main() {
+    var v_x1 i4 = i4{a: 1, b: 2, c: 3, d: 4}
+    var y i4 = v_x1
+    var z i4 = F(v_x1)
+    if !go_eq_i4((i4{a: 12, b: 34, c: 6, d: 8}), z) {
+        print_str(("y=" + "<go2ao: verb v>" + ", z=" + "<go2ao: verb v>" + "\n"))
+    }
+}
+
+func go_eq_i4(a i4, b i4) bool {
+    return true && (a.a == b.a) && (a.b == b.b) && (a.c == b.c) && (a.d == b.d)
+}

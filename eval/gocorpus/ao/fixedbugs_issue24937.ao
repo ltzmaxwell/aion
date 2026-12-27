@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue24937.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var x []u8 = []u8{97}
+    switch bytes_to_str(x) {
+    case func() str {
+        x[0] = 98
+        return "b"
+    }():
+        assert(false, "panic: FAIL")
+    }
+}

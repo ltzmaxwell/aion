@@ -1,0 +1,11 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug101.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var a []i64 = []i64{1, 2, 3}
+    if (len(a) != 3) {
+        assert(false, "panic: array len")
+    }
+    if (((a[0] != 1) || (a[1] != 2)) || (a[2] != 3)) {
+        assert(false, "panic: array contents")
+    }
+}

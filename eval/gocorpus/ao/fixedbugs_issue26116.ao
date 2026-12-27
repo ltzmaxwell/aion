@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue26116.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var s []i64 = []i64{0, 1, 2}
+    var i i64 = 1
+    for ((i > 0) && (s[i] != 2)) {
+        i = (i + 1)
+    }
+    if (i != 2) {
+        assert(false, "panic: loop didn't run")
+    }
+}

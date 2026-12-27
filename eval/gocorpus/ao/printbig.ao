@@ -1,0 +1,6 @@
+// Translated by src/go2ao from Go's test/printbig.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    print_str(i64_to_str(-9223372036854775808) + "\n")
+    print_str(i64_to_str(9223372036854775807) + "\n")
+}

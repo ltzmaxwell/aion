@@ -1,0 +1,24 @@
+// Translated by src/go2ao from Go's test/abi/f_ret_z_not.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type Z struct {
+}
+type NZ struct {
+    x i64
+    y i64
+}
+func f(v_x1 i64, v_y1 i64) (Z, NZ, Z) {
+    var z Z = Z{}
+    return z, NZ{x: v_x1, y: v_y1}, z
+}
+func g() (Z, NZ, Z) {
+    go_t1, go_t2, go_t3 := f(3, 4)
+    var a Z = go_t1
+    var b NZ = go_t2
+    var c Z = go_t3
+    return c, b, a
+}
+func main() {
+    _, go_t4, _ := g()
+    var v_b1 NZ = go_t4
+    print_str(i64_to_str((v_b1.x + v_b1.y)) + "\n")
+}

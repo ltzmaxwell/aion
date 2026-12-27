@@ -1,0 +1,13 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug006.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const x f64 = 0.0
+const g f64 = 4.5
+func main() {
+    if false {
+        print_str("zero\n")
+    }
+    if false {
+        print_str(" fail\n")
+        assert(false, "os.Exit")
+    }
+}

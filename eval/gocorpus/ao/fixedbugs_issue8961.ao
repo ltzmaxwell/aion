@@ -1,0 +1,14 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue8961.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type small struct {
+    a i64
+}
+func main() {
+    var foo small = small{}
+    foo.a = 1
+    foo = small{}
+    if (foo.a != 0) {
+        print_str("expected foo.a to be 0, was" + " " + i64_to_str(foo.a) + "\n")
+        assert(false, "panic: composite literal not filled in")
+    }
+}

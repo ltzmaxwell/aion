@@ -1,0 +1,19 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue27829.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(x u64) u64 {
+    return ((u64(u64(x) >> u64(48))) & (18446744073709551615 - (16384)))
+}
+func main() {
+    var bad bool = false
+    var go_t1 u64 = f(18446744073709551615)
+    var go_t2 u64 = 49151
+    var got u64 = go_t1
+    var want u64 = go_t2
+    if (got != want) {
+        print_str(("got " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>" + "\n"))
+        bad = true
+    }
+    if bad {
+        assert(false, "panic: bad")
+    }
+}

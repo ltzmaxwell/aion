@@ -1,0 +1,28 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug436.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func foo() (i64, i64) {
+    return 1, 2
+}
+func main() {
+    go_t1, go_t2 := foo()
+    var a i64 = go_t1
+    var b i64 = go_t2
+    var c i64 = b
+    var d i64 = (b + 1)
+    if (a != 1) {
+        print_str(i64_to_str(a))
+        assert(false, "panic")
+    }
+    if (b != 2) {
+        print_str(i64_to_str(b))
+        assert(false, "panic")
+    }
+    if (c != 2) {
+        print_str(i64_to_str(c))
+        assert(false, "panic")
+    }
+    if (d != 3) {
+        print_str(i64_to_str(d))
+        assert(false, "panic")
+    }
+}

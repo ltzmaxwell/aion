@@ -1,0 +1,20 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue11326b.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var x f64 = 10.0
+    if (x != 10.0) {
+        print_str("incorrect value:" + " " + "<go2ao: a float or complex number>" + "\n")
+    }
+    var v_x1 f64 = 10.0
+    if (v_x1 != 10.0) {
+        print_str("incorrect value:" + " " + "<go2ao: a float or complex number>" + "\n")
+    }
+    var v_x2 f64 = 10.0
+    if (v_x2 != 10.0) {
+        print_str("incorrect value:" + " " + "<go2ao: a float or complex number>" + "\n")
+    }
+    var v_x3 f64 = 10.0
+    if (v_x3 != 10.0) {
+        print_str("incorrect value:" + " " + "<go2ao: a float or complex number>" + "\n")
+    }
+}

@@ -1,0 +1,36 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue5607.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func Panic() (i64, i64) {
+    assert(false, "panic: omg")
+    return 1, 2
+}
+func main() {
+    var Test func() = func() {
+        var mymap Map[str, str] = func() Map[str, str] {
+            var go_t1 = make(Map[str, str])
+            map_set(mut go_t1, "a", "b")
+            return go_t1
+        }()
+        innerTest := func() {
+            var go_t2 str = "a"
+            var go_t3 str = map_get(mymap, go_t2)
+            var go_t4 bool = map_has(mymap, go_t2)
+            _ = go_t3
+            var x bool = go_t4
+            print_str(go_bool(x) + "\n")
+        }
+        innerTest()
+    }
+    var Test2 func() = func() {
+        _, go_t5 := Panic()
+        var v_x1 i64 = go_t5
+        _ = v_x1
+    }
+}
+
+func go_bool(b bool) str {
+    if b {
+        return "true"
+    }
+    return "false"
+}

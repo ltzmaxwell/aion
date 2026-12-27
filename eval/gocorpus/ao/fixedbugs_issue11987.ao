@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue11987.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var v i64 = 2147483648
+    var s str = (go_bool((i64(i64(v) >> i64(32)) == 0)))
+    if (s != "true") {
+        print_str(("BUG: v>>32 == 0 evaluated as " + "<go2ao: verb q>" + "\n"))
+    }
+}
+
+func go_bool(b bool) str {
+    if b {
+        return "true"
+    }
+    return "false"
+}

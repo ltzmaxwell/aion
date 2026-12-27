@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue30566a.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func ident(s str) str {
+    return s
+}
+func returnSecond(x bool, v_s1 str) str {
+    return v_s1
+}
+func identWrapper(v_s2 str) str {
+    return ident(v_s2)
+}
+func main() {
+    var got str = returnSecond(((false || (identWrapper("bad") != ""))), ident("good"))
+    if (got != "good") {
+        print_str(("wanted \"good\", got \"" + got + "\""))
+        assert(false, "panic")
+    }
+}

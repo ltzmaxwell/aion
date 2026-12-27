@@ -1,0 +1,19 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue59572.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func foo() {
+    print_str("foo" + "\n")
+}
+func main() {
+    var list []func() = []func(){func() {
+        print_str("1" + "\n")
+    }, func() {
+        print_str("2" + "\n")
+    }, func() {
+        print_str("3" + "\n")
+    }}
+    var v_fn1 func() = foo
+    for _, go_t2 := range list {
+        v_fn1 = go_t2
+        v_fn1()
+    }
+}

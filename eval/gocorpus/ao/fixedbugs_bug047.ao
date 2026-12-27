@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug047.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type T struct {
+    s str
+    f f64
+}
+func main() {
+    var v_s1 str = "hello"
+    var v_f1 f64 = 0.2
+    var t T = T{s: v_s1, f: v_f1}
+    var m0 Map[i64, i64] = func() Map[i64, i64] {
+        var go_t1 = make(Map[i64, i64])
+        map_set(mut go_t1, 7, 8)
+        return go_t1
+    }()
+    var go_t2 T = t
+    var go_t3 Map[i64, i64] = m0
+}

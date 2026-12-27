@@ -1,0 +1,21 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue54632.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    bug1()
+    bug2(fail)
+}
+func bug1() {
+    var v_fn1 func() = fail
+    v_fn1 = pass
+    v_fn1()
+}
+func bug2(go_t1 func()) {
+    var v_fn2 func() = go_t1
+    v_fn2 = pass
+    v_fn2()
+}
+func pass() {
+}
+func fail() {
+    assert(false, "panic: FAIL")
+}

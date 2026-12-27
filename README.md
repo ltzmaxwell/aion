@@ -211,6 +211,7 @@ make playground
 | [`docs/CASE_STUDY_PROTOCOL_CORE.md`](docs/CASE_STUDY_PROTOCOL_CORE.md) | **Flagship Case Study 3:** Formally verified protocol cores (Tendermint2/HotStuff BFT safety + quorum intersection, Uniswap v2 nonlinear AMM DEX `k' >= k` & LP conservation, persistent Merkle AVL tree with LL/LR/RR/RL balance, BST & SHA-256 root proofs) — dual-backend `silicon+carbon` (70 fns, 348 Viper VCs), 9 Lean 4 zero-`sorry` kernel proofs, 7 stock `z3 unsat` VCs, 6 red-team exploits rejected, and 16 compiler/prover UX improvements |
 | [`BENCHMARKS.md`](BENCHMARKS.md) | Honest, reproducible 4-way cross-language benchmarks (`Aion` vs `Go` vs `Rust` vs `C11`) |
 | [`COMPATIBILITY.md`](COMPATIBILITY.md) | Versioning policy, platform support tiers, and pre-`v1.0` compatibility contract |
+| [`docs/DIFFERENCES_FROM_GO.md`](docs/DIFFERENCES_FROM_GO.md) | Porting from Go: what looks the same and acts differently, each example run on both |
 | [`docs/MIGRATION.md`](docs/MIGRATION.md) | Moving code from `v0.8.0-dev` or earlier to `v0.1.0-dev` |
 | [`DESIGN.md`](DESIGN.md) | Core design charter, the 5 language laws, and compiler pipeline |
 | [`docs/GUIDE.md`](docs/GUIDE.md) | **Learn Aion** — 9-chapter quick start (`Chapters 0–8`) for Go developers (also interactive via `make playground`) |

@@ -1,0 +1,31 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug279.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var n u64 = 8
+    if ((n != 4) && (n != 8)) {
+        print_str("BUG sizeof 0" + " " + go_u64(n) + "\n")
+        return
+    }
+    n = 8
+    if ((n != 4) && (n != 8)) {
+        print_str("BUG alignof 0" + " " + go_u64(n) + "\n")
+        return
+    }
+    n = 16
+    if ((n != 8) && (n != 16)) {
+        print_str("BUG sizeof \"\"" + " " + go_u64(n) + "\n")
+        return
+    }
+    n = 8
+    if ((n != 4) && (n != 8)) {
+        print_str("BUG alignof \"\"" + " " + go_u64(n) + "\n")
+        return
+    }
+}
+
+func go_u64(n u64) str {
+    if n < 10 {
+        return i64_to_str(i64(n))
+    }
+    return i64_to_str(i64(n / 10)) + i64_to_str(i64(n % 10))
+}

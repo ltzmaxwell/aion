@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug008.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var i5 i64 = 5
+    switch {
+    case (i5 < 5):
+        var dummy i64 = 0
+        _ = dummy
+    case (i5 == 5):
+        var v_dummy1 i64 = 0
+        _ = v_dummy1
+    case (i5 > 5):
+        var v_dummy2 i64 = 0
+        _ = v_dummy2
+    }
+}

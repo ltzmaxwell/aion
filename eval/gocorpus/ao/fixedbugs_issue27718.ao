@@ -1,0 +1,76 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue27718.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func add64(x f64) f64 {
+    return (x + 0.0)
+}
+func testAdd64() {
+    var zero f64 = 0.0
+    var inf f64 = (1.0 / zero)
+    var negZero f64 = (-1.0 / inf)
+    if ((1.0 / add64(negZero)) != inf) {
+        assert(false, "panic: negZero+0 != posZero (64 bit)")
+    }
+}
+func sub64(v_x1 f64) f64 {
+    return (v_x1 - 0.0)
+}
+func testSub64() {
+    var v_zero1 f64 = 0.0
+    var v_inf1 f64 = (1.0 / v_zero1)
+    var v_negZero1 f64 = (-1.0 / v_inf1)
+    if ((1.0 / sub64(v_negZero1)) != (-v_inf1)) {
+        assert(false, "panic: negZero-0 != negZero (64 bit)")
+    }
+}
+func neg64(v_x2 f64) f64 {
+    return (-v_x2)
+}
+func testNeg64() {
+    var v_zero2 f64 = 0.0
+    var v_inf2 f64 = (1.0 / v_zero2)
+    var v_negZero2 f64 = (-1.0 / v_inf2)
+    if ((1.0 / neg64(v_negZero2)) != v_inf2) {
+        assert(false, "panic: -negZero != posZero (64 bit)")
+    }
+}
+func add32(v_x3 f32) f32 {
+    return (v_x3 + 0.0)
+}
+func testAdd32() {
+    var v_zero3 f32 = 0.0
+    var v_inf3 f32 = (1.0 / v_zero3)
+    var v_negZero3 f32 = (-1.0 / v_inf3)
+    if ((1.0 / add32(v_negZero3)) != v_inf3) {
+        assert(false, "panic: negZero+0 != posZero (32 bit)")
+    }
+}
+func sub32(v_x4 f32) f32 {
+    return (v_x4 - 0.0)
+}
+func testSub32() {
+    var v_zero4 f32 = 0.0
+    var v_inf4 f32 = (1.0 / v_zero4)
+    var v_negZero4 f32 = (-1.0 / v_inf4)
+    if ((1.0 / sub32(v_negZero4)) != (-v_inf4)) {
+        assert(false, "panic: negZero-0 != negZero (32 bit)")
+    }
+}
+func neg32(v_x5 f32) f32 {
+    return (-v_x5)
+}
+func testNeg32() {
+    var v_zero5 f32 = 0.0
+    var v_inf5 f32 = (1.0 / v_zero5)
+    var v_negZero5 f32 = (-1.0 / v_inf5)
+    if ((1.0 / neg32(v_negZero5)) != v_inf5) {
+        assert(false, "panic: -negZero != posZero (32 bit)")
+    }
+}
+func main() {
+    testAdd64()
+    testSub64()
+    testNeg64()
+    testAdd32()
+    testSub32()
+    testNeg32()
+}

@@ -1,0 +1,9 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug317.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var x []u64 = []u64{0}
+    x[0] = (x[0] & (18446744073709551615 - f()))
+}
+func f() u64 {
+    return u64((1 << 31))
+}

@@ -1,0 +1,218 @@
+// Translated by src/go2ao from Go's test/armimm.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const c32a = 11141341
+const c32s = 16776960
+const c64a = 47851696654647398
+const c64s = 72056494531542784
+func add32a(x u32) u32 {
+    return (x + c32a)
+}
+func add32s(v_x1 u32) u32 {
+    return (v_x1 + c32s)
+}
+func sub32a(v_x2 u32) u32 {
+    return (v_x2 - c32a)
+}
+func sub32s(v_x3 u32) u32 {
+    return (v_x3 - c32s)
+}
+func or32(v_x4 u32) u32 {
+    return u32(v_x4 | c32a)
+}
+func xor32(v_x5 u32) u32 {
+    return u32(v_x5 ^ c32a)
+}
+func subr32a(v_x6 u32) u32 {
+    return (c32a - v_x6)
+}
+func subr32s(v_x7 u32) u32 {
+    return (c32s - v_x7)
+}
+func bic32(v_x8 u32) u32 {
+    return u32(v_x8 & (4294967295 - c32a))
+}
+func add64a(v_x9 u64) u64 {
+    return (v_x9 + c64a)
+}
+func add64s(v_x10 u64) u64 {
+    return (v_x10 + c64s)
+}
+func sub64a(v_x11 u64) u64 {
+    return (v_x11 - c64a)
+}
+func sub64s(v_x12 u64) u64 {
+    return (v_x12 - c64s)
+}
+func or64(v_x13 u64) u64 {
+    return (v_x13 | c64a)
+}
+func xor64(v_x14 u64) u64 {
+    return (v_x14 ^ c64a)
+}
+func subr64a(v_x15 u64) u64 {
+    return (c64a - v_x15)
+}
+func subr64s(v_x16 u64) u64 {
+    return (c64s - v_x16)
+}
+func bic64(v_x17 u64) u64 {
+    return (v_x17 & (18446744073709551615 - c64a))
+}
+func main() {
+    test32()
+    test64()
+}
+func test32() {
+    var a u32 = 286331153
+    var want u32 = 0
+    var got u32 = 0
+    var go_t1 u32 = (a + c32a)
+    var go_t2 u32 = add32a(a)
+    want = go_t1
+    got = go_t2
+    if (got != want) {
+        print_str(("add32a(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
+        assert(false, "panic")
+    }
+    var go_t3 u32 = (a + c32s)
+    var go_t4 u32 = add32s(a)
+    want = go_t3
+    got = go_t4
+    if (got != want) {
+        print_str(("add32s(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
+        assert(false, "panic")
+    }
+    var go_t5 u32 = (a - c32a)
+    var go_t6 u32 = sub32a(a)
+    want = go_t5
+    got = go_t6
+    if (got != want) {
+        print_str(("sub32a(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
+        assert(false, "panic")
+    }
+    var go_t7 u32 = (a - c32s)
+    var go_t8 u32 = sub32s(a)
+    want = go_t7
+    got = go_t8
+    if (got != want) {
+        print_str(("sub32s(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
+        assert(false, "panic")
+    }
+    var go_t9 u32 = u32(a | c32a)
+    var go_t10 u32 = or32(a)
+    want = go_t9
+    got = go_t10
+    if (got != want) {
+        print_str(("or32(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
+        assert(false, "panic")
+    }
+    var go_t11 u32 = u32(a ^ c32a)
+    var go_t12 u32 = xor32(a)
+    want = go_t11
+    got = go_t12
+    if (got != want) {
+        print_str(("xor32(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
+        assert(false, "panic")
+    }
+    var go_t13 u32 = (c32a - a)
+    var go_t14 u32 = subr32a(a)
+    want = go_t13
+    got = go_t14
+    if (got != want) {
+        print_str(("subr32a(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
+        assert(false, "panic")
+    }
+    var go_t15 u32 = (c32s - a)
+    var go_t16 u32 = subr32s(a)
+    want = go_t15
+    got = go_t16
+    if (got != want) {
+        print_str(("subr32s(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
+        assert(false, "panic")
+    }
+    var go_t17 u32 = u32(a & (4294967295 - c32a))
+    var go_t18 u32 = bic32(a)
+    want = go_t17
+    got = go_t18
+    if (got != want) {
+        print_str(("bic32(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
+        assert(false, "panic")
+    }
+}
+func test64() {
+    var v_a1 u64 = 1229782938247303441
+    var v_want1 u64 = 0
+    var v_got1 u64 = 0
+    var go_t19 u64 = (v_a1 + c64a)
+    var go_t20 u64 = add64a(v_a1)
+    v_want1 = go_t19
+    v_got1 = go_t20
+    if (v_got1 != v_want1) {
+        print_str(("add64a(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
+        assert(false, "panic")
+    }
+    var go_t21 u64 = (v_a1 + c64s)
+    var go_t22 u64 = add64s(v_a1)
+    v_want1 = go_t21
+    v_got1 = go_t22
+    if (v_got1 != v_want1) {
+        print_str(("add64s(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
+        assert(false, "panic")
+    }
+    var go_t23 u64 = (v_a1 - c64a)
+    var go_t24 u64 = sub64a(v_a1)
+    v_want1 = go_t23
+    v_got1 = go_t24
+    if (v_got1 != v_want1) {
+        print_str(("sub64a(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
+        assert(false, "panic")
+    }
+    var go_t25 u64 = (v_a1 - c64s)
+    var go_t26 u64 = sub64s(v_a1)
+    v_want1 = go_t25
+    v_got1 = go_t26
+    if (v_got1 != v_want1) {
+        print_str(("sub64s(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
+        assert(false, "panic")
+    }
+    var go_t27 u64 = (v_a1 | c64a)
+    var go_t28 u64 = or64(v_a1)
+    v_want1 = go_t27
+    v_got1 = go_t28
+    if (v_got1 != v_want1) {
+        print_str(("or64(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
+        assert(false, "panic")
+    }
+    var go_t29 u64 = (v_a1 ^ c64a)
+    var go_t30 u64 = xor64(v_a1)
+    v_want1 = go_t29
+    v_got1 = go_t30
+    if (v_got1 != v_want1) {
+        print_str(("xor64(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
+        assert(false, "panic")
+    }
+    var go_t31 u64 = (c64a - v_a1)
+    var go_t32 u64 = subr64a(v_a1)
+    v_want1 = go_t31
+    v_got1 = go_t32
+    if (v_got1 != v_want1) {
+        print_str(("subr64a(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
+        assert(false, "panic")
+    }
+    var go_t33 u64 = (c64s - v_a1)
+    var go_t34 u64 = subr64s(v_a1)
+    v_want1 = go_t33
+    v_got1 = go_t34
+    if (v_got1 != v_want1) {
+        print_str(("subr64s(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
+        assert(false, "panic")
+    }
+    var go_t35 u64 = (v_a1 & (18446744073709551615 - c64a))
+    var go_t36 u64 = bic64(v_a1)
+    v_want1 = go_t35
+    v_got1 = go_t36
+    if (v_got1 != v_want1) {
+        print_str(("bic64(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
+        assert(false, "panic")
+    }
+}

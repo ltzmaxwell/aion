@@ -1,0 +1,122 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue13162.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func check(n i64) {
+    var i i64 = 0
+    var r i32 = 0
+    var b []u8 = make([]u8, n)
+    for go_t1 := range b {
+        i = go_t1
+        b[i] = u8((i + 1))
+    }
+    var s str = bytes_to_str(b)
+    i = (-1)
+    var go_t3 go_Runes = go_runes(s)
+    for go_t4, go_t5 := range go_t3.Rs {
+        i = go_t3.At[go_t4]
+        b[i] = u8(s[i])
+    }
+    var want i64 = (n - 1)
+    if (i != want) {
+        print_str(("index after range with side-effect = " + i64_to_str(i) + " want " + i64_to_str(want) + "\n"))
+        assert(false, "os.Exit")
+    }
+    i = (-1)
+    r = 0
+    var go_t6 go_Runes = go_runes(s)
+    for go_t7, go_t8 := range go_t6.Rs {
+        i = go_t6.At[go_t7]
+        r = go_t8
+        b[i] = u8(r)
+    }
+    var v_want1 i64 = (n - 1)
+    if (i != v_want1) {
+        print_str(("index after range with side-effect = " + i64_to_str(i) + " want " + i64_to_str(v_want1) + "\n"))
+        assert(false, "os.Exit")
+    }
+    var v_want2 i32 = i32(n)
+    if (r != v_want2) {
+        print_str(("rune after range with side-effect = " + "<go2ao: verb q>" + " want " + "<go2ao: verb q>" + "\n"))
+        assert(false, "os.Exit")
+    }
+    i = (-1)
+    var go_t9 go_Runes = go_runes(s)
+    for go_t10, go_t11 := range go_t9.Rs {
+        var v_i1 i64 = go_t9.At[go_t10]
+        b[v_i1] = u8(s[v_i1])
+    }
+    var v_want3 i64 = (-1)
+    if (i != v_want3) {
+        print_str(("index after range without side-effect = " + i64_to_str(i) + " want " + i64_to_str(v_want3) + "\n"))
+        assert(false, "os.Exit")
+    }
+    i = (-1)
+    r = (-1)
+    var go_t12 go_Runes = go_runes(s)
+    for go_t13, go_t14 := range go_t12.Rs {
+        var v_i2 i64 = go_t12.At[go_t13]
+        var v_r1 i32 = go_t14
+        b[v_i2] = u8(v_r1)
+    }
+    var v_want4 i64 = (-1)
+    if (i != v_want4) {
+        print_str(("index after range without side-effect = " + i64_to_str(i) + " want " + i64_to_str(v_want4) + "\n"))
+        assert(false, "os.Exit")
+    }
+    var v_want5 i32 = -1
+    if (r != v_want5) {
+        print_str(("rune after range without side-effect = " + "<go2ao: verb q>" + " want " + "<go2ao: verb q>" + "\n"))
+        assert(false, "os.Exit")
+    }
+}
+func main() {
+    check(0)
+    check(1)
+    check(15)
+}
+
+type go_Runes struct {
+    Rs []i32
+    At []i64
+}
+func go_runes(s str) go_Runes {
+    b := str_to_bytes(s)
+    var out go_Runes = go_Runes{Rs: []i32{}, At: []i64{}}
+    var i i64 = 0
+    for i < len(b) {
+        c := i64(b[i])
+        var n i64 = 0
+        var r i64 = 0xFFFD
+        var least i64 = 0
+        if c < 0x80 {
+            r = c
+        } else if c >= 0xC2 && c <= 0xDF {
+            n = 1
+            r = c & 31
+            least = 0x80
+        } else if c >= 0xE0 && c <= 0xEF {
+            n = 2
+            r = c & 15
+            least = 0x800
+        } else if c >= 0xF0 && c <= 0xF4 {
+            n = 3
+            r = c & 7
+            least = 0x10000
+        }
+        var k i64 = 1
+        var ok bool = i + n < len(b)
+        for ok && k <= n {
+            d := i64(b[i + k])
+            ok = d >= 0x80 && d <= 0xBF
+            r = (r << 6) | (d & 63)
+            k += 1
+        }
+        if n > 0 && (!ok || r < least || r > 0x10FFFF || r >= 0xD800 && r <= 0xDFFF) {
+            r = 0xFFFD
+            n = 0
+        }
+        push(mut out.Rs, i32(r))
+        push(mut out.At, i)
+        i += n + 1
+    }
+    return out
+}
