@@ -27,7 +27,7 @@ func TestPortEvalComparesHonestly(t *testing.T) {
 		{"beyond i64", say(`io.println("18446744073709551615")`), "print(2**64-1)", []string{"--tol", "0"}, 0, `"max_abs_diff":0`},
 		{"big integers within tolerance", say(`io.println("9007199254740993")`), "print(9007199254740992)", []string{"--tol", "1"}, 0, `"max_abs_diff":1`},
 		{"two spellings of one float", say(`io.println("0.10000000000000001")`), "print(0.1)", []string{"--tol", "0"}, 0, `"max_abs_diff":0`},
-		{"nothing printed", say(`let x = 1`), "pass", nil, 1, "neither program printed a number"},
+		{"nothing printed", say(`_ = io`), "pass", nil, 1, "neither program printed a number"},
 		{"nan value", say(`io.println("nan")`), "print(float('nan'))", nil, 1, `"aion_val":"NaN"`},
 		{"one infinity", say(`io.println("inf")`), "print(1.0)", nil, 1, `"max_abs_diff":"Infinity"`},
 		{"nan tolerance", say(`io.println("1")`), "print(5)", []string{"--tol", "nan"}, 2, "tolerance"},
