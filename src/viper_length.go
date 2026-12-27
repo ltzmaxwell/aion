@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"strings"
 )
 
 // readLength models reading the int64 length field of a value that exists at run time. Growth traps
@@ -54,6 +55,38 @@ func (g *vipergen) storeRefField(buf *bytes.Buffer, ind, ref, structName, field,
 			g.readLength(buf, ind, place, fld.Type)
 		}
 	}
+}
+
+// readRefField states the type ranges inside a value read from a heap field (each element of a
+// []i64 fits i64) and returns val. The model checks numbers when they are made, and the heap rules
+// carry no element ranges. Struct rules are left out: a program can break one between two writes.
+func (g *vipergen) readRefField(buf *bytes.Buffer, ind, val, structName, field string) string {
+	if buf == nil || g.inSpec || g.inGhost || !g.opts.CheckOverflow {
+		return val
+	}
+	ty := g.structFieldType(structName, field)
+	vt := g.viperType(ty)
+	if vt == "" || viperIntWidthPred(ty.Name) != "" { // the permission clauses bound plain numbers
+		return val
+	}
+	var enss []string
+	for _, cl := range g.valueTypeBoundsClauses(ty, "_v") {
+		if !strings.Contains(cl, "__aion_inv_") {
+			enss = append(enss, cl)
+		}
+	}
+	if len(enss) == 0 {
+		return val
+	}
+	name := "__aion_read_" + viperHeapField(structName, field)
+	g.ensureStub(viperStubDecl{
+		name:          name,
+		params:        []viperTypedParam{{name: "_v", vtype: vt}},
+		ensures:       enss,
+		returnsAlways: true,
+	})
+	fmt.Fprintf(buf, "%s%s(%s)\n", ind, name, val)
+	return val
 }
 
 // readArgLengths reads the lengths that the precondition of callee bounds for parameter p.

@@ -4454,7 +4454,7 @@ func (g *vipergen) evalExpr(buf *bytes.Buffer, ind string, e Expr) (string, Type
 				// `acc(RefInv_T(r), k - p)` intact (zero fold needed, zero duplicate chunks, exact snapshots!).
 				if _, isID := ex.X.(*IdentExpr); isID {
 					if g.persistentUnfolded[baseExpr] {
-						return fmt.Sprintf("%s.%s", baseExpr, hf), fldTy
+						return g.readRefField(buf, ind, fmt.Sprintf("%s.%s", baseExpr, hf), baseTy.DType, ex.Field), fldTy
 					}
 					if fldTy.Name != "Ref" {
 						if g.opts.CheckOverflow {
@@ -4462,7 +4462,7 @@ func (g *vipergen) evalExpr(buf *bytes.Buffer, ind string, e Expr) (string, Type
 							fmt.Fprintf(buf, "%sassert %s != null // nil_ref\n", ind, baseExpr)
 						}
 						rfn := fmt.Sprintf("__aion_pread_%s_%s", viperSanitizeRaw(baseTy.DType), viperSanitizeRaw(ex.Field))
-						return fmt.Sprintf("%s(%s)", rfn, baseExpr), fldTy
+						return g.readRefField(buf, ind, fmt.Sprintf("%s(%s)", rfn, baseExpr), baseTy.DType, ex.Field), fldTy
 					}
 					if g.opts.CheckOverflow {
 						g.markVprLine(buf, "fn", ex.Span, "nil_ref", "", ex)
@@ -4481,7 +4481,7 @@ func (g *vipergen) evalExpr(buf *bytes.Buffer, ind string, e Expr) (string, Type
 				}
 				if fldTy.Name != "Ref" {
 					rfn := fmt.Sprintf("__aion_pread_%s_%s", viperSanitizeRaw(baseTy.DType), viperSanitizeRaw(ex.Field))
-					return fmt.Sprintf("%s(%s)", rfn, refTmp), fldTy
+					return g.readRefField(buf, ind, fmt.Sprintf("%s(%s)", rfn, refTmp), baseTy.DType, ex.Field), fldTy
 				}
 				fmt.Fprintf(buf, "%sunfold acc(%s(%s), wildcard)\n", ind, predName, refTmp)
 				valTmp := g.freshTmp("pfld")
@@ -4494,7 +4494,8 @@ func (g *vipergen) evalExpr(buf *bytes.Buffer, ind string, e Expr) (string, Type
 				fmt.Fprintf(buf, "%sassert %s != null // nil_ref\n", ind, baseExpr)
 			}
 			fldTy := g.structFieldType(baseTy.DType, ex.Field)
-			return fmt.Sprintf("%s.%s", baseExpr, viperHeapField(baseTy.DType, ex.Field)), fldTy
+			place := fmt.Sprintf("%s.%s", baseExpr, viperHeapField(baseTy.DType, ex.Field))
+			return g.readRefField(buf, ind, place, baseTy.DType, ex.Field), fldTy
 		}
 		if sd, ok := g.structs[baseTy.Name]; ok {
 			fldTy := g.structFieldType(sd.Name, ex.Field)
@@ -5349,7 +5350,8 @@ func (g *vipergen) emitFnCallMulti(buf *bytes.Buffer, ind string, callee *FnDecl
 				}
 				fExprs := make([]string, len(sd.Fields))
 				for fi, fld := range sd.Fields {
-					fExprs[fi] = fmt.Sprintf("%s.%s", av, viperHeapField(sd.Name, fld.Name))
+					place := fmt.Sprintf("%s.%s", av, viperHeapField(sd.Name, fld.Name))
+					fExprs[fi] = g.readRefField(buf, ind, place, sd.Name, fld.Name)
 				}
 				refAutoDeref[i] = refAutoDerefInfo{refExpr: av, sd: sd}
 				av = fmt.Sprintf("%s(%s)", viperADTCtor(sd.Name), strings.Join(fExprs, ", "))

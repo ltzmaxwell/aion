@@ -113,3 +113,118 @@ func main() {}
 		}
 	}
 }
+
+const refRangeHead = `package main
+
+type P struct { xs []i64 }
+type N struct {
+    next Ref[N]
+    xs []i64
+    bs []u8
+    ws []str
+    m Map[str, i64]
+    p P
+}
+type F struct {
+    xs []i64
+    bs []u8
+}
+func grow(mut v []i64) { push(mut v, 1) }
+func ints(v []i64) i64 { return 0 }
+func bytes(v []u8) i64 { return 0 }
+func words(v []str) i64 { return 0 }
+func table(v Map[str, i64]) i64 { return 0 }
+func box(v P) i64 { return 0 }
+func (f F) size() i64 { return 0 }
+`
+
+// Every element of a slice, map or struct read from a heap object fits its type.
+func TestElementsReadFromHeapObject(t *testing.T) {
+	vpr, verdict := verifyRules(t, refRangeHead+`
+func change(mut r Ref[N], mut f Ref[F]) {
+    if is_nil(r) || is_nil(f) { return }
+    grow(mut r.xs)
+    grow(mut f.xs)
+    grow(mut r.xs)
+}
+func pass(r Ref[N], f Ref[F]) {
+    if is_nil(r) || is_nil(f) { return }
+    var v []i64 = r.xs
+    _ = ints(v)
+    _ = bytes(r.bs)
+    _ = words(r.ws)
+    _ = table(r.m)
+    _ = box(r.p)
+    _ = ints(r.p.xs)
+    _ = ints(f.xs)
+    _ = bytes(f.bs)
+    _ = f.size()
+}
+func first(r Ref[N]) i64 {
+    if is_nil(r) || len(r.xs) == 0 { return 0 }
+    return r.xs[0]
+}
+func last(f Ref[F]) i64 {
+    if is_nil(f) { return 0 }
+    var x i64 = 0
+    var i i64 = 0
+    for i < len(f.xs) {
+        x = f.xs[i]
+        i++
+    }
+    return x
+}
+func whole(r Ref[N]) []i64 {
+    if is_nil(r) { return make([]i64, 0) }
+    return r.xs
+}
+func main() {}
+`)
+	if !strings.Contains(vpr, "method __aion_read_H_N_xs(") || !strings.Contains(vpr, "method __aion_read_H_F_xs(") {
+		t.Errorf("nothing states the ranges of the elements\n%s", vpr)
+	}
+	if verdict != "" && verdict != "verified" {
+		t.Errorf("want verified, got %s\n%s", verdict, vpr)
+	}
+	for _, c := range []struct{ name, body string }{
+		{"nonsense", `func f(mut r Ref[N], x u8, y u8) {
+    if is_nil(r) { return }
+    push(mut r.bs, u8(x | y))
+    var b u8 = r.bs[len(r.bs) - 1]
+    _ = b
+    proof_assert(1 == 2)
+}`},
+		{"small_element", `func f(r Ref[N]) {
+    if is_nil(r) || len(r.xs) == 0 { return }
+    var x i64 = r.xs[0]
+    proof_assert(x <= 100)
+}`},
+		{"small_byte", `func f(r Ref[F]) {
+    if is_nil(r) || len(r.bs) == 0 { return }
+    var x u8 = r.bs[0]
+    proof_assert(x <= 254)
+}`},
+	} {
+		vpr, verdict := verifyRules(t, refRangeHead+c.body+"\nfunc main() {}\n")
+		if verdict != "" && !strings.Contains(verdict, "Assert might fail") {
+			t.Errorf("%s: want a refused claim, got %s\n%s", c.name, verdict, vpr)
+		}
+	}
+
+	// A program may break a struct's rule between two writes, so a read must not promise it.
+	vpr, _ = verifyRules(t, `package main
+
+type R struct { x i64 } invariant (r) r.x >= 0
+type H struct { rs []R }
+func f(h Ref[H]) i64 {
+    if is_nil(h) { return 0 }
+    return len(h.rs)
+}
+func main() {}
+`)
+	_, stub, ok := strings.Cut(vpr, "method __aion_read_H_H_rs(")
+	stub, _, _ = strings.Cut(stub, "\n\n")
+	if !ok || strings.Contains(stub, "__aion_inv_") {
+		t.Errorf("want ranges without the struct's rule, got %s\n%s", stub, vpr)
+	}
+}
