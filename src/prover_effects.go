@@ -141,7 +141,7 @@ func builtinRetType(ce *CallExpr, arg func(int) TypeRef) TypeRef {
 		return TypeRef{Name: weakCell}
 	case weakGet:
 		return arg(1)
-	case "len", "str_cmp", "str_eq", "str_find", "str_byte", "str_to_i64", "map_has", "map_set", "map_del",
+	case "len", "str_cmp", "str_find", "str_byte", "str_to_i64", "map_set", "map_del",
 		"idmap_put", "idmap_len",
 		"push", "args_len", "time_ms", "chan_len", "wrap_add", "wrap_sub", "wrap_mul", "f32_to_bits", "f64_to_bits",
 		"assert", "print_str", "print_i64", "print_byte", "file_len":
@@ -156,7 +156,7 @@ func builtinRetType(ce *CallExpr, arg func(int) TypeRef) TypeRef {
 		}
 	case "str_to_bytes", "csprng_bytes":
 		return TypeRef{Name: "Slice", DType: "u8"}
-	case "is_nil", "f64_is_nan", "f64_is_inf":
+	case "is_nil", "f64_is_nan", "f64_is_inf", "map_has", "str_eq":
 		return TypeRef{Name: "bool"}
 	case "f64_from_bits", "str_to_f64", "f64_nan", "f64_inf":
 		return TypeRef{Name: "f64"}

@@ -410,7 +410,7 @@ func VerifyInferenceReceipt(r InferenceReceipt) bool {
 	if want_root != r.TraceRoot {
 		return false
 	}
-	return ed25519_verify(r.WorkerPub, receipt_sign_payload(r), r.SigHex) == 1
+	return ed25519_verify(r.WorkerPub, receipt_sign_payload(r), r.SigHex)
 }
 
 // Full single-token verifiable forward pass returning `(logits, signed_receipt)`.

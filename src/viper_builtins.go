@@ -574,7 +574,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		if len(ex.Args) == 2 {
 			avs, _ := g.evalArgsInOrder(buf, ind, ex.Args)
 			mv, kv := avs[0], avs[1]
-			return fmt.Sprintf("((%s in domain(%s)) ? 1 : 0)", kv, mv), TypeRef{Name: "i64"}, true
+			return fmt.Sprintf("(%s in domain(%s))", kv, mv), TypeRef{Name: "bool"}, true
 		}
 	case "map_get":
 		if len(ex.Args) == 2 {
@@ -633,7 +633,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			g.needStr = true
 			avs, _ := g.evalArgsInOrder(buf, ind, ex.Args)
 			av, bv := avs[0], avs[1]
-			return fmt.Sprintf("((%s == %s) ? 1 : 0)", av, bv), TypeRef{Name: "i64"}, true
+			return fmt.Sprintf("(%s == %s)", av, bv), TypeRef{Name: "bool"}, true
 		}
 	case "str_cmp":
 		if len(ex.Args) == 2 {
@@ -890,10 +890,9 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			name:     sname,
 			isPureFn: true,
 			params:   params,
-			returns:  []viperTypedParam{{name: "_r", vtype: "Int"}},
-			ensures:  []string{"result == 0 || result == 1"},
+			returns:  []viperTypedParam{{name: "_r", vtype: "Bool"}},
 		})
-		return fmt.Sprintf("%s(%s)", sname, strings.Join(evalArgs, ", ")), TypeRef{Name: "i64"}, true
+		return fmt.Sprintf("%s(%s)", sname, strings.Join(evalArgs, ", ")), TypeRef{Name: "bool"}, true
 	case "assert":
 		if len(ex.Args) >= 1 {
 			av, aty := g.evalExpr(buf, ind, ex.Args[0].Expr)
@@ -993,21 +992,13 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			}
 		}
 		sname := "__aion_" + name + "_" + strings.Join(sigParts, "_")
-		if name == "chan_try_send" {
-			g.ensureStub(viperStubDecl{
-				name:    sname,
-				params:  params,
-				returns: []viperTypedParam{{name: "_res", vtype: "Bool"}},
-			})
-			tmp := g.freshTmp("sync")
-			fmt.Fprintf(buf, "%svar %s: Bool\n", ind, tmp)
-			fmt.Fprintf(buf, "%s%s := %s(%s)\n", ind, tmp, sname, strings.Join(evalArgs, ", "))
-			return tmp, TypeRef{Name: "bool"}, true
-		}
 		var enss []string
 		enss = append(enss, "inI64(_res)")
 		if name == "chan_len" {
 			enss = append(enss, "_res >= 0")
+		}
+		if name == "chan_try_send" {
+			enss = append(enss, "-1 <= _res && _res <= 1") // closed, full, sent
 		}
 		g.ensureStub(viperStubDecl{
 			name:    sname,

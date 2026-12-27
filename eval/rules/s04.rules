@@ -1,5 +1,24 @@
 # SPEC §4: declarations, names, assignment, control flow. Format: README.md.
 
+== function-named-init
+: No function can be named `init`
+func init() {
+}
+func main() i64 {
+    return 0
+}
+> refused E200_TYPE_ERROR "a function cannot be named init"
+
+== method-named-init
+: No function can be named `init`
+type P struct { n i64 }
+func (p P) init() i64 { return p.n + 4 }
+func main() i64 {
+    print_i64(P{n: 3}.init())
+    return 0
+}
+> prints "7"
+
 == package-line-optional
 : Optional `package <ident>` declaration
 func main() i64 {
@@ -217,6 +236,115 @@ func f(v i64) i64 {
 }
 > f(1) = 49
 
+== compare-two-nils
+: Two `nil` cannot be compared
+func none() {
+}
+func two() (i64, i64) { return 1, 2 }
+func main() i64 {
+    var a = []i64{1}
+    assert(nil == nil)
+    return len(a)
+}
+> refused E200_TYPE_ERROR "operator == does not apply to nil and nil"
+
+== drop-no-value
+: `_ = v` takes one value that has a type
+func none() {
+}
+func two() (i64, i64) { return 1, 2 }
+func main() i64 {
+    var a = []i64{1}
+    _ = none()
+    return len(a)
+}
+> refused E200_TYPE_ERROR "the expression has no value"
+
+== drop-two-values
+: `_ = v` takes one value that has a type
+func none() {
+}
+func two() (i64, i64) { return 1, 2 }
+func main() i64 {
+    var a = []i64{1}
+    _ = two()
+    return len(a)
+}
+> refused E200_TYPE_ERROR "two returns 2 values"
+
+== drop-nil
+: `_ = v` takes one value that has a type
+func none() {
+}
+func two() (i64, i64) { return 1, 2 }
+func main() i64 {
+    var a = []i64{1}
+    _ = nil
+    return len(a)
+}
+> refused E200_TYPE_ERROR "`nil` has no type here"
+
+== drop-both-values
+: `_ = v` takes one value that has a type
+func none() {
+}
+func two() (i64, i64) { return 1, 2 }
+func main() i64 {
+    var a = []i64{1}
+    _, _ = two()
+    two()
+    return len(a)
+}
+> prints ""
+
+== statement-compares
+: **A statement must do something:**
+func none() {
+}
+func two() (i64, i64) { return 1, 2 }
+func main() i64 {
+    var a = []i64{1}
+    a[0] == 1
+    return len(a)
+}
+> refused E200_TYPE_ERROR "nothing uses this value"
+
+== statement-appends
+: **A statement must do something:**
+func none() {
+}
+func two() (i64, i64) { return 1, 2 }
+func main() i64 {
+    var a = []i64{1}
+    append(a, 2)
+    return len(a)
+}
+> refused E200_TYPE_ERROR "nothing uses this value"
+
+== statement-converts
+: **A statement must do something:**
+func none() {
+}
+func two() (i64, i64) { return 1, 2 }
+func main() i64 {
+    var a = []i64{1}
+    f64(a[0])
+    return len(a)
+}
+> refused E200_TYPE_ERROR "nothing uses this value"
+
+== statement-defers-value
+: **A statement must do something:**
+func none() {
+}
+func two() (i64, i64) { return 1, 2 }
+func main() i64 {
+    var a = []i64{1}
+    defer len(a)
+    return len(a)
+}
+> refused E200_TYPE_ERROR "nothing uses this value"
+
 == nested-field
 : A field or element at any depth
 type A struct {
@@ -429,6 +557,36 @@ func f(a i64, b u64) i64 {
 > f(-1, 18446744073709551615) = 0
 > f(5, 5) = 1
 > f(7, 5) = 1
+
+== switch-same-number
+: cannot have the same constant number or string
+func g(n i64) i64 {
+    switch n {
+    case 1:
+        return 1
+    case 2, 1:
+        return 2
+    }
+    return 0
+}
+func main() i64 {
+    return 0
+}
+> refused E200_TYPE_ERROR "duplicate case 1 (first at line 4)"
+
+== switch-same-string
+: cannot have the same constant number or string
+func g(s str) i64 {
+    switch s {
+    case "a", "a":
+        return 1
+    }
+    return 0
+}
+func main() i64 {
+    return 0
+}
+> refused E200_TYPE_ERROR "duplicate case"
 
 == break-leaves-switch
 : `break` leaves the innermost loop or switch

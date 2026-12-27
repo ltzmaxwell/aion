@@ -154,7 +154,7 @@ func (fs mut FlagSet) Parse(args []str) Result[Unit, errors.Error] {
             val = str_slice(body, eq + 1, len(body))
             has_val = true
         }
-        if map_has(fs.kinds, name) == 0 {
+        if !map_has(fs.kinds, name) {
             return Result[Unit, errors.Error].Err(errors.Invalid("unknown flag: -" + name))
         }
         var kind i64 = map_get(fs.kinds, name)
@@ -197,21 +197,21 @@ func (fs mut FlagSet) Parse(args []str) Result[Unit, errors.Error] {
 }
 
 func (fs FlagSet) GetStr(name str) str {
-    if map_has(fs.str_vals, name) == 0 {
+    if !map_has(fs.str_vals, name) {
         return ""
     }
     return map_get(fs.str_vals, name)
 }
 
 func (fs FlagSet) GetInt(name str) i64 {
-    if map_has(fs.int_vals, name) == 0 {
+    if !map_has(fs.int_vals, name) {
         return 0
     }
     return map_get(fs.int_vals, name)
 }
 
 func (fs FlagSet) GetBool(name str) bool {
-    if map_has(fs.bool_vals, name) == 0 {
+    if !map_has(fs.bool_vals, name) {
         return false
     }
     return map_get(fs.bool_vals, name) != 0

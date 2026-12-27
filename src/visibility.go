@@ -297,6 +297,11 @@ func checkMethodHomes(f *File) *Diagnostic {
 			d.SuggestedEdit = "write a function that takes the value as a parameter"
 			return d
 		}
+		if isBuiltinType(ty) {
+			d := diagAt(fileOr(fn.File, f), fn.NameSpan, "E317_FOREIGN_METHOD", fmt.Sprintf("type %q belongs to the language, so it takes no methods", ty))
+			d.SuggestedEdit = "write a function that takes the value as a parameter"
+			return d
+		}
 	}
 	return nil
 }

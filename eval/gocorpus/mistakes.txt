@@ -1900,7 +1900,7 @@ func main() {
 
 == alias2.go:95
 Go: cannot define new methods on non-local type int
-Aion: accepted, open: a method for a built-in type
+Aion: refused E317_FOREIGN_METHOD: type "i64" belongs to the language, so it takes no methods
 func (go_t1 i64) m() {
 }
 func main() {
@@ -4401,7 +4401,7 @@ func main() {
 
 == fixedbugs/bug182.go:11
 Go: non-boolean condition in if statement
-Aion: accepted, open: a number and a bool stand for each other
+Aion: refused E200_TYPE_ERROR: `if` condition must be a bool, not i64
 func main() {
     x := 0
     if x {
@@ -4684,7 +4684,7 @@ func main() {
 
 == fixedbugs/bug337.go:17
 Go: len("foo") (constant 3 of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func main() {
     3
 }
@@ -4706,7 +4706,7 @@ func main() {
 
 == fixedbugs/bug357.go:18
 Go: false (untyped bool constant) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func bla5() bool {
     false
     return false
@@ -4776,7 +4776,7 @@ func main() {
 
 == fixedbugs/bug379.go:17
 Go: 1 + 2 (untyped int constant 3) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func main() {
     (1 + 2)
 }
@@ -5724,7 +5724,7 @@ func main() {
 
 == fixedbugs/issue20812.go:10
 Go: cannot convert "1" (untyped string constant) to type int
-Aion: refused E200_TYPE_ERROR: cannot convert str to i64: only numbers and bool convert (a heap value's address differs per run)
+Aion: refused E200_TYPE_ERROR: cannot convert str to i64: only numbers convert (a heap value's address differs per run)
 func f() {
     _ = i64("1")
 }
@@ -5766,7 +5766,7 @@ func main() {
 
 == fixedbugs/issue20812.go:13
 Go: cannot convert false (untyped bool constant) to type int
-Aion: accepted, open: a number and a bool stand for each other
+Aion: refused E200_TYPE_ERROR: cannot convert bool to i64: a bool is not a number
 func f() {
     _ = i64(false)
 }
@@ -5896,7 +5896,7 @@ func main() {
 
 == fixedbugs/issue21979.go:20
 Go: cannot convert "" (untyped string constant) to type int
-Aion: refused E200_TYPE_ERROR: cannot convert str to i64: only numbers and bool convert (a heap value's address differs per run)
+Aion: refused E200_TYPE_ERROR: cannot convert str to i64: only numbers convert (a heap value's address differs per run)
 func f() {
     _ = i64("")
 }
@@ -5910,7 +5910,7 @@ func main() {
 
 == fixedbugs/issue21979.go:21
 Go: cannot convert true (untyped bool constant) to type int
-Aion: accepted, open: a number and a bool stand for each other
+Aion: refused E200_TYPE_ERROR: cannot convert bool to i64: a bool is not a number
 func f() {
     _ = i64(true)
 }
@@ -5924,7 +5924,7 @@ func main() {
 
 == fixedbugs/issue21979.go:27
 Go: cannot convert "" (untyped string constant) to type uint
-Aion: refused E200_TYPE_ERROR: cannot convert str to u64: only numbers and bool convert (a heap value's address differs per run)
+Aion: refused E200_TYPE_ERROR: cannot convert str to u64: only numbers convert (a heap value's address differs per run)
 func f() {
     _ = u64("")
 }
@@ -5938,7 +5938,7 @@ func main() {
 
 == fixedbugs/issue21979.go:28
 Go: cannot convert true (untyped bool constant) to type uint
-Aion: accepted, open: a number and a bool stand for each other
+Aion: refused E200_TYPE_ERROR: cannot convert bool to u64: a bool is not a number
 func f() {
     _ = u64(true)
 }
@@ -5966,7 +5966,7 @@ func main() {
 
 == fixedbugs/issue21979.go:35
 Go: cannot convert "" (untyped string constant) to type float64
-Aion: refused E200_TYPE_ERROR: cannot convert str to f64: only numbers and bool convert (a heap value's address differs per run)
+Aion: refused E200_TYPE_ERROR: cannot convert str to f64: only numbers convert (a heap value's address differs per run)
 func f() {
     _ = f64("")
 }
@@ -5980,7 +5980,7 @@ func main() {
 
 == fixedbugs/issue21979.go:36
 Go: cannot convert true (untyped bool constant) to type float64
-Aion: accepted, open: a number and a bool stand for each other
+Aion: refused E200_TYPE_ERROR: cannot convert bool to f64: a bool is not a number
 func f() {
     _ = f64(true)
 }
@@ -6217,7 +6217,7 @@ func main() {
 
 == fixedbugs/issue28268.go:19
 Go: field and method with the same name b
-Aion: accepted, open: a field and a method with the same name
+Aion: refused E200_TYPE_ERROR: method "T.b" has the name of a field (line 3)
 type T struct {
     a i64
     b i64
@@ -6327,7 +6327,7 @@ func main() {
 
 == fixedbugs/issue33460.go:25
 Go: duplicate case iii (constant 3 of type int) in expression switch
-Aion: accepted, open: the same case twice
+Aion: refused E200_TYPE_ERROR: duplicate case 3 (first at line 4), which can never run
 const iii i64 = 3
 func f(v i64) {
     switch v {
@@ -6744,7 +6744,7 @@ func main() {
 
 == fixedbugs/issue4283.go:12
 Go: invalid operation: nil == nil (operator == not defined on untyped nil)
-Aion: accepted, open: a nil without a type
+Aion: refused E200_TYPE_ERROR: operator == does not apply to nil and nil
 func F1() bool {
     return (nil == nil)
 }
@@ -6756,7 +6756,7 @@ func main() {
 
 == fixedbugs/issue4283.go:16
 Go: invalid operation: nil != nil (operator != not defined on untyped nil)
-Aion: accepted, open: a nil without a type
+Aion: refused E200_TYPE_ERROR: operator != does not apply to nil and nil
 func F2() bool {
     return (nil != nil)
 }
@@ -6824,7 +6824,7 @@ func main() {
 
 == fixedbugs/issue4463.go:20
 Go: append(a, 0) (value of type []int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func F() {
     var a []i64 = nil
     append(a, 0)
@@ -6840,7 +6840,7 @@ func main() {
 
 == fixedbugs/issue4463.go:21
 Go: cap(a) (value of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func F() {
     var a []i64 = nil
     cap(a)
@@ -6856,7 +6856,7 @@ func main() {
 
 == fixedbugs/issue4463.go:23
 Go: imag(1i) (untyped float constant 1) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func F() {
     1.0
 }
@@ -6870,7 +6870,7 @@ func main() {
 
 == fixedbugs/issue4463.go:24
 Go: len(a) (value of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func F() {
     var a []i64 = nil
     len(a)
@@ -6886,7 +6886,7 @@ func main() {
 
 == fixedbugs/issue4463.go:25
 Go: make([]int, 10) (value of type []int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func F() {
     make([]i64, 10)
 }
@@ -6900,7 +6900,7 @@ func main() {
 
 == fixedbugs/issue4463.go:27
 Go: real(1i) (untyped float constant 0) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func F() {
     0
 }
@@ -6946,7 +6946,7 @@ func main() {
 
 == fixedbugs/issue4654.go:15
 Go: defer requires function call, not conversion int(0) (constant 0 of type int)
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func f() {
     defer i64(0)
 }
@@ -6960,7 +6960,7 @@ func main() {
 
 == fixedbugs/issue4654.go:50
 Go: int(0) (constant 0 of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func f() {
     i64(0)
 }
@@ -6974,7 +6974,7 @@ func main() {
 
 == fixedbugs/issue4654.go:51
 Go: string([]byte("abc")) (value of type string) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func f() {
     bytes_to_str(str_to_bytes("abc"))
 }
@@ -6988,7 +6988,7 @@ func main() {
 
 == fixedbugs/issue4654.go:53
 Go: append(x, 1) (value of type []int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func f() {
     var x []i64 = nil
     append(x, 1)
@@ -7004,7 +7004,7 @@ func main() {
 
 == fixedbugs/issue4654.go:54
 Go: cap(x) (value of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func f() {
     var x []i64 = nil
     cap(x)
@@ -7020,7 +7020,7 @@ func main() {
 
 == fixedbugs/issue4654.go:57
 Go: imag(1i) (untyped float constant 1) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func f() {
     1.0
 }
@@ -7034,7 +7034,7 @@ func main() {
 
 == fixedbugs/issue4654.go:59
 Go: len(x) (value of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func f() {
     var x []i64 = nil
     len(x)
@@ -7050,7 +7050,7 @@ func main() {
 
 == fixedbugs/issue4654.go:60
 Go: make([]int, 1) (value of type []int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func f() {
     make([]i64, 1)
 }
@@ -7064,7 +7064,7 @@ func main() {
 
 == fixedbugs/issue4654.go:62
 Go: make(map[string]int) (value of type map[string]int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func f() {
     make(Map[str, i64])
 }
@@ -7078,7 +7078,7 @@ func main() {
 
 == fixedbugs/issue4654.go:64
 Go: real(1i) (untyped float constant 0) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func f() {
     0
 }
@@ -7092,7 +7092,7 @@ func main() {
 
 == fixedbugs/issue4654.go:66
 Go: append(x, 1) (value of type []int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func f() {
     var x []i64 = nil
     append(x, 1)
@@ -7108,7 +7108,7 @@ func main() {
 
 == fixedbugs/issue4654.go:67
 Go: append(x, 1) (value of type []int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func f() {
     var x []i64 = nil
     append(x, 1)
@@ -7124,7 +7124,7 @@ func main() {
 
 == fixedbugs/issue4663.go:13
 Go: b (variable of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func a(b i64) i64 {
     b
     return 0
@@ -7405,7 +7405,7 @@ func main() {
 
 == fixedbugs/issue6004.go:10
 Go: use of untyped nil in assignment to _ identifier
-Aion: accepted, open: a nil without a type
+Aion: refused E200_TYPE_ERROR: assignment to _: `nil` has no type here
 func main() {
     _ = nil
 }
@@ -7517,7 +7517,7 @@ func main() {
 
 == fixedbugs/issue7129.go:18
 Go: cannot use g() (value of type bool) as int value in argument to f
-Aion: accepted, open: a number and a bool stand for each other
+Aion: refused E200_TYPE_ERROR: type mismatch in argument 1 of f: cannot assign bool to i64
 func f(go_t1 i64) {
 }
 func g() bool {
@@ -7537,7 +7537,7 @@ func main() {
 
 == fixedbugs/issue7129.go:19
 Go: cannot use true (untyped bool constant) as int value in argument to f
-Aion: accepted, open: a number and a bool stand for each other
+Aion: refused E200_TYPE_ERROR: type mismatch in argument 1 of f: cannot assign bool to i64
 func f(go_t1 i64) {
 }
 func main() {
@@ -7561,7 +7561,7 @@ func main() {
 
 == fixedbugs/issue7223.go:19
 Go: cannot convert true (untyped bool constant) to type int
-Aion: refused E200_TYPE_ERROR: slice length must be an integer, got bool
+Aion: refused E200_TYPE_ERROR: type mismatch in argument 1 of make([]T): cannot assign bool to i64
 func main() {
     _ = make([]u8, true)
 }
@@ -8290,7 +8290,7 @@ func main() {
 
 == interface/explicit.go:90
 Go: methods must have a unique non-blank name
-Aion: accepted, open: a method named _
+Aion: refused E200_TYPE_ERROR: a method cannot be named _
 type B1 interface {
     _() 
 }
@@ -8299,7 +8299,7 @@ func main() {
 
 == interface/explicit.go:95
 Go: methods must have a unique non-blank name
-Aion: accepted, open: a method named _
+Aion: refused E200_TYPE_ERROR: a method cannot be named _
 type B2 interface {
     _() 
 }
@@ -11797,7 +11797,7 @@ func main() {
 
 == switch5.go:15
 Go: duplicate case 0 (constant of type int) in expression switch
-Aion: accepted, open: the same case twice
+Aion: refused E200_TYPE_ERROR: duplicate case 0 (first at line 3), which can never run
 func f0(x i64) {
     switch x {
     case 0:
@@ -11817,7 +11817,7 @@ func main() {
 
 == switch5.go:20
 Go: duplicate case int(0) (constant 0 of type int) in expression switch
-Aion: accepted, open: the same case twice
+Aion: refused E200_TYPE_ERROR: duplicate case 0 (first at line 3), which can never run
 func f0(x i64) {
     switch x {
     case 0:
@@ -11837,7 +11837,7 @@ func main() {
 
 == switch5.go:27
 Go: duplicate case 5 (constant of type float32) in expression switch
-Aion: accepted, open: the same case twice
+Aion: refused E200_TYPE_ERROR: duplicate case 5 (first at line 3), which can never run
 func f1(x f32) {
     switch x {
     case 5.0:
@@ -11857,7 +11857,7 @@ func main() {
 
 == switch5.go:28
 Go: duplicate case 5.0 (constant 5 of type float32) in expression switch
-Aion: accepted, open: the same case twice
+Aion: refused E200_TYPE_ERROR: duplicate case 5 (first at line 3), which can never run
 func f1(x f32) {
     switch x {
     case 5.0:
@@ -11877,7 +11877,7 @@ func main() {
 
 == switch5.go:35
 Go: duplicate case "" (constant of type string) in expression switch
-Aion: accepted, open: the same case twice
+Aion: refused E200_TYPE_ERROR: duplicate case "" (first at line 3), which can never run
 func f2(s str) {
     switch s {
     case "":
@@ -11897,7 +11897,7 @@ func main() {
 
 == switch5.go:37
 Go: duplicate case "abc" (constant of type string) in expression switch
-Aion: accepted, open: the same case twice
+Aion: refused E200_TYPE_ERROR: duplicate case "abc" (first at line 3), which can never run
 func f2(s str) {
     switch s {
     case "abc":
@@ -11917,7 +11917,7 @@ func main() {
 
 == switch5.go:75
 Go: duplicate case 0 (constant of type int) in expression switch
-Aion: accepted, open: the same case twice
+Aion: refused E200_TYPE_ERROR: duplicate case 0 (first at line 3), which can never run
 func f7(a i64) {
     switch a {
     case 0:
@@ -11937,7 +11937,7 @@ func main() {
 
 == switch5.go:76
 Go: duplicate case 1 (constant of type int) in expression switch
-Aion: accepted, open: the same case twice
+Aion: refused E200_TYPE_ERROR: duplicate case 1 (first at line 3), which can never run
 func f7(a i64) {
     switch a {
     case 1:
@@ -11957,7 +11957,7 @@ func main() {
 
 == switch5.go:85
 Go: duplicate case 33 (constant of type rune) in expression switch
-Aion: accepted, open: the same case twice
+Aion: refused E200_TYPE_ERROR: duplicate case 33 (first at line 3), which can never run
 func f8(r i32) {
     switch r {
     case 33, 33:
@@ -11976,7 +11976,7 @@ func main() {
 
 == switch5.go:86
 Go: duplicate case '"' (constant 34 of type rune) in expression switch
-Aion: accepted, open: the same case twice
+Aion: refused E200_TYPE_ERROR: duplicate case 34 (first at line 3), which can never run
 func f8(r i32) {
     switch r {
     case 34, 34:
@@ -11995,7 +11995,7 @@ func main() {
 
 == switch5.go:87
 Go: duplicate case rune('#') (constant 35 of type rune) in expression switch
-Aion: accepted, open: the same case twice
+Aion: refused E200_TYPE_ERROR: duplicate case 35 (first at line 3), which can never run
 func f8(r i32) {
     switch r {
     case 35, i32(35):
@@ -12014,7 +12014,7 @@ func main() {
 
 == switch5.go:88
 Go: duplicate case rune(36) (constant 36 of type rune) in expression switch
-Aion: accepted, open: the same case twice
+Aion: refused E200_TYPE_ERROR: duplicate case 36 (first at line 3), which can never run
 func f8(r i32) {
     switch r {
     case 36, i32(36):
@@ -12033,7 +12033,7 @@ func main() {
 
 == switch5.go:89
 Go: duplicate case '$' + 1 (constant 37 of type rune) in expression switch
-Aion: accepted, open: the same case twice
+Aion: refused E200_TYPE_ERROR: duplicate case 37 (first at line 3), which can never run
 func f8(r i32) {
     switch r {
     case 37, (36 + 1):
@@ -12052,7 +12052,7 @@ func main() {
 
 == switch5.go:91
 Go: duplicate case 'b' (constant 98 of type rune) in expression switch
-Aion: accepted, open: the same case twice
+Aion: refused E200_TYPE_ERROR: duplicate case 98 (first at line 3), which can never run
 func f8(r i32) {
     switch r {
     case 98:
@@ -12072,7 +12072,7 @@ func main() {
 
 == switch5.go:92
 Go: duplicate case x (constant 10 of type rune) in expression switch
-Aion: accepted, open: the same case twice
+Aion: refused E200_TYPE_ERROR: duplicate case 10 (first at line 4), which can never run
 func f8(r i32) {
     const x = 10
     switch r {
@@ -12147,7 +12147,7 @@ func main() {
 
 == used.go:45
 Go: x1 (variable of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var x i64 = 0
     var x1 i64 = 0
@@ -12167,7 +12167,7 @@ func go_t1() {
 
 == used.go:47
 Go: nil is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     nil
 }
@@ -12181,7 +12181,7 @@ func main() {
 
 == used.go:48
 Go: C (untyped int constant 1) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 const C = 1
 func go_t1() {
     C
@@ -12197,7 +12197,7 @@ func main() {
 
 == used.go:49
 Go: 1 (untyped int constant) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     1
 }
@@ -12211,7 +12211,7 @@ func main() {
 
 == used.go:50
 Go: x + x (value of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var x i64 = 0
     var x1 i64 = 0
@@ -12231,7 +12231,7 @@ func go_t1() {
 
 == used.go:51
 Go: x - x (value of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var x i64 = 0
     var x1 i64 = 0
@@ -12251,7 +12251,7 @@ func go_t1() {
 
 == used.go:52
 Go: x | x (value of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var x i64 = 0
     var x1 i64 = 0
@@ -12271,7 +12271,7 @@ func go_t1() {
 
 == used.go:53
 Go: "a" + s (value of type string) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var s str = ""
     ("a" + s)
@@ -12287,7 +12287,7 @@ func go_t1() {
 
 == used.go:55
 Go: b && b (value of type bool) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var b bool = false
     (b && b)
@@ -12303,7 +12303,7 @@ func go_t1() {
 
 == used.go:56
 Go: append(slice, 1) (value of type []int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var slice []i64 = nil
     append(slice, 1)
@@ -12319,7 +12319,7 @@ func go_t1() {
 
 == used.go:57
 Go: string(bytes) (value of type string) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var bytes []u8 = nil
     bytes_to_str(bytes)
@@ -12335,7 +12335,7 @@ func go_t1() {
 
 == used.go:58
 Go: string(runes) (value of type string) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: accepted, SPEC §4.3: a call may stand alone, and go2ao writes one for a string of runes
 func go_t1() {
     var runes []i32 = nil
     go_from_runes(runes)
@@ -12375,7 +12375,7 @@ func go_t1() {
 
 == used.go:62
 Go: f0() (no value) used as value
-Aion: accepted, open: _ = f(), where f does not give one value
+Aion: refused E200_TYPE_ERROR: assignment to _: the expression has no value
 func f0() {
 }
 func go_t1() {
@@ -12393,7 +12393,7 @@ func main() {
 
 == used.go:65
 Go: assignment mismatch: 1 variable but f2 returns 2 values
-Aion: accepted, open: _ = f(), where f does not give one value
+Aion: refused E200_TYPE_ERROR: f2 returns 2 values; take them with `a, b := f2(...)`
 func f2() (i64, i64) {
     return 1, 1
 }
@@ -12413,7 +12413,7 @@ func main() {
 
 == used.go:70
 Go: cap(slice) (value of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var slice []i64 = nil
     cap(slice)
@@ -12429,7 +12429,7 @@ func go_t1() {
 
 == used.go:73
 Go: (func() literal) (value of type func()) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     func() {
     }
@@ -12458,7 +12458,7 @@ func main() {
 
 == used.go:78
 Go: []int{} (value of type []int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     []i64{}
 }
@@ -12472,7 +12472,7 @@ func main() {
 
 == used.go:80
 Go: float32(x) (value of type float32) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var x i64 = 0
     var x1 i64 = 0
@@ -12492,7 +12492,7 @@ func go_t1() {
 
 == used.go:82
 Go: int(x) (value of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var x i64 = 0
     var x1 i64 = 0
@@ -12512,7 +12512,7 @@ func go_t1() {
 
 == used.go:87
 Go: t.X (variable of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 type T struct {
     X i64
 }
@@ -12534,7 +12534,7 @@ func go_t1() {
 
 == used.go:92
 Go: x == x (untyped bool value) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var x i64 = 0
     var x1 i64 = 0
@@ -12554,7 +12554,7 @@ func go_t1() {
 
 == used.go:93
 Go: x != x (untyped bool value) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var x i64 = 0
     var x1 i64 = 0
@@ -12574,7 +12574,7 @@ func go_t1() {
 
 == used.go:94
 Go: x != x (untyped bool value) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var x i64 = 0
     var x1 i64 = 0
@@ -12594,7 +12594,7 @@ func go_t1() {
 
 == used.go:95
 Go: x < x (untyped bool value) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var x i64 = 0
     var x1 i64 = 0
@@ -12614,7 +12614,7 @@ func go_t1() {
 
 == used.go:96
 Go: x >= x (untyped bool value) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var x i64 = 0
     var x1 i64 = 0
@@ -12634,7 +12634,7 @@ func go_t1() {
 
 == used.go:97
 Go: x > x (untyped bool value) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var x i64 = 0
     var x1 i64 = 0
@@ -12654,7 +12654,7 @@ func go_t1() {
 
 == used.go:99
 Go: slice[0] (variable of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var slice []i64 = nil
     slice[0]
@@ -12670,7 +12670,7 @@ func go_t1() {
 
 == used.go:100
 Go: m[1] (map index expression of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var m Map[i64, i64] = make(Map[i64, i64])
     map_get(m, 1)
@@ -12686,7 +12686,7 @@ func go_t1() {
 
 == used.go:101
 Go: len(slice) (value of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var slice []i64 = nil
     len(slice)
@@ -12702,7 +12702,7 @@ func go_t1() {
 
 == used.go:103
 Go: make(map[int]int) (value of type map[int]int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     make(Map[i64, i64])
 }
@@ -12716,7 +12716,7 @@ func main() {
 
 == used.go:104
 Go: make([]int, 1) (value of type []int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     make([]i64, 1)
 }
@@ -12730,7 +12730,7 @@ func main() {
 
 == used.go:105
 Go: x * x (value of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var x i64 = 0
     var x1 i64 = 0
@@ -12750,7 +12750,7 @@ func go_t1() {
 
 == used.go:106
 Go: x / x (value of type int) is not used
-Aion: refused E301_CONTRACT_VIOLATION: division/modulo by zero in "go_t1": divisor (0) is provably 0
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var x i64 = 0
     var x1 i64 = 0
@@ -12770,7 +12770,7 @@ func go_t1() {
 
 == used.go:107
 Go: x % x (value of type int) is not used
-Aion: refused E301_CONTRACT_VIOLATION: division/modulo by zero in "go_t1": divisor (0) is provably 0
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var x i64 = 0
     var x1 i64 = 0
@@ -12790,7 +12790,7 @@ func go_t1() {
 
 == used.go:108
 Go: x << x (value of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var x i64 = 0
     var x1 i64 = 0
@@ -12810,7 +12810,7 @@ func go_t1() {
 
 == used.go:109
 Go: x >> x (value of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var x i64 = 0
     var x1 i64 = 0
@@ -12830,7 +12830,7 @@ func go_t1() {
 
 == used.go:110
 Go: x & x (value of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var x i64 = 0
     var x1 i64 = 0
@@ -12850,7 +12850,7 @@ func go_t1() {
 
 == used.go:113
 Go: !b (value of type bool) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var b bool = false
     !(b)
@@ -12866,7 +12866,7 @@ func go_t1() {
 
 == used.go:116
 Go: -x (value of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var x i64 = 0
     var x1 i64 = 0
@@ -12886,7 +12886,7 @@ func go_t1() {
 
 == used.go:117
 Go: b || b (value of type bool) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var b bool = false
     (b || b)
@@ -12902,7 +12902,7 @@ func go_t1() {
 
 == used.go:125
 Go: slice[1:1] (value of type []int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var slice []i64 = nil
     slice[1:1]
@@ -12918,7 +12918,7 @@ func go_t1() {
 
 == used.go:127
 Go: s[1:1] (value of type string) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var s str = ""
     s[1:1]
@@ -12934,7 +12934,7 @@ func go_t1() {
 
 == used.go:132
 Go: string(r) (value of type string) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: accepted, SPEC §4.3: a call may stand alone, and go2ao writes one for a string of runes
 func go_t1() {
     var r i32 = 0
     go_rune(i64(r))
@@ -12994,7 +12994,7 @@ func main() {
 
 == used.go:141
 Go: (x) (variable of type int) is not used
-Aion: accepted, open: a value that nobody uses
+Aion: refused E200_TYPE_ERROR: nothing uses this value
 func go_t1() {
     var x i64 = 0
     var x1 i64 = 0

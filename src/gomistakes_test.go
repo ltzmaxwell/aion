@@ -20,15 +20,8 @@ import (
 // acceptedMistakes says why Aion takes what Go refuses: the section of SPEC.md that decides it, or
 // "open: " when nobody has decided. The first pattern that fits Go's message and the program counts.
 var acceptedMistakes = []struct{ fits, why string }{
-	{`is not used\n|^defer (discards|requires)`, "open: a value that nobody uses"},
+	{`^string\(\w+\) .*is not used\n(?s:.*)go_(from_)?runes?\(`, "SPEC §4.3: a call may stand alone, and go2ao writes one for a string of runes"},
 	{`^declared and not used`, "open: a variable that nobody uses"},
-	{`^duplicate case`, "open: the same case twice"},
-	{`^non-boolean condition|^cannot (convert|use) .*bool.* (to type|value)`, "open: a number and a bool stand for each other"},
-	{`untyped nil`, "open: a nil without a type"},
-	{`^field and method with the same name`, "open: a field and a method with the same name"},
-	{`unique non-blank name`, "open: a method named _"},
-	{`used as value\n|^assignment mismatch: 1 variable`, "open: _ = f(), where f does not give one value"},
-	{`^cannot define new methods`, "open: a method for a built-in type"},
 	{`must not be negative|out of bounds|^invalid slice indices`, "SPEC §2.2: a bad index or length stops the program, a slice is cut to fit"},
 	{`negative shift count`, "SPEC §3.3: a bad shift stops the program"},
 	{`shifted operand`, "SPEC §3.4: 1 << s is an i64, and an i64 can be cast or compared"},

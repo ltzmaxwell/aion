@@ -50,6 +50,14 @@ func sign_label(x i64) str {
     return ""
 }
 
+// bit is the number that stands for b in the output.
+func bit(b bool) i64 {
+    if b {
+        return 1
+    }
+    return 0
+}
+
 func main() i64 {
     print_str("sw_int=" + classify_int(2) + "|" + classify_int(3) + "|" + classify_int(5) + "|" + classify_int(99) + "\n")
     print_str("sw_str=" + classify_op("sub") + "|" + classify_op("call") + "|" + classify_op("nop") + "\n")
@@ -89,7 +97,7 @@ func main() i64 {
         i++
     }
     map_del(mut blks, 20)
-    print_str("map_i64=" + b_out + " del20=" + i64_to_str(map_has(blks, 20)) + "\n")
+    print_str("map_i64=" + b_out + " del20=" + i64_to_str(bit(map_has(blks, 20))) + "\n")
 
     // Generic Map[str, Struct] (value struct containing RC str field!)
     var txs Map[str, TxInfo] = make(Map[str, TxInfo])

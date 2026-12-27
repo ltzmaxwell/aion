@@ -77,7 +77,7 @@ func bump_map(mut m Map[str, i64], k str) i64
 	ensures forall other: str where other != k: has(m, other) == old(has(m, other)) && m[other] == old(m[other])
 {
 	var v i64 = 1
-	if map_has(m, k) == 1 {
+	if map_has(m, k) {
 		v = map_get(m, k) + 1
 	}
 	map_set(mut m, k, v)
@@ -114,7 +114,7 @@ func bump_map(mut m Map[str, i64], k str) i64
 		"// @ nopanic",
 		"// @ decreases n",
 		"// @ decreases int64(len(s)) - i",
-		"func _aion_map_has_str_i64(m map[string]int64, k string) int64",
+		"func _aion_map_has_str_i64(m map[string]int64, k string) bool",
 		"forall k int :: {view(s)[k]}",
 		"forall other string :: {has(m, other)}",
 		"type Mode int64",

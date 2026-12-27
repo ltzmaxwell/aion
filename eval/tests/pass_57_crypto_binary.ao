@@ -3,6 +3,14 @@ package main
 import "std/crypto"
 import "std/binary"
 
+// bit is the number that stands for b in the output.
+func bit(b bool) i64 {
+    if b {
+        return 1
+    }
+    return 0
+}
+
 func main() i64 {
     // RFC 8032 Section 7.1 Test Vector 1 (empty message)
     seed1 := "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
@@ -12,7 +20,7 @@ func main() i64 {
     bad1 := crypto.VerifySig(pub1, "tampered", sig1)
     print_str("v1_pub=" + pub1 + "\n")
     print_str("v1_sig=" + sig1 + "\n")
-    print_str("v1_ok=" + i64_to_str(ok1) + " v1_tamper=" + i64_to_str(bad1) + "\n")
+    print_str("v1_ok=" + i64_to_str(bit(ok1)) + " v1_tamper=" + i64_to_str(bit(bad1)) + "\n")
 
     // RFC 8032 Section 7.1 Test Vector 2 (1-byte message 0x72 = "r")
     seed2 := "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"
@@ -21,7 +29,7 @@ func main() i64 {
     ok2 := crypto.VerifySig(pub2, "r", sig2)
     print_str("v2_pub=" + pub2 + "\n")
     print_str("v2_sig=" + sig2 + "\n")
-    print_str("v2_ok=" + i64_to_str(ok2) + "\n")
+    print_str("v2_ok=" + i64_to_str(bit(ok2)) + "\n")
 
     // Bech32 `aion1...` address derivation & decode round-trip
     addr := crypto.PubkeyToAddr(pub1)

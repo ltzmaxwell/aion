@@ -54,6 +54,12 @@ func checkDuplicateDecls(f *File) *Diagnostic {
 		}
 		seen[name] = sp
 	}
+	refuse := func(file string, sp Span, msg, hint string) {
+		if found == nil {
+			found = diagAt(fileOr(file, f), sp, "E200_TYPE_ERROR", msg)
+			found.SuggestedEdit = hint
+		}
+	}
 	typeParams := func(file string, names []string, sp Span) {
 		seen := map[string]Span{}
 		for _, n := range names {
@@ -68,12 +74,14 @@ func checkDuplicateDecls(f *File) *Diagnostic {
 	}
 	types, funcs := map[string]Span{}, map[string]Span{}
 	cNames := map[string]*FnDecl{} // by name in the generated C
+	fields := map[string]Span{}    // by "Type.field"
 	for _, sd := range f.Structs {
 		once(sd.File, types, "type", sd.Name, sd.Span)
 		typeParams(sd.File, sd.TypeParams, sd.Span)
 		seen := map[string]Span{}
 		for _, fld := range sd.Fields {
 			once(sd.File, seen, "field", fld.Name, fld.Span)
+			fields[sd.Name+"."+fld.Name] = fld.Span
 		}
 	}
 	for _, ed := range f.Enums {
@@ -89,11 +97,20 @@ func checkDuplicateDecls(f *File) *Diagnostic {
 		seen := map[string]Span{}
 		for _, im := range id.Methods {
 			once(id.File, seen, "method", im.Name, im.Span)
+			if im.Name == "_" {
+				refuse(id.File, im.Span, "a method cannot be named _", "give it a name")
+			}
 			params(id.File, im.Params)
 		}
 	}
 	for _, fn := range f.Funcs {
 		once(fn.File, funcs, "function", fn.Name, fn.Span)
+		if at, both := fields[fn.Name]; both && fn.Recv != nil && !fn.Derived {
+			refuse(fn.File, fn.NameSpan, fmt.Sprintf("%s has the name of a field (line %d)", declName(fn), at.Line), "rename one of them")
+		}
+		if plain := fn.Name[strings.LastIndexByte(fn.Name, '.')+1:]; plain == "init" && fn.Recv == nil && fn.ExternABI == "" {
+			refuse(fn.File, fn.NameSpan, "a function cannot be named init: Go runs `init` by itself, and aion runs only what `main` calls", "rename it, and call it from `main`")
+		}
 		cName := strings.Replace(fn.Name, ".", "__", 1)
 		if prev := cNames[cName]; prev != nil && prev.Name != fn.Name && found == nil {
 			file := fn.File

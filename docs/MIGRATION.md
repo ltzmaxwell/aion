@@ -54,12 +54,19 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | `E314_NOPANIC_UNPROVEN` | `nopanic` used to be a note. Add the guard or `requires` that the message names, mark called functions `nopanic`, try `--viper`, or remove the word. Function values and interface methods cannot be called there |
 | `E315_DECREASES_FALSE` | the measure must get smaller: `decreases n - i`, not `decreases i` |
 | `E316_PRIVATE_NAME`, `undefined function "strings.to_upper"` | only names that start with a capital can be used outside their package. The library follows: `strings.ToUpper`, `err.Code`. The message names the new spelling when there is one. In your own packages, rename what others use |
-| `E317_FOREIGN_METHOD` | a method on a type of another package: write a function that takes the value, or wrap the value in a type of your own |
+| `E317_FOREIGN_METHOD` | a method on a type of another package or on a built-in type: write a function that takes the value, or wrap the value in a type of your own |
 | `E318_TYPE_NEEDS_PACKAGE` | write the package before its types, as in Go: `errors.Error`, `http.Request{...}`, and in `match`: `netlib.Mode.Fast(n) =>`. The message names what to write |
 | `E319_ERROR_DROPPED` | an error was ignored: `save(x)`, `defer f.Close()`, or `n, err := parse(s)` with `err` never read. Look at it, pass it on with `?`, or drop it on purpose: `_ = save(x)`, `defer _ = f.Close()`, `n, _ := parse(s)`. An ignored `Result` was `E200_TYPE_ERROR` before |
 | `E320_CLOSURE_COPY_CHANGED` | a closure copied a variable that changes later: `g := func() i64 { return v }`, `v = 2`, `g()` gave the old `v`, where Go gives 2. Make the closure after the change, pass `v` to it, or keep the old value on purpose: `old := v` and use `old` in the closure. In a loop, `id := i` before the closure is enough. The same `old := v` is needed for a closure that copies a `mut` parameter and is returned or kept |
 | `E200_TYPE_ERROR` on `@derive(Json)` | a field holds an `Option[f64]` or `Option[f32]`: `Some` of `Inf` or `NaN` was written as `null` and read back as `None`. Use a plain float and a `bool`, or an `Option` of a struct that holds the float |
 | `E306`: "cannot leave a `ghost` block", "through its reference", "cannot mutate non-ghost variable" | `ghost` code does not run, so it must not end the function or a loop, or change real values. Such code gave proofs that the program broke: move it out of `ghost`, or change a `ghost var` copy |
+| `must be a bool, not i64`, `operator ! does not apply to i64` | a number is no longer a condition: `if n != 0` |
+| `cannot assign bool to i64`, `cannot convert bool to i64` | a `bool` is no longer 0 or 1: choose the number with an `if` |
+| `operator == does not apply to bool and i64` | `map_has`, `str_eq`, `file_exists`, `ed25519_verify`, `sig_shutdown_requested` and `crypto.VerifySig` give a `bool` now, not 1 or 0: `map_has(m, k)` for `map_has(m, k) == 1`, `!map_has(m, k)` for `== 0` |
+| `nothing uses this value` | a statement such as `x == 1` or `append(a, 0)` did nothing: use the value, remove it, or write `_ = ...` |
+| `duplicate case 1` | the second case could never run: remove it |
+| `a function cannot be named init` | rename it and call it from `main` |
+| `has the name of a field`, `a method cannot be named _` | rename the method |
 | "is a name the compiler keeps for copies of the generic" | `Pair__i64` and the like cannot be written: use `Pair[i64]`, or choose another name |
 
 ## Proofs and certificates

@@ -97,7 +97,7 @@ func trim_key(s str) str {
 }
 
 func is_truthy(vars Map[str, str], key str) bool {
-    if map_has(vars, key) == 0 {
+    if !map_has(vars, key) {
         return false
     }
     v := map_get(vars, key)
@@ -182,7 +182,7 @@ func Render(tmpl str, vars Map[str, str], escape_html bool) Result[str, errors.E
                 return Result[str, errors.Error].Err(errors.Invalid("unclosed '}}}' in template"))
             }
             rk := trim_key(str_slice(tmpl, open + 3, close3))
-            if show && map_has(vars, rk) != 0 {
+            if show && map_has(vars, rk) {
                 append_str(mut out, map_get(vars, rk))
             }
             pos = close3 + 3
@@ -224,7 +224,7 @@ func Render(tmpl str, vars Map[str, str], escape_html bool) Result[str, errors.E
             stack = stack[0:len(stack) - 1]
             continue
         }
-        if map_has(vars, tag) == 0 {
+        if !map_has(vars, tag) {
             // An unsupported {{else}} would show both branches, so it must not be ignored.
             if tag == "else" && len(stack) > 0 {
                 return Result[str, errors.Error].Err(errors.Invalid("{{else}} is not supported; use {{#unless}}"))

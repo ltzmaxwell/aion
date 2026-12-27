@@ -384,7 +384,7 @@ func (p mut TomlParser) claim_tables(base str, path str, how i64) bool {
             in_quotes = !in_quotes
         } else if b == 46 && !in_quotes && i > len(base) {
             t := str_slice(path, 0, i)
-            if map_has(p.kinds, t) == 1 {
+            if map_has(p.kinds, t) {
                 return false
             }
             old := map_get(p.tables, t)
@@ -418,7 +418,7 @@ func (p mut TomlParser) read_header() (str, str) {
     if len(parent) > 0 && !p.claim_tables("", parent, TABLE_IMPLIED) {
         return "", "a parent of table " + key + " is already a value"
     }
-    if map_has(p.kinds, key) == 1 || map_get(p.tables, key) > TABLE_IMPLIED {
+    if map_has(p.kinds, key) || map_get(p.tables, key) > TABLE_IMPLIED {
         return "", "duplicate table or key " + key
     }
     map_set(mut p.tables, key, TABLE_HEADER)
@@ -586,7 +586,7 @@ func (p mut TomlParser) read_pair(section str) str {
     if len(parent) > 0 && !p.claim_tables(base, table, TABLE_DOTTED) {
         return "key " + key + " reopens a table or goes through a value"
     }
-    if map_has(p.kinds, key) == 1 || map_has(p.tables, key) == 1 {
+    if map_has(p.kinds, key) || map_has(p.tables, key) {
         return "duplicate key " + key
     }
     p.skip_blanks()
@@ -652,7 +652,7 @@ func Parse(src str) Result[TomlDoc, errors.Error] {
 }
 
 func HasKey(doc TomlDoc, key str) bool {
-    return map_has(doc.kinds, key) == 1
+    return map_has(doc.kinds, key)
 }
 
 func GetStr(doc TomlDoc, key str) (str, bool) {

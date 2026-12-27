@@ -208,13 +208,13 @@ func (v JsonVal) Has(key str) bool
     if v.Kind != KIND_OBJECT {
         return false
     }
-    return map_has(v.Obj, key) == 1
+    return map_has(v.Obj, key)
 }
 
 func (v JsonVal) Get(key str) (JsonVal, bool)
     nopanic
 {
-    if v.Kind != KIND_OBJECT || map_has(v.Obj, key) == 0 {
+    if v.Kind != KIND_OBJECT || !map_has(v.Obj, key) {
         return NullVal(), false
     }
     return map_get(v.Obj, key), true

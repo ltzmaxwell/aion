@@ -1007,9 +1007,10 @@ func nums() str {
     return i64_to_str(low - 1) + i64_to_str(0) + i64_to_str(1205) + i64_to_str(str_to_i64(" -42x")) + i64_to_str(str_to_i64("99999999999999999999")) + i64_to_str(str_to_i64("-9223372036854775808"))
 }
 func strs() i64 {
+    _ = assert(str_eq("q", "q") && !str_eq("q", "r"))
     _ = assert(str_byte("abc", 1) == 98)
     _ = assert(len(sha256_hex("abc")) == 64, "length")
-    return str_find("hello", "llo") * 1000 + str_find("a", "xyz") * 100 + str_cmp("a", "b") * 10 + str_eq("q", "q")
+    return str_find("hello", "llo") * 1000 + str_find("a", "xyz") * 100 + str_cmp("a", "b") * 10
 }
 func digest() str {
     return sha256_hex("abc")

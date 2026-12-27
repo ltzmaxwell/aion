@@ -109,14 +109,10 @@ func main() i64 {
 	ok_sig := "` + hex.EncodeToString(sig) + `"
 	mal_sig := "` + hex.EncodeToString(malSig) + `"
 	eql_sig := "` + hex.EncodeToString(eqLSig) + `"
-	a := ed25519_verify(pub, msg, ok_sig)
-	b := ed25519_verify(pub, msg, mal_sig)
-	c := ed25519_verify(pub, msg, eql_sig)
-	print_i64(a)
-	print_str(",")
-	print_i64(b)
-	print_str(",")
-	print_i64(c)
+	for _, sig := range []str{ok_sig, mal_sig, eql_sig} {
+		if ed25519_verify(pub, msg, sig) { print_str("1") } else { print_str("0") }
+		print_str(",")
+	}
 	return 0
 }
 `
@@ -124,7 +120,7 @@ func main() i64 {
 	if rc != 0 {
 		t.Fatalf("exit=%d stderr=%s", rc, stderr)
 	}
-	if out != "1,0,0" {
+	if out != "1,0,0," {
 		t.Fatalf("expected canonical verify=1 and malleable/S==L=0, got %q", out)
 	}
 }

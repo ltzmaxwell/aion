@@ -215,7 +215,7 @@ func (m MemFS) Exists(rel str) bool {
                 return true
             }
             s := mutex_get(m.st)
-            return map_has(s.files, norm) != 0
+            return map_has(s.files, norm)
         }
         Err(_) => {
             return false

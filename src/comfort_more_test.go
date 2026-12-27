@@ -407,7 +407,7 @@ func main() i64 {
     map_set(mut m, Key{"b", Pos{-1, 9}, false}, "four")
     map_set(mut m, Key{"b", Pos{1, 2}, true}, "five")
     for _, k := range map_keys(m) { show(k) print_str(map_get(m, k)) print_str("; ") }
-    print_i64(len(m)) print_i64(map_has(m, Key{"b", Pos{1, 2}, true})) print_i64(map_has(m, Key{"b", Pos{1, 3}, true}))
+    print_i64(len(m)) if map_has(m, Key{"b", Pos{1, 2}, true}) { print_i64(1) } if !map_has(m, Key{"b", Pos{1, 3}, true}) { print_i64(0) }
     old := m
     map_del(mut m, Key{"b", Pos{1, 2}, true})
     print_i64(len(m)) print_i64(len(old)) print_str(map_get(old, Key{"b", Pos{1, 2}, true})) print_str("\n")

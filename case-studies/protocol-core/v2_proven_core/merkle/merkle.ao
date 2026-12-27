@@ -746,5 +746,5 @@ func AvlVerifyProof(root_hash str, k str, v str, proof []AvlProofStep) bool
         }
         i = i + 1
     }
-    return str_eq(cur, root_hash) == 1
+    return str_eq(cur, root_hash)
 }

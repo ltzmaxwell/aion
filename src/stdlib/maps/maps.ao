@@ -73,7 +73,7 @@ func EqualBy[K, V](a Map[K, V], b Map[K, V], eq func(V, V) bool) bool {
     var i i64 = 0
     for i < len(ks) {
         k := ks[i]
-        if map_has(b, k) == 0 {
+        if !map_has(b, k) {
             return false
         }
         if !eq(map_get(a, k), map_get(b, k)) {
@@ -87,7 +87,7 @@ func EqualBy[K, V](a Map[K, V], b Map[K, V], eq func(V, V) bool) bool {
 func HasAll[K, V](m Map[K, V], ks []K) bool {
     var i i64 = 0
     for i < len(ks) {
-        if map_has(m, ks[i]) == 0 {
+        if !map_has(m, ks[i]) {
             return false
         }
         i++

@@ -32,6 +32,85 @@ func f(a bool, b bool) bool {
 > f(true, false) = true
 > f(true, true) = false
 
+== number-as-condition
+: Not a number: conditions, `!`, `&&`, `\|\|`, `==>` and `assert` take only a `bool`
+func g(n i64) i64 {
+    if n { return 1 }
+    return 0
+}
+func main() i64 {
+    return 0
+}
+> refused E200_TYPE_ERROR "`if` condition must be a bool, not i64"
+
+== number-as-loop-condition
+: Not a number: conditions, `!`, `&&`, `\|\|`, `==>` and `assert` take only a `bool`
+func g(n i64) i64 {
+    for n { return 1 }
+    return 0
+}
+func main() i64 {
+    return 0
+}
+> refused E200_TYPE_ERROR "loop condition must be a bool, not i64"
+
+== not-a-number
+: Not a number: conditions, `!`, `&&`, `\|\|`, `==>` and `assert` take only a `bool`
+func g(n i64) i64 {
+    if !n { return 1 }
+    return 0
+}
+func main() i64 {
+    return 0
+}
+> refused E200_TYPE_ERROR "operator ! does not apply to i64"
+
+== and-with-a-number
+: Not a number: conditions, `!`, `&&`, `\|\|`, `==>` and `assert` take only a `bool`
+func g(n i64) i64 {
+    if n > 1 && n { return 1 }
+    return 0
+}
+func main() i64 {
+    return 0
+}
+> refused E200_TYPE_ERROR "operator && does not apply to bool and i64"
+
+== assert-a-number
+: Not a number: conditions, `!`, `&&`, `\|\|`, `==>` and `assert` take only a `bool`
+func g(n i64) i64 {
+    assert(n)
+    return 0
+}
+func main() i64 {
+    return 0
+}
+> refused E200_TYPE_ERROR "assert condition must be a bool, not i64"
+
+== bool-as-number
+: no number type converts to or from it
+func g(b bool) i64 { return b }
+func main() i64 {
+    return 0
+}
+> refused E200_TYPE_ERROR "cannot assign bool to i64"
+
+== bool-cast
+: no number type converts to or from it
+func g(b bool) i64 { return i64(b) }
+func main() i64 {
+    return 0
+}
+> refused E200_TYPE_ERROR "cannot convert bool to i64"
+
+== number-as-bool
+: no number type converts to or from it
+func g() bool { return 1 }
+func main() i64 {
+    return 0
+}
+> refused E200_TYPE_ERROR "cannot assign i64 to bool"
+
 == string-length-bytes
 : `len(s)` is byte length
 func f(a i64) i64 {
@@ -397,6 +476,23 @@ func f(a i64) i64 {
     return x * 10 + y
 }
 > f(3) = 34
+
+== chan-send-status
+: `chan_send(ch, v)` gives 0, or -1 when the channel is closed
+func main() i64 {
+    ch := make(Chan[i64], 1)
+    print_i64(chan_send(ch, 5))
+    print_i64(chan_try_send(ch, 6))
+    _, ok := chan_try_recv(ch)
+    if ok {
+        print_i64(chan_try_send(ch, 7))
+    }
+    chan_close(ch)
+    print_i64(chan_send(ch, 8))
+    print_i64(chan_try_send(ch, 9))
+    return 0
+}
+> prints "001-1-1"
 
 == mutex-holds
 func f(a i64) i64 {

@@ -116,7 +116,7 @@ func (s Semaphore) AcquireTimeout(timeout_ms i64) bool {
 }
 
 func (s Semaphore) Release() bool {
-    return chan_try_send(s.permits, 1)
+    return chan_try_send(s.permits, 1) == 1
 }
 
 func (s Semaphore) Available() i64 {

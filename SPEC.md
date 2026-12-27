@@ -62,7 +62,7 @@ Canonical syntax uses `func`, `:=` / `var`, `for`, `move`, and `pure func`. Olde
 | `i8`, `i16`, `i32`, `i64` | Two's-complement signed integers (8/16/32/64-bit) | Checked trapping arithmetic by default |
 | `u8`, `u16`, `u32`, `u64` | Unsigned integers (8/16/32/64-bit) | Checked trapping arithmetic by default |
 | `f32`, `f64` | IEEE-754 binary32 / binary64 | Compiled with `-ffp-contract=off` |
-| `bool` | Boolean (`true` / `false`) | Logical operators and conditions |
+| `bool` | Boolean (`true` / `false`) | Logical operators and conditions. Not a number: conditions, `!`, `&&`, `\|\|`, `==>` and `assert` take only a `bool`, and no number type converts to or from it (`E200_TYPE_ERROR`) |
 | `str` | Perceus-RC UTF-8 byte sequence (`AionStr`) | Immutable value; `len(s)` is byte length |
 
 ### §2.2 Composite, Generic & Reference Types
@@ -81,6 +81,7 @@ Canonical syntax uses `func`, `:=` / `var`, `for`, `move`, and `pure func`. Olde
   - **Determinism rule:** an `IdMap` exposes no iteration and no way to read or derive an address; every observable result (`idmap_get`, `idmap_len`, release order) depends only on which objects were inserted and in what order, never on memory layout.
   - An `IdMap` value accepts no conversion, comparison, ordering, arithmetic or use as a condition, cannot be passed to builtins other than `idmap_*`, and cannot be a slice/map/channel element (all `E200_TYPE_ERROR`); `idmap_put` requires a variable or field, not a call result. `emit-gno` rejects programs using `IdMap`.
 - **Concurrency Primitives (`Chan[T]`, `Mutex[T]`):** Typed object-capability handles backed by checked generational runtime tables. Their element type `T` MUST be `Send` (`E112_THREAD_UNSAFE_CAPTURE`).
+  - `chan_send(ch, v)` gives 0, or -1 when the channel is closed. `chan_try_send(ch, v)` does not wait: 1 is sent, 0 full, -1 closed.
 - **Function Values (`func(P...) R` and `scoped func(P...) R`):** First-class closures. Escaping `func(...)` closures are Perceus-RC heap-allocated; `scoped func(...)` closures are stack-allocated and statically barred from escaping (`E105_SCOPED_ESCAPE`). Both may be `nil`, also the zero value, and may be compared with `nil` only; calling `nil` traps (`"nil function value call"`).
 - **Compile-Time Generics:** Functions, structs, and enums support type parameters (`[T, U]` with optional `any`/`comparable` markers) and integer const parameters (`[const N i64]`). Generics are monomorphized at compile time with zero boxing overhead.
 - **Recursive Value Cycle Rejection:** Direct infinite-size value cycles across structs and enums (e.g., `type A struct { next A }`) are rejected statically with `E200_TYPE_ERROR`. Recursive structures MUST use heap indirection (`Ref[T]` or `[]T`).
@@ -156,6 +157,7 @@ A `.ao` file contains:
    The compiler cannot compare an `extern "C"` signature with the C one, so a wrong one is undefined behaviour: `i64` is `int64_t`, `f64` is `double`, and `str`, slices and structs are C structs of Aion's own, never a `char*`.
 - There are **no mutable package-level global variables**.
 - An executable program MUST define `func main() i64` or `func main(os OS) i64`. Missing `main` is rejected with `E200_TYPE_ERROR`.
+- No function can be named `init` (`E200_TYPE_ERROR`): Go would run it before `main`, and aion runs nothing by itself. A method can.
 - Every path through a function with a result MUST end in a `return`, `assert(false)` or a `for true` without `break`.
 - A call whose name is both a package function and a built-in is refused (`E200_TYPE_ERROR`); a local function value of that name hides the built-in.
 - Calling a user function or closure that has the name of a built-in is rejected (`E200_TYPE_ERROR`).
@@ -175,7 +177,10 @@ A `.ao` file contains:
 - **Lexical block scoping:** Declaring two variables with the same name in the **same lexical block** (including shadowing a function parameter at function top level) is rejected statically with `E200_TYPE_ERROR`. Inner blocks (`if`, `else`, `for`, `switch`, `match`, `region`, `with`) MAY shadow outer bindings without mutating them.
 
 ### §4.3 Assignments
-Every value flowing into a typed slot MUST be assignable to the slot's type (`E200_TYPE_ERROR`): declarations, assignments, slice element stores, struct literal fields (named, positional, generic instances), enum payloads, returns, and arguments of every call form (direct, method, closure, function value, interface method, and builtin element/key/value slots, including `chan_send`, `mutex_set` and `make(Mutex[T], v)`). Every builtin number argument (e.g. `wrap_add`, `i64_to_str`, the `str_byte` / `str_slice` offsets) accepts number types only, and slice lengths, channel capacities and indices MUST be integers. Arithmetic, bitwise and ordering operators (and compound assignment) accept number operands only; `+` also concatenates two `str`. `==` / `!=` (including a `switch` case against its scrutinee, and `requires` / `ensures` clauses) accept two numbers, two `str`, two `bool`, two same-type `Ref`/`Chan`/`Mutex`/capability handles, or a nullable handle compared with `nil`; otherwise `E200_TYPE_ERROR`. `requires` / `ensures` clauses are type-checked by the same expression rules as function bodies; unresolved callees are refused. No heap value (slice, map, channel, mutex, `Ref`, closure, interface) ever becomes a number.
+Every value flowing into a typed slot MUST be assignable to the slot's type (`E200_TYPE_ERROR`): declarations, assignments, slice element stores, struct literal fields (named, positional, generic instances), enum payloads, returns, and arguments of every call form (direct, method, closure, function value, interface method, and builtin element/key/value slots, including `chan_send`, `mutex_set` and `make(Mutex[T], v)`). Every builtin number argument (e.g. `wrap_add`, `i64_to_str`, the `str_byte` / `str_slice` offsets) accepts number types only, and slice lengths, channel capacities and indices MUST be integers. Arithmetic, bitwise and ordering operators (and compound assignment) accept number operands only; `+` also concatenates two `str`. `==` / `!=` (including a `switch` case against its scrutinee, and `requires` / `ensures` clauses) accept two numbers, two `str`, two `bool`, two same-type `Ref`/`Chan`/`Mutex`/capability handles, or a nullable handle compared with `nil`; otherwise `E200_TYPE_ERROR`. `requires` / `ensures` clauses are type-checked by the same expression rules as function bodies; unresolved callees are refused. No heap value (slice, map, channel, mutex, `Ref`, closure, interface) ever becomes a number. Two `nil` cannot be compared: neither has a type.
+- `_ = v` takes one value that has a type: not a call without a result, not a call with several (`_, _ = f()`), not `nil` (`E200_TYPE_ERROR`).
+- **A statement must do something:** an expression alone is a statement only when it is a call, `defer` included. Conversions, `len`, `cap`, `append`, `make`, `new`, `[]T{…}`, and the built-ins that read a map or work on a `str` (`map_get`, `map_has`, `str_eq`, `str_cmp`, `str_concat`, `str_slice`, `str_byte`, `bytes_to_str`, `str_to_bytes`) do not count (`E200_TYPE_ERROR`): use the value, or write `_ = v`.
+
 Supported assignment targets (binding MUST be mutable `var` or `mut` param, otherwise `E103_IMMUTABLE_MUT`):
 - Identifier: `x = v`, `x += v`, `x -= v`, `x++`, `x--`.
 - Struct / `Ref[T]` field: `s.f = v`, `s.f += v`, `s.f++`, `s.f--`.
@@ -193,6 +198,7 @@ Supported assignment targets (binding MUST be mutable `var` or `mut` param, othe
   - When `xs` gets shorter through a `mut` argument or a closure while the loop reads it, reading a missing element stops the program.
   - The prover knows that `0 <= i < len(xs)` in the body. In an `invariant` or `decreases`, `i` is the number of passes done, `0` to `len(xs)`, and `x` cannot be used (`E100_UNBOUND_VAR`).
 - `switch [expr] { case v1, v2: ... default: ... }` (value switch or tagless boolean switch; **no implicit fallthrough**). The values are computed from left to right, and none after the first match. A case value matches when `==` says so, also between two number types. `break` leaves the innermost loop or switch; a `match` does not count.
+  - Two cases of one value switch cannot have the same constant number or string (`E200_TYPE_ERROR`): the second could never run.
 - `match expr { Variant(b) => ..., _ => ... }` (exhaustive over all variants of the scrutinee `enum`; missing variants fail with `E208_NON_EXHAUSTIVE_MATCH`).
 - `defer <stmt>`: schedules `<stmt>` for execution in **LIFO** order when the enclosing function returns (including early `return`), cleaning up RC locals safely. The whole statement, arguments included, is evaluated at that point and reads variables as they are then. Inside a loop it registers once per pass; `--viper` refuses `defer` in a loop.
 - **A stop ends the whole program:** a check that fails at run time prints its message and the calls that led to it, then ends every thread, with exit code 1. No `defer` runs and nothing in the program can catch it (there is no `recover`), so nobody ever sees a half-done change. Work that may stop goes in a child program: `std/exec` starts it, limits its time (`Limit`) and starts it again (`KeepAlive`).
@@ -411,7 +417,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
   - Generic code belongs to the package that wrote it, whichever package uses it.
   - A private method satisfies only an interface of its own package.
   - What `@derive` writes for a type is as public as the type: `p.debug()`, `p.to_json()`, `pkg.P_from_json(...)`.
-  - The methods of a type are declared in the package of the type (`E317_FOREIGN_METHOD`).
+  - The methods of a type are declared in the package of the type (`E317_FOREIGN_METHOD`), so `i64`, `str`, `[]T` and the other built-in types take none. A method and a field of one type cannot share a name, and `_` is no name for a method (`E200_TYPE_ERROR`).
   - A local, a parameter or the name in a rule hides the package or type of the same name: `box.x` is then a field or method of the local. A type parameter hides the type of its name, and `T{...}` and `T.case` of a type parameter are refused (`E200_TYPE_ERROR`).
   - The name of a generic followed by `__` is kept for the compiler (`Pair__i64`), and refused in a program (`E200_TYPE_ERROR`).
   - A generic function is checked where it is used, so a private name in one that nobody uses is not reported.
@@ -484,7 +490,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
 | `E315_DECREASES_FALSE` | Prover | A `decreases` certainly does not get smaller, or is below zero, each time round the loop or at each call that comes back |
 | `E313_TEST_FAILED` | Test runner | A test failed, did not finish, or has parameters or a return value |
 | `E316_PRIVATE_NAME` | Packages | A name that does not start with a capital letter is used outside its package |
-| `E317_FOREIGN_METHOD` | Packages | A method is declared on a type of another package |
+| `E317_FOREIGN_METHOD` | Packages | A method is declared on a type of another package, or on a built-in type |
 | `E318_TYPE_NEEDS_PACKAGE` | Packages | A type of another package is written without its package: `Config` instead of `netlib.Config` |
 | `E319_ERROR_DROPPED` | Checker | A value that is or holds an error is ignored by a statement, or kept in a variable that is never read |
 | `E320_CLOSURE_COPY_CHANGED` | Checker | A variable changes although a closure that copied it can still run |

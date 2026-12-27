@@ -400,9 +400,9 @@ func emitGnoOnce(f *File, opts GnoEmitOptions, noMain string) (*GnoEmitResult, s
 		hName := gnoMapHasName(kind)
 		fmt.Fprintf(&buf, "// @ nopanic\n")
 		fmt.Fprintf(&buf, "// @ preserves reads(m)\n")
-		fmt.Fprintf(&buf, "// @ ensures result == ite(has(m, k), int64(1), int64(0))\n")
-		fmt.Fprintf(&buf, "func %s(m map[%s]%s, k %s) int64 {\n", hName, kTy, vTy, kTy)
-		fmt.Fprintf(&buf, "\t_, ok := m[k]\n\tif ok {\n\t\treturn 1\n\t}\n\treturn 0\n}\n\n")
+		fmt.Fprintf(&buf, "// @ ensures result == has(m, k)\n")
+		fmt.Fprintf(&buf, "func %s(m map[%s]%s, k %s) bool {\n", hName, kTy, vTy, kTy)
+		fmt.Fprintf(&buf, "\t_, ok := m[k]\n\treturn ok\n}\n\n")
 	}
 	g.emitRuntimeHelpers(&buf)
 	g.emitBuiltinHelpers(&buf)
@@ -2743,7 +2743,7 @@ func (g *gnogen) call(ex *CallExpr) string {
 				kStr = g.coerceExpr(ex.Args[1].Expr, kTy)
 			}
 			if g.inSpec {
-				return fmt.Sprintf("ite(has(%s, %s), int64(1), int64(0))", mStr, kStr)
+				return fmt.Sprintf("has(%s, %s)", mStr, kStr)
 			}
 			dt := ""
 			if mTy.Name == "Map" {
@@ -3189,9 +3189,9 @@ func (g *gnogen) exprType(e Expr) TypeRef {
 		switch ex.Callee {
 		case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64":
 			return TypeRef{Name: ex.Callee}
-		case "len", "cap", "map_has", "push", "str_find", "str_byte", "str_to_i64", "str_cmp", "str_eq", "assert":
+		case "len", "cap", "push", "str_find", "str_byte", "str_to_i64", "str_cmp", "assert":
 			return TypeRef{Name: "i64"}
-		case "is_nil":
+		case "is_nil", "map_has", "str_eq":
 			return TypeRef{Name: "bool"}
 		case "str_slice", "i64_to_str", "str_concat", "bytes_to_str":
 			return TypeRef{Name: "str"}

@@ -4634,11 +4634,11 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	case "str_eq":
 		if len(ex.Args) != 2 {
 			g.fail(ex.Span, "str_eq expects 2 arguments")
-			return "0", "i64"
+			return "0", "bool"
 		}
 		ac, _ := argv(0)
 		bc, _ := argv(1)
-		return fmt.Sprintf("aion_str_eq_s(%s, %s)", ac, bc), "i64"
+		return fmt.Sprintf("aion_str_eq_s(%s, %s)", ac, bc), "bool"
 	case "str_concat":
 		if len(ex.Args) != 2 {
 			g.fail(ex.Span, "str_concat expects 2 arguments")
@@ -4715,12 +4715,12 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	case "ed25519_verify":
 		if len(ex.Args) != 3 {
 			g.fail(ex.Span, "ed25519_verify expects (pub_hex, msg, sig_hex)")
-			return "0LL", "i64"
+			return "0", "bool"
 		}
 		pc, _ := argv(0)
 		mc, _ := argv(1)
 		sigc, _ := argv(2)
-		return fmt.Sprintf("aion_ed25519_verify(%s, %s, %s)", pc, mc, sigc), "i64"
+		return fmt.Sprintf("aion_ed25519_verify(%s, %s, %s)", pc, mc, sigc), "bool"
 	case "idmap_new":
 		return g.hoistTemp("AionIdMap_new()", "idmap"), "idmap"
 	case "idmap_len":
@@ -4825,7 +4825,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	case "map_has":
 		if len(ex.Args) != 2 {
 			g.fail(ex.Span, "map_has expects (map, key)")
-			return "0LL", "i64"
+			return "0", "bool"
 		}
 		kc, kct := argv(1)
 		mc, mt := argv(0)
@@ -4837,7 +4837,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			fmt.Fprintf(&g.stmtPre, "%s;\n", g.rcInc(ktmp, kt))
 			g.stmtTemps = append(g.stmtTemps, rcTemp{name: ktmp, ty: kt})
 		}
-		return fmt.Sprintf("%s_has(%s, %s)", cType(mt), mc, ktmp), "i64"
+		return fmt.Sprintf("%s_has(%s, %s)", cType(mt), mc, ktmp), "bool"
 	case "map_del":
 		if len(ex.Args) != 2 {
 			g.fail(ex.Span, "map_del expects (mut map, key)")
@@ -5068,7 +5068,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		return fmt.Sprintf("aion_file_close(%s)", g.val(c, t, "i64")), "i64"
 	case "file_exists":
 		c, _ := unary()
-		return fmt.Sprintf("aion_file_exists(%s)", c), "i64"
+		return fmt.Sprintf("aion_file_exists(%s)", c), "bool"
 	case "file_rename":
 		a, _ := argv(0)
 		b, _ := argv(1)
@@ -5088,7 +5088,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	case "sig_trap_shutdown":
 		return "aion_sig_trap_shutdown()", "i64"
 	case "sig_shutdown_requested":
-		return "aion_sig_shutdown_requested()", "i64"
+		return "aion_sig_shutdown_requested()", "bool"
 	case "csprng_bytes":
 		c, t := unary()
 		return g.hoistTemp(fmt.Sprintf("aion_csprng_bytes(%s)", g.val(c, t, "i64")), "slice:u8"), "slice:u8"

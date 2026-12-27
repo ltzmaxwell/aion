@@ -118,12 +118,13 @@ func (c *Checker) checkErrorDropped(s *ExprStmt, ty TypeRef) *Diagnostic {
 			if isBuiltinResult(c.enums[ty.Name]) {
 				pass = " with `?`"
 			}
+			drop := "_" + strings.Repeat(", _", len(tys)-1)
 			return &Diagnostic{
 				ErrorCode:     "E319_ERROR_DROPPED",
 				File:          c.file,
 				Span:          s.Span,
 				Message:       fmt.Sprintf("the error in this value (%s) is dropped", c.errorText(ty)),
-				SuggestedEdit: "look at it, pass it on" + pass + ", or write `_ = ...` to drop it on purpose",
+				SuggestedEdit: "look at it, pass it on" + pass + ", or write `" + drop + " = ...` to drop it on purpose",
 			}
 		}
 	}

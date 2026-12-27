@@ -35,10 +35,10 @@ Open [docs/index.html](../docs/index.html) in a browser for the side-by-side ann
 | 28 | [Zero-Cost Ghost Code & Inductive Lemmas](../docs/ghost-code-and-lemmas.html) | [41_ghost_lemmas.ao](41_ghost_lemmas.ao) | `ledger=375,300,325 sorted=3,7,7,19,42` |
 | 29 | [Gno / gnoprove Bridge (emit-gno)](../docs/gnoprove-bridge.html) | [14_gnoprove.ao](14_gnoprove.ao) | `250 1 250` |
 | 30 | [Command-Line Arguments](../docs/command-line-arguments.html) | [28_cli_args.ao](28_cli_args.ao) | `argc=4 · flag: mode = fast · flag: verbose = true · pos:  aion.land` |
-| 31 | [Reading & Writing Files](../docs/reading-and-writing-files.html) | [35_file_io.ao](35_file_io.ao) | `exists=1 bytes=44 lines=2 · first=tx:1:mint:alice:500` |
+| 31 | [Reading & Writing Files](../docs/reading-and-writing-files.html) | [35_file_io.ao](35_file_io.ao) | `exists=yes bytes=44 lines=2 · first=tx:1:mint:alice:500` |
 | 32 | [Certified JSON & State Roots (std/encoding)](../docs/json-encoding.html) | [23_json_encoding.ao](23_json_encoding.ao) | `json={"alice":825,"bob":325,"treasury":50} · root=a14ce2aa04c474d58a59e3b2aea6a5fe8b432aeef8b7611dcf16498d05120a9f` |
 | 33 | [HTTP/1.1 Parsing & Responses (std/http)](../docs/http-and-files.html) | [24_http_and_files.ao](24_http_and_files.ao) | `GET /r/bank host=aion.land · HTTP/1.1 200 OK · Content-Type: application/json · Content-Length: 30 · Connection: close ·  · {"addr":"alice","balance":825}` |
-| 34 | [Ed25519 Signatures & Bech32 (std/crypto)](../docs/ed25519-and-bech32.html) | [37_ed25519_bech32.ao](37_ed25519_bech32.ao) | `addr=aion1y8lrrhap2j3xzcntlp2qgm7jyudhhm2t80lxzx hrp=aion bytes=20 · valid=1 tampered=0` |
+| 34 | [Ed25519 Signatures & Bech32 (std/crypto)](../docs/ed25519-and-bech32.html) | [37_ed25519_bech32.ao](37_ed25519_bech32.ao) | `addr=aion1y8lrrhap2j3xzcntlp2qgm7jyudhhm2t80lxzx hrp=aion bytes=20 · valid=yes tampered=no` |
 | 35 | [Binary Varint & Amino Codec (std/binary)](../docs/binary-encoding.html) | [38_binary_codec.ao](38_binary_codec.ao) | `wire_bytes=19 u=300 s=-42 · field1=r/demo/bank field2=1000` |
 | 36 | [Persistent Merkle AVL Tree & Proofs (std/avl)](../docs/merkle-avl-tree.html) | [39_merkle_avl.ao](39_merkle_avl.ao) | `v1=1000 v2=1250 size=4 · proof_ok=1 forged=0 steps=2` |
 | 37 | [Zero-Overhead C FFI](../docs/c-ffi.html) | [13_c_ffi.ao](13_c_ffi.ao) | `42 123` |

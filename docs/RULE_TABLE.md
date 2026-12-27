@@ -51,6 +51,14 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | param-range-known | yes | yes | silent | yes | yes | yes | yes |
 | f32-precision | yes | - | silent | silent | yes | refused | refused |
 | bool-values | yes | yes | silent | yes | yes | yes | yes |
+| number-as-condition | yes | - | - | - | - | - | - |
+| number-as-loop-condition | yes | - | - | - | - | - | - |
+| not-a-number | yes | - | - | - | - | - | - |
+| and-with-a-number | yes | - | - | - | - | - | - |
+| assert-a-number | yes | - | - | - | - | - | - |
+| bool-as-number | yes | - | - | - | - | - | - |
+| bool-cast | yes | - | - | - | - | - | - |
+| number-as-bool | yes | - | - | - | - | - | - |
 | string-length-bytes | yes | - | yes | yes | yes | refused | refused |
 | string-value | yes | - | silent | yes | yes | refused | refused |
 | string-index-checked | yes | - | part | yes | yes | refused | refused |
@@ -83,6 +91,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | ref-val-method-nil | yes | - | part | part | yes | refused | refused |
 | channel-element-send | yes | - | - | - | - | - | - |
 | channel-fifo | yes | - | silent | silent | refused | refused | refused |
+| chan-send-status | yes | - | - | - | - | - | - |
 | mutex-holds | yes | - | silent | silent | refused | refused | refused |
 | function-value | yes | - | silent | silent | refused | refused | refused |
 | generic-types | yes | - | silent | silent | yes | refused | refused |
@@ -185,6 +194,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 
 | rule | run | constant | prover | viper | gno | smt | lean |
 | :--- | --- | --- | --- | --- | --- | --- | --- |
+| function-named-init | yes | - | - | - | - | - | - |
+| method-named-init | yes | - | - | - | - | - | - |
 | package-line-optional | yes | - | - | - | - | - | - |
 | no-globals | yes | - | - | - | - | - | - |
 | every-path-returns | yes | - | yes | yes | yes | yes | yes |
@@ -207,6 +218,15 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | field-assign | yes | - | yes | yes | yes | refused | yes |
 | field-assign-overflow | yes | - | yes | yes | yes | refused | yes |
 | element-assign | yes | - | silent | yes | yes | refused | refused |
+| compare-two-nils | yes | - | - | - | - | - | - |
+| drop-no-value | yes | - | - | - | - | - | - |
+| drop-two-values | yes | - | - | - | - | - | - |
+| drop-nil | yes | - | - | - | - | - | - |
+| drop-both-values | yes | - | - | - | - | - | - |
+| statement-compares | yes | - | - | - | - | - | - |
+| statement-appends | yes | - | - | - | - | - | - |
+| statement-converts | yes | - | - | - | - | - | - |
+| statement-defers-value | yes | - | - | - | - | - | - |
 | nested-field | yes | - | silent | yes | refused | refused | refused |
 | nested-field-map-refused | yes | - | - | - | - | - | - |
 | ref-slot-refused | yes | - | - | - | - | - | - |
@@ -223,6 +243,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | switch-conditions-in-order | yes | - | part | yes | yes | refused | refused |
 | switch-compares-values | yes | - | yes | yes | yes | refused | refused |
 | switch-compares-unsigned | yes | - | silent | yes | yes | refused | refused |
+| switch-same-number | yes | - | - | - | - | - | - |
+| switch-same-string | yes | - | - | - | - | - | - |
 | break-leaves-switch | yes | - | silent | silent | yes | refused | refused |
 | continue-inside-switch | yes | - | silent | silent | yes | refused | refused |
 | break-inside-match | yes | - | silent | silent | yes | refused | refused |
