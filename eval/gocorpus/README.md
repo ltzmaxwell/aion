@@ -21,6 +21,25 @@ Then both programs run and must print the same.
 - A new kind of `stops` must be added to `decidedStops` in `src/gocorpus_test.go`, with the place that decides it,
   and to [`docs/DIFFERENCES_FROM_GO.md`](../../docs/DIFFERENCES_FROM_GO.md).
 
+## What Go must refuse
+
+Other files there have lines that are wrong, each marked `// ERROR` (`// errorcheck`). go2ao cuts each file down to the
+smallest program in which Go still says the same about that line, and writes it in Aion with the mistake left in.
+`mistakes.txt` has these programs, each with the same program without the mistake, which Aion must accept.
+
+| Verdict | Meaning |
+| :--- | :--- |
+| `refused E…` | Aion refuses it too, with that message |
+| `accepted, SPEC §…` | It is no mistake in Aion, as that section of SPEC.md decides |
+| `accepted, open: …` | Aion says nothing, and nobody has decided that. Listed in the page about differences |
+| `nothing learned, …` | Aion refuses the program without the mistake too |
+| `not translated: …` | Why go2ao cannot write it |
+| `not tried, …` | A file with options, for example notes from Go's optimiser, or one with several packages |
+| `BUG …` | Aion says nothing, and `acceptedMistakes` in `src/gomistakes_test.go` has no reason. The tests fail |
+
+- `TestGoMistakes` asks about the saved programs and fails when a verdict changes.
+- `AION_GOCORPUS_WRITE=1 go test -C src -run 'TestGoMistakesWrite$'` makes the file again from the installed Go.
+
 go2ao writes `<go2ao: …>` for text it cannot make, such as a printed float.
 Go never prints that, so a program that gets there cannot count as the same.
 

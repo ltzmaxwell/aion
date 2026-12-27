@@ -38,7 +38,20 @@ func (t *translator) exprs(es []ast.Expr) string {
 
 func (t *translator) expr(e ast.Expr) string {
 	if tv := t.info.Types[e]; tv.Value != nil {
+		if c, ok := e.(*ast.CallExpr); ok && t.loose {
+			if sel, ok := unparen(c.Fun).(*ast.SelectorExpr); ok {
+				return t.no(e, "package "+t.info.Uses[sel.Sel].Pkg().Path())
+			}
+			if t.info.Types[c.Fun].IsType() && isInteger(tv.Type) { // the type decides what the operator beside it does
+				return t.typ(e, tv.Type) + "(" + t.constExpr(e, tv) + ")"
+			}
+		}
 		return t.constExpr(e, tv)
+	}
+	if t.loose {
+		if s, ok := t.looseExpr(e); ok {
+			return s
+		}
 	}
 	switch e := e.(type) {
 	case *ast.ParenExpr:
