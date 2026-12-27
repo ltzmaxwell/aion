@@ -153,7 +153,7 @@ func TestSimFaultFileIsExact(t *testing.T) {
 }
 
 func TestSimReportsUnwritableShrinkFile(t *testing.T) {
-	dir := writeTree(t, map[string]string{"p.ao": simHead + "\treturn 3\n}\n"})
+	dir := writeTree(t, map[string]string{"p.ao": simHead + "\t_ = io\n\treturn 3\n}\n"})
 	bad := filepath.Join(dir, "no", "such", "dir.json")
 	_, errOut, code := runAionc(t, dir, "sim", "--shrink", "--shrink-out", bad, "p.ao")
 	if _, err := os.Stat(bad); err == nil || code == 0 || !strings.Contains(errOut, "dir.json") {
