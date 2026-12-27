@@ -2222,16 +2222,11 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 	case TokInt:
 		p.next()
 		if v, err := strconv.ParseInt(t.Text, 0, 64); err == nil {
-			return &IntLitExpr{Val: v, UVal: uint64(v), Span: t.Span}, nil
-		}
-		if uv, err := strconv.ParseUint(t.Text, 0, 64); err == nil {
-			return &IntLitExpr{Val: int64(uv), UVal: uv, Unsigned: true, Span: t.Span}, nil
-		}
-		return nil, &Diagnostic{
-			ErrorCode: "E001_PARSE_ERROR",
-			File:      p.file,
-			Span:      t.Span,
-			Message:   fmt.Sprintf("integer literal %q overflows 64-bit integer", t.Text),
+			expr = &IntLitExpr{Val: v, UVal: uint64(v), Span: t.Span}
+		} else if uv, err := strconv.ParseUint(t.Text, 0, 64); err == nil {
+			expr = &IntLitExpr{Val: int64(uv), UVal: uv, Unsigned: true, Span: t.Span}
+		} else {
+			return nil, p.fail(t.Span, "E001_PARSE_ERROR", fmt.Sprintf("integer literal %q overflows 64-bit integer", t.Text))
 		}
 	case TokFloat:
 		p.next()
@@ -2239,10 +2234,10 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 		if ferr != nil {
 			return nil, p.fail(t.Span, "E001_PARSE_ERROR", fmt.Sprintf("float literal %q is out of range for f64", t.Text))
 		}
-		return &FloatLitExpr{Val: v, Text: t.Text, Span: t.Span}, nil
+		expr = &FloatLitExpr{Val: v, Text: t.Text, Span: t.Span}
 	case TokString:
 		p.next()
-		return &StrLitExpr{Val: t.Text, Span: t.Span}, nil
+		expr = &StrLitExpr{Val: t.Text, Span: t.Span}
 	case TokMinus:
 		p.next()
 		x, err := p.parsePrimary()
@@ -2423,13 +2418,14 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			q.Body = body
 			return q, nil
 		}
-		if t.Text == "true" || t.Text == "false" {
-			return &BoolLitExpr{Val: t.Text == "true", Span: t.Span}, nil
+		switch t.Text {
+		case "true", "false":
+			expr = &BoolLitExpr{Val: t.Text == "true", Span: t.Span}
+		case "nil":
+			expr = &NilLitExpr{Span: t.Span}
+		default:
+			expr = &IdentExpr{Name: t.Text, Span: t.Span}
 		}
-		if t.Text == "nil" {
-			return &NilLitExpr{Span: t.Span}, nil
-		}
-		expr = &IdentExpr{Name: t.Text, Span: t.Span}
 	case TokLParen:
 		p.next()
 		prev := p.noStructLit
@@ -2464,7 +2460,7 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 		return nil, p.fail(t.Span, "E001_PARSE_ERROR", fmt.Sprintf("unexpected token %q", t.Text))
 	}
 
-	// Postfix chain: .field, pkg.fn, callee(...), base[...], Struct{...}
+	// Postfix chain, also after a literal: .field, pkg.fn, callee(...), base[...], Struct{...}
 	for {
 		switch p.peek().Kind {
 		case TokDot:
@@ -2561,6 +2557,13 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			}
 			expr = &CallExpr{Callee: callee, TypeArgs: callTypeArgs, Args: args, Span: calleeSpan, MemberSpan: memberSpan, EndSpan: rpTok.Span, MakeType: makeType}
 		case TokLBracket:
+			// As in Go, a line that starts with `[` does not index the value on the line above.
+			if p.peek().Span.Line != p.prevLine() {
+				if p.peekAt(1).Kind == TokRBracket { // `[]T{…}` is a value of its own
+					return expr, nil
+				}
+				return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", "a line that starts with `[` does not continue the line above: to index or cut that value, write the `[` on the same line, right after it")
+			}
 			id, isIdent := expr.(*IdentExpr)
 			// A local is never generic, so `Items[1].X` and `fs[i](x)` index it. `{` can only follow a type.
 			isLocal := isIdent && slices.Contains(p.locals, id.Name)
@@ -2568,6 +2571,9 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				savePos := p.pos
 				if targs, ok := p.tryParseTypeArgs(); ok {
 					nxt := p.peek().Kind
+					if nxt == TokLBrace && p.noStructLit && p.isLitInHeader() {
+						return nil, p.litInHeader(TypeRef{Name: id.Name, TypeArgs: targs}, id.Span)
+					}
 					if nxt == TokLBrace && !p.noStructLit || !isLocal && (nxt == TokLParen || nxt == TokDot && isCapitalizedTypeIdent(id.Name)) {
 						idCopy := *id
 						idCopy.TypeArgs = targs
@@ -2644,14 +2650,18 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			}
 			expr = &IndexExpr{Base: baseName, BaseExpr: baseExpr, Index: idx, Rest: rest, Span: baseSpan}
 		case TokQuestion:
+			// `5 ? 1` is no use of `?`: a number or a text never has an error to pass on.
+			if k := p.toks[p.pos-1].Kind; k == TokInt || k == TokFloat || k == TokString {
+				return expr, nil
+			}
 			q := p.next()
 			expr = &TryExpr{X: expr, Span: q.Span}
 		case TokLBrace:
-			if p.noStructLit {
-				return expr, nil
-			}
 			id, ok := expr.(*IdentExpr)
-			if !ok {
+			if ok && p.noStructLit && p.isLitInHeader() {
+				return nil, p.litInHeader(TypeRef{Name: id.Name, TypeArgs: id.TypeArgs}, id.Span)
+			}
+			if !ok || p.noStructLit {
 				return expr, nil
 			}
 			lit, err := p.parseStructLit(id)
@@ -2663,6 +2673,32 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			return expr, nil
 		}
 	}
+}
+
+// isLitInHeader tells whether the `{` ahead, where a body starts, was meant as a struct literal:
+// it opens with `X:`, or its line goes on after the `}` as only a value can.
+func (p *Parser) isLitInHeader() bool {
+	if p.peekAt(1).Kind == TokIdent && p.peekAt(2).Kind == TokColon {
+		return p.peekAt(1).Text != "default"
+	}
+	open, depth := p.peek().Span.Line, 0
+	for i := 0; p.peekAt(i).Kind != TokEOF && p.peekAt(i).Span.Line == open; i++ {
+		switch p.peekAt(i).Kind {
+		case TokLBrace:
+			depth++
+		case TokRBrace:
+			if depth--; depth == 0 {
+				after := p.peekAt(i + 1)
+				return after.Span.Line == open && slices.Contains([]TokenKind{TokDot, TokEq, TokNeq, TokAnd, TokOr, TokLBrace}, after.Kind)
+			}
+		}
+	}
+	return false
+}
+
+func (p *Parser) litInHeader(ty TypeRef, sp Span) *Diagnostic {
+	name := formatTypeRef(ty)
+	return p.fail(sp, "E001_PARSE_ERROR", fmt.Sprintf("`%s{…}` needs parentheses here, because this `{` would start a body: write `(%s{…})`", name, name))
 }
 
 // parseSliceLit parses the `{a, b}` of a slice of type ty. An element that is a slice or a struct

@@ -385,6 +385,20 @@ func skipFmtType(toks []fmtTok, i int) int {
 	return i
 }
 
+// insideParens tells whether a `(` or `[` before token i of the line is still open there.
+func insideParens(lineToks []fmtTok, i int) bool {
+	depth := 0
+	for _, t := range lineToks[:i] {
+		switch t.Raw {
+		case "(", "[":
+			depth++
+		case ")", "]":
+			depth--
+		}
+	}
+	return depth > 0
+}
+
 func isStructLitLBrace(lineToks []fmtTok, lbraceIdx int, isCaseLine bool) bool {
 	if lbraceIdx <= 0 {
 		return false
@@ -397,7 +411,7 @@ func isStructLitLBrace(lineToks []fmtTok, lbraceIdx int, isCaseLine bool) bool {
 	if first == "}" && len(lineToks) > 1 { // `} else if a > b {`
 		first = lineToks[1].Raw
 	}
-	if isBlockHeaderKeyword(first) || first == "func" || first == "fn" || first == "lemma" || first == "ghost" || first == "pure" || first == "kernel" ||
+	if isBlockHeaderKeyword(first) && !insideParens(lineToks, lbraceIdx) || first == "func" || first == "fn" || first == "lemma" || first == "ghost" || first == "pure" || first == "kernel" ||
 		first == "@" || first == "type" || first == "enum" || isContractKeyword(first) || isCaseLine {
 		return false
 	}

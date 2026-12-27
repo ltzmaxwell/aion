@@ -16,6 +16,37 @@ func f(a i64) i64 {
 }
 > f(4) = 8
 
+== next-line-is-not-an-index
+: A line that starts with `[` does not index the value above
+func main() i64 {
+    x := "abc"
+    [1:2]
+    print_str(x)
+    return 0
+}
+> refused E001_PARSE_ERROR "does not continue the line above"
+
+== next-line-slice-literal
+: unless it starts a slice literal
+type P struct { a i64  b []i64 }
+func f(a i64) i64 {
+    p := P{
+        a
+        []i64{a, 7}
+    }
+    return p.a * 10 + p.b[1]
+}
+> f(4) = 47
+
+== next-line-paren
+: A line that starts with `(` starts a new statement
+func f(a i64) i64 {
+    x := a
+    (a + 1)
+    return x
+}
+> f(4) = 4
+
 == hex
 : Decimal (`0`, `42`) or hexadecimal
 func f(a i64) i64 {
@@ -118,6 +149,60 @@ func f(a bool) bool {
 }
 > f(true) = true
 > f(false) = false
+
+== index-after-string
+: an index, a cut or a field may follow a literal directly
+func f(i i64) i64 {
+    return i64("abc"[i]) + len("abcdef"[1:3])
+}
+> f(1) = 100
+> f(3) stops
+
+== index-after-slice-literal
+: `[]i64{1, 2}[0]`
+func f(i i64) i64 {
+    return []i64{5, 6}[i] * 10 + len([]i64{1, 2, 3}[1:])
+}
+> f(1) = 62
+> f(2) stops
+
+== field-after-struct-literal
+: `P{X: 1}.X`, `Pair[i64]{A: 1, B: 2}.B`
+type P struct { x i64 }
+type Pair[T] struct { a T  b T }
+func f(v i64) i64 {
+    return P{x: v}.x * 10 + Pair[i64]{a: 1, b: v}.b
+}
+> f(3) = 33
+
+== index-after-make-and-new
+: `make([]i64, 3)[1]`, `new(P{X: 1}).X`
+type P struct { x i64 }
+func f(v i64) i64 {
+    return make([]i64, 3)[1] + new(P{x: v}).x
+}
+> f(3) = 3
+
+== struct-literal-in-header
+: a struct literal needs parentheses, as in Go
+type P struct { x i64 }
+func f(v i64) i64 {
+    if (P{x: v}).x == 1 && []i64{v}[0] == 1 { return 10 }
+    switch (P{x: v}).x { case 2: return 20 }
+    return 30
+}
+> f(1) = 10
+> f(2) = 20
+> f(3) = 30
+
+== struct-literal-in-header-refused
+: Without them it is refused
+type P struct { x i64 }
+func main() i64 {
+    if P{x: 1}.x == 1 { return 1 }
+    return 0
+}
+> refused E001_PARSE_ERROR "needs parentheses here"
 
 == implication-right
 : Short-circuiting logical implication

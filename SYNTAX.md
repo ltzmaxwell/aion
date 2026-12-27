@@ -120,6 +120,8 @@ Element     := Expr | "{" ... "}"   ; the inner type name may be left out for a 
   9. `+`, `-` *(checked trapping)*
   10. `*`, `/`, `%` *(checked trapping)*
   11. unary `-`, `!`; postfix `.field`, `(...)`, `[i]`, `[lo:hi]`, `T{...}`, `[]T{...}`
+- A postfix may follow a literal directly: `"abc"[1:2]`, `[]i64{1}[0]`, `P{X: 1}.X`. It starts on the line where the value ends; only `.field` may start the next line.
+- In a header (`if`, `for`, `switch`, `match`, `with`) and in contracts, a struct literal needs parentheses: `if (P{X: 1}).X == 1 { ... }`.
 
 ---
 
