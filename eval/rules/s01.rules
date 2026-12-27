@@ -40,9 +40,12 @@ func f(a i64) i64 {
 
 == next-line-paren
 : A line that starts with `(` starts a new statement
+func same(n i64) i64 {
+    return n
+}
 func f(a i64) i64 {
     x := a
-    (a + 1)
+    (same(a))
     return x
 }
 > f(4) = 4

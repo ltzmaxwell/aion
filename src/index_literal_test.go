@@ -146,13 +146,17 @@ func say(s str) str {
     return s
 }
 
+func (p P) hi() {
+    print_str(p.A)
+}
+
 func main() i64 {
     x := "a"
     (say("b"))
     y := x
     (say("c"))
     z := []i64{1}
-    []i64{2}[0]
+    []P{P{A: "h"}}[0].hi()
     p := P{
         "d"
         []i64{4}
@@ -160,7 +164,7 @@ func main() i64 {
     print_str(x + y + p.A + i64_to_str(len(z) + p.B[0]))
     return 0
 }
-`, "bcaad5")
+`, "bchaad5")
 }
 
 func TestStructLiteralBeforeABody(t *testing.T) {
