@@ -264,7 +264,7 @@ func (p *mprinter) list(es []*mexpr, depth int) string {
 func (p *mprinter) expr(e *mexpr, depth int) string {
 	sub := func(x *mexpr, level int) string {
 		s := p.expr(x, depth)
-		for (x.op == "widen" || x.op == "box" || x.op == "truth") && len(x.a) > 0 {
+		for (x.op == "widen" || x.op == "box") && len(x.a) > 0 {
 			x = x.a[0]
 		}
 		l := 12
@@ -302,7 +302,7 @@ func (p *mprinter) expr(e *mexpr, depth int) string {
 		return e.s + sub(e.a[0], 12)
 	case "cast":
 		return e.t.name + "(" + p.expr(e.a[0], depth) + ")"
-	case "widen", "box", "truth":
+	case "widen", "box":
 		return p.expr(e.a[0], depth)
 	case "field":
 		return sub(e.a[0], 12) + "." + e.s
@@ -912,8 +912,6 @@ func (m *machine) eval(e *mexpr, env *menv, fr *mframe) mval {
 		return mcast(e.t, m.eval(e.a[0], env, fr))
 	case "widen":
 		return m.eval(e.a[0], env, fr)
-	case "truth":
-		return m.eval(e.a[0], env, fr).(*big.Int).Sign() != 0
 	case "slice":
 		lo, hi := m.eval(e.a[1], env, fr), m.eval(e.a[2], env, fr)
 		l := (*m.place(e.a[0], env, fr)()).(*mlist)
@@ -1042,10 +1040,8 @@ func (m *machine) builtin(e *mexpr, env *menv, fr *mframe) mval {
 		}
 		return e.t.zero()
 	case "map_has":
-		if _, ok := v[0].(*mmap).find(v[1]); ok {
-			return num(1)
-		}
-		return num(0)
+		_, ok := v[0].(*mmap).find(v[1])
+		return ok
 	case "map_keys":
 		return &mlist{v[0].(*mmap).k}
 	case "is_nil":

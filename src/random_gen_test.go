@@ -628,11 +628,11 @@ func (g *mgen) cond(depth int) *mexpr {
 		}
 	case 5:
 		if m := g.path(mapOf(tI64, tI64), false); m != nil {
-			has := builtin("map_has", tI64, m, g.expr(tI64, depth)) // 1 or 0; a condition takes it as it is
+			has := builtin("map_has", tBool, m, g.expr(tI64, depth))
 			if g.one(2) {
-				return bin("==", tBool, has, lit(tI64, 1))
+				return has
 			}
-			return &mexpr{op: "un", s: "!", t: tBool, a: []*mexpr{{op: "truth", t: tBool, a: []*mexpr{has}}}}
+			return &mexpr{op: "un", s: "!", t: tBool, a: []*mexpr{has}}
 		}
 	}
 	for i := 0; i < 8; i++ {
