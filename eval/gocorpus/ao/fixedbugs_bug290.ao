@@ -1,0 +1,10 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug290.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type X struct {
+    x []X
+}
+type Y struct {
+    x []Y
+}
+func main() {
+}

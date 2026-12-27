@@ -1,0 +1,24 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug440_64.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    const c = 20014547621496
+    go_t1, go_t2 := splitContractIndex(c)
+    var index u32 = go_t1
+    var offset u64 = go_t2
+    if ((index != u32(((c & 4294967295) >> 5))) || (offset != (c + 1))) {
+        print_str("BUG" + " " + i64_to_str(index) + " " + go_u64(offset) + "\n")
+    }
+}
+func splitContractIndex(ce u64) (u32, u64) {
+    var v_index1 u32 = 0
+    var v_offset1 u64 = 0
+    var h u32 = u32(ce)
+    return u32(i64(h) >> i64(5)), (ce + 1)
+}
+
+func go_u64(n u64) str {
+    if n < 10 {
+        return i64_to_str(i64(n))
+    }
+    return i64_to_str(i64(n / 10)) + i64_to_str(i64(n % 10))
+}

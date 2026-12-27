@@ -1,0 +1,7 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug061.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var s str = ""
+    s = ("0000000000000000000000000000000000000000000000000000000000")[0:7]
+    _ = s
+}

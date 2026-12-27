@@ -1,0 +1,36 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue8325.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const alphanum = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+func main() {
+    var bytes []u8 = []u8{10, 20, 30, 40, 50}
+    for go_t1, go_t2 := range bytes {
+        var i i64 = go_t1
+        var b u8 = go_t2
+        bytes[i] = u8((alphanum)[(b % 36)])
+    }
+    for _, go_t4 := range bytes {
+        var v_b1 u8 = go_t4
+        switch {
+        case ((48 <= v_b1) && (v_b1 <= 57)), ((65 <= v_b1) && (v_b1 <= 90)):
+        default:
+            print_str("found a bad character" + " " + go_rune(i64(v_b1)) + "\n")
+            assert(false, "panic: BUG")
+        }
+    }
+}
+
+func go_rune(r i64) str {
+    if r < 0 || r > 0x10FFFF || r >= 0xD800 && r <= 0xDFFF {
+        return go_rune(0xFFFD)
+    }
+    if r < 0x80 {
+        return bytes_to_str([]u8{u8(r)})
+    }
+    if r < 0x800 {
+        return bytes_to_str([]u8{u8(0xC0 | (r >> 6)), u8(0x80 | (r & 63))})
+    }
+    if r < 0x10000 {
+        return bytes_to_str([]u8{u8(0xE0 | (r >> 12)), u8(0x80 | ((r >> 6) & 63)), u8(0x80 | (r & 63))})
+    }
+    return bytes_to_str([]u8{u8(0xF0 | (r >> 18)), u8(0x80 | ((r >> 12) & 63)), u8(0x80 | ((r >> 6) & 63)), u8(0x80 | (r & 63))})
+}

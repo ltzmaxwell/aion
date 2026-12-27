@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue10925.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func prototype(xyz []str) {
+}
+func main() {
+    var got [][]str = nil
+    var f func([]str) = prototype
+    f = func(ss []str) {
+        got = append(got, ss)
+    }
+    for _, go_t2 := range []str{"one", "two", "three"} {
+        var s str = go_t2
+        f([]str{s})
+    }
+    if (((got[0][0] != "one") || (got[1][0] != "two")) || (got[2][0] != "three")) {
+        print_str("Expected [[one] [two] [three]], got" + " " + "<go2ao: not a number, string or bool>" + "\n")
+    }
+}

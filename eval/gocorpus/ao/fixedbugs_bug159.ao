@@ -1,0 +1,38 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug159.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var ok bool = true
+    var a i64 = 0
+    var b i64 = 0
+    var c i64 = 0
+    var x i64 = 0
+    var y i64 = 0
+    var z i64 = 0
+    f := func() i64 {
+        b = (b - 1)
+        return (-b)
+    }
+    var go_t1 i64 = f()
+    var go_t2 i64 = f()
+    var go_t3 i64 = f()
+    x = go_t1
+    y = go_t2
+    z = go_t3
+    if (((x != 1) || (y != 2)) || (z != 3)) {
+        print_str("xyz: expected 1 2 3 got" + " " + i64_to_str(x) + " " + i64_to_str(y) + " " + i64_to_str(z) + "\n")
+        ok = false
+    }
+    var go_t4 i64 = f()
+    var go_t5 i64 = f()
+    var go_t6 i64 = f()
+    a = go_t4
+    b = go_t5
+    c = go_t6
+    if (((a != 4) || (b != 5)) || (c != 6)) {
+        print_str("abc: expected 4 5 6 got" + " " + i64_to_str(a) + " " + i64_to_str(b) + " " + i64_to_str(c) + "\n")
+        ok = false
+    }
+    if !(ok) {
+        assert(false, "os.Exit")
+    }
+}

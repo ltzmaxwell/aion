@@ -1,0 +1,10 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug355.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var f func() i64 = func() i64 {
+        return 42
+    }
+    if (f() != 42) {
+        assert(false, "panic: BUG: bug355")
+    }
+}

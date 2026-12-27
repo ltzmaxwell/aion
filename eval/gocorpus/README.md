@@ -1,0 +1,27 @@
+# Go's own test programs, run as Aion
+
+Go's `test/` folder has about a thousand programs that are run to test Go (`// run`).
+`src/go2ao` changes their spelling to Aion, and nothing else. What it cannot spell it leaves out, with the reason.
+Then both programs run and must print the same.
+
+`verdicts.txt` has one line for each file:
+
+| Verdict | Meaning |
+| :--- | :--- |
+| `same` | Same text and same end as Go |
+| `same, nothing checked` | It ran, but the program prints and tests nothing; it once broke a Go compiler |
+| `stops, SPEC §…` | Aion stops where Go goes on, as that section of SPEC.md decides |
+| `refused E…` | The Aion compiler refuses it, with that message |
+| `not translated: …` | The first thing in the file that go2ao has no spelling for |
+| `BUG …` | Another answer that nobody decided. The tests fail |
+
+- `TestGoCorpus` runs the saved translations in `ao/`, against the text that Go printed (`out/`, no file when it printed nothing).
+  It needs no Go sources. It fails when a verdict changes, also for the better.
+- `AION_GOCORPUS_WRITE=1 go test -C src -run 'TestGoCorpusWrite$'` makes all of it again from the installed Go.
+- A new kind of `stops` must be added to `decidedStops` in `src/gocorpus_test.go`, with the place that decides it,
+  and to [`docs/DIFFERENCES_FROM_GO.md`](../../docs/DIFFERENCES_FROM_GO.md).
+
+go2ao writes `<go2ao: …>` for text it cannot make, such as a printed float.
+Go never prints that, so a program that gets there cannot count as the same.
+
+The programs are copyright The Go Authors, under the licence in [`LICENSE`](LICENSE).

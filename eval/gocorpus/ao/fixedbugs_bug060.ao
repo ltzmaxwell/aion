@@ -1,0 +1,11 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug060.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var m Map[i64, i64] = make(Map[i64, i64])
+    map_set(mut m, 0, 0)
+    map_set(mut m, 0, (map_get(m, 0) + 1))
+    if (map_get(m, 0) != 1) {
+        print_str("map does not increment\n")
+        assert(false, "os.Exit")
+    }
+}

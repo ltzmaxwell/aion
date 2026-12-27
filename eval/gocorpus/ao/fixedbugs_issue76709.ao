@@ -1,0 +1,34 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue76709.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func bug1(a []i64, i i64) i64 {
+    if ((i < 0) || (i > (20 - len(a)))) {
+        return 0
+    }
+    var diff i64 = (len(a) - i)
+    if (diff < 10) {
+        return 1
+    }
+    return 2
+}
+func bug2(s []i64, v_i1 i64) i64 {
+    if (v_i1 < 0) {
+        return 0
+    }
+    if (v_i1 <= (10 - len(s))) {
+        var x i64 = (len(s) - v_i1)
+        return (x / 2)
+    }
+    return 0
+}
+func main() {
+    var got i64 = bug1(make([]i64, 5), 15)
+    if (got != 1) {
+        print_str(("bug1: got " + i64_to_str(got) + ", want 1"))
+        assert(false, "panic")
+    }
+    var v_got1 i64 = bug2(make([]i64, 3), 7)
+    if (v_got1 != (-2)) {
+        print_str(("bug2: got " + i64_to_str(v_got1) + ", want -2"))
+        assert(false, "panic")
+    }
+}

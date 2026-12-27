@@ -1,0 +1,24 @@
+// Translated by src/go2ao from Go's test/ken/simpconv.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var s1 i64 = 0
+    var i i16 = 0
+    for (i < 10) {
+        s1 = (s1 + i64(i))
+        i = (i + 1)
+    }
+    if (s1 != 45) {
+        print_str(i64_to_str(s1))
+        assert(false, "panic")
+    }
+    var s2 f64 = 0.0
+    var v_i1 i64 = 0
+    for (v_i1 < 10) {
+        s2 = (s2 + f64(v_i1))
+        v_i1 = (v_i1 + 1)
+    }
+    if (s2 != 45.0) {
+        print_str("<go2ao: a float or complex number>")
+        assert(false, "panic")
+    }
+}

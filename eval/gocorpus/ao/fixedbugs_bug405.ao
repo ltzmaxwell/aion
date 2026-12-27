@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug405.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type S struct {
+}
+func (go_t1 S) F(i i64) i64 {
+    return i
+}
+func main() {
+    var s S = S{}
+    const c = 123
+    var v_i1 i64 = s.F(c)
+    if (v_i1 != c) {
+        print_str(i64_to_str(v_i1))
+        assert(false, "panic")
+    }
+}

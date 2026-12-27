@@ -1,0 +1,9 @@
+// Translated by src/go2ao from Go's test/int_lit.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var s i64 = (((((((0 + 123) + 83) + 0) + 0) + 291) + 0) + 291)
+    if (s != 788) {
+        print_str("s is " + i64_to_str(s) + "; should be 788\n")
+        assert(false, "os.Exit")
+    }
+}

@@ -1,0 +1,26 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue66066.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    testMod()
+    testMul()
+}
+func mod3(x u32) u64 {
+    return u64((x % 3))
+}
+func testMod() {
+    var got u64 = mod3(u32(((1 << 32) - 1)))
+    var want u64 = 0
+    if (got != want) {
+        print_str(("testMod: got " + "<go2ao: verb x>" + " want " + "<go2ao: verb x>" + "\n"))
+    }
+}
+func mul3(a u32) u64 {
+    return u64((a * 3))
+}
+func testMul() {
+    var v_got1 u64 = mul3(u32(((1 << 32) - 1)))
+    var v_want1 u64 = 4294967293
+    if (v_got1 != v_want1) {
+        print_str(("testMul: got " + "<go2ao: verb x>" + " want " + "<go2ao: verb x>" + "\n"))
+    }
+}

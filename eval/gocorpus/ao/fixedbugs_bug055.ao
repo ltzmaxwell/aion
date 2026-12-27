@@ -1,0 +1,22 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug055.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type s struct {
+}
+func main() {
+    var i i64 = 0
+    var j i64 = 0
+    if true {
+    }
+    return
+    i = 0
+    if true {
+    } else {
+        i = (i + 1)
+    }
+    i = 0
+    var k i64 = func(a i64) i64 {
+        return (a + 1)
+    }(3)
+    var go_t1 i64 = j
+    var go_t2 i64 = k
+}

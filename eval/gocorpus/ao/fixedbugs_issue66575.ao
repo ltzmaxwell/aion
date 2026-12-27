@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue66575.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const c = "c"
+func initv0() str {
+    print_str("initv0" + "\n")
+    if true {
+        return ""
+    }
+    return ""
+}
+func initv1() str {
+    print_str("initv1" + "\n")
+    return ""
+}
+func main() {
+    var v0 str = initv0()
+    var v1 str = initv1()
+}

@@ -1,0 +1,7 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue12226.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    if (str_to_bytes("foo")[0] == str_to_bytes("b")[0]) {
+        print_str("BUG: \"foo\" and \"b\" appear to have the same first byte" + "\n")
+    }
+}

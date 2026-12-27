@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue10135.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type empty struct {
+}
+func main() {
+    var s []empty = nil
+    s = append(s, empty{})
+    for _, go_t2 := range s {
+        var v empty = go_t2
+        _ = v
+    }
+}

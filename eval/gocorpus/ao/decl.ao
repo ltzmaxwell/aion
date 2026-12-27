@@ -1,0 +1,78 @@
+// Translated by src/go2ao from Go's test/decl.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f1() i64 {
+    return 1
+}
+func f2() (f32, i64) {
+    return 1.0, 2
+}
+func f3() (f32, i64, str) {
+    return 1.0, 2, "3"
+}
+func x() str {
+    var s str = ""
+    go_t2, go_t3, go_t4 := f3()
+    var a f32 = go_t2
+    var b i64 = go_t3
+    s = go_t4
+    var go_t5 f32 = a
+    var go_t6 i64 = b
+    return s
+}
+func main() {
+    go_t7, go_t8, go_t9 := f3()
+    var i f32 = go_t7
+    var f i64 = go_t8
+    var v_s1 str = go_t9
+    go_t10, go_t11 := f2()
+    var j f32 = go_t10
+    f = go_t11
+    var k i64 = f1()
+    go_t12, go_t13, go_t14 := f3()
+    var m f32 = go_t12
+    var g i64 = go_t13
+    v_s1 = go_t14
+    go_t15, go_t16, go_t17 := f3()
+    m = go_t15
+    var h i64 = go_t16
+    v_s1 = go_t17
+    go_t18, go_t19, go_t20 := f3()
+    var v_i1 f32 = go_t18
+    var v_f1 i64 = go_t19
+    var v_s2 str = go_t20
+    go_t21, go_t22 := f2()
+    var v_j1 f32 = go_t21
+    v_f1 = go_t22
+    var v_k1 i64 = f1()
+    go_t23, go_t24, go_t25 := f3()
+    var v_m1 f32 = go_t23
+    var v_g1 i64 = go_t24
+    v_s2 = go_t25
+    go_t26, go_t27, go_t28 := f3()
+    v_m1 = go_t26
+    var v_h1 i64 = go_t27
+    v_s2 = go_t28
+    var go_t29 f32 = v_i1
+    var go_t30 i64 = v_f1
+    var go_t31 str = v_s2
+    var go_t32 f32 = v_j1
+    var go_t33 i64 = v_k1
+    var go_t34 f32 = v_m1
+    var go_t35 i64 = v_g1
+    var go_t36 str = v_s2
+    var go_t37 i64 = v_h1
+    var y str = x()
+    if (y != "3") {
+        print_str("x() failed" + " " + y + "\n")
+        assert(false, "panic: fail")
+    }
+    var go_t38 f32 = i
+    var go_t39 i64 = f
+    var go_t40 str = v_s1
+    var go_t41 f32 = j
+    var go_t42 i64 = k
+    var go_t43 f32 = m
+    var go_t44 i64 = g
+    var go_t45 str = v_s1
+    var go_t46 i64 = h
+}

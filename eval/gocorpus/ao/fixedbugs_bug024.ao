@@ -1,0 +1,11 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug024.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var i i64 = 0
+    i = 39
+    i = 92
+    var s str = ""
+    s = "\""
+    var go_t1 i64 = i
+    var go_t2 str = s
+}

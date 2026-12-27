@@ -1,0 +1,22 @@
+// Translated by src/go2ao from Go's test/abi/zombie_struct_select.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type patchlist struct {
+    head u32
+    tail u32
+}
+type frag struct {
+    i u32
+    out patchlist
+}
+func patch(l patchlist, v_i1 u32) {
+}
+func badbad(f1 frag, f2 frag) frag {
+    if ((f1.i == 0) || (f2.i == 0)) {
+        return frag{}
+    }
+    patch(f1.out, f2.i)
+    return frag{i: f1.i, out: f2.out}
+}
+func main() {
+    badbad(frag{i: 2}, frag{i: 3})
+}

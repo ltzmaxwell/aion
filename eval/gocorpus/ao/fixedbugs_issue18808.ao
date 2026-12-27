@@ -1,0 +1,44 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue18808.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const lim = 2147483648
+func eq(x u32) {
+    if (x == lim) {
+        return
+    }
+    assert(false, "panic: x == lim returned false")
+}
+func neq(v_x1 u32) {
+    if (v_x1 != lim) {
+        assert(false, "panic: x != lim returned true")
+    }
+}
+func gt(v_x2 u32) {
+    if (v_x2 > lim) {
+        return
+    }
+    assert(false, "panic: x > lim returned false")
+}
+func gte(v_x3 u32) {
+    if (v_x3 >= lim) {
+        return
+    }
+    assert(false, "panic: x >= lim returned false")
+}
+func lt(v_x4 u32) {
+    if (v_x4 < lim) {
+        assert(false, "panic: x < lim returned true")
+    }
+}
+func lte(v_x5 u32) {
+    if (v_x5 <= lim) {
+        assert(false, "panic: x <= lim returned true")
+    }
+}
+func main() {
+    eq(lim)
+    neq(lim)
+    gt((lim + 1))
+    gte((lim + 1))
+    lt((lim + 1))
+    lte((lim + 1))
+}

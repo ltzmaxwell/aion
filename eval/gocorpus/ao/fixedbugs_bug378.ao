@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug378.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type Header struct {
+}
+type X struct {
+}
+func (h Header) Method() {
+}
+func main() {
+    _ = Header{}
+    _ = X{}
+}

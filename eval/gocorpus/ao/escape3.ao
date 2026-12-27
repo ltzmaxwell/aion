@@ -1,0 +1,26 @@
+// Translated by src/go2ao from Go's test/escape3.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type T1 struct {
+    X i64
+    Y i64
+    Z i64
+}
+func main() {
+    test1()
+}
+func test1() {
+    check1(0)
+    check1(1)
+    check1(2)
+}
+func f() i64 {
+    return 1
+}
+func check1(pass i64) T1 {
+    var v []T1 = []T1{T1{X: f(), Z: f()}}
+    if (v[0].Y != 0) {
+        assert(false, "panic: nonzero init")
+    }
+    v[0].Y = pass
+    return v[0]
+}

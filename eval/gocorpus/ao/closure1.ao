@@ -1,0 +1,13 @@
+// Translated by src/go2ao from Go's test/closure1.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var x i64 = 0
+    func() {
+        x = 1
+    }()
+    func() {
+        if (x != 1) {
+            assert(false, "panic: x != 1")
+        }
+    }()
+}

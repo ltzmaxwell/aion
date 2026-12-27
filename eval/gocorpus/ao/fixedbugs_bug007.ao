@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug007.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type Point struct {
+    x f64
+    y f64
+}
+type Polar struct {
+    x f64
+    y f64
+}
+func main() {
+}

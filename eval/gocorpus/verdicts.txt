@@ -1,0 +1,1016 @@
+# Go's test folder, go1.26.5. Written by TestGoCorpusWrite; do not edit.
+235.go	not translated: channel
+abi/convF_criteria.go	not translated: array
+abi/convT64_criteria.go	not translated: array
+abi/defer_aggregate.go	same
+abi/defer_recover_results.go	not translated: package variable
+abi/double_nested_addressed_struct.go	not translated: pointer
+abi/double_nested_struct.go	not translated: pointer
+abi/f_ret_z_not.go	same
+abi/fibish.go	same
+abi/fibish_closure.go	not translated: type that contains itself
+abi/fuzz_trailing_zero_field.go	not translated: package variable
+abi/idata.go	not translated: pointer
+abi/leaf.go	same
+abi/leaf2.go	same
+abi/many_int_input.go	same
+abi/many_intstar_input.go	not translated: pointer
+abi/map.go	not translated: package variable
+abi/method_wrapper.go	not translated: pointer
+abi/more_intstar_input.go	not translated: pointer
+abi/named_results.go	not translated: pointer
+abi/named_return_stuff.go	not translated: pointer
+abi/open_defer_1.go	not translated: pointer
+abi/part_live.go	not translated: pointer
+abi/part_live_2.go	not translated: pointer
+abi/reg_not_ssa.go	same
+abi/result_regalloc.go	same
+abi/return_stuff.go	not translated: pointer
+abi/s_sif_sif.go	same
+abi/spills3.go	not translated: pointer
+abi/spills4.go	not translated: pointer
+abi/store_reg_args.go	not translated: package variable
+abi/struct_3_string_input.go	not translated: pointer
+abi/struct_lower_1.go	not translated: embedded field
+abi/too_big_to_ssa.go	not translated: pointer
+abi/uglyfib.go	not translated: pointer
+abi/wrapdefer_largetmp.go	not translated: package variable
+abi/zombie_struct_select.go	same, nothing checked
+alias1.go	not translated: interface without a name
+align.go	not translated: pointer
+append.go	not translated: pointer
+armimm.go	stops, SPEC §3.1: integer overflow
+atomicload.go	not translated: pointer
+bigalg.go	not translated: pointer
+bigmap.go	not translated: array
+blank.go	not translated: pointer
+chan/doubleselect.go	not translated: channel
+chan/fifo.go	not translated: goroutine or channel
+chan/goroutines.go	not translated: channel
+chan/nonblock.go	not translated: package variable
+chan/powser1.go	not translated: package variable
+chan/powser2.go	not translated: package variable
+chan/select.go	not translated: package variable
+chan/select2.go	not translated: channel
+chan/select3.go	not translated: built-in recover
+chan/select4.go	not translated: pointer
+chan/select6.go	not translated: goroutine or channel
+chan/select7.go	not translated: channel
+chan/select8.go	not translated: goroutine or channel
+chan/sendstmt.go	not translated: goroutine or channel
+chan/sieve1.go	not translated: channel
+chan/sieve2.go	not translated: pointer
+chan/zerosize.go	not translated: goroutine or channel
+chancap.go	not translated: goroutine or channel
+chanlinear.go	not translated: package time
+char_lit.go	same
+clear.go	not translated: built-in clear
+closedchan.go	not translated: package variable
+closure.go	not translated: package variable
+closure1.go	same
+closure2.go	not translated: embedded field
+closure4.go	not translated: built-in recover
+closure7.go	not translated: goroutine or channel
+cmp.go	not translated: pointer
+complit.go	not translated: pointer
+compos.go	not translated: pointer
+const.go	not translated: pointer
+const3.go	not translated: methods on a named basic type
+const4.go	not translated: package variable
+const7.go	not translated: pointer
+const8.go	same
+convT2X.go	not translated: pointer
+convert.go	not translated: interface without a name
+convert4.go	not translated: pointer
+copy.go	not translated: package variable
+ddd.go	not translated: pointer
+decl.go	same
+defer.go	not translated: package variable
+deferfin.go	not translated: pointer
+defernil.go	not translated: package variable
+deferprint.go	not translated: defer of a built-in
+devirtualization_nil_panics.go	not translated: pointer
+divide.go	stops, SPEC §3.1: integer overflow
+divmod.go	not translated: package variable
+dwarf/linedirectives.go	same
+env.go	not translated: package os
+escape.go	not translated: pointer
+escape3.go	same
+finprofiled.go	not translated: package runtime
+fixedbugs/bug000.go	same, nothing checked
+fixedbugs/bug002.go	same, nothing checked
+fixedbugs/bug003.go	same, nothing checked
+fixedbugs/bug004.go	same, nothing checked
+fixedbugs/bug005.go	not translated: label
+fixedbugs/bug006.go	same
+fixedbugs/bug007.go	same, nothing checked
+fixedbugs/bug008.go	same, nothing checked
+fixedbugs/bug009.go	same, nothing checked
+fixedbugs/bug010.go	same, nothing checked
+fixedbugs/bug011.go	not translated: pointer
+fixedbugs/bug012.go	same
+fixedbugs/bug013.go	same, nothing checked
+fixedbugs/bug017.go	not translated: string with a byte that has no escape
+fixedbugs/bug021.go	same, nothing checked
+fixedbugs/bug023.go	not translated: pointer
+fixedbugs/bug024.go	same, nothing checked
+fixedbugs/bug026.go	not translated: empty or constraint interface
+fixedbugs/bug027.go	not translated: empty or constraint interface
+fixedbugs/bug028.go	same
+fixedbugs/bug031.go	same, nothing checked
+fixedbugs/bug045.go	not translated: pointer
+fixedbugs/bug047.go	same, nothing checked
+fixedbugs/bug048.go	same, nothing checked
+fixedbugs/bug052.go	not translated: array
+fixedbugs/bug053.go	same, nothing checked
+fixedbugs/bug054.go	not translated: empty or constraint interface
+fixedbugs/bug055.go	same, nothing checked
+fixedbugs/bug056.go	same, nothing checked
+fixedbugs/bug058.go	not translated: pointer
+fixedbugs/bug059.go	not translated: pointer
+fixedbugs/bug060.go	same
+fixedbugs/bug061.go	same, nothing checked
+fixedbugs/bug065.go	same, nothing checked
+fixedbugs/bug067.go	not translated: channel
+fixedbugs/bug070.go	not translated: label
+fixedbugs/bug075.go	not translated: pointer
+fixedbugs/bug078.go	not translated: channel
+fixedbugs/bug082.go	same
+fixedbugs/bug084.go	not translated: array
+fixedbugs/bug092.go	not translated: array
+fixedbugs/bug093.go	not translated: pointer
+fixedbugs/bug097.go	not translated: array
+fixedbugs/bug099.go	not translated: pointer
+fixedbugs/bug101.go	same
+fixedbugs/bug102.go	not translated: array
+fixedbugs/bug111.go	not translated: package variable
+fixedbugs/bug113.go	not translated: empty or constraint interface
+fixedbugs/bug114.go	same
+fixedbugs/bug116.go	same
+fixedbugs/bug119.go	not translated: pointer
+fixedbugs/bug120.go	not translated: package strconv
+fixedbugs/bug128.go	same, nothing checked
+fixedbugs/bug130.go	not translated: pointer
+fixedbugs/bug141.go	not translated: pointer
+fixedbugs/bug142.go	same
+fixedbugs/bug147.go	not translated: goroutine or channel
+fixedbugs/bug148.go	not translated: interface without a name
+fixedbugs/bug1515.go	same
+fixedbugs/bug152.go	same
+fixedbugs/bug154.go	not translated: format verb %v
+fixedbugs/bug159.go	same
+fixedbugs/bug168.go	not translated: pointer
+fixedbugs/bug177.go	not translated: embedded field
+fixedbugs/bug178.go	not translated: label
+fixedbugs/bug180.go	same
+fixedbugs/bug184.go	not translated: pointer
+fixedbugs/bug185.go	same
+fixedbugs/bug187.go	not translated: array
+fixedbugs/bug194.go	not translated: slice literal with positions
+fixedbugs/bug19403.go	same
+fixedbugs/bug196.go	not translated: pointer
+fixedbugs/bug199.go	not translated: pointer
+fixedbugs/bug201.go	not translated: methods on a named basic type
+fixedbugs/bug202.go	not translated: array
+fixedbugs/bug203.go	not translated: package variable
+fixedbugs/bug204.go	not translated: string with a byte that has no escape
+fixedbugs/bug206.go	not translated: pointer
+fixedbugs/bug207.go	not translated: package fmt
+fixedbugs/bug221.go	not translated: package variable
+fixedbugs/bug225.go	not translated: goroutine or channel
+fixedbugs/bug227.go	not translated: package variable
+fixedbugs/bug230.go	not translated: methods on a named basic type
+fixedbugs/bug234.go	not translated: goroutine or channel
+fixedbugs/bug236.go	not translated: package variable
+fixedbugs/bug237.go	not translated: package fmt
+fixedbugs/bug242.go	not translated: pointer
+fixedbugs/bug243.go	not translated: package variable
+fixedbugs/bug244.go	not translated: package variable
+fixedbugs/bug246.go	not translated: pointer
+fixedbugs/bug247.go	not translated: interface without a name
+fixedbugs/bug253.go	not translated: embedded field
+fixedbugs/bug254.go	not translated: array
+fixedbugs/bug257.go	not translated: package crypto/md5
+fixedbugs/bug258.go	not translated: package math
+fixedbugs/bug259.go	not translated: array
+fixedbugs/bug260.go	not translated: pointer
+fixedbugs/bug261.go	not translated: package variable
+fixedbugs/bug262.go	not translated: pointer
+fixedbugs/bug263.go	same
+fixedbugs/bug264.go	not translated: package variable
+fixedbugs/bug265.go	not translated: pointer
+fixedbugs/bug266.go	not translated: built-in recover
+fixedbugs/bug269.go	not translated: interface without a name
+fixedbugs/bug271.go	not translated: package fmt
+fixedbugs/bug272.go	not translated: built-in recover
+fixedbugs/bug273.go	not translated: package variable
+fixedbugs/bug276.go	same
+fixedbugs/bug279.go	same
+fixedbugs/bug281.go	not translated: pointer
+fixedbugs/bug285.go	not translated: pointer
+fixedbugs/bug286.go	not translated: package variable
+fixedbugs/bug290.go	same, nothing checked
+fixedbugs/bug291.go	not translated: pointer
+fixedbugs/bug292.go	same
+fixedbugs/bug293.go	not translated: named result and defer
+fixedbugs/bug294.go	not translated: package variable
+fixedbugs/bug295.go	not translated: pointer
+fixedbugs/bug296.go	not translated: package variable
+fixedbugs/bug303.go	not translated: type io.Reader
+fixedbugs/bug311.go	not translated: array
+fixedbugs/bug312.go	not translated: interface without a name
+fixedbugs/bug314.go	not translated: interface without a name
+fixedbugs/bug317.go	same, nothing checked
+fixedbugs/bug320.go	not translated: pointer
+fixedbugs/bug321.go	same
+fixedbugs/bug327.go	not translated: empty or constraint interface
+fixedbugs/bug328.go	not translated: type Pointer
+fixedbugs/bug329.go	not translated: interface without a name
+fixedbugs/bug331.go	not translated: type error of Go
+fixedbugs/bug333.go	same, nothing checked
+fixedbugs/bug336.go	not translated: pointer
+fixedbugs/bug339.go	not translated: interface without a name
+fixedbugs/bug341.go	same, nothing checked
+fixedbugs/bug343.go	not translated: variadic function
+fixedbugs/bug346.go	refused E001_PARSE_ERROR: expected =, got "("
+fixedbugs/bug347.go	not translated: package variable
+fixedbugs/bug348.go	not translated: pointer
+fixedbugs/bug352.go	not translated: pointer
+fixedbugs/bug355.go	same
+fixedbugs/bug356.go	stops, SPEC §3.3: shift count out of range
+fixedbugs/bug364.go	not translated: package variable
+fixedbugs/bug366.go	not translated: array
+fixedbugs/bug368.go	same
+fixedbugs/bug369.go	not translated: package os
+fixedbugs/bug370.go	not translated: package runtime
+fixedbugs/bug372.go	not translated: embedded field
+fixedbugs/bug375.go	not translated: interface without a name
+fixedbugs/bug378.go	same, nothing checked
+fixedbugs/bug401.go	not translated: complex number
+fixedbugs/bug402.go	not translated: package fmt
+fixedbugs/bug405.go	same
+fixedbugs/bug406.go	not translated: interface without a name
+fixedbugs/bug409.go	not translated: array
+fixedbugs/bug423.go	not translated: interface without a name
+fixedbugs/bug428.go	not translated: make with a capacity
+fixedbugs/bug433.go	not translated: package variable
+fixedbugs/bug434.go	not translated: package math
+fixedbugs/bug436.go	same
+fixedbugs/bug440_32.go	same
+fixedbugs/bug440_64.go	same
+fixedbugs/bug441.go	not translated: package variable
+fixedbugs/bug442.go	not translated: field named _
+fixedbugs/bug444.go	not translated: empty or constraint interface
+fixedbugs/bug446.go	not translated: package variable
+fixedbugs/bug450.go	same, nothing checked
+fixedbugs/bug452.go	not translated: package variable
+fixedbugs/bug453.go	not translated: array
+fixedbugs/bug454.go	not translated: pointer
+fixedbugs/bug455.go	not translated: pointer
+fixedbugs/bug456.go	same
+fixedbugs/bug457.go	not translated: struct type without a name
+fixedbugs/bug461.go	not translated: pointer
+fixedbugs/bug470.go	same
+fixedbugs/bug473.go	not translated: variadic function
+fixedbugs/bug474.go	not translated: package variable
+fixedbugs/bug483.go	not translated: pointer
+fixedbugs/bug484.go	not translated: package runtime
+fixedbugs/bug485.go	not translated: pointer
+fixedbugs/bug491.go	not translated: package variable
+fixedbugs/bug494.go	not translated: pointer
+fixedbugs/bug497.go	not translated: interface without a name
+fixedbugs/bug498.go	not translated: package variable
+fixedbugs/bug499.go	not translated: array
+fixedbugs/bug500.go	not translated: package variable
+fixedbugs/bug501.go	not translated: type error of Go
+fixedbugs/bug512.go	not translated: pointer
+fixedbugs/bug514.go	not translated: pointer
+fixedbugs/bug517.go	not translated: pointer
+fixedbugs/gcc61258.go	not translated: array
+fixedbugs/gcc65755.go	not translated: package reflect
+fixedbugs/issue10135.go	same, nothing checked
+fixedbugs/issue10253.go	not translated: pointer
+fixedbugs/issue10320.go	same, nothing checked
+fixedbugs/issue10332.go	not translated: package reflect
+fixedbugs/issue10353.go	not translated: goroutine or channel
+fixedbugs/issue10486.go	not translated: package variable
+fixedbugs/issue10607.go	not translated: pointer
+fixedbugs/issue10925.go	refused E105_SCOPED_ESCAPE: scoped function value cannot escape via assignment to non-scoped variable "f"
+fixedbugs/issue11256.go	not translated: pointer
+fixedbugs/issue11286.go	not translated: array
+fixedbugs/issue11326b.go	same
+fixedbugs/issue11369.go	same
+fixedbugs/issue11771.go	not translated: pointer
+fixedbugs/issue11945.go	not translated: struct type without a name
+fixedbugs/issue11987.go	same
+fixedbugs/issue12108.go	not translated: pointer
+fixedbugs/issue12133.go	same
+fixedbugs/issue12226.go	same
+fixedbugs/issue12411.go	same
+fixedbugs/issue12577.go	not translated: package math
+fixedbugs/issue12621.go	not translated: package math
+fixedbugs/issue1304.go	not translated: built-in recover
+fixedbugs/issue13160.go	not translated: package runtime
+fixedbugs/issue13162.go	same
+fixedbugs/issue13169.go	not translated: array
+fixedbugs/issue13171.go	not translated: package variable
+fixedbugs/issue13268.go	not translated: package io/ioutil
+fixedbugs/issue13684.go	not translated: label
+fixedbugs/issue14553.go	not translated: struct type without a name
+fixedbugs/issue14591.go	not translated: pointer
+fixedbugs/issue14636.go	not translated: package strings
+fixedbugs/issue14646.go	not translated: package runtime
+fixedbugs/issue14651.go	not translated: package math
+fixedbugs/issue14725.go	not translated: pointer
+fixedbugs/issue15002.go	not translated: package syscall
+fixedbugs/issue15039.go	not translated: string with a byte that has no escape
+fixedbugs/issue15042.go	same
+fixedbugs/issue15071.dir/main.go	not translated: import of C or of a folder
+fixedbugs/issue15175.go	stops, SPEC §3.1: integer overflow
+fixedbugs/issue15252.go	not translated: pointer
+fixedbugs/issue15277.go	not translated: pointer
+fixedbugs/issue15281.go	not translated: pointer
+fixedbugs/issue15303.go	not translated: array
+fixedbugs/issue15329.go	not translated: pointer
+fixedbugs/issue15439.go	not translated: pointer
+fixedbugs/issue15528.go	not translated: pointer
+fixedbugs/issue15550.go	same
+fixedbugs/issue15902.go	not translated: pointer
+fixedbugs/issue15975.go	not translated: package variable
+fixedbugs/issue15992.go	not translated: built-in copy
+fixedbugs/issue16016.go	not translated: pointer
+fixedbugs/issue16037_run.go	not translated: package html/template
+fixedbugs/issue16095.go	not translated: pointer
+fixedbugs/issue16130.go	not translated: built-in recover
+fixedbugs/issue16249.go	not translated: pointer
+fixedbugs/issue16331.go	not translated: type reflect.Value
+fixedbugs/issue16515.go	not translated: pointer
+fixedbugs/issue16760.go	not translated: built-in recover
+fixedbugs/issue16870.go	not translated: pointer
+fixedbugs/issue16948.go	not translated: pointer
+fixedbugs/issue16985.go	not translated: pointer
+fixedbugs/issue17039.go	not translated: type that contains itself
+fixedbugs/issue17381.go	not translated: pointer
+fixedbugs/issue17640.go	not translated: package variable
+fixedbugs/issue17752.go	not translated: array
+fixedbugs/issue18149.go	not translated: package runtime
+fixedbugs/issue18410.go	not translated: pointer
+fixedbugs/issue18595.go	not translated: pointer
+fixedbugs/issue18636.go	not translated: array
+fixedbugs/issue18661.go	not translated: package variable
+fixedbugs/issue18725.go	not translated: os.Exit(0)
+fixedbugs/issue18808.go	same
+fixedbugs/issue18906.go	not translated: package variable
+fixedbugs/issue18994.go	same
+fixedbugs/issue19040.go	not translated: methods on a named basic type
+fixedbugs/issue19078.go	not translated: pointer
+fixedbugs/issue19113.go	not translated: interface without a name
+fixedbugs/issue19182.go	not translated: pointer
+fixedbugs/issue19201.go	not translated: package variable
+fixedbugs/issue19246.go	not translated: interface without a name
+fixedbugs/issue19275.go	not translated: pointer
+fixedbugs/issue19359.go	not translated: interface without a name
+fixedbugs/issue19658.go	not translated: pointer
+fixedbugs/issue19710.go	not translated: defer of a built-in
+fixedbugs/issue19799.go	not translated: built-in recover
+fixedbugs/issue19911.go	not translated: pointer
+fixedbugs/issue20029.go	not translated: label
+fixedbugs/issue20530.go	not translated: package variable
+fixedbugs/issue20811.go	same, nothing checked
+fixedbugs/issue21048.go	not translated: pointer
+fixedbugs/issue21221.go	not translated: type Pointer
+fixedbugs/issue21317.go	not translated: package io/ioutil
+fixedbugs/issue21576.go	not translated: package io/ioutil
+fixedbugs/issue21687.go	not translated: pointer
+fixedbugs/issue21808.go	same
+fixedbugs/issue21879.go	not translated: array
+fixedbugs/issue21887.go	same
+fixedbugs/issue21963.go	not translated: pointer
+fixedbugs/issue22083.go	not translated: built-in recover
+fixedbugs/issue22326.go	not translated: variadic function
+fixedbugs/issue22605.go	not translated: array
+fixedbugs/issue22660.go	not translated: pointer
+fixedbugs/issue22662.go	not translated: package runtime
+fixedbugs/issue22662b.go	not translated: struct type without a name
+fixedbugs/issue22683.go	not translated: pointer
+fixedbugs/issue22781.go	not translated: package runtime/debug
+fixedbugs/issue22881.go	not translated: package variable
+fixedbugs/issue23017.go	not translated: pointer
+fixedbugs/issue23188.go	not translated: assignment whose targets depend on each other
+fixedbugs/issue23305.go	same
+fixedbugs/issue23489.go	not translated: pointer
+fixedbugs/issue23522.go	not translated: pointer
+fixedbugs/issue23536.go	same, nothing checked
+fixedbugs/issue23545.go	not translated: array
+fixedbugs/issue23546.go	not translated: comparison of interfaces or other values
+fixedbugs/issue23719.go	not translated: array
+fixedbugs/issue23734.go	not translated: interface without a name
+fixedbugs/issue23812.go	same
+fixedbugs/issue23814.go	not translated: string with a byte that has no escape
+fixedbugs/issue23837.go	not translated: pointer
+fixedbugs/issue24187.go	not translated: pointer
+fixedbugs/issue24419.go	not translated: goroutine or channel
+fixedbugs/issue24449.go	not translated: pointer
+fixedbugs/issue24488.go	not translated: methods on a named basic type
+fixedbugs/issue24491a.go	not translated: pointer
+fixedbugs/issue24491b.go	not translated: pointer
+fixedbugs/issue24503.go	not translated: pointer
+fixedbugs/issue24547.go	not translated: embedded field
+fixedbugs/issue24763.go	not translated: interface without a name
+fixedbugs/issue24799.go	same
+fixedbugs/issue24817.go	not translated: package variable
+fixedbugs/issue24937.go	same
+fixedbugs/issue25322.go	not translated: format verb %x
+fixedbugs/issue25776.go	not translated: pointer
+fixedbugs/issue25897a.go	not translated: package runtime
+fixedbugs/issue25897b.go	not translated: pointer
+fixedbugs/issue26094.go	not translated: package variable
+fixedbugs/issue26097.go	same
+fixedbugs/issue26116.go	same
+fixedbugs/issue2615.go	not translated: array
+fixedbugs/issue26153.go	not translated: pointer
+fixedbugs/issue26248.go	not translated: package variable
+fixedbugs/issue26335.go	not translated: pointer
+fixedbugs/issue26407.go	not translated: pointer
+fixedbugs/issue26411.go	not translated: package io/ioutil
+fixedbugs/issue26438.go	same
+fixedbugs/issue26495.go	not translated: package variable
+fixedbugs/issue27201.go	not translated: package variable
+fixedbugs/issue27278.go	not translated: pointer
+fixedbugs/issue27289.go	not translated: built-in recover
+fixedbugs/issue27518a.go	not translated: pointer
+fixedbugs/issue27518b.go	not translated: pointer
+fixedbugs/issue27695.go	not translated: pointer
+fixedbugs/issue27695b.go	not translated: pointer
+fixedbugs/issue27695c.go	not translated: pointer
+fixedbugs/issue27718.go	same
+fixedbugs/issue27829.go	same
+fixedbugs/issue27961.go	not translated: methods on a named basic type
+fixedbugs/issue28390.go	not translated: interface without a name
+fixedbugs/issue28748.go	not translated: built-in recover
+fixedbugs/issue28797.go	not translated: built-in recover
+fixedbugs/issue29013a.go	not translated: pointer
+fixedbugs/issue29013b.go	not translated: interface without a name
+fixedbugs/issue29190.go	not translated: built-in recover
+fixedbugs/issue29264.go	not translated: package fmt
+fixedbugs/issue29304.go	not translated: package errors
+fixedbugs/issue29312.go	not translated: pointer
+fixedbugs/issue29362.go	not translated: pointer
+fixedbugs/issue29362b.go	not translated: pointer
+fixedbugs/issue29402.go	same
+fixedbugs/issue29504.go	not translated: package variable
+fixedbugs/issue29612.dir/main.go	not translated: Go does not accept the file by itself
+fixedbugs/issue29735.go	not translated: package variable
+fixedbugs/issue29943.go	stops, SPEC §3.1: integer overflow
+fixedbugs/issue30041.go	not translated: pointer
+fixedbugs/issue30116.go	not translated: package variable
+fixedbugs/issue30116u.go	not translated: package variable
+fixedbugs/issue30243.go	not translated: format verb %g
+fixedbugs/issue30476.go	not translated: pointer
+fixedbugs/issue30566a.go	same
+fixedbugs/issue30566b.go	not translated: package variable
+fixedbugs/issue30606.go	not translated: package reflect
+fixedbugs/issue30606b.go	not translated: type reflect.Type
+fixedbugs/issue30709.go	same
+fixedbugs/issue30956.go	not translated: interface without a name
+fixedbugs/issue30977.go	not translated: package variable
+fixedbugs/issue31419.go	not translated: pointer
+fixedbugs/issue31546.go	not translated: struct type without a name
+fixedbugs/issue31782.go	not translated: interface without a name
+fixedbugs/issue31959.dir/main.go	not translated: import of C or of a folder
+fixedbugs/issue31987.go	not translated: slice literal with positions
+fixedbugs/issue32175.go	not translated: named result and defer
+fixedbugs/issue32187.go	not translated: interface without a name
+fixedbugs/issue32288.go	not translated: array
+fixedbugs/issue32477.go	not translated: package variable
+fixedbugs/issue32560.go	not translated: package variable
+fixedbugs/issue33062.go	not translated: embedded field
+fixedbugs/issue33275_run.go	not translated: pointer
+fixedbugs/issue33555.go	not translated: pointer
+fixedbugs/issue33724.go	not translated: pointer
+fixedbugs/issue34123.go	not translated: package variable
+fixedbugs/issue34395.go	not translated: array
+fixedbugs/issue35576.go	not translated: printing a value that is not a number, string or bool
+fixedbugs/issue36437.go	not translated: package io/ioutil
+fixedbugs/issue37716.go	not translated: pointer
+fixedbugs/issue37753.go	stops, SPEC §3.1: integer overflow
+fixedbugs/issue37975.go	not translated: make with a capacity
+fixedbugs/issue38093.go	not translated: Go does not accept the file by itself
+fixedbugs/issue38496.go	not translated: built-in recover
+fixedbugs/issue39505b.go	not translated: pointer
+fixedbugs/issue39541.go	not translated: type reflect.Value
+fixedbugs/issue39651.go	not translated: pointer
+fixedbugs/issue40152.go	not translated: variadic function
+fixedbugs/issue40367.go	not translated: array
+fixedbugs/issue40629.go	not translated: pointer
+fixedbugs/issue4066.go	not translated: named result and defer
+fixedbugs/issue4085b.go	not translated: make with a capacity
+fixedbugs/issue40954.go	not translated: pointer
+fixedbugs/issue41239.go	not translated: array
+fixedbugs/issue4167.go	not translated: pointer
+fixedbugs/issue41780.go	not translated: pointer
+fixedbugs/issue41872.go	same
+fixedbugs/issue42032.go	not translated: pointer
+fixedbugs/issue42076.go	not translated: pointer
+fixedbugs/issue42703.go	not translated: package variable
+fixedbugs/issue42876.go	not translated: array
+fixedbugs/issue43111.go	not translated: package variable
+fixedbugs/issue4313.go	not translated: pointer
+fixedbugs/issue4316.go	not translated: pointer
+fixedbugs/issue43292.go	not translated: conversion to an interface
+fixedbugs/issue43444.go	not translated: package variable
+fixedbugs/issue43480.go	stops, SPEC §3.1: integer overflow
+fixedbugs/issue4353.go	not translated: pointer
+fixedbugs/issue43570.go	not translated: array
+fixedbugs/issue43619.go	not translated: package math
+fixedbugs/issue43835.go	not translated: named result and defer
+fixedbugs/issue43908.go	same
+fixedbugs/issue43942.go	not translated: built-in recover
+fixedbugs/issue4396a.go	not translated: struct type without a name
+fixedbugs/issue4396b.go	not translated: pointer
+fixedbugs/issue4448.go	not translated: package variable
+fixedbugs/issue44823.go	not translated: array
+fixedbugs/issue44830.go	not translated: package reflect
+fixedbugs/issue4495.go	not translated: method used as a value
+fixedbugs/issue45045.go	not translated: pointer
+fixedbugs/issue45175.go	same
+fixedbugs/issue4518.go	not translated: interface without a name
+fixedbugs/issue45242.go	not translated: array
+fixedbugs/issue4562.go	not translated: pointer
+fixedbugs/issue4585.go	not translated: pointer
+fixedbugs/issue45851.go	not translated: pointer
+fixedbugs/issue4618.go	not translated: pointer
+fixedbugs/issue4620.go	not translated: assignment whose targets depend on each other
+fixedbugs/issue46304.go	not translated: pointer
+fixedbugs/issue4667.go	not translated: pointer
+fixedbugs/issue46725.go	not translated: pointer
+fixedbugs/issue46903.go	not translated: pointer
+fixedbugs/issue4748.go	not translated: label
+fixedbugs/issue4752.go	not translated: interface without a name
+fixedbugs/issue47771.go	not translated: pointer
+fixedbugs/issue4785.go	not translated: interface without a name
+fixedbugs/issue48289.go	not translated: pointer
+fixedbugs/issue48357.go	not translated: array
+fixedbugs/issue48473.go	not translated: string with a byte that has no escape
+fixedbugs/issue48476.go	not translated: string with a byte that has no escape
+fixedbugs/issue48536.go	not translated: pointer
+fixedbugs/issue48898.go	not translated: type assertion
+fixedbugs/issue49100.go	not translated: label
+fixedbugs/issue49100b.go	not translated: label
+fixedbugs/issue49110.go	not translated: package reflect
+fixedbugs/issue49145.go	not translated: label
+fixedbugs/issue49512.go	not translated: pointer
+fixedbugs/issue49665.go	not translated: pointer
+fixedbugs/issue50190.go	not translated: interface without a name
+fixedbugs/issue5056.go	not translated: pointer
+fixedbugs/issue50671.go	not translated: package variable
+fixedbugs/issue50672.go	not translated: package variable
+fixedbugs/issue50854.go	stops, SPEC §3.1: integer overflow
+fixedbugs/issue51101.go	not translated: pointer
+fixedbugs/issue51401.go	not translated: pointer
+fixedbugs/issue51733.go	not translated: field named _
+fixedbugs/issue51913.go	same
+fixedbugs/issue52072.go	not translated: package variable
+fixedbugs/issue52127.go	not translated: package os
+fixedbugs/issue52438.go	same
+fixedbugs/issue5244.go	same, nothing checked
+fixedbugs/issue52612.go	not translated: pointer
+fixedbugs/issue52788.go	not translated: package reflect
+fixedbugs/issue52788a.go	not translated: os.Exit(0)
+fixedbugs/issue52953.go	not translated: pointer
+fixedbugs/issue53137.go	not translated: generics
+fixedbugs/issue53309.go	not translated: pointer
+fixedbugs/issue53600.go	stops, SPEC §3.1: integer overflow
+fixedbugs/issue53619.go	not translated: type assertion
+fixedbugs/issue53635.go	not translated: generics
+fixedbugs/issue53653.go	stops, SPEC §3.1: integer overflow
+fixedbugs/issue53702.go	not translated: pointer
+fixedbugs/issue5373.go	not translated: array
+fixedbugs/issue54220.go	not translated: type sync/atomic.Int32
+fixedbugs/issue54343.go	not translated: package variable
+fixedbugs/issue54348.go	not translated: generics
+fixedbugs/issue54467.go	not translated: array
+fixedbugs/issue54542.go	not translated: package os
+fixedbugs/issue54632.go	same
+fixedbugs/issue5493.go	not translated: pointer
+fixedbugs/issue54959.go	not translated: pointer
+fixedbugs/issue55122.go	not translated: pointer
+fixedbugs/issue55122b.go	not translated: pointer
+fixedbugs/issue5515.go	not translated: methods on a named basic type
+fixedbugs/issue5607.go	same
+fixedbugs/issue56990.go	not translated: pointer
+fixedbugs/issue5704.go	same
+fixedbugs/issue57184.go	not translated: type assertion
+fixedbugs/issue57309.go	not translated: pointer
+fixedbugs/issue5753.go	not translated: pointer
+fixedbugs/issue57823.go	not translated: package variable
+fixedbugs/issue5793.go	not translated: built-in complex
+fixedbugs/issue5809.go	not translated: array
+fixedbugs/issue5820.go	same
+fixedbugs/issue58300.go	not translated: interface without a name
+fixedbugs/issue58300b.go	not translated: pointer
+fixedbugs/issue5856.go	not translated: package variable
+fixedbugs/issue58671.go	not translated: generics
+fixedbugs/issue59293.go	not translated: package unsafe
+fixedbugs/issue59338.go	not translated: generics
+fixedbugs/issue59367.go	not translated: pointer
+fixedbugs/issue59404part2.go	not translated: package variable
+fixedbugs/issue59411.go	not translated: package math
+fixedbugs/issue59572.go	same
+fixedbugs/issue5963.go	not translated: func init
+fixedbugs/issue59680.go	not translated: pointer
+fixedbugs/issue6055.go	not translated: package runtime
+fixedbugs/issue60601.go	not translated: generics
+fixedbugs/issue62203.go	not translated: struct type without a name
+fixedbugs/issue62360.go	not translated: package math/big
+fixedbugs/issue6269.go	not translated: embedded field
+fixedbugs/issue63657.go	not translated: pointer
+fixedbugs/issue64565.go	not translated: built-in max
+fixedbugs/issue64715.go	same
+fixedbugs/issue65417.go	not translated: generics
+fixedbugs/issue65962.go	not translated: generics
+fixedbugs/issue66066.go	stops, SPEC §3.1: integer overflow
+fixedbugs/issue66066b.go	same
+fixedbugs/issue66261.go	not translated: pointer
+fixedbugs/issue66575.go	same
+fixedbugs/issue66585.go	not translated: package variable
+fixedbugs/issue67160.go	not translated: pointer
+fixedbugs/issue67190.go	not translated: goroutine or channel
+fixedbugs/issue67255.go	not translated: interface without a name
+fixedbugs/issue68227.go	not translated: pointer
+fixedbugs/issue68322.go	not translated: package math
+fixedbugs/issue6866.go	same
+fixedbugs/issue68809.go	same
+fixedbugs/issue68816.go	not translated: package variable
+fixedbugs/issue6899.go	not translated: package math
+fixedbugs/issue6902.go	same
+fixedbugs/issue69434.go	not translated: pointer
+fixedbugs/issue69507.go	not translated: type error of Go
+fixedbugs/issue70156.go	not translated: pointer
+fixedbugs/issue70189.go	not translated: built-in clear
+fixedbugs/issue7044.go	not translated: array
+fixedbugs/issue70481.go	same
+fixedbugs/issue7050.go	not translated: pointer
+fixedbugs/issue7083.go	not translated: pointer
+fixedbugs/issue71675.go	not translated: range over a function
+fixedbugs/issue71759.go	not translated: pointer
+fixedbugs/issue71857.go	not translated: pointer
+fixedbugs/issue71932.go	not translated: pointer
+fixedbugs/issue72063.go	not translated: generics
+fixedbugs/issue72844.go	not translated: package variable
+fixedbugs/issue72860.go	not translated: pointer
+fixedbugs/issue73476.go	not translated: pointer
+fixedbugs/issue73748a.go	not translated: array
+fixedbugs/issue73748b.go	not translated: array
+fixedbugs/issue73888.go	not translated: pointer
+fixedbugs/issue73888b.go	not translated: pointer
+fixedbugs/issue73916.go	not translated: built-in recover
+fixedbugs/issue73916b.go	not translated: built-in recover
+fixedbugs/issue73917.go	not translated: built-in recover
+fixedbugs/issue73920.go	not translated: pointer
+fixedbugs/issue7419.go	same
+fixedbugs/issue74379.go	not translated: type error of Go
+fixedbugs/issue74379b.go	not translated: type error of Go
+fixedbugs/issue74379c.go	not translated: type error of Go
+fixedbugs/issue74935.go	not translated: struct type without a name
+fixedbugs/issue75327.go	not translated: built-in recover
+fixedbugs/issue7550.go	not translated: built-in recover
+fixedbugs/issue75569.go	not translated: pointer
+fixedbugs/issue76008.go	not translated: interface without a name
+fixedbugs/issue76709.go	same
+fixedbugs/issue7690.go	not translated: package runtime
+fixedbugs/issue7740.go	not translated: package math
+fixedbugs/issue77613.go	not translated: package strings
+fixedbugs/issue77779.go	not translated: pointer
+fixedbugs/issue78404.go	not translated: pointer
+fixedbugs/issue7863.go	not translated: package variable
+fixedbugs/issue78641.go	same
+fixedbugs/issue79182.go	same
+fixedbugs/issue79186.go	not translated: pointer
+fixedbugs/issue7944.go	not translated: package runtime
+fixedbugs/issue7995.go	not translated: pointer
+fixedbugs/issue80004.go	not translated: pointer
+fixedbugs/issue8004.go	not translated: interface without a name
+fixedbugs/issue8011.go	not translated: goroutine or channel
+fixedbugs/issue8036.go	not translated: pointer
+fixedbugs/issue8039.go	not translated: goroutine or channel
+fixedbugs/issue8047.go	not translated: built-in recover
+fixedbugs/issue8047b.go	not translated: built-in recover
+fixedbugs/issue8048.go	not translated: pointer
+fixedbugs/issue8132.go	not translated: pointer
+fixedbugs/issue8139.go	not translated: package variable
+fixedbugs/issue8155.go	not translated: pointer
+fixedbugs/issue8158.go	not translated: goroutine or channel
+fixedbugs/issue8325.go	same
+fixedbugs/issue8336.go	not translated: channel
+fixedbugs/issue8347.go	not translated: goroutine or channel
+fixedbugs/issue8606.go	not translated: interface without a name
+fixedbugs/issue8606b.go	not translated: pointer
+fixedbugs/issue8613.go	not translated: built-in recover
+fixedbugs/issue8620.go	not translated: struct type without a name
+fixedbugs/issue8947.go	not translated: package variable
+fixedbugs/issue8961.go	same
+fixedbugs/issue9006.go	not translated: switch on a value that is not a number, string or bool
+fixedbugs/issue9110.go	not translated: pointer
+fixedbugs/issue9321.go	not translated: pointer
+fixedbugs/issue9355.go	not translated: package os
+fixedbugs/issue9604.go	stops, SPEC §3.1: integer overflow
+fixedbugs/issue9691.go	same
+fixedbugs/issue9738.go	not translated: named result and defer
+fixedbugs/issue9862_run.go	not translated: pointer
+float_lit.go	not translated: package variable
+float_lit2.go	not translated: package variable
+floatcmp.go	not translated: package math
+for.go	not translated: array
+func.go	not translated: pointer
+func5.go	not translated: package variable
+func6.go	same, nothing checked
+func7.go	not translated: package variable
+func8.go	not translated: package variable
+gc.go	not translated: pointer
+gc1.go	not translated: pointer
+gc2.go	not translated: pointer
+gcgort.go	not translated: pointer
+gcstring.go	not translated: pointer
+goprint.go	not translated: package runtime
+heapsampling.go	not translated: package variable
+helloworld.go	same
+if.go	same
+indirect.go	not translated: pointer
+init1.go	not translated: package variable
+initcomma.go	not translated: array
+initialize.go	not translated: pointer
+inline_literal.go	not translated: interface without a name
+int_lit.go	same
+intcvt.go	same
+interface/bigdata.go	not translated: pointer
+interface/convert.go	not translated: empty or constraint interface
+interface/convert1.go	not translated: interface without a name
+interface/convert2.go	not translated: interface without a name
+interface/embed.go	not translated: pointer
+interface/fail.go	not translated: pointer
+interface/fake.go	not translated: package reflect
+interface/noeq.go	not translated: struct type without a name
+interface/receiver.go	not translated: pointer
+interface/returntype.go	not translated: pointer
+interface/struct.go	not translated: pointer
+iota.go	same
+ken/array.go	not translated: pointer
+ken/chan.go	not translated: package variable
+ken/chan1.go	not translated: package variable
+ken/complit.go	not translated: package variable
+ken/convert.go	same
+ken/cplx0.go	not translated: type complex128
+ken/cplx1.go	not translated: complex number
+ken/cplx2.go	not translated: complex number
+ken/cplx3.go	not translated: pointer
+ken/cplx4.go	not translated: type complex128
+ken/cplx5.go	not translated: pointer
+ken/divconst.go	not translated: package math/rand
+ken/divmod.go	same
+ken/embed.go	not translated: pointer
+ken/for.go	same
+ken/interbasic.go	not translated: empty or constraint interface
+ken/interfun.go	not translated: pointer
+ken/intervar.go	not translated: pointer
+ken/label.go	not translated: label
+ken/litfun.go	same
+ken/mfunc.go	same
+ken/modconst.go	not translated: package math/rand
+ken/ptrfun.go	not translated: pointer
+ken/ptrvar.go	not translated: pointer
+ken/range.go	not translated: package variable
+ken/rob1.go	not translated: pointer
+ken/rob2.go	not translated: package variable
+ken/robfor.go	same
+ken/robfunc.go	not translated: pointer
+ken/shift.go	not translated: package variable
+ken/simparray.go	not translated: array
+ken/simpbool.go	not translated: pointer
+ken/simpconv.go	same
+ken/simpfun.go	same
+ken/simpswitch.go	same
+ken/simpvar.go	same
+ken/slicearray.go	not translated: package variable
+ken/sliceslice.go	not translated: package variable
+ken/string.go	not translated: array
+ken/strvar.go	not translated: pointer
+linkmain_run.go	not translated: package variable
+linkobj.go	not translated: package variable
+linkx_run.go	not translated: pointer
+literal.go	not translated: package variable
+literal2.go	not translated: interface without a name
+makeslice.go	not translated: pointer
+mallocfin.go	not translated: pointer
+map.go	not translated: pointer
+mapclear.go	not translated: delete in a range over a map
+maplinear.go	not translated: package time
+method.go	not translated: pointer
+method3.go	not translated: pointer
+method5.go	not translated: pointer
+method7.go	not translated: pointer
+named.go	not translated: pointer
+newexpr.go	not translated: pointer
+nil.go	not translated: empty or constraint interface
+nilptr.go	not translated: pointer
+nilptr2.go	not translated: pointer
+nilptr_aix.go	not translated: pointer
+noinit.go	not translated: pointer
+nosplit.go	not translated: pointer
+peano.go	not translated: pointer
+print.go	not translated: printing a value that is not a number, string or bool
+printbig.go	same
+range.go	not translated: pointer
+range3.go	not translated: pointer
+range4.go	not translated: pointer
+recover.go	not translated: pointer
+recover1.go	not translated: package runtime
+recover2.go	not translated: package variable
+recover3.go	not translated: package variable
+recover4.go	not translated: named result and defer
+reflectmethod1.go	not translated: package variable
+reflectmethod2.go	not translated: package variable
+reflectmethod3.go	not translated: package variable
+reflectmethod4.go	not translated: package variable
+reflectmethod5.go	not translated: package variable
+reflectmethod6.go	not translated: package variable
+reflectmethod7.go	not translated: methods on a named basic type
+rename.go	not translated: package runtime
+reorder.go	not translated: pointer
+reorder2.go	not translated: package variable
+shift3.go	not translated: complex number
+sigchld.go	not translated: package syscall
+simassign.go	not translated: package variable
+sizeof.go	not translated: embedded field
+slicecap.go	not translated: pointer
+stack.go	not translated: package variable
+stackobj.go	not translated: pointer
+stackobj2.go	not translated: pointer
+stackobj3.go	not translated: pointer
+strcopy.go	not translated: pointer
+string_lit.go	not translated: package variable
+stringrange.go	not translated: string with a byte that has no escape
+struct0.go	not translated: package variable
+switch.go	not translated: fallthrough
+tinyfin.go	not translated: goroutine or channel
+turing.go	not translated: package variable
+typeparam/absdiff.go	not translated: empty or constraint interface
+typeparam/absdiff2.go	not translated: empty or constraint interface
+typeparam/absdiff3.go	not translated: empty or constraint interface
+typeparam/adder.go	not translated: empty or constraint interface
+typeparam/append.go	not translated: generics
+typeparam/boundmethod.go	not translated: methods on a named basic type
+typeparam/chans.go	not translated: pointer
+typeparam/combine.go	not translated: generics
+typeparam/cons.go	not translated: empty or constraint interface
+typeparam/devirtualize1.go	not translated: pointer
+typeparam/devirtualize2.go	not translated: pointer
+typeparam/dictionaryCapture.go	not translated: pointer
+typeparam/dottype.go	not translated: generics
+typeparam/double.go	not translated: empty or constraint interface
+typeparam/eface.go	not translated: generics
+typeparam/equal.go	not translated: generics
+typeparam/fact.go	not translated: generics
+typeparam/genembed.go	not translated: pointer
+typeparam/genembed2.go	not translated: generics
+typeparam/graph.go	not translated: pointer
+typeparam/ifaceconv.go	not translated: empty or constraint interface
+typeparam/index.go	not translated: pointer
+typeparam/index2.go	not translated: generics
+typeparam/interfacearg.go	not translated: pointer
+typeparam/issue23536.go	not translated: generics
+typeparam/issue376214.go	not translated: pointer
+typeparam/issue42758.go	not translated: generics
+typeparam/issue44688.go	not translated: pointer
+typeparam/issue45722.go	not translated: generics
+typeparam/issue45817.go	not translated: generics
+typeparam/issue46472.go	not translated: generics
+typeparam/issue46591.go	not translated: generics
+typeparam/issue47258.go	not translated: empty or constraint interface
+typeparam/issue47272.go	not translated: generics
+typeparam/issue47514.go	not translated: generics
+typeparam/issue47514b.go	not translated: generics
+typeparam/issue47676.go	not translated: generics
+typeparam/issue47684.go	not translated: generics
+typeparam/issue47684b.go	not translated: generics
+typeparam/issue47684c.go	not translated: generics
+typeparam/issue47708.go	not translated: generics
+typeparam/issue47713.go	not translated: pointer
+typeparam/issue47716.go	not translated: generics
+typeparam/issue47723.go	not translated: generics
+typeparam/issue47740.go	not translated: generics
+typeparam/issue47740b.go	not translated: generics
+typeparam/issue47775b.go	not translated: pointer
+typeparam/issue47877.go	not translated: generics
+typeparam/issue47901.go	not translated: generics
+typeparam/issue47925.go	not translated: generics
+typeparam/issue47925b.go	not translated: pointer
+typeparam/issue47925c.go	not translated: pointer
+typeparam/issue47925d.go	not translated: pointer
+typeparam/issue48013.go	not translated: generics
+typeparam/issue48016.go	not translated: generics
+typeparam/issue48030.go	not translated: generics
+typeparam/issue48042.go	not translated: generics
+typeparam/issue48047.go	not translated: pointer
+typeparam/issue48049.go	not translated: generics
+typeparam/issue48137.go	not translated: generics
+typeparam/issue48225.go	not translated: generics
+typeparam/issue48253.go	not translated: generics
+typeparam/issue48276a.go	not translated: generics
+typeparam/issue48276b.go	not translated: generics
+typeparam/issue48317.go	not translated: pointer
+typeparam/issue48318.go	not translated: pointer
+typeparam/issue48344.go	not translated: pointer
+typeparam/issue48424.go	not translated: generics
+typeparam/issue48453.go	not translated: generics
+typeparam/issue48598.go	not translated: generics
+typeparam/issue48602.go	not translated: generics
+typeparam/issue48617.go	not translated: generics
+typeparam/issue48645a.go	not translated: generics
+typeparam/issue48645b.go	not translated: generics
+typeparam/issue48838.go	not translated: generics
+typeparam/issue49049.go	not translated: pointer
+typeparam/issue49295.go	not translated: pointer
+typeparam/issue49309.go	not translated: generics
+typeparam/issue49421.go	not translated: methods on a named basic type
+typeparam/issue49547.go	not translated: generics
+typeparam/issue49659b.go	not translated: pointer
+typeparam/issue50002.go	not translated: generics
+typeparam/issue50109.go	not translated: pointer
+typeparam/issue50109b.go	not translated: generics
+typeparam/issue50193.go	not translated: empty or constraint interface
+typeparam/issue50264.go	not translated: generics
+typeparam/issue50417.go	same, nothing checked
+typeparam/issue50417b.go	same, nothing checked
+typeparam/issue50419.go	not translated: pointer
+typeparam/issue50642.go	not translated: package variable
+typeparam/issue50690a.go	not translated: empty or constraint interface
+typeparam/issue50690b.go	not translated: generics
+typeparam/issue50690c.go	not translated: generics
+typeparam/issue50833.go	not translated: pointer
+typeparam/issue51236.go	not translated: empty or constraint interface
+typeparam/issue51303.go	not translated: generics
+typeparam/issue51521.go	not translated: generics
+typeparam/issue51522a.go	not translated: generics
+typeparam/issue51522b.go	not translated: generics
+typeparam/issue51700.go	not translated: generics
+typeparam/issue52026.go	not translated: generics
+typeparam/issue52228.go	not translated: generics
+typeparam/issue53087.go	not translated: pointer
+typeparam/issue53419.go	not translated: embedded field
+typeparam/issue53477.go	not translated: generics
+typeparam/issue54135.go	not translated: generics
+typeparam/issue54225.go	not translated: generics
+typeparam/issue54456.go	not translated: generics
+typeparam/issue54535.go	not translated: generics
+typeparam/issue54537.go	not translated: pointer
+typeparam/issue58513.go	not translated: generics
+typeparam/list.go	not translated: pointer
+typeparam/list2.go	not translated: pointer
+typeparam/lockable.go	not translated: generics
+typeparam/map.go	not translated: generics
+typeparam/maps.go	not translated: package variable
+typeparam/mdempsky/13.go	not translated: pointer
+typeparam/mdempsky/14.go	not translated: pointer
+typeparam/mdempsky/16.go	not translated: generics
+typeparam/mdempsky/17.go	not translated: variadic function
+typeparam/mdempsky/18.go	not translated: generics
+typeparam/mdempsky/19.go	not translated: generics
+typeparam/mdempsky/20.go	not translated: generics
+typeparam/mdempsky/21.go	not translated: generics
+typeparam/metrics.go	not translated: generics
+typeparam/min.go	not translated: empty or constraint interface
+typeparam/nested.go	not translated: package variable
+typeparam/ordered.go	not translated: package variable
+typeparam/orderedmap.go	not translated: pointer
+typeparam/pair.go	not translated: generics
+typeparam/sets.go	not translated: generics
+typeparam/settable.go	not translated: pointer
+typeparam/shape1.go	not translated: pointer
+typeparam/slices.go	not translated: empty or constraint interface
+typeparam/smallest.go	not translated: empty or constraint interface
+typeparam/stringable.go	not translated: generics
+typeparam/stringer.go	not translated: generics
+typeparam/struct.go	not translated: pointer
+typeparam/subdict.go	not translated: empty or constraint interface
+typeparam/sum.go	not translated: generics
+typeparam/typeswitch1.go	not translated: generics
+typeparam/typeswitch2.go	not translated: generics
+typeparam/typeswitch3.go	not translated: methods on a named basic type
+typeparam/typeswitch4.go	not translated: methods on a named basic type
+typeparam/typeswitch5.go	not translated: methods on a named basic type
+typeparam/typeswitch6.go	not translated: generics
+typeparam/typeswitch7.go	not translated: generics
+typeparam/value.go	not translated: pointer
+typeswitch.go	not translated: package variable
+typeswitch1.go	not translated: pointer
+uintptrescapes3.go	not translated: package variable
+unsafe_slice_data.go	not translated: pointer
+unsafe_string.go	not translated: pointer
+unsafe_string_data.go	not translated: pointer
+unsafebuiltins.go	not translated: pointer
+utf.go	not translated: array
+varinit.go	same
+winbatch.go	not translated: package path/filepath
+zerodivide.go	not translated: package variable
+zerosize.go	not translated: pointer

@@ -1,0 +1,11 @@
+// Translated by src/go2ao from Go's test/abi/many_int_input.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func F(a i64, b i64, c i64, d i64, e i64, f i64, g i64, h i64, i i64, j i64, k i64, l i64, m i64, n i64, o i64, p i64, q i64, r i64, s i64, t i64, u i64, v i64, w i64, x i64, y i64, z i64) {
+    G(z, y, x, w, v, u, t, s, r, q, p, o, n, m, l, k, j, i, h, g, f, e, d, c, b, a)
+}
+func G(v_a1 i64, v_b1 i64, v_c1 i64, v_d1 i64, v_e1 i64, v_f1 i64, v_g1 i64, v_h1 i64, v_i1 i64, v_j1 i64, v_k1 i64, v_l1 i64, v_m1 i64, v_n1 i64, v_o1 i64, v_p1 i64, v_q1 i64, v_r1 i64, v_s1 i64, v_t1 i64, v_u1 i64, v_v1 i64, v_w1 i64, v_x1 i64, v_y1 i64, v_z1 i64) {
+    print_str(i64_to_str(v_a1) + " " + i64_to_str(v_b1) + " " + i64_to_str(v_c1) + " " + i64_to_str(v_d1) + " " + i64_to_str(v_e1) + " " + i64_to_str(v_f1) + " " + i64_to_str(v_g1) + " " + i64_to_str(v_h1) + " " + i64_to_str(v_i1) + " " + i64_to_str(v_j1) + " " + i64_to_str(v_k1) + " " + i64_to_str(v_l1) + " " + i64_to_str(v_m1) + " " + i64_to_str(v_n1) + " " + i64_to_str(v_o1) + " " + i64_to_str(v_p1) + " " + i64_to_str(v_q1) + " " + i64_to_str(v_r1) + " " + i64_to_str(v_s1) + " " + i64_to_str(v_t1) + " " + i64_to_str(v_u1) + " " + i64_to_str(v_v1) + " " + i64_to_str(v_w1) + " " + i64_to_str(v_x1) + " " + i64_to_str(v_y1) + " " + i64_to_str(v_z1) + "\n")
+}
+func main() {
+    F(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26)
+}

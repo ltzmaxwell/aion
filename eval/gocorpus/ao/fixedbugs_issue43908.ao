@@ -1,0 +1,10 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue43908.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const ulp1 f64 = 0.0
+const ulp2 f64 = 0.0
+func main() {
+    if false {
+        print_str(("<go2ao: verb g>" + " != " + "<go2ao: verb g>" + "\n"))
+        assert(false, "panic")
+    }
+}

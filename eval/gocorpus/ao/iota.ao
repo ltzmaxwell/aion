@@ -1,0 +1,82 @@
+// Translated by src/go2ao from Go's test/iota.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func v_assert1(cond bool, msg str) {
+    if !(cond) {
+        print_str("assertion fail: " + msg + "\n")
+        print_str(i64_to_str(1))
+        assert(false, "panic")
+    }
+}
+const x i64 = 0
+const y = 1
+const z = 4
+const f f32 = 6.0
+const g f32 = 18.0
+const X = 0
+const Y = 0
+const Z = 0
+const A = 1
+const B = 2
+const C = 4
+const D = 8
+const E = 16
+const F = 25
+const G = 36
+const a = 1
+const b = 2
+const c = 8
+const d = 12
+const i = 1
+const j = 4
+const k = 8
+const l = 14
+const m = true
+const n = false
+const p f32 = 0.0
+const q f32 = 1.0
+const r f32 = 2.0
+const s str = "a"
+const t str = "b"
+const abit = 1
+const amask = 0
+const bbit = 2
+const bmask = 1
+const cbit = 4
+const cmask = 3
+func main() {
+    v_assert1(true, "x")
+    v_assert1(true, "y")
+    v_assert1(true, "z")
+    v_assert1(true, "f")
+    v_assert1(true, "g")
+    v_assert1(true, "X")
+    v_assert1(true, "Y")
+    v_assert1(true, "Z")
+    v_assert1(true, "A")
+    v_assert1(true, "B")
+    v_assert1(true, "C")
+    v_assert1(true, "D")
+    v_assert1(true, "E")
+    v_assert1(true, "F")
+    v_assert1(true, "a")
+    v_assert1(true, "b")
+    v_assert1(true, "c")
+    v_assert1(true, "d")
+    v_assert1(true, "i")
+    v_assert1(true, "j")
+    v_assert1(true, "k")
+    v_assert1(true, "l")
+    v_assert1(m, "m")
+    v_assert1(true, "n")
+    v_assert1(true, "p")
+    v_assert1(true, "q")
+    v_assert1(true, "r")
+    v_assert1(true, "s")
+    v_assert1(true, "t")
+    v_assert1(true, "abit")
+    v_assert1(true, "amask")
+    v_assert1(true, "bbit")
+    v_assert1(true, "bmask")
+    v_assert1(true, "cbit")
+    v_assert1(true, "cmask")
+}

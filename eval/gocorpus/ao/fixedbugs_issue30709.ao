@@ -1,0 +1,19 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue30709.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const x u64 = 8
+const y u64 = 8
+func main() {
+    const z u64 = 8
+    const t u64 = 8
+    print_str(go_bool(true) + "\n")
+    print_str(go_bool(true) + "\n")
+    print_str(go_bool(true) + "\n")
+    print_str(go_bool(true) + "\n")
+}
+
+func go_bool(b bool) str {
+    if b {
+        return "true"
+    }
+    return "false"
+}

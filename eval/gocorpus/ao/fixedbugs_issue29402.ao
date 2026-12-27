@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue29402.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func F(s []i64) bool {
+    var half i64 = (len(s) / 2)
+    return (half >= 0)
+}
+func main() {
+    var b bool = F([]i64{1, 2, 3, 4})
+    if !(b) {
+        assert(false, "panic: FAIL")
+    }
+}

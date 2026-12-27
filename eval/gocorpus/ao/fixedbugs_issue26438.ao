@@ -1,0 +1,15 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue26438.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func tstw(a u64, b u64) u64 {
+    if (u32(u32(a) & u32(b)) == 0) {
+        return 100
+    } else {
+        return 200
+    }
+    assert(false, "unreachable")
+}
+func main() {
+    if (tstw(1095216660480, 730144440320) == 200) {
+        assert(false, "panic: impossible")
+    }
+}

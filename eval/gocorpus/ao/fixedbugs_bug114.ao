@@ -1,0 +1,19 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug114.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const B32 = ((1 << 32) - 1)
+const C32 = ((-1) & ((1 << 32) - 1))
+const D32 = -1
+func main() {
+    if false {
+        print_str("1<<32 - 1 is" + " " + i64_to_str(B32) + " " + "should be" + " " + i64_to_str(4294967295) + "\n")
+        assert(false, "panic: fail")
+    }
+    if false {
+        print_str("(-1) & ((1<<32) - 1) is" + " " + i64_to_str(C32) + " " + "should be" + " " + i64_to_str(4294967295) + "\n")
+        assert(false, "panic: fail")
+    }
+    if false {
+        print_str("^0 is" + " " + i64_to_str(D32) + " " + "should be" + " " + i64_to_str((-1)) + "\n")
+        assert(false, "panic: fail")
+    }
+}

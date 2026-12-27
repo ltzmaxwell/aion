@@ -1,0 +1,39 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue6866.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    if false {
+        print()
+        return
+    }
+}
+const h0_0 f64 = 1.0
+const h0_1 f64 = 0.5
+const h1_0 f64 = 0.5
+const h1_1 f64 = 0.3333333333333333
+const i0_0 = 4
+const i0_1 = (((((-2) * b2_0) * b3_1) * b1_0) * b1_0)
+const i1_0 = (((((-2) * b3_1) * b2_0) * b1_1) * b1_1)
+const i1_1 = 12
+const p0_0 f64 = 1.0
+const p0_1 f64 = 0.0
+const p1_0 f64 = 0.0
+const p1_1 f64 = 1.0
+const ok = true
+func print() {
+    print_str("<go2ao: a float or complex number>" + " " + "<go2ao: a float or complex number>" + "\n")
+    print_str("<go2ao: a float or complex number>" + " " + "<go2ao: a float or complex number>" + "\n")
+}
+const b0_0 = (f0 / (f0 * f0))
+const b1_0 = (f1 / (f0 * f1))
+const b1_1 = (f1 / (f1 * f0))
+const b2_0 = (f2 / (f0 * f2))
+const b2_1 = (f2 / (f1 * f1))
+const b2_2 = (f2 / (f2 * f0))
+const b3_0 = (f3 / (f0 * f3))
+const b3_1 = (f3 / (f1 * f2))
+const b3_2 = (f3 / (f2 * f1))
+const b3_3 = (f3 / (f3 * f0))
+const f0 = 1
+const f1 = 1
+const f2 = (f1 * 2)
+const f3 = (f2 * 3)

@@ -1,0 +1,20 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue9604.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var x u16 = 65535
+    var y u16 = 65534
+    var a u16 = 28672
+    var b u16 = 36864
+    if ((65535 - x) != 0) {
+        assert(false, "panic: ^uint16(0xffff) != 0")
+    }
+    if ((65535 - y) != 1) {
+        assert(false, "panic: ^uint16(0xfffe) != 1")
+    }
+    if ((-x) != 1) {
+        assert(false, "panic: -uint16(0xffff) != 1")
+    }
+    if ((a + b) != 0) {
+        assert(false, "panic: 0x7000+0x9000 != 0")
+    }
+}

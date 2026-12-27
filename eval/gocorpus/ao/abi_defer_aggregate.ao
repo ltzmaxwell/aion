@@ -1,0 +1,38 @@
+// Translated by src/go2ao from Go's test/abi/defer_aggregate.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const p0exp = "foo"
+const p1exp = 10101
+const p2exp = 3030303
+const p3exp = 505050505
+const p4exp = 70707070707
+func callee(p0 str, p1 u64, p2 u64, p3 u64, p4 u64) {
+    if (p0 != p0exp) {
+        assert(false, "panic: bad p0")
+    }
+    if (p1 != p1exp) {
+        assert(false, "panic: bad p1")
+    }
+    if (p2 != p2exp) {
+        assert(false, "panic: bad p2")
+    }
+    if (p3 != p3exp) {
+        assert(false, "panic: bad p3")
+    }
+    if (p4 != p4exp) {
+        assert(false, "panic: bad p4")
+    }
+    defer func(v_p01 str, v_p21 u64) {
+        if (v_p01 != p0exp) {
+            assert(false, "panic: defer bad p0")
+        }
+        if (p1 != p1exp) {
+            assert(false, "panic: defer bad p1")
+        }
+        if (v_p21 != p2exp) {
+            assert(false, "panic: defer bad p2")
+        }
+    }(p0, p2)
+}
+func main() {
+    callee(p0exp, p1exp, p2exp, p3exp, p4exp)
+}

@@ -1,0 +1,13 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug065.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var go_t1 i64 = 0
+    var go_t2 i64 = 0
+    var go_t3 i64 = 0
+    var k i64 = go_t1
+    var l i64 = go_t2
+    var m i64 = go_t3
+    var go_t4 i64 = k
+    var go_t5 i64 = l
+    var go_t6 i64 = m
+}

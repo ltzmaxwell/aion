@@ -1,0 +1,58 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue53600.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    f()
+    g()
+    h()
+    j(-9223372036854775808)
+}
+func f() {
+    var i i64 = 9223372036854775807
+    for (i <= 9223372036854775807) {
+        if (i < 0) {
+            print_str("done" + "\n")
+            return
+        }
+        print_str(i64_to_str(i) + " " + go_bool((i < 0)) + "\n")
+        i = (i + 1)
+    }
+}
+func g() {
+    var v_i1 i64 = (9223372036854775807 - 1)
+    for (v_i1 <= 9223372036854775807) {
+        if (v_i1 < 0) {
+            print_str("done" + "\n")
+            return
+        }
+        print_str(i64_to_str(v_i1) + " " + go_bool((v_i1 < 0)) + "\n")
+        v_i1 = (v_i1 + 1)
+    }
+}
+func h() {
+    var v_i2 i64 = (9223372036854775807 - 2)
+    for (v_i2 <= 9223372036854775807) {
+        if (v_i2 < 0) {
+            print_str("done" + "\n")
+            return
+        }
+        print_str(i64_to_str(v_i2) + " " + go_bool((v_i2 < 0)) + "\n")
+        v_i2 = (v_i2 + 2)
+    }
+}
+func j(v_i3 i64) {
+    var v_j1 i64 = 9223372036854775807
+    for (v_j1 <= (v_i3 - 1)) {
+        if (v_j1 < 0) {
+            break
+        }
+        print_str(i64_to_str(v_j1) + "\n")
+        v_j1 = (v_j1 + 1)
+    }
+}
+
+func go_bool(b bool) str {
+    if b {
+        return "true"
+    }
+    return "false"
+}

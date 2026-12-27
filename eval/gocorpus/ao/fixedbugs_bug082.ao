@@ -1,0 +1,10 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug082.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var x i64 = 0
+    x = (-1 - x)
+    if (x != -1) {
+        print_str(i64_to_str(x) + " " + " " + " " + i64_to_str(-1) + "\n")
+        assert(false, "panic: fail")
+    }
+}

@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/ken/mfunc.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var x i64 = 0
+    var y i64 = 0
+    go_t1, go_t2 := simple(10, 20, 30)
+    x = go_t1
+    y = go_t2
+    if ((x + y) != 65) {
+        print_str(i64_to_str((x + y)))
+        assert(false, "panic")
+    }
+}
+func simple(ia i64, ib i64, ic i64) (i64, i64) {
+    var oa i64 = 0
+    var ob i64 = 0
+    return (ia + 5), (ib + ic)
+}

@@ -1,0 +1,15 @@
+// Translated by src/go2ao from Go's test/ken/for.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var t i64 = 0
+    var i i64 = 0
+    i = 0
+    for (i < 100) {
+        t = (t + i)
+        i = (i + 1)
+    }
+    if (t != (50 * 99)) {
+        print_str(i64_to_str(t))
+        assert(false, "panic")
+    }
+}

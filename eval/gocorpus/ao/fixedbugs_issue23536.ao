@@ -1,0 +1,32 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue23536.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var y []u8 = nil
+    _ = bytes_to_str(y)
+    var z []i32 = nil
+    _ = go_from_runes(z)
+}
+
+func go_from_runes(rs []i32) str {
+    var s str = ""
+    for _, r := range rs {
+        s = s + go_rune(i64(r))
+    }
+    return s
+}
+
+func go_rune(r i64) str {
+    if r < 0 || r > 0x10FFFF || r >= 0xD800 && r <= 0xDFFF {
+        return go_rune(0xFFFD)
+    }
+    if r < 0x80 {
+        return bytes_to_str([]u8{u8(r)})
+    }
+    if r < 0x800 {
+        return bytes_to_str([]u8{u8(0xC0 | (r >> 6)), u8(0x80 | (r & 63))})
+    }
+    if r < 0x10000 {
+        return bytes_to_str([]u8{u8(0xE0 | (r >> 12)), u8(0x80 | ((r >> 6) & 63)), u8(0x80 | (r & 63))})
+    }
+    return bytes_to_str([]u8{u8(0xF0 | (r >> 18)), u8(0x80 | ((r >> 12) & 63)), u8(0x80 | ((r >> 6) & 63)), u8(0x80 | (r & 63))})
+}

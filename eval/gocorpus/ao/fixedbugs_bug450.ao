@@ -1,0 +1,15 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug450.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func bar(f func()) {
+    f()
+}
+func foo() {
+    v_f1 := func() {
+    }
+    if (v_f1 == nil) {
+    }
+    bar(v_f1)
+}
+func main() {
+    foo()
+}

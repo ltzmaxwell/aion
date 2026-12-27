@@ -1,0 +1,8 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug013.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var cu0 u16 = 4660
+    var cU1 u32 = 1053236
+    var go_t1 u16 = cu0
+    var go_t2 u32 = cU1
+}

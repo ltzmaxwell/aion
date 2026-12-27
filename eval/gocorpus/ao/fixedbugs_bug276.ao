@@ -1,0 +1,13 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug276.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var i i64 = 0
+    var x i64 = 0
+    var a i64 = i64(i64(((x & 1))) << i64(u64((1 - i))))
+    var s u64 = u64((1 - i))
+    var b i64 = i64(i64(((x & 1))) << i64(s))
+    if (a != b) {
+        print_str(i64_to_str(0))
+        assert(false, "panic")
+    }
+}

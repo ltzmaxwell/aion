@@ -1,0 +1,17 @@
+// Translated by src/go2ao from Go's test/ken/litfun.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    v_x2 := func(a i64) i64 {
+        v_x1 := func(v_a1 i64) i64 {
+            x := func(v_a2 i64) i64 {
+                return (v_a2 + 5)
+            }
+            return (x(v_a1) + 7)
+        }
+        return (v_x1(a) + 11)
+    }
+    if (v_x2(3) != (((3 + 5) + 7) + 11)) {
+        print_str(i64_to_str(v_x2(3)))
+        assert(false, "panic")
+    }
+}

@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue7419.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var x f64 = 0.0
+    var y f64 = 0.0
+    if (x != 0.0) {
+        assert(false, "os.Exit")
+    }
+    if (y != 0.0) {
+        assert(false, "os.Exit")
+    }
+}

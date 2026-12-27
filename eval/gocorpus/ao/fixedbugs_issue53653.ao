@@ -1,0 +1,47 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue53653.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    f()
+    g()
+    h()
+}
+func f() {
+    var i i64 = -9223372036854775808
+    for (i >= -9223372036854775808) {
+        if (i > 0) {
+            print_str("done" + "\n")
+            return
+        }
+        print_str(i64_to_str(i) + " " + go_bool((i > 0)) + "\n")
+        i = (i - 1)
+    }
+}
+func g() {
+    var v_i1 i64 = (-9223372036854775808 + 1)
+    for (v_i1 >= -9223372036854775808) {
+        if (v_i1 > 0) {
+            print_str("done" + "\n")
+            return
+        }
+        print_str(i64_to_str(v_i1) + " " + go_bool((v_i1 > 0)) + "\n")
+        v_i1 = (v_i1 - 1)
+    }
+}
+func h() {
+    var v_i2 i64 = (-9223372036854775808 + 2)
+    for (v_i2 >= -9223372036854775808) {
+        if (v_i2 > 0) {
+            print_str("done" + "\n")
+            return
+        }
+        print_str(i64_to_str(v_i2) + " " + go_bool((v_i2 > 0)) + "\n")
+        v_i2 = (v_i2 - 2)
+    }
+}
+
+func go_bool(b bool) str {
+    if b {
+        return "true"
+    }
+    return "false"
+}

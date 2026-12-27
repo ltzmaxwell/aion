@@ -1,0 +1,11 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug1515.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const joao = "João"
+const jose = "José"
+func main() {
+    var s1 str = joao
+    var s2 str = jose
+    if (((str_cmp(s1, s2) < 0)) != (false)) {
+        assert(false, "panic: unequal")
+    }
+}

@@ -1,0 +1,7 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug341.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var x f32 = -2.5
+    _ = u64(x)
+    _ = 0.0
+}

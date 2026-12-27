@@ -1,0 +1,19 @@
+// Translated by src/go2ao from Go's test/ken/simpfun.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var x i64 = 0
+    x = fun(10, 20, 30)
+    if (x != 60) {
+        print_str(i64_to_str(x))
+        assert(false, "panic")
+    }
+}
+func fun(ia i64, ib i64, ic i64) i64 {
+    var o i64 = 0
+    o = ((ia + ib) + ic)
+    if (o != 60) {
+        print_str(i64_to_str(o))
+        assert(false, "panic")
+    }
+    return o
+}

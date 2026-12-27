@@ -1,0 +1,11 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug263.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var data Map[i64, str] = make(Map[i64, str])
+    map_set(mut data, 0, "hello, ")
+    map_set(mut data, 0, (map_get(data, 0) + "world!"))
+    if (map_get(data, 0) != "hello, world!") {
+        print_str(("BUG: " + map_get(data, 0)))
+        assert(false, "panic")
+    }
+}

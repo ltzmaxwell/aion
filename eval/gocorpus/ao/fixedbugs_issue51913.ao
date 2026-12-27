@@ -1,0 +1,13 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue51913.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var a bool = true
+    _ = func() i64 {
+        a = false
+        return 0
+    }()
+    var b bool = a
+    if b {
+        assert(false, "panic: FAIL")
+    }
+}

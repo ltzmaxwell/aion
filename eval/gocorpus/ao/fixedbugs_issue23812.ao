@@ -1,0 +1,26 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue23812.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var want i32 = 4119272
+    var got i32 = foo(1)
+    if (want != got) {
+        print_str(("want " + "<go2ao: verb x>" + ", got " + "<go2ao: verb x>"))
+        assert(false, "panic")
+    }
+}
+func foo(a i32) i32 {
+    return shr1(i32(shr2(1513049092259536159, i64(a))), 4)
+}
+func shr1(n i32, m i64) i32 {
+    return i32(i64(n) >> i64(u64(m)))
+}
+func shr2(v_n1 i64, go_t1 i64) i64 {
+    var v_m1 i64 = go_t1
+    if (v_m1 < 0) {
+        v_m1 = (-v_m1)
+    }
+    if (v_m1 >= 64) {
+        return v_n1
+    }
+    return i64(i64(v_n1) >> i64(u64(v_m1)))
+}

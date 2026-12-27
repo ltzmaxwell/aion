@@ -1,0 +1,56 @@
+// Translated by src/go2ao from Go's test/divide.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f8(x i8, y i8, q i8, r i8) {
+    var t i8 = (x / y)
+    if (t != q) {
+        print_str((i64_to_str(x) + "/" + i64_to_str(y) + " = " + i64_to_str(t) + ", want " + i64_to_str(q) + "\n"))
+        assert(false, "panic: divide")
+    }
+    var v_t1 i8 = (x % y)
+    if (v_t1 != r) {
+        print_str((i64_to_str(x) + "%" + i64_to_str(y) + " = " + i64_to_str(v_t1) + ", want " + i64_to_str(r) + "\n"))
+        assert(false, "panic: divide")
+    }
+}
+func f16(v_x1 i16, v_y1 i16, v_q1 i16, v_r1 i16) {
+    var v_t2 i16 = (v_x1 / v_y1)
+    if (v_t2 != v_q1) {
+        print_str((i64_to_str(v_x1) + "/" + i64_to_str(v_y1) + " = " + i64_to_str(v_t2) + ", want " + i64_to_str(v_q1) + "\n"))
+        assert(false, "panic: divide")
+    }
+    var v_t3 i16 = (v_x1 % v_y1)
+    if (v_t3 != v_r1) {
+        print_str((i64_to_str(v_x1) + "%" + i64_to_str(v_y1) + " = " + i64_to_str(v_t3) + ", want " + i64_to_str(v_r1) + "\n"))
+        assert(false, "panic: divide")
+    }
+}
+func v_f321(v_x2 i32, v_y2 i32, v_q2 i32, v_r2 i32) {
+    var v_t4 i32 = (v_x2 / v_y2)
+    if (v_t4 != v_q2) {
+        print_str((i64_to_str(v_x2) + "/" + i64_to_str(v_y2) + " = " + i64_to_str(v_t4) + ", want " + i64_to_str(v_q2) + "\n"))
+        assert(false, "panic: divide")
+    }
+    var v_t5 i32 = (v_x2 % v_y2)
+    if (v_t5 != v_r2) {
+        print_str((i64_to_str(v_x2) + "%" + i64_to_str(v_y2) + " = " + i64_to_str(v_t5) + ", want " + i64_to_str(v_r2) + "\n"))
+        assert(false, "panic: divide")
+    }
+}
+func v_f641(v_x3 i64, v_y3 i64, v_q3 i64, v_r3 i64) {
+    var v_t6 i64 = (v_x3 / v_y3)
+    if (v_t6 != v_q3) {
+        print_str((i64_to_str(v_x3) + "/" + i64_to_str(v_y3) + " = " + i64_to_str(v_t6) + ", want " + i64_to_str(v_q3) + "\n"))
+        assert(false, "panic: divide")
+    }
+    var v_t7 i64 = (v_x3 % v_y3)
+    if (v_t7 != v_r3) {
+        print_str((i64_to_str(v_x3) + "%" + i64_to_str(v_y3) + " = " + i64_to_str(v_t7) + ", want " + i64_to_str(v_r3) + "\n"))
+        assert(false, "panic: divide")
+    }
+}
+func main() {
+    f8(i8(((-1) << 7)), (-1), i8(((-1) << 7)), 0)
+    f16(i16(((-1) << 15)), (-1), i16(((-1) << 15)), 0)
+    v_f321(i32(((-1) << 31)), (-1), i32(((-1) << 31)), 0)
+    v_f641(-9223372036854775808, (-1), -9223372036854775808, 0)
+}

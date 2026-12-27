@@ -1,0 +1,521 @@
+package go2ao
+
+import (
+	"go/ast"
+	"go/constant"
+	"go/token"
+	"go/types"
+	"strings"
+)
+
+// Every variable has a name of its own in the output (see name), so a Go block that only
+// limits names, such as the header of an `if` or `for`, needs no block in Aion.
+
+func (t *translator) stmts(list []ast.Stmt) {
+	for _, s := range list {
+		t.stmt(s)
+	}
+}
+
+func (t *translator) block(list []ast.Stmt) {
+	t.depth++
+	t.stmts(list)
+	t.depth--
+}
+
+func (t *translator) stmt(s ast.Stmt) {
+	switch s := s.(type) {
+	case nil, *ast.EmptyStmt:
+	case *ast.BlockStmt:
+		t.stmts(s.List)
+	case *ast.DeclStmt:
+		t.genDecl(s.Decl.(*ast.GenDecl), false)
+	case *ast.ExprStmt:
+		c, ok := unparen(s.X).(*ast.CallExpr)
+		if !ok {
+			t.no(s, "statement that is not a call")
+		}
+		if !t.callStmt(c) {
+			t.line("%s", t.expr(c))
+		}
+	case *ast.AssignStmt:
+		t.assign(s)
+	case *ast.IncDecStmt:
+		op := token.ADD
+		if s.Tok == token.DEC {
+			op = token.SUB
+		}
+		t.update(s, s.X, op, "1")
+	case *ast.ReturnStmt:
+		t.ret(s)
+	case *ast.IfStmt:
+		t.ifStmt(s)
+	case *ast.ForStmt:
+		t.forStmt(s)
+	case *ast.RangeStmt:
+		t.rangeStmt(s)
+	case *ast.SwitchStmt:
+		t.switchStmt(s)
+	case *ast.BranchStmt:
+		if s.Label != nil || s.Tok == token.GOTO {
+			t.no(s, "label")
+		}
+		if s.Tok == token.FALLTHROUGH {
+			t.no(s, "fallthrough")
+		}
+		if s.Tok == token.CONTINUE {
+			t.loops[len(t.loops)-1]()
+		}
+		t.line("%s", s.Tok)
+	case *ast.DeferStmt:
+		if t.isBuiltin(s.Call.Fun) != "" {
+			t.no(s, "defer of a built-in")
+		}
+		t.line("defer %s", t.expr(s.Call))
+	case *ast.LabeledStmt:
+		t.no(s, "label")
+	case *ast.GoStmt, *ast.SelectStmt, *ast.SendStmt:
+		t.no(s, "goroutine or channel")
+	case *ast.TypeSwitchStmt:
+		t.no(s, "type switch")
+	default:
+		t.no(s, "statement")
+	}
+}
+
+func (t *translator) varSpec(s *ast.ValueSpec) {
+	if len(s.Values) == 1 && len(s.Names) > 1 {
+		lhs := make([]ast.Expr, len(s.Names))
+		for i, id := range s.Names {
+			lhs[i] = id
+		}
+		t.multi(s, lhs, s.Values[0], true)
+		return
+	}
+	if len(s.Names) > 1 && len(s.Values) > 0 {
+		lhs := make([]ast.Expr, len(s.Names))
+		for i, id := range s.Names {
+			lhs[i] = id
+		}
+		t.parallel(s, lhs, s.Values, true)
+		return
+	}
+	for i, id := range s.Names {
+		if len(s.Values) == 0 {
+			if id.Name != "_" {
+				ty := t.info.Defs[id].Type()
+				t.line("var %s %s = %s", t.name(t.info.Defs[id]), t.typ(s, ty), t.zero(s, ty))
+			}
+			continue
+		}
+		t.declare(id, t.expr(s.Values[i]), s.Values[i])
+	}
+}
+
+// declare makes a new variable, always with its type, so that Aion does not choose another.
+func (t *translator) declare(id *ast.Ident, val string, from ...ast.Expr) {
+	o := t.info.Defs[id]
+	if id.Name == "_" || o == nil {
+		t.line("_ = %s", val)
+		return
+	}
+	if len(from) > 0 && !t.assigned[o] { // a closure that changes outer variables may not go into a `var`
+		if _, lit := unparen(from[0]).(*ast.FuncLit); lit {
+			t.line("%s := %s", t.name(o), val)
+			return
+		}
+	}
+	t.line("var %s %s = %s", t.name(o), t.typ(id, o.Type()), val)
+}
+
+func (t *translator) assign(s *ast.AssignStmt) {
+	define := s.Tok == token.DEFINE
+	if s.Tok != token.ASSIGN && !define {
+		t.update(s, s.Lhs[0], opOf[s.Tok], t.expr(s.Rhs[0]), s.Rhs[0])
+		return
+	}
+	switch {
+	case len(s.Lhs) == 1:
+		if id, ok := s.Lhs[0].(*ast.Ident); ok && define {
+			t.declare(id, t.expr(s.Rhs[0]), s.Rhs[0])
+			return
+		}
+		t.store(s.Lhs[0], t.expr(s.Rhs[0]), false)
+	case len(s.Rhs) == 1:
+		t.multi(s, s.Lhs, s.Rhs[0], define)
+	default:
+		t.parallel(s, s.Lhs, s.Rhs, define)
+	}
+}
+
+var opOf = map[token.Token]token.Token{token.ADD_ASSIGN: token.ADD, token.SUB_ASSIGN: token.SUB, token.MUL_ASSIGN: token.MUL,
+	token.QUO_ASSIGN: token.QUO, token.REM_ASSIGN: token.REM, token.AND_ASSIGN: token.AND, token.OR_ASSIGN: token.OR,
+	token.XOR_ASSIGN: token.XOR, token.SHL_ASSIGN: token.SHL, token.SHR_ASSIGN: token.SHR, token.AND_NOT_ASSIGN: token.AND_NOT}
+
+// store writes `l = val`, or declares l when `:=` makes it new.
+func (t *translator) store(l ast.Expr, val string, define bool) {
+	l = unparen(l)
+	if id, ok := l.(*ast.Ident); ok && (id.Name == "_" || define && t.info.Defs[id] != nil) {
+		t.declare(id, val)
+		return
+	}
+	if ix, ok := l.(*ast.IndexExpr); ok {
+		if _, isMap := t.info.TypeOf(ix.X).Underlying().(*types.Map); isMap {
+			t.line("map_set(mut %s, %s, %s)", t.expr(ix.X), t.expr(ix.Index), val)
+			return
+		}
+	}
+	t.line("%s = %s", t.expr(l), val)
+}
+
+// update writes `l op= r`. l appears twice in the output, so computing it must do nothing else.
+func (t *translator) update(n ast.Node, l ast.Expr, op token.Token, r string, rx ...ast.Expr) {
+	if !simple(l) {
+		t.no(n, "assignment like += whose target has a call")
+	}
+	ty := t.info.TypeOf(l)
+	var count types.Type = ty
+	if len(rx) > 0 {
+		count = t.info.TypeOf(rx[0])
+	}
+	t.store(l, t.binary(n, op, t.expr(l), r, ty, count), false)
+}
+
+// simple reports whether e can be computed twice without a visible effect.
+func simple(e ast.Expr) bool {
+	ok := true
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch n.(type) {
+		case *ast.CallExpr, *ast.FuncLit, *ast.UnaryExpr:
+			ok = false
+		}
+		return ok
+	})
+	return ok
+}
+
+// multi is `a, b = f()` and `v, ok = m[k]`.
+func (t *translator) multi(n ast.Node, lhs []ast.Expr, r ast.Expr, define bool) {
+	switch r := unparen(r).(type) {
+	case *ast.CallExpr:
+		tup := t.info.TypeOf(r).(*types.Tuple)
+		names := make([]string, len(lhs))
+		for i, l := range lhs {
+			names[i] = "_"
+			if id, ok := l.(*ast.Ident); !ok || id.Name != "_" {
+				names[i] = t.temp()
+			}
+		}
+		t.checkTargets(n, lhs, define)
+		if strings.Trim(strings.Join(names, ""), "_") == "" {
+			t.line("%s = %s", strings.Join(names, ", "), t.call(r, true))
+			return
+		}
+		t.line("%s := %s", strings.Join(names, ", "), t.call(r, true))
+		for i, l := range lhs {
+			if names[i] != "_" {
+				_ = tup.At(i)
+				t.store(l, names[i], define)
+			}
+		}
+	case *ast.IndexExpr:
+		m, ok := t.info.TypeOf(r.X).Underlying().(*types.Map)
+		if !ok {
+			t.no(n, "generics")
+		}
+		t.checkTargets(n, lhs, define)
+		k, v, has := t.temp(), t.temp(), t.temp()
+		t.line("var %s %s = %s", k, t.typ(n, m.Key()), t.expr(r.Index))
+		x := t.expr(r.X)
+		t.line("var %s %s = map_get(%s, %s)", v, t.typ(n, m.Elem()), x, k)
+		t.line("var %s bool = map_has(%s, %s)", has, x, k)
+		t.store(lhs[0], v, define)
+		t.store(lhs[1], has, define)
+	case *ast.TypeAssertExpr:
+		t.no(n, "type assertion")
+	default:
+		t.no(n, "goroutine or channel")
+	}
+}
+
+// checkTargets refuses `i, a[i] = …`: Go computes the i of a[i] before it changes i.
+func (t *translator) checkTargets(n ast.Node, lhs []ast.Expr, define bool) {
+	set := map[types.Object]bool{}
+	for _, l := range lhs {
+		if id, ok := unparen(l).(*ast.Ident); ok {
+			set[t.obj(id)] = true
+		}
+	}
+	for _, l := range lhs {
+		if _, ok := unparen(l).(*ast.Ident); ok {
+			continue
+		}
+		ast.Inspect(l, func(m ast.Node) bool {
+			if id, ok := m.(*ast.Ident); ok && set[t.obj(id)] {
+				t.no(n, "assignment whose targets depend on each other")
+			}
+			return true
+		})
+		if !simple(l) {
+			t.no(n, "assignment of several values to a target with a call")
+		}
+	}
+}
+
+// parallel is `a, b = b, a`: all values first, then the stores from left to right.
+func (t *translator) parallel(n ast.Node, lhs, rhs []ast.Expr, define bool) {
+	t.checkTargets(n, lhs, define)
+	vals := make([]string, len(rhs))
+	for i, r := range rhs {
+		ty := t.info.TypeOf(lhs[i])
+		if id, ok := lhs[i].(*ast.Ident); ok && id.Name == "_" || ty == nil {
+			ty = types.Default(t.info.TypeOf(r))
+		}
+		if isNil(ty) {
+			t.no(n, "nil given to _")
+		}
+		vals[i] = t.temp()
+		t.line("var %s %s = %s", vals[i], t.typ(n, ty), t.expr(r))
+	}
+	for i, l := range lhs {
+		if id, ok := l.(*ast.Ident); !ok || id.Name != "_" {
+			t.store(l, vals[i], define)
+		}
+	}
+}
+
+func isNil(ty types.Type) bool {
+	b, ok := ty.(*types.Basic)
+	return ok && b.Kind() == types.UntypedNil
+}
+
+func (t *translator) ret(s *ast.ReturnStmt) {
+	switch {
+	case len(s.Results) == 0 && len(t.fn.named) > 0:
+		t.line("return %s", strings.Join(t.fn.named, ", "))
+	case len(s.Results) == 1 && t.fn.results.Len() > 1:
+		t.line("return %s", t.call(unparen(s.Results[0]).(*ast.CallExpr), true))
+	default:
+		var rs []string
+		for _, r := range s.Results {
+			rs = append(rs, t.expr(r))
+		}
+		t.line("%s", strings.TrimSpace("return "+strings.Join(rs, ", ")))
+	}
+}
+
+func (t *translator) ifStmt(s *ast.IfStmt) {
+	t.stmt(s.Init)
+	t.line("if %s {", t.expr(s.Cond))
+	t.block(s.Body.List)
+	for s.Else != nil {
+		next, ok := s.Else.(*ast.IfStmt)
+		if !ok || next.Init != nil {
+			break
+		}
+		t.line("} else if %s {", t.expr(next.Cond))
+		t.block(next.Body.List)
+		s = next
+	}
+	if s.Else != nil {
+		t.line("} else {")
+		t.block([]ast.Stmt{s.Else})
+	}
+	t.line("}")
+}
+
+func (t *translator) forStmt(s *ast.ForStmt) {
+	t.stmt(s.Init)
+	cond := "true"
+	if s.Cond != nil {
+		cond = t.expr(s.Cond)
+	}
+	t.line("for %s {", cond)
+	t.loopBody(s.Body, func() {
+		if s.Post != nil {
+			t.stmt(s.Post)
+		}
+	})
+	t.line("}")
+}
+
+// loopBody writes the body; next is what runs before each later pass, `continue` included.
+func (t *translator) loopBody(b *ast.BlockStmt, next func()) {
+	t.loops = append(t.loops, next)
+	t.block(b.List)
+	t.loops = t.loops[:len(t.loops)-1]
+	if k := len(b.List); k > 0 {
+		switch s := b.List[k-1].(type) {
+		case *ast.BranchStmt, *ast.ReturnStmt:
+			_ = s
+			return
+		}
+	}
+	t.depth++
+	next()
+	t.depth--
+}
+
+func (t *translator) rangeStmt(s *ast.RangeStmt) {
+	define := s.Tok == token.DEFINE
+	blank := func(e ast.Expr) bool {
+		id, ok := e.(*ast.Ident)
+		return e == nil || ok && id.Name == "_"
+	}
+	none := func() {}
+	set := func(e ast.Expr, val string) {
+		if !blank(e) {
+			t.depth++
+			t.store(e, val, define)
+			t.depth--
+		}
+	}
+	switch u := t.info.TypeOf(s.X).Underlying().(type) {
+	case *types.Slice:
+		i, x := t.temp(), t.temp()
+		switch {
+		case blank(s.Value) && blank(s.Key):
+			t.line("for range %s {", t.expr(s.X))
+		case blank(s.Value):
+			t.line("for %s := range %s {", i, t.expr(s.X))
+		case blank(s.Key):
+			t.line("for _, %s := range %s {", x, t.expr(s.X))
+		default:
+			t.line("for %s, %s := range %s {", i, x, t.expr(s.X))
+		}
+		set(s.Key, i)
+		set(s.Value, x)
+	case *types.Basic:
+		if u.Info()&types.IsInteger == 0 {
+			t.helpers["go_runes"] = helperRunes
+			rs, i, r := t.temp(), t.temp(), t.temp()
+			t.line("var %s go_Runes = go_runes(%s)", rs, t.expr(s.X))
+			t.line("for %s, %s := range %s.Rs {", i, r, rs)
+			set(s.Key, rs+".At["+i+"]")
+			if s.Value != nil {
+				set(s.Value, r)
+			}
+			break
+		}
+		i, n := t.temp(), t.temp()
+		ty := t.typ(s, types.Default(t.info.TypeOf(s.X)))
+		t.line("var %s %s = %s", n, ty, t.expr(s.X))
+		t.line("var %s %s = 0", i, ty)
+		t.line("for %s < %s {", i, n)
+		set(s.Key, i)
+		t.depth++
+		t.line("%s += 1", i)
+		t.depth--
+	case *types.Map:
+		ast.Inspect(s.Body, func(n ast.Node) bool {
+			if c, ok := n.(*ast.CallExpr); ok && t.isBuiltin(c.Fun) == "delete" {
+				t.no(s, "delete in a range over a map")
+			}
+			return true
+		})
+		if !simple(s.X) {
+			t.no(s, "range over a map that a call returns")
+		}
+		k := t.temp()
+		m := t.expr(s.X)
+		t.line("for _, %s := range map_keys(%s) {", k, m)
+		set(s.Key, k)
+		if !blank(s.Value) {
+			set(s.Value, "map_get("+m+", "+k+")")
+		}
+	case *types.Array, *types.Pointer:
+		t.no(s, "array")
+	case *types.Chan:
+		t.no(s, "goroutine or channel")
+	default:
+		t.no(s, "range over a function")
+	}
+	t.loopBody(s.Body, none)
+	t.line("}")
+}
+
+func (t *translator) switchStmt(s *ast.SwitchStmt) {
+	t.stmt(s.Init)
+	tag := ""
+	if s.Tag != nil {
+		if _, ok := t.info.TypeOf(s.Tag).Underlying().(*types.Basic); !ok {
+			t.no(s, "switch on a value that is not a number, string or bool")
+		}
+		tag = t.expr(s.Tag) + " "
+	}
+	t.line("switch %s{", tag)
+	for _, c := range s.Body.List {
+		c := c.(*ast.CaseClause)
+		if c.List == nil {
+			t.line("default:")
+		} else {
+			var vs []string
+			for _, v := range c.List {
+				vs = append(vs, t.expr(v))
+			}
+			t.line("case %s:", strings.Join(vs, ", "))
+		}
+		t.block(c.Body)
+	}
+	t.line("}")
+}
+
+// callStmt handles calls that are statements in Aion, and reports whether it did.
+func (t *translator) callStmt(c *ast.CallExpr) bool {
+	switch t.isBuiltin(c.Fun) {
+	case "print", "println":
+		t.print(c, c.Args, t.isBuiltin(c.Fun) == "println", true)
+		return true
+	case "panic":
+		msg := `"panic"`
+		if v := t.info.Types[c.Args[0]].Value; v != nil && v.Kind() == constant.String {
+			msg = t.str(c, "panic: "+constant.StringVal(v))
+		} else if _, basic := t.info.TypeOf(c.Args[0]).Underlying().(*types.Basic); basic {
+			t.line("print_str(%s)", t.text(c, c.Args[0], false))
+		} else {
+			t.no(c, "panic with a value that is not a number or string")
+		}
+		t.line("assert(false, %s)", msg)
+		return true
+	case "delete":
+		t.line("_ = map_del(mut %s, %s)", t.expr(c.Args[0]), t.expr(c.Args[1]))
+		return true
+	}
+	switch t.pkgFunc(c.Fun) {
+	case "fmt.Println":
+		t.print(c, c.Args, true, false)
+		return true
+	case "fmt.Printf":
+		if c.Ellipsis.IsValid() {
+			t.no(c, "call with ...")
+		}
+		t.line("print_str(%s)", t.format(c))
+		return true
+	case "os.Exit": // reached only when a Go test fails
+		if v := t.info.Types[c.Args[0]].Value; v == nil || v.ExactString() == "0" {
+			t.no(c, "os.Exit(0)")
+		}
+		t.line(`assert(false, "os.Exit")`)
+		return true
+	}
+	return false
+}
+
+func (t *translator) print(n *ast.CallExpr, args []ast.Expr, ln, builtin bool) {
+	if n.Ellipsis.IsValid() {
+		t.no(n, "call with ...")
+	}
+	var parts []string
+	for i, a := range args {
+		if i > 0 && ln {
+			parts = append(parts, `" "`)
+		}
+		parts = append(parts, t.text(n, a, builtin))
+	}
+	if ln {
+		parts = append(parts, `"\n"`)
+	}
+	if len(parts) > 0 {
+		t.line("print_str(%s)", strings.Join(parts, " + "))
+	}
+}

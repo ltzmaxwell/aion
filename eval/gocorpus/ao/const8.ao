@@ -1,0 +1,20 @@
+// Translated by src/go2ao from Go's test/const8.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const X = 2
+func main() {
+    const A = 0
+    const iota = 1
+    const B = 1
+    const C = 1
+    if false {
+        print_str("got" + " " + i64_to_str(A) + " " + i64_to_str(B) + " " + i64_to_str(C) + " " + "want 0 1 1" + "\n")
+        assert(false, "panic: FAILED")
+    }
+    const v_X1 = 4
+    const Y = 8
+    const Z = 1
+    if false {
+        print_str("got" + " " + i64_to_str(v_X1) + " " + i64_to_str(Y) + " " + i64_to_str(Z) + " " + "want 4 8 1" + "\n")
+        assert(false, "panic: FAILED")
+    }
+}

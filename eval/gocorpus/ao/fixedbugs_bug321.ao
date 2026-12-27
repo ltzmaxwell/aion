@@ -1,0 +1,17 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug321.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func check(v_test1 str, got f64, want f64) bool {
+    if (got != want) {
+        print_str(v_test1 + " " + "got" + " " + "<go2ao: a float or complex number>" + " " + "want" + " " + "<go2ao: a float or complex number>" + "\n")
+        return false
+    }
+    return true
+}
+func main() {
+    var good bool = true
+    good = (good && check("2.2250738585072012e-308", 2.2250738585072014e-308, 2.2250738585072014e-308))
+    good = (good && check("2.2250738585072011e-308", 2.225073858507201e-308, 2.225073858507201e-308))
+    if !(good) {
+        assert(false, "panic: fail")
+    }
+}

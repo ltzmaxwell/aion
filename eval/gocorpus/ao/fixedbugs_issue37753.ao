@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue37753.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(a u64, b u64) i64 {
+    return (i64((a - b)) / 8)
+}
+func main() {
+    var x i64 = f(1, 2)
+    if (x != 0) {
+        print_str(i64_to_str(x))
+        assert(false, "panic")
+    }
+}

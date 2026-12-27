@@ -1,0 +1,23 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue45175.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(c bool) i64 {
+    var b bool = true
+    var x i64 = 0
+    var y i64 = 1
+    for b {
+        b = false
+        y = x
+        x = 2
+        if c {
+            return 3
+        }
+    }
+    return y
+}
+func main() {
+    var got i64 = f(false)
+    if (got != 0) {
+        print_str(i64_to_str(got))
+        assert(false, "panic")
+    }
+}

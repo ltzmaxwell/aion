@@ -1,0 +1,20 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug456.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func F(a u8, b u8, c u8, d u8) u8 {
+    return (a * ((b * ((c * ((d * ((a * ((b * ((c * ((d * ((a * ((b * ((c * (((d * a) * ((b * ((c * d)))))))))))))))))))))))))))
+}
+func main() {
+    var go_t1 u8 = 1
+    var go_t2 u8 = 1
+    var go_t3 u8 = 1
+    var go_t4 u8 = 1
+    var v_a1 u8 = go_t1
+    var v_b1 u8 = go_t2
+    var v_c1 u8 = go_t3
+    var v_d1 u8 = go_t4
+    var x u8 = F(v_a1, v_b1, v_c1, v_d1)
+    if (x != 1) {
+        print_str(i64_to_str(x) + "\n")
+        assert(false, "panic: x != 1")
+    }
+}

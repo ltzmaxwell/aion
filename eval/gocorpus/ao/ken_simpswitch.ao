@@ -1,0 +1,39 @@
+// Translated by src/go2ao from Go's test/ken/simpswitch.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var r str = ""
+    var a i64 = 3
+    var i i64 = 0
+    for (i < 10) {
+        switch i {
+        case 5:
+            r = (r + "five")
+        case a, 7:
+            r = (r + "a")
+        default:
+            r = (r + go_rune(i64((i + 48))))
+        }
+        r = (r + ("out" + go_rune(i64((i + 48)))))
+        i = (i + 1)
+    }
+    if (r != "0out01out12out2aout34out4fiveout56out6aout78out89out9") {
+        print_str(r)
+        assert(false, "panic")
+    }
+}
+
+func go_rune(r i64) str {
+    if r < 0 || r > 0x10FFFF || r >= 0xD800 && r <= 0xDFFF {
+        return go_rune(0xFFFD)
+    }
+    if r < 0x80 {
+        return bytes_to_str([]u8{u8(r)})
+    }
+    if r < 0x800 {
+        return bytes_to_str([]u8{u8(0xC0 | (r >> 6)), u8(0x80 | (r & 63))})
+    }
+    if r < 0x10000 {
+        return bytes_to_str([]u8{u8(0xE0 | (r >> 12)), u8(0x80 | ((r >> 6) & 63)), u8(0x80 | (r & 63))})
+    }
+    return bytes_to_str([]u8{u8(0xF0 | (r >> 18)), u8(0x80 | ((r >> 12) & 63)), u8(0x80 | ((r >> 6) & 63)), u8(0x80 | (r & 63))})
+}

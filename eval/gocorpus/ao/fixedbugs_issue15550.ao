@@ -1,0 +1,9 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue15550.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const y = 1
+func main() {
+    if false {
+        print_str(i64_to_str(y))
+        assert(false, "panic")
+    }
+}

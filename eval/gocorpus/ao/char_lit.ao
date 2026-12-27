@@ -1,0 +1,20 @@
+// Translated by src/go2ao from Go's test/char_lit.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var i u64 = (((((((((((((((((((((32 + 97) + 228) + 26412) + 7) + 8) + 12) + 10) + 13) + 9) + 11) + 92) + 39) + 0) + 83) + 0) + 202) + 254) + 291) + 47806) + 1114111) + 965310)
+    if false {
+        print_str("ebabe wrong\n")
+        assert(false, "os.Exit")
+    }
+    if (i != 2155027) {
+        print_str("number is " + go_u64(i) + " should be " + i64_to_str(2155027) + "\n")
+        assert(false, "os.Exit")
+    }
+}
+
+func go_u64(n u64) str {
+    if n < 10 {
+        return i64_to_str(i64(n))
+    }
+    return i64_to_str(i64(n / 10)) + i64_to_str(i64(n % 10))
+}

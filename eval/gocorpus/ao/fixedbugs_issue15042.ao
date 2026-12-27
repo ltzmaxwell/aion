@@ -1,0 +1,25 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue15042.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type S struct {
+    i i64
+}
+func F(c bool, go_t1 S, go_t2 S) (i64, i64) {
+    var s1 S = go_t1
+    var s2 S = go_t2
+    if c {
+        var go_t3 i64 = s2.i
+        var go_t4 i64 = s1.i
+        s1.i = go_t3
+        s2.i = go_t4
+    }
+    return s1.i, s2.i
+}
+func main() {
+    go_t5, go_t6 := F(true, S{i: 1}, S{i: 20})
+    var v_i1 i64 = go_t5
+    var j i64 = go_t6
+    if ((v_i1 != 20) || (j != 1)) {
+        print_str(i64_to_str((v_i1 + j)))
+        assert(false, "panic")
+    }
+}

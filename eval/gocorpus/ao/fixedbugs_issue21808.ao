@@ -1,0 +1,7 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue21808.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    print_str("A" + "\n")
+    print_str("\n")
+    print_str("B" + "\n")
+}

@@ -1,0 +1,124 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug19403.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var i0 i64 = 0
+    var i1 i64 = 0
+    var i2 i64 = 0
+    var i3 i64 = 0
+    var i4 i64 = 0
+    var i5 i64 = 0
+    var i6 i64 = 0
+    var i7 i64 = 0
+    var v_i81 i64 = 0
+    var i9 i64 = 0
+    var i10 i64 = 0
+    var i11 i64 = 0
+    var i12 i64 = 0
+    var i13 i64 = 0
+    var i14 i64 = 0
+    var i15 i64 = 0
+    var v_i161 i64 = 0
+    var count f32 = 16.0
+    var f0 f32 = 0.0
+    var f1 f32 = 1.0
+    var f2 f32 = 2.0
+    var f3 f32 = 3.0
+    var f4 f32 = 4.0
+    var f5 f32 = 5.0
+    var f6 f32 = 6.0
+    var f7 f32 = 7.0
+    var f8 f32 = 8.0
+    var f9 f32 = 9.0
+    var f10 f32 = 10.0
+    var f11 f32 = 11.0
+    var f12 f32 = 12.0
+    var f13 f32 = 13.0
+    var f14 f32 = 14.0
+    var f15 f32 = 15.0
+    var f16 f32 = 16.0
+    i0 = i64(f0)
+    i1 = i64(f1)
+    i2 = i64(f2)
+    i3 = i64(f3)
+    i4 = i64(f4)
+    i5 = i64(f5)
+    i6 = i64(f6)
+    i7 = i64(f7)
+    v_i81 = i64(f8)
+    i9 = i64(f9)
+    i10 = i64(f10)
+    i11 = i64(f11)
+    i12 = i64(f12)
+    i13 = i64(f13)
+    i14 = i64(f14)
+    i15 = i64(f15)
+    v_i161 = i64(f16)
+    if (f16 != count) {
+        assert(false, "panic: fail")
+    }
+    count = (count - 1.0)
+    if (f15 != count) {
+        assert(false, "panic: fail")
+    }
+    count = (count - 1.0)
+    if (f14 != count) {
+        assert(false, "panic: fail")
+    }
+    count = (count - 1.0)
+    if (f13 != count) {
+        assert(false, "panic: fail")
+    }
+    count = (count - 1.0)
+    if (f12 != count) {
+        assert(false, "panic: fail")
+    }
+    count = (count - 1.0)
+    if (f11 != count) {
+        assert(false, "panic: fail")
+    }
+    count = (count - 1.0)
+    if (f10 != count) {
+        assert(false, "panic: fail")
+    }
+    count = (count - 1.0)
+    if (f9 != count) {
+        assert(false, "panic: fail")
+    }
+    count = (count - 1.0)
+    if (f8 != count) {
+        assert(false, "panic: fail")
+    }
+    count = (count - 1.0)
+    if (f7 != count) {
+        assert(false, "panic: fail")
+    }
+    count = (count - 1.0)
+    if (f6 != count) {
+        assert(false, "panic: fail")
+    }
+    count = (count - 1.0)
+    if (f5 != count) {
+        assert(false, "panic: fail")
+    }
+    count = (count - 1.0)
+    if (f4 != count) {
+        assert(false, "panic: fail")
+    }
+    count = (count - 1.0)
+    if (f3 != count) {
+        assert(false, "panic: fail")
+    }
+    count = (count - 1.0)
+    if (f2 != count) {
+        assert(false, "panic: fail")
+    }
+    count = (count - 1.0)
+    if (f1 != count) {
+        assert(false, "panic: fail")
+    }
+    count = (count - 1.0)
+    if (f0 != count) {
+        assert(false, "panic: fail")
+    }
+    count = (count - 1.0)
+}

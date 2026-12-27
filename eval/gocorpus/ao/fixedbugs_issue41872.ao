@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue41872.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f8(x i32) bool {
+    return (u8(i32(x & 192)) == 64)
+}
+func f16(v_x1 i32) bool {
+    return (u16(i32(v_x1 & 32832)) == 64)
+}
+func main() {
+    if !(f8(64)) {
+        assert(false, "panic: wanted true, got false")
+    }
+    if !(f16(64)) {
+        assert(false, "panic: wanted true, got false")
+    }
+}
