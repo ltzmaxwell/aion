@@ -17,6 +17,9 @@ func checkAndLowerEx(f *File, strictCaps bool) *Diagnostic {
 	if d := checkClosureCopies(f); d != nil {
 		return d
 	}
+	if len(f.unused) > 0 {
+		return f.unused[0]
+	}
 	if fileHasTryOrCoalesce(f) {
 		if d := lowerTry(f); d != nil {
 			return d

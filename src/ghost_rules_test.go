@@ -16,9 +16,9 @@ func two(v i64) (i64, i64) { return v, v }
 func f(k i64, ghost gn i64) i64 {
     var v = k
     var c = new(C{N: k})
-    ghost var g i64 = 1
-    ghost var d Ref[C] = c
-    ghost var w W = W{R: c}
+    ghost var g i64 = 1 ghost { _ = g }
+    ghost var d Ref[C] = c ghost { _ = d }
+    ghost var w W = W{R: c} ghost { _ = w }
     `
 		tail  = "\n    return v }\nfunc main() { }\n"
 		leave = "cannot leave a `ghost` block"
@@ -46,8 +46,8 @@ func f(k i64, ghost gn i64) i64 {
 		{"ghost { setw(mut w) }", ref},
 		// nothing leaves
 		{"ghost { for g < 3 decreases 3 - g { g = g + 1 if g == 2 { break } } }", ""},
-		{"ghost { h := func() i64 { return 5 } }", ""},
-		{"ghost { a, b := two(5) var x = 1 x, _ = two(a) proof_assert(x == a) }", ""},
+		{"ghost { h := func() i64 { return 5 } _ = h }", ""},
+		{"ghost { a, _ := two(5) var x = 1 x, _ = two(a) proof_assert(x == a) }", ""},
 		{"g, v = two(5)", ""},
 		{"ghost { g, _ = two(5) }", ""},
 		{"ghost var s C = C{N: 1}\n    s.N = 2\n    ghost { s.Add(3) }", ""},
@@ -98,8 +98,8 @@ func TestGhostCalleeInGhostPlaces(t *testing.T) {
     ghost var xs = []I{G{a: 1}}
     ghost { xs[0] = G{a: 2}
         var k = 1
-        i, k = two() }
-    ghost var f func(i64) i64 = gf
+        i, k = two() _ = i _ = k }
+    ghost var f func(i64) i64 = gf ghost { _ = f }
     print_i64(use(T{a: 4}) * 10 + S{a: 1}.Get(7) + real(G{a: 1}, 5))
 }
 `, "36")

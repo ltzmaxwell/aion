@@ -293,6 +293,7 @@ func TestNopanicFuzz(t *testing.T) {
 			t.Fatalf("only %d of %d functions were accepted: %v", len(kept), id, other)
 		}
 		text, p := g.fn(id)
+		text = useEverything(text)
 		f, d := parseFile("p.ao", stopHead+text+"func main() i64 { return 0 }\n")
 		if d == nil {
 			d = lowerUnit(f)

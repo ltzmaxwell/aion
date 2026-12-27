@@ -207,8 +207,8 @@ func main(os OS) i64 {
     io.println("shared on plain " + fd_ok(n.listen_shared(n.port(q))))
     io.println("bad port " + fd_ok(n.listen_shared(65536)) + fd_ok(n.listen_shared(-1)))
     match net.ListenShared(n, p) {
-        Ok(l) => { io.println("std/net ok") }
-        Err(e) => { io.println("std/net no") }
+        Ok(_) => { io.println("std/net ok") }
+        Err(_) => { io.println("std/net no") }
     }
     return 0
 }
@@ -236,7 +236,7 @@ func TestExecOptionsSanitized(t *testing.T) {
             c.Limit(1500)
             match c.Run(ex) {
                 Ok(r) => { return b(r.TimedOut == (n % 2 == 1) && r.Stdout == "0123456789") }
-                Err(e) => { return 0 }
+                Err(_) => { return 0 }
             }
         })
         push(mut ids, id)

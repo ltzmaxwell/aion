@@ -198,7 +198,7 @@ func TestImportedTypesNeedTheirPackage(t *testing.T) {
 			}
 		})
 	}
-	if d := checkBox(t, "enum Color { blue }\ntype Pair struct { X i64 }", "    c := Color.blue\n    p := Pair{X: 1}\n    out.println(i64_to_str(p.X))"); d != nil {
+	if d := checkBox(t, "enum Color { blue }\ntype Pair struct { X i64 }", "    c := Color.blue\n    _ = c\n    p := Pair{X: 1}\n    out.println(i64_to_str(p.X))"); d != nil {
 		t.Fatalf("own types need no package: %v", d)
 	}
 }

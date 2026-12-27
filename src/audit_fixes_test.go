@@ -201,7 +201,7 @@ func main() i64 { print_i64(h(3, 4))
 	const inLoop = `package main
 func g(n i64) i64 ensures n != 5 || result == 0 {
     var i i64 = 0
-    var x i64 = 0
+    var x i64 = 0 _ = x
     for i < 3 invariant i >= 0 && i <= 3 invariant n == 5 ==> i == 0 decreases 3 - i {
         switch n {
         case 5: break
@@ -292,7 +292,7 @@ func main() i64 {
     let f = func() i64 { j = j + 1 return j * 10 }
     b.xs[j] = f()
     print_i64(b.xs[0])
-    var m Map[i64, i64] = make(Map[i64, i64])
+    var m Map[i64, i64] = make(Map[i64, i64]) _ = m
     j = 5
     b.n = bump(mut b.n) + b.n
     b.n += bump(mut b.n)
@@ -378,7 +378,7 @@ func main() i64 {
     print_i64(g(a, 0))
     if len(a) == 1 {
         let gen = a
-        let i64 = 0
+        let i64 = 0 _ = i64
         print_i64(gen[0](2))
     }
     print_i64(gen[i64](3))

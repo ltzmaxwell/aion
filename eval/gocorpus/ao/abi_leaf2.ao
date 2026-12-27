@@ -22,6 +22,8 @@ func main() {
     var y i4 = v_x1
     var z i4 = F(v_x1)
     if !go_eq_i4((i4{a: 12, b: 34, c: 6, d: 8}), z) {
+        _ = y
+        _ = z
         print_str(("y=" + "<go2ao: verb v>" + ", z=" + "<go2ao: verb v>" + "\n"))
     }
 }

@@ -634,6 +634,9 @@ func (t *translator) format(c *ast.CallExpr) string {
 			for strings.IndexByte("0123456789.+-# ", f[i]) >= 0 && i+1 < len(f) {
 				i++
 			}
+			if id, ok := unparen(args[0]).(*ast.Ident); ok && !t.loose {
+				t.line("_ = %s", t.expr(id))
+			}
 			parts = append(parts, unprinted("verb "+f[i:i+1]))
 			args = args[1:]
 			continue

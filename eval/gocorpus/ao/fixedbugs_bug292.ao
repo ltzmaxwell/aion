@@ -6,6 +6,7 @@ type T struct {
 }
 func main() {
     var t T = T{}
+    _ = t
     if false {
         print_str("BUG" + " " + go_u64(0) + " " + go_u64(1) + "\n")
     }

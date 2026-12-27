@@ -38,6 +38,7 @@ type File struct {
 	errVars      map[Stmt][]errVar  // variables that hold an error, by their declaration
 	copyNames    map[string]TypeRef // a copy of a generic type -> the type as the source writes it
 	readImported bool               // emit-gno: also record calls and types in imported bodies
+	unused       []*Diagnostic      // variables that nothing reads, see unusedVars
 	DeriveDiag   *Diagnostic        // deferred error from @derive expansion during lowerPackage
 }
 

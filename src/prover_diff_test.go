@@ -152,7 +152,7 @@ func buildDiffBatchSource(fnBodies []string) string {
 	return 0
 }
 `)
-	return sb.String()
+	return useEverything(sb.String())
 }
 
 // genDiffBodies generates `nFuncs` randomly synthesized Aion function bodies

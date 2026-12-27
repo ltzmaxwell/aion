@@ -807,13 +807,13 @@ func main() i64 {
 type T struct { Kids []T }
 func nest(n i64) str {
     var s str = "{\"Kids\":[]}"
-    for i := range make([]i64, n) { s = "{\"Kids\":[" + s + "]}" }
+    for range make([]i64, n) { s = "{\"Kids\":[" + s + "]}" }
     return s
 }
 func main() i64 {
     for i := range make([]i64, 40) {
         match T_from_json(nest(i)) {
-            Ok(t) => {}
+            Ok(_) => {}
             Err(e) => {
                 print_i64(i)
                 print_str(" " + e)
@@ -880,7 +880,7 @@ func main() i64 {
     p := P{X: Option[F].Some(F{V: f64(1.0) / f64(zero)})}
     print_str(p.to_json() + " ")
     match P_from_json(p.to_json()) {
-        Ok(q) => { print_str("read") }
+        Ok(_) => { print_str("read") }
         Err(e) => { print_str(e) }
     }
     return 0

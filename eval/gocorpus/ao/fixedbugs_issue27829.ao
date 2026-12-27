@@ -10,6 +10,8 @@ func main() {
     var got u64 = go_t1
     var want u64 = go_t2
     if (got != want) {
+        _ = got
+        _ = want
         print_str(("got " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>" + "\n"))
         bad = true
     }

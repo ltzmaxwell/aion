@@ -108,6 +108,7 @@ func (t *translator) varSpec(s *ast.ValueSpec) {
 			if id.Name != "_" {
 				ty := t.info.Defs[id].Type()
 				t.line("var %s %s = %s", t.name(t.info.Defs[id]), t.typ(s, ty), t.zero(s, ty))
+				t.keep(t.info.Defs[id])
 			}
 			continue
 		}
@@ -125,10 +126,12 @@ func (t *translator) declare(id *ast.Ident, val string, from ...ast.Expr) {
 	if len(from) > 0 && !t.assigned[o] { // a closure that changes outer variables may not go into a `var`
 		if _, lit := unparen(from[0]).(*ast.FuncLit); lit {
 			t.line("%s := %s", t.name(o), val)
+			t.keep(o)
 			return
 		}
 	}
 	t.line("var %s %s = %s", t.name(o), t.typ(id, o.Type()), val)
+	t.keep(o)
 }
 
 func (t *translator) assign(s *ast.AssignStmt) {
@@ -281,9 +284,7 @@ func (t *translator) parallel(n ast.Node, lhs, rhs []ast.Expr, define bool) {
 		t.line("var %s %s = %s", vals[i], t.typ(n, ty), t.expr(r))
 	}
 	for i, l := range lhs {
-		if id, ok := l.(*ast.Ident); !ok || id.Name != "_" {
-			t.store(l, vals[i], define)
-		}
+		t.store(l, vals[i], define)
 	}
 }
 
@@ -391,13 +392,17 @@ func (t *translator) rangeStmt(s *ast.RangeStmt) {
 	case *types.Basic:
 		if u.Info()&types.IsInteger == 0 {
 			t.helpers["go_runes"] = helperRunes
-			rs, i, r := t.temp(), t.temp(), t.temp()
+			rs, i, r := t.temp(), "_", "_"
+			if !blank(s.Key) {
+				i = t.temp()
+			}
+			if !blank(s.Value) {
+				r = t.temp()
+			}
 			t.line("var %s go_Runes = go_runes(%s)", rs, t.expr(s.X))
 			t.line("for %s, %s := range %s.Rs {", i, r, rs)
 			set(s.Key, rs+".At["+i+"]")
-			if s.Value != nil {
-				set(s.Value, r)
-			}
+			set(s.Value, r)
 			break
 		}
 		i, n := t.temp(), t.temp()

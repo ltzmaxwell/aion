@@ -50,7 +50,15 @@ func TestTranslate(t *testing.T) {
     var v i64 = go_t3
     var ok bool = go_t4
     var go_t5 i64 = v
-    var go_t6 bool = ok`},
+    var go_t6 bool = ok
+    _ = go_t5
+    _ = go_t6`},
+		{"a variable that Go lets nobody read", `func() (n int) { return 1 }()`, `
+    func() i64 {
+        var n i64 = 0
+        _ = n
+        return 1
+    }()`},
 	} {
 		got, err := Translate("x.go", []byte("package main\nfunc main() {"+c.src+"}\n"))
 		if want := "func main() {" + c.want + "\n}\n"; err != nil || got != want {

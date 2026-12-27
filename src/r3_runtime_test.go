@@ -241,7 +241,7 @@ func main() i64 { var q Q = Q{p: P{a: 1}}
     print_i64(q.p.a) return 0 }`, want: "946"},
 		{name: "ghost_name_reused_as_real", src: `
 func main() i64 { var t i64 = 0
-    if true { ghost var x i64 = 5 }
+    if true { ghost var x i64 = 5 ghost { _ = x } }
     if true { var x i64 = 1 x = x + 1 t = x }
     print_i64(t) return 0 }`, want: "2"},
 	})
@@ -565,7 +565,7 @@ func TestR3W2RunningThreadIsNotALeak(t *testing.T) {
 	runR3Cases(t, []r3RunCase{
 		{name: "still_running_at_exit", src: `
 func main(os OS) i64 { sp := os.spawn() io := os.io() ck := os.clock() s := "x" + i64_to_str(1)
-    id := sp.run(func() i64 { _ = ck.sleep_ms(400) return len(s) }) _ = io.print("bye") return 0 }`, want: "bye"},
+    id := sp.run(func() i64 { _ = ck.sleep_ms(400) return len(s) }) _ = id _ = io.print("bye") return 0 }`, want: "bye"},
 	})
 }
 

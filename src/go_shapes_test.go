@@ -133,8 +133,8 @@ type N struct {
 }
 func mk() N { return N{V: 1} }
 func main() i64 {
-    var m = make(Map[str, N])
-    x := N{V: 1}
+    var m = make(Map[str, N]) _ = m
+    x := N{V: 1} _ = x
     var y = N{V: 1}
     `, "\n    return 0\n}\n", [][2]string{
 		{"y.P.X = 3", ""},
@@ -255,7 +255,7 @@ func table() []P {
 func t2(a i64) ([]i64, str) { return []i64{a}, "x" }
 `, "6 15 0 yzw 3 3 255 3.50.250000q 8 9 5 1 okyes 1 2 3")
 	refusals(t, "package main\n\ntype P struct {\n    X i64\n}\nfunc f(v i64) {\n    ", "\n}\nfunc main() i64 { return 0 }\n", [][2]string{
-		{"x := []P{{X: 1}, P{X: 2}, {3}}", ""},
+		{"x := []P{{X: 1}, P{X: 2}, {3}}\n    _ = x", ""},
 		{`x := []i64{1, "a"}`, "element 1 of the slice"},
 		{"x := []u8{1, 256}", "256"},
 		{"x := []u8{v}", "element 0 of the slice"},
@@ -408,7 +408,7 @@ func first(xs []str) str {
 }
 
 func main() i64 {
-    var t = 0
+    var t = 0 _ = t
     each([]i64{1, 2}, func(x i64) { p(x) })
     p(gsum([]P{{X: 1}, {X: 5}}, func(p P) i64 { return p.X }))
     var fs = []func() i64{}
@@ -447,7 +447,7 @@ func closureReplaces() {
     p(n)
 }
 `, "1 2 6 1 3 3 20 4 hi0 10 20 97 122")
-	refusals(t, "package main\nfunc main() i64 {\n    var a = []i64{1}\n    var m = make(Map[str, i64])\n    var i i64 = 0\n    s := \"ab\"\n    ", "\n    return 0\n}\n", [][2]string{
+	refusals(t, "package main\nfunc main() i64 {\n    var a = []i64{1}\n    var m = make(Map[str, i64])\n    var i i64 = 0\n    s := \"ab\"\n    _ = m\n    _ = i\n    _ = s\n    ", "\n    return 0\n}\n", [][2]string{
 		{"for range a { }", ""},
 		{"for _, x := range a { a = []i64{x} }", ""},
 		{"for i, c := range s { }", "`range str_to_bytes(s)`"},
@@ -493,7 +493,7 @@ func f(mut s S) i64 {
     var t = 0
     for _, x := range s.Items { if x == 3 { continue }
         t = wrap_add(t, x) }
-    for i, x := range s.Items { s.Items[i] = 0 }
+    for i, _ := range s.Items { s.Items[i] = 0 }
     s.Items = []i64{1, 2}
     return t
 }
@@ -522,9 +522,9 @@ func main() i64 { return 0 }
 
 func TestRangeMessagesUseTheNamesInTheSource(t *testing.T) {
 	refusals(t, "package main\nfunc main() i64 { return 0 }\nfunc f(xs []i64) {\n    ", "\n}\n", [][2]string{
-		{"for i, x := range xs invariant i > 0 { }", "[E308_INVARIANT_UNPROVEN] loop invariant cannot be proved"},
+		{"for i, _ := range xs invariant i > 0 { }", "[E308_INVARIANT_UNPROVEN] loop invariant cannot be proved"},
 	})
-	out, _ := checkText(t, "package main\nfunc f(xs []i64) {\n    for i, x := range xs invariant i > 0 { }\n}\nfunc main() i64 { return 0 }\n", "--json")
+	out, _ := checkText(t, "package main\nfunc f(xs []i64) {\n    for i, _ := range xs invariant i > 0 { }\n}\nfunc main() i64 { return 0 }\n", "--json")
 	if strings.Contains(out, "__s") || strings.Contains(out, "tmp__") {
 		t.Errorf("an internal name shows: %s", out)
 	}

@@ -21,11 +21,13 @@ func main() {
         }
         innerTest()
     }
+    _ = Test
     var Test2 func() = func() {
         _, go_t5 := Panic()
         var v_x1 i64 = go_t5
         _ = v_x1
     }
+    _ = Test2
 }
 
 func go_bool(b bool) str {

@@ -153,7 +153,7 @@ int64_t kill_self(void) { raise(SIGKILL); return 0; }
 		{"context in a helper", ctx + "func helper(mut c testing.TestCtx) { c.CheckEqStr(\"a\", \"b\", \"text\") }\nfunc test_a() {\n    var t testing.TestCtx = testing.NewCtx(\"h\")\n    helper(mut t)\n}\n", []string{"h: text"}},
 		{"expected context failure", ctx + "func test_a() {\n    var t testing.TestCtx = testing.NewCtx(\"neg\")\n    t.CheckTrue(false, \"no\")\n    assert(t.Failed())\n    t.CheckTrue(true, \"yes\")\n}\n", nil},
 		{"failure after the question", ctx + "func test_a() {\n    var t testing.TestCtx = testing.NewCtx(\"neg\")\n    assert(!t.Failed())\n    t.CheckTrue(false, \"late\")\n}\n", []string{"neg: late"}},
-		{"thread not joined", "func test_a() {\n    h := thread_spawn(func() i64 {\n        _ = sleep_ms(50)\n        assert(false, \"in thread\")\n        return 0\n    })\n}\n", []string{"in thread", "test_a"}},
+		{"thread not joined", "func test_a() {\n    h := thread_spawn(func() i64 {\n        _ = sleep_ms(50)\n        assert(false, \"in thread\")\n        return 0\n    })\n    _ = h\n}\n", []string{"in thread", "test_a"}},
 		{"all good", ctx + quit + "func test_a() { }\nfunc TestB() { assert(true) }\n", nil},
 	}
 	for _, tc := range cases {

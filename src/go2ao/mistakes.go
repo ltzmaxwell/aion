@@ -339,6 +339,7 @@ func (r *reducer) write(msg string) (out, no string) {
 		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
 	t := newTranslator(r.fset, info)
 	t.loose = true
+	t.unread = strings.HasPrefix(msg, "declared and not used")
 	conf := types.Config{Importer: std.Importer, Error: func(error) {}}
 	defer func() {
 		if e := recover(); e != nil {

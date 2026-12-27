@@ -285,6 +285,19 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | coalesce-right-of-or | yes | - | - | - | - | - | - |
 | try-right-of-coalesce | yes | - | - | - | - | - | - |
 | coalesce-in-case | yes | - | - | - | - | - | - |
+| unused-variable | yes | - | - | - | - | - | - |
+| unused-var-only-stored | yes | - | - | - | - | - | - |
+| unused-stored-in-closure | yes | - | - | - | - | - | - |
+| unused-range-name | yes | - | - | - | - | - | - |
+| unused-match-name | yes | - | - | - | - | - | - |
+| unused-with-name | yes | - | - | - | - | - | - |
+| unused-left-out | yes | - | - | - | - | - | - |
+| used-by-a-change | yes | - | - | - | - | - | - |
+| used-in-a-contract | yes | - | - | - | - | - | - |
+| with-mut-changes-the-field | yes | - | - | - | - | - | - |
+| unused-parameter | yes | - | - | - | - | - | - |
+| unused-in-a-generic | yes | - | - | - | - | - | - |
+| unused-comes-last | yes | - | - | - | - | - | - |
 
 
 ## §5

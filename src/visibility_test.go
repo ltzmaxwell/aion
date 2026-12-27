@@ -121,7 +121,7 @@ func checkBox(t *testing.T, decls, body string) *Diagnostic {
 	dir := writeTree(t, map[string]string{
 		"aion.mod":   "module demo\n",
 		"box/box.ao": boxPkg,
-		"main.ao":    "package main\n\nimport \"./box\"\n" + decls + "\nfunc main(os OS) {\n    out := os.io()\n    dir := os.dir(\".\")\n" + body + "\n}\n",
+		"main.ao":    "package main\n\nimport \"./box\"\n" + decls + "\nfunc main(os OS) {\n    out := os.io()\n    dir := os.dir(\".\")\n    _ = out\n    _ = dir\n" + body + "\n}\n",
 	})
 	s := &LSPServer{ws: newLSPWorkspace(dir)}
 	s.ws.IndexWorkspace()
@@ -220,7 +220,7 @@ func TestPrivateNamesStayInTheirPackage(t *testing.T) {
 func TestPublicNamesAreUsable(t *testing.T) {
 	for _, c := range []struct{ name, decls, body string }{
 		{"public names", "", "    var b box.LogBox = box.Open(dir)\n    b.Written = b.Written + box.Limit\n    out.println(i64_to_str(b.Flush() + box.Read_all(1)))"},
-		{"a value of a private type", "", "    s := box.Make()\n    t := s"},
+		{"a value of a private type", "", "    s := box.Make()\n    t := s\n    _ = t"},
 		{"cases of a public enum", "", "    c := box.Color.red\n    match c { box.Color.red => { out.println(\"r\") } box.Color.green => { } }"},
 		{"generic of the library", "", "    p := box.MakePair(1, 2)\n    out.println(i64_to_str(p.First() + p.B))"},
 		{"zero value", "", "    var p box.Pair[i64] = box.Pair[i64]{}\n    ps := make([]box.Pair[i64], 2)\n    out.println(i64_to_str(p.B + ps[0].B))"},
@@ -230,7 +230,7 @@ func TestPublicNamesAreUsable(t *testing.T) {
 		{"calling a returned function in both", "func mine() func(i64) i64 { return func(x i64) i64 { return x } }\nfunc g[T](x T) i64 { return mine()(1) }", "    out.println(i64_to_str(g[i64](1) + box.Added()))"},
 		{"generic of the library beside mine", "func mine() []i64 { return make([]i64, 7) }\nfunc g[T](x T) i64 { return len(mine()[1:3]) + box.OpenDoor().Shut() }", "    out.println(i64_to_str(g[i64](1) + box.Half[i64](1, box.NewShy()) + box.GenDoor[i64](1)))"},
 		{"public interface of theirs for my type", "type T struct { n i64 }\nfunc (t T) Shut() i64 { return t.n }\nfunc g(d box.Door) i64 { return d.Shut() }", "    out.println(i64_to_str(g(T{n: 1})))"},
-		{"rules in my own types", "type T struct { n i64 }\nfunc g(n str, f func(n T) i64 requires n.n > 0) i64 { return 1 }", "    c := make(Chan[T] invariant (v) v.n > 0, 1)"},
+		{"rules in my own types", "type T struct { n i64 }\nfunc g(n str, f func(n T) i64 requires n.n > 0) i64 { return 1 }", "    c := make(Chan[T] invariant (v) v.n > 0, 1)\n    _ = c"},
 		{"a type parameter named like a private type", "func id[secret](x secret) secret { return x }", "    out.println(i64_to_str(id[i64](4)))"},
 	} {
 		c := c

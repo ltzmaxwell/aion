@@ -13,6 +13,8 @@ func main() {
 }
 func simple(ia i64, ib i64, ic i64) (i64, i64) {
     var oa i64 = 0
+    _ = oa
     var ob i64 = 0
+    _ = ob
     return (ia + 5), (ib + ic)
 }

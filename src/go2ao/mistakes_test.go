@@ -40,7 +40,7 @@ func h(b box) {
 	want := []Mistake{
 		{Line: 14, Go: "cannot use s (variable of type string) as int value in assignment",
 			Aion:  "func other() str {\n    return \"x\"\n}\nfunc f(k i64) i64 {\n    var n = k\n    s := other()\n    n = s\n    return n\n}\nfunc main() {\n}\n",
-			Right: "func other() str {\n    return \"x\"\n}\nfunc f(k i64) i64 {\n    n := k\n    s := other()\n    return n\n}\nfunc main() {\n}\n"},
+			Right: "func other() str {\n    return \"x\"\n}\nfunc f(k i64) i64 {\n    n := k\n    s := other()\n    _ = s\n    return n\n}\nfunc main() {\n}\n"},
 		{Line: 21, Go: "undefined: missing",
 			Aion:  "func g() i64 {\n    return missing\n}\nfunc main() {\n}\n",
 			Right: "func main() {\n}\n"},
@@ -49,7 +49,7 @@ func h(b box) {
 			Right: "type box struct {\n    width i64\n    height i64\n}\nfunc h(b box) {\n    switch b.width {\n    case 1:\n    }\n}\nfunc main() {\n}\n"},
 		{Line: 28, Go: "cannot use 1 (untyped int constant) as chan int value in variable declaration", No: "channel"},
 		{Line: 29, Go: `cannot use "a" (untyped string constant) as num value in variable declaration`,
-			Aion: "func h() {\n    var n i64 = \"a\"\n}\nfunc main() {\n}\n", Right: "func h() {\n}\nfunc main() {\n}\n"},
+			Aion: "func h() {\n    var n i64 = \"a\"\n    _ = n\n}\nfunc main() {\n}\n", Right: "func h() {\n}\nfunc main() {\n}\n"},
 		{Line: 30, Go: "invalid argument: index -1 (constant of type int) must not be negative", No: "size for a map"},
 		{Line: 32, No: "found by another part of the Go compiler"},
 	}

@@ -5,4 +5,6 @@ func main() {
     var cU1 u32 = 1053236
     var go_t1 u16 = cu0
     var go_t2 u32 = cU1
+    _ = go_t1
+    _ = go_t2
 }

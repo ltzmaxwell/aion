@@ -1487,7 +1487,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				} else if (initTy.Name == "f32" || initTy.Name == "f64") && g.isGoConstExpr(s.Init) {
 					rhs = fmt.Sprintf("%s(%s)", g.gnoType(initTy, false), rhs) // Go would pick float64
 				}
-				fmt.Fprintf(buf, "%s%s := %s\n", ind, s.Name, rhs)
+				fmt.Fprintf(buf, "%s%s %s %s\n", ind, s.Name, goDeclares(s.Name), rhs)
 			}
 			g.keepUnread(buf, ind, &s.Name)
 		case *MultiVarDeclStmt:
@@ -1503,7 +1503,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 					}
 				}
 			}
-			fmt.Fprintf(buf, "%s%s := %s\n", ind, strings.Join(s.Names, ", "), g.expr(s.Init))
+			fmt.Fprintf(buf, "%s%s %s %s\n", ind, strings.Join(s.Names, ", "), goDeclares(s.Names...), g.expr(s.Init))
 			for i := range s.Names {
 				g.keepUnread(buf, ind, &s.Names[i])
 			}
@@ -1811,7 +1811,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				continue
 			}
 			tTy := g.exprType(s.Target)
-			fmt.Fprintf(buf, "%s{\n%s\t%s := %s\n", ind, ind, s.Name, g.coerceExpr(s.Target, tTy))
+			fmt.Fprintf(buf, "%s{\n%s\t%s %s %s\n", ind, ind, s.Name, goDeclares(s.Name), g.coerceExpr(s.Target, tTy))
 			withSaved := g.cloneVarTypes()
 			if tTy.Name != "" {
 				g.varTypes[s.Name] = tTy
@@ -4077,4 +4077,14 @@ func sortedFnNames(m map[string]bool) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// goDeclares gives the sign for `names := v`: Go refuses `:=` when every name is `_`.
+func goDeclares(names ...string) string {
+	for _, n := range names {
+		if n != "_" {
+			return ":="
+		}
+	}
+	return "="
 }

@@ -21,7 +21,6 @@ import (
 // "open: " when nobody has decided. The first pattern that fits Go's message and the program counts.
 var acceptedMistakes = []struct{ fits, why string }{
 	{`^string\(\w+\) .*is not used\n(?s:.*)go_(from_)?runes?\(`, "SPEC §4.3: a call may stand alone, and go2ao writes one for a string of runes"},
-	{`^declared and not used`, "open: a variable that nobody uses"},
 	{`must not be negative|out of bounds|^invalid slice indices`, "SPEC §2.2: a bad index or length stops the program, a slice is cut to fit"},
 	{`negative shift count`, "SPEC §3.3: a bad shift stops the program"},
 	{`shifted operand`, "SPEC §3.4: 1 << s is an i64, and an i64 can be cast or compared"},

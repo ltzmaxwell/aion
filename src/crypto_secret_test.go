@@ -41,7 +41,7 @@ func TestCryptoTakesSecretKeys(t *testing.T) {
 	var good strings.Builder
 	good.WriteString("package main\nimport \"std/crypto\"\n")
 	for i, c := range calls {
-		good.WriteString("func f" + strconv.Itoa(i) + "(@secret k " + c.kind + ", pub []u8) {\n    " + c.names + " := " + c.call + "\n    _ = declassify(a)\n}\n")
+		good.WriteString("func f" + strconv.Itoa(i) + "(@secret k " + c.kind + ", pub []u8) {\n    " + c.names + " := " + c.call + "\n    _ = declassify(a)" + strings.NewReplacer("a, b, c", "\n    _ = b\n    _ = c", "a, b", "\n    _ = b", "a", "").Replace(c.names) + "\n}\n")
 	}
 	good.WriteString("func main() i64 { print_str(\"ok\")\n return 0 }\n")
 	out, d := runM84Program(t, good.String(), false)

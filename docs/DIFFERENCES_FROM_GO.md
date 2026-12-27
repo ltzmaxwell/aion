@@ -99,15 +99,6 @@ The message says why. A stop ends the whole program: no `defer` runs, and there 
 | `x << n`, `n` 64 or more | gives 0 | stops: `shift count out of range` (§3.3) |
 | more than 2048 calls inside each other | goes on | stops: `stack overflow` (§4.4) |
 
-## A mistake in Go, but Aion says nothing yet
-
-Go refuses this. Aion compiles it, and nobody has decided that it should.
-Do not count on it: a later version may refuse it.
-
-| Mistake | Example | What Aion does |
-| :--- | :--- | :--- |
-| a variable that nobody uses | `x := 1` | nothing |
-
 ## Refused by the compiler
 
 You cannot miss these, so this is only a list of what to write.

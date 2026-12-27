@@ -4,13 +4,7 @@ type Account struct {
     balance i64
 }
 
-type Bank struct {
-    main Account
-    k    i64
-}
-
 func main() i64 {
-    var b = Bank{main: Account{balance: 1}, k: 2}
     var a = Account{balance: 1}
     with mut acc := a {
         acc.balance = 1000000

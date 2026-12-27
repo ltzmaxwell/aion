@@ -30,7 +30,7 @@ int64_t start_child(void) {
 `
 	const hang = "package p\nextern \"C\" func start_child() i64\nfunc test_fast() { }\nfunc test_hang() {\n    _ = start_child()\n    var i i64 = 0\n    for i < 10 { i = i + 0 }\n}\n"
 	dir := writeTree(t, map[string]string{"q.c": c, "p/p_test.ao": hang, "q/q_test.ao": strings.Replace(hang, "package p", "package q", 1),
-		"w/w_test.ao": "package w\nfunc test_thread() {\n    h := thread_spawn(func() i64 {\n        for true { _ = sleep_ms(10) }\n        return 0\n    })\n}\n"})
+		"w/w_test.ao": "package w\nfunc test_thread() {\n    h := thread_spawn(func() i64 {\n        for true { _ = sleep_ms(10) }\n        return 0\n    })\n    _ = h\n}\n"})
 	gone := func(pidFile string) {
 		t.Helper()
 		raw, err := os.ReadFile(pidFile)

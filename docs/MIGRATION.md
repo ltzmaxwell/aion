@@ -64,6 +64,7 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | `cannot assign bool to i64`, `cannot convert bool to i64` | a `bool` is no longer 0 or 1: choose the number with an `if` |
 | `operator == does not apply to bool and i64` | `map_has`, `str_eq`, `file_exists`, `ed25519_verify`, `sig_shutdown_requested` and `crypto.VerifySig` give a `bool` now, not 1 or 0: `map_has(m, k)` for `map_has(m, k) == 1`, `!map_has(m, k)` for `== 0` |
 | `nothing uses this value` | a statement such as `x == 1` or `append(a, 0)` did nothing: use the value, remove it, or write `_ = ...` |
+| `declared and not used: x` | remove the variable, or name it `_`: `n, _ := f()`, `Ok(_) => ...` |
 | `duplicate case 1` | the second case could never run: remove it |
 | `a function cannot be named init` | rename it and call it from `main` |
 | `has the name of a field`, `a method cannot be named _` | rename the method |

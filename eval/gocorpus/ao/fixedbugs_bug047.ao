@@ -15,4 +15,6 @@ func main() {
     }()
     var go_t2 T = t
     var go_t3 Map[i64, i64] = m0
+    _ = go_t2
+    _ = go_t3
 }

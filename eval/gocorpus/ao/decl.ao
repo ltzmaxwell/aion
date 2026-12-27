@@ -17,6 +17,8 @@ func x() str {
     s = go_t4
     var go_t5 f32 = a
     var go_t6 i64 = b
+    _ = go_t5
+    _ = go_t6
     return s
 }
 func main() {
@@ -61,6 +63,15 @@ func main() {
     var go_t35 i64 = v_g1
     var go_t36 str = v_s2
     var go_t37 i64 = v_h1
+    _ = go_t29
+    _ = go_t30
+    _ = go_t31
+    _ = go_t32
+    _ = go_t33
+    _ = go_t34
+    _ = go_t35
+    _ = go_t36
+    _ = go_t37
     var y str = x()
     if (y != "3") {
         print_str("x() failed" + " " + y + "\n")
@@ -75,4 +86,13 @@ func main() {
     var go_t44 i64 = g
     var go_t45 str = v_s1
     var go_t46 i64 = h
+    _ = go_t38
+    _ = go_t39
+    _ = go_t40
+    _ = go_t41
+    _ = go_t42
+    _ = go_t43
+    _ = go_t44
+    _ = go_t45
+    _ = go_t46
 }

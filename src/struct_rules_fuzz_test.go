@@ -334,7 +334,7 @@ func main() i64 {
 	for _, l := range strings.Split(tail, "\n") {
 		g.emit("", "%s", l)
 	}
-	return g.sb.String(), func(s *rulesModel) {
+	return useEverything(g.sb.String()), func(s *rulesModel) {
 		body(s)
 		fmt.Fprintf(&s.out, "%d\n0\n", s.t+s.a+s.p[0]*2+s.p[1]*3+s.nn*5+s.r[0]*7+s.r[1])
 	}

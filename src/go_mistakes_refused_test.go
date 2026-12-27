@@ -30,6 +30,13 @@ func TestGoMistakesAreRefused(t *testing.T) {
 		{"call_named_like_a_builtin_method", "type P struct { n i64 }\nfunc (p P) len() i64 { return p.n }", `P{n: 1}.len()`, ""},
 		{"map_del_alone", "", `var m = make(Map[str, i64]) map_del(mut m, "a")`, ""},
 
+		{"unused_beside_used", "", `x := 1 if x > 0 { x := 2 } print_i64(x)`, "declared and not used: x"},
+		{"unused_in_closure", "", `f := func() { x := 1 } f()`, "declared and not used: x"},
+		{"unused_stored_after", "", `var s = "a" s = s + "b"`, ""},
+		{"unused_blank", "", `var _ i64 = 1 _ := 2 for _ := range []i64{1} {}`, ""},
+		{"unused_index_in_rule", "", `for i, x := range []i64{1} invariant i <= 1 { print_i64(x) }`, ""},
+		{"unused_after_try", "func g() Option[i64] { x := Option[i64].Some(1)? return Option[i64].None }", ``, "declared and not used: x"},
+
 		{"nil_and_ref", "type P struct { n i64 }", `r := new(P{n: 1}) assert(r != nil)`, ""},
 		{"field_and_method", "type P struct { B i64 }\nfunc (p P) B() i64 { return 1 }", ``, "has the name of a field"},
 		{"method_on_builtin", "func (n i64) Twice() i64 { return n * 2 }", ``, "belongs to the language"},

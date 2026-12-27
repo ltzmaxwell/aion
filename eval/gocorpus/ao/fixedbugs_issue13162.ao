@@ -11,7 +11,7 @@ func check(n i64) {
     var s str = bytes_to_str(b)
     i = (-1)
     var go_t3 go_Runes = go_runes(s)
-    for go_t4, go_t5 := range go_t3.Rs {
+    for go_t4, _ := range go_t3.Rs {
         i = go_t3.At[go_t4]
         b[i] = u8(s[i])
     }
@@ -22,10 +22,10 @@ func check(n i64) {
     }
     i = (-1)
     r = 0
-    var go_t6 go_Runes = go_runes(s)
-    for go_t7, go_t8 := range go_t6.Rs {
-        i = go_t6.At[go_t7]
-        r = go_t8
+    var go_t5 go_Runes = go_runes(s)
+    for go_t6, go_t7 := range go_t5.Rs {
+        i = go_t5.At[go_t6]
+        r = go_t7
         b[i] = u8(r)
     }
     var v_want1 i64 = (n - 1)
@@ -35,13 +35,15 @@ func check(n i64) {
     }
     var v_want2 i32 = i32(n)
     if (r != v_want2) {
+        _ = r
+        _ = v_want2
         print_str(("rune after range with side-effect = " + "<go2ao: verb q>" + " want " + "<go2ao: verb q>" + "\n"))
         assert(false, "os.Exit")
     }
     i = (-1)
-    var go_t9 go_Runes = go_runes(s)
-    for go_t10, go_t11 := range go_t9.Rs {
-        var v_i1 i64 = go_t9.At[go_t10]
+    var go_t8 go_Runes = go_runes(s)
+    for go_t9, _ := range go_t8.Rs {
+        var v_i1 i64 = go_t8.At[go_t9]
         b[v_i1] = u8(s[v_i1])
     }
     var v_want3 i64 = (-1)
@@ -51,10 +53,10 @@ func check(n i64) {
     }
     i = (-1)
     r = (-1)
-    var go_t12 go_Runes = go_runes(s)
-    for go_t13, go_t14 := range go_t12.Rs {
-        var v_i2 i64 = go_t12.At[go_t13]
-        var v_r1 i32 = go_t14
+    var go_t10 go_Runes = go_runes(s)
+    for go_t11, go_t12 := range go_t10.Rs {
+        var v_i2 i64 = go_t10.At[go_t11]
+        var v_r1 i32 = go_t12
         b[v_i2] = u8(v_r1)
     }
     var v_want4 i64 = (-1)
@@ -64,6 +66,8 @@ func check(n i64) {
     }
     var v_want5 i32 = -1
     if (r != v_want5) {
+        _ = r
+        _ = v_want5
         print_str(("rune after range without side-effect = " + "<go2ao: verb q>" + " want " + "<go2ao: verb q>" + "\n"))
         assert(false, "os.Exit")
     }

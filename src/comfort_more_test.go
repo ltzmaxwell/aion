@@ -531,7 +531,7 @@ func (r mut R) Skip() i64 nopanic {
 func use(mut r R) i64 nopanic {
     var i = 0
     for i < 3 {
-        x := r.Next()
+        x := r.Next() _ = x
         i = i + 1
     }
     if r.pos < len(r.b) { return i64(r.b[r.pos]) }
@@ -803,11 +803,11 @@ func main() i64 {
     return 0
 }
 `, "5 6 7 1 2 3 1 50 3 1 50 3 | 4 3 101 7 2 101 8 111")
-	refusals(t, "package main\ntype S struct { xs []i64 }\nfunc main() i64 {\n    var a = []i64{1, 2}\n    var s = S{xs: a}\n    x := 9\n    ", "\n    return x\n}\n", [][2]string{
+	refusals(t, "package main\ntype S struct { xs []i64 }\nfunc main() i64 {\n    var a = []i64{1, 2}\n    var s = S{xs: a}\n    x := 9\n    _ = s\n    ", "\n    return x\n}\n", [][2]string{
 		{"cl := func() { s.xs = []i64{} }\n    for _, y := range s.xs { s.xs[0] = y\n cl() }", "or a closure also replaces the slice; run over a copy"},
 		{"for _, y := range a { a[0] = y }\n    cl := func() { a = []i64{} }\n    cl()", ""},
 		{"for i, x := range a invariant x > 0 { }", "`x` has no value in the loop's `invariant`"},
-		{"for i, y := range a invariant x > 0 { }", ""},
+		{"for i, y := range a invariant x > 0 { _ = i + y }", ""},
 		{"defer for _, y := range a { print_i64(y) }", ""},
 		{"for range (a) { }", "a loop over a slice has no parentheses"},
 		{"const M = []i64{1, 2}", "a slice is not a compile-time constant; use `var`"},
@@ -822,13 +822,13 @@ func TestMessagesNameWhatWasWritten(t *testing.T) {
 	})
 }
 
-// `emit-gno` writes Go that builds, also when a loop name is not used.
+// `emit-gno` writes Go that builds, also when a name is `_` or never read.
 func TestGnoUnusedLoopNames(t *testing.T) {
 	goBin, err := exec.LookPath("go")
 	if err != nil {
 		t.Skip("no go")
 	}
-	src := "package p\nfunc F(a []i64) i64 {\n var t = 0\n for i, x := range a { t += i }\n for _, x := range a { t += x }\n if t > 0 { z := 1 }\n if t > 1 { z := 1\n return z + t }\n return t }\n"
+	src := "package p\nfunc two() (i64, i64) { return 1, 2 }\nfunc F(a []i64) i64 {\n var t = 0\n for i, _ := range a { t += i }\n for _, x := range a { t += x }\n _, _ := two()\n if t > 0 { _ := 1 _ := \"a\" }\n with _ := a { t++ }\n if t > 1 { z := 1\n var y = 2\n y = 3\n _ = y\n return z + t }\n return t }\n"
 	dir := writeTree(t, map[string]string{"a.ao": src})
 	out, errOut, code := runAionc(t, dir, "emit-gno", "a.ao")
 	if code != 0 {
@@ -881,10 +881,10 @@ func main() i64 {
 }
 `, "de8e6f6f0fc79b7ec016230c4b8056ac4d6ca283d460c99d4d0ec3cb6dc9f605")
 	refusals(t, "package main\nfunc dh(@secret k str) (@secret str, bool) { return k + k, true }\nfunc one(@secret k str) @secret str { return k }\nfunc plain(@secret k str) (str, bool) { return declassify(k), true }\nfunc fresh() @secret str { return \"a\" + \"b\" }\n", "\nfunc main() i64 { return 0 }\n", [][2]string{
-		{"func f(@secret k str) bool {\n    s, ok := dh(k)\n    if ok { return true }\n    return false\n}", ""},
-		{"func f(@secret k str) str {\n    s, ok := dh(k)\n    return s\n}", "E109"},
+		{"func f(@secret k str) bool {\n    _, ok := dh(k)\n    if ok { return true }\n    return false\n}", ""},
+		{"func f(@secret k str) str {\n    s, _ := dh(k)\n    return s\n}", "E109"},
 		{"func f(@secret k str) { print_str(one(k)) }", "E109"},
-		{"func f(@secret k str) bool {\n    s, ok := plain(k)\n    return ok\n}", "E109"},
+		{"func f(@secret k str) bool {\n    _, ok := plain(k)\n    return ok\n}", "E109"},
 		{"func f() { print_str(fresh()) }", "E109"},
 		{"func f() str { return declassify(fresh()) }", ""},
 		{"func f(@secret k str) (@secret str, bool) { return k, k == \"a\" }", "E109"},
@@ -907,7 +907,7 @@ func TestNilTestInAPromiseCondition(t *testing.T) {
 		"ensures r1 && r0 == nil ==> r2 >= 0 && r2 < 3",
 		"ensures r1 ==> is_nil(r0) ==> r2 >= 0 && r2 < 3",
 	} {
-		dir := writeTree(t, map[string]string{"a.ao": "package main\ntype N struct { v i64 }\nfunc idx(n i64) (Ref[N], bool, i64)\n    " + c + "\n{ return new(N{v: 1}), true, n }\nfunc main() i64 {\n    var xs = make([]i64, 3)\n    a, ok, k := idx(1000000)\n    if ok { xs[k] = 5 }\n    return xs[0]\n}\n"})
+		dir := writeTree(t, map[string]string{"a.ao": "package main\ntype N struct { v i64 }\nfunc idx(n i64) (Ref[N], bool, i64)\n    " + c + "\n{ return new(N{v: 1}), true, n }\nfunc main() i64 {\n    var xs = make([]i64, 3)\n    _, ok, k := idx(1000000)\n    if ok { xs[k] = 5 }\n    return xs[0]\n}\n"})
 		if out, errOut, code := runAionc(t, dir, "run", "a.ao"); code == 0 || !strings.Contains(out+errOut, "index 1000000, len 3") {
 			t.Errorf("%s: got exit %d: %s%s", c, code, out, errOut)
 		}
@@ -920,7 +920,7 @@ func idx(n i64) (Ref[N], bool, i64)
 func at(xs []i64, n i64) i64
     requires len(xs) == 3
 {
-    a, ok, k := idx(n)
+    _, ok, k := idx(n)
     if ok { return xs[k] }
     return -1
 }
@@ -1012,6 +1012,7 @@ func take(h ` + keeps + `, a Ref[Rk]) { h(func(i i64) i64 { return i }, a) }
 func main() i64 {
     a := new(Rk{fs: make([]func(i64) i64, 0)})
     var n = 0
+    _ = n
     `
 	refusals(t, pre, "\n    return 0\n}\n", [][2]string{
 		{"call(ok, a)\n take(keep, a)", ""},

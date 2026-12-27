@@ -196,7 +196,7 @@ func TestBlindR2B1_C1_05_WithStmtShadowAndMutSummary(t *testing.T) {
 	srcShadow := `package main
 
 func oob_with_shadow() i64 {
-	var v i64 = 0
+	var v i64 = 0 _ = v
 	var bad i64 = 1000
 	xs := make([]i64, 1)
 	with mut v := bad {
@@ -245,7 +245,7 @@ type Opt enum {
 }
 
 func oob_match_shadow(o Opt) i64 {
-	var x i64 = 0
+	var x i64 = 0 _ = x
 	xs := make([]i64, 1)
 	match o {
 		Some(x) => {

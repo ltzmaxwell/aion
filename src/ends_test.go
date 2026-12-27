@@ -74,7 +74,7 @@ func g(n i64) i64 requires n >= 0 decreases n { if n == 0 { return 0 } return f(
 		{`func f(n i64) i64 decreases n { if n == 0 { return 1 } return f(n - 1) }`, "the `decreases` is not proven at this call"},
 		{`func f(n i64) i64 requires n >= 0 { if n == 0 { return 1 } return g(n - 1) }
 func g(n i64) i64 requires n >= 0 { if n == 0 { return 0 } return f(n - 1) }`, "there is no `decreases`"},
-		{`func f(mut n i64) i64 { if n <= 0 { return 0 } n = n - 1 m := f(mut n) n = n + 5 return f(mut n) }`, "there is no `decreases`"},
+		{`func f(mut n i64) i64 { if n <= 0 { return 0 } n = n - 1 _ = f(mut n) n = n + 5 return f(mut n) }`, "there is no `decreases`"},
 		{`func f(h Ref[Node]) i64 { if is_nil(h) { return 0 } return f(h.next) }`, "there is no `decreases`"},
 		{`func f(n i64) i64 { if n > 3 { return forever() } return 1 }`, `it calls "forever", which is not shown to end`},
 		{`func f(n i64) i64 { defer forever() return n }`, `it calls "forever"`},
@@ -312,7 +312,8 @@ func TestFunctionsSaidToEndDoEnd(t *testing.T) {
 			"if i < j { i = i + 1 } else { j = j - 1 }", "for k < i { k = k + 1 }", "for k > 0 { k = k - 1 i = i + 1 }")
 	}
 	const count = 900
-	src := "package main\nfunc reset(mut x i64) { x = 0 }\n"
+	const head = "package main\nfunc reset(mut x i64) { x = 0 }\n"
+	src := head
 	for i := 0; i < count; i++ {
 		cond := pick("i < n", "i < j", "j > 0", "i != n", "i <= n", "j >= i", "i < n && j > 0", "i < n || j > 0", "!(i >= n)")
 		body := step()
@@ -322,7 +323,8 @@ func TestFunctionsSaidToEndDoEnd(t *testing.T) {
 		dec := pick("", "", " decreases n - i", " decreases j", " decreases j - i")
 		rec := pick("", "", fmt.Sprintf("if n > 0 { return f%d(n - 1, m) } ", i), fmt.Sprintf("if n > m { return f%d(n - 1, m + 1) } ", i), fmt.Sprintf("if n != 0 { return f%d(n - 2, m) } ", i))
 		fn := fmt.Sprintf("func f%d(n i64, m i64) i64 { var i = 0 var j = m var k = 0 for %s%s { %s } %sreturn i }\n", i, cond, dec, body, rec)
-		if f, d := parseFile("r.ao", "package main\nfunc reset(mut x i64) { x = 0 }\n"+fn); d == nil && checkFile(f) == nil {
+		fn = strings.TrimPrefix(useEverything(head+fn), head)
+		if f, d := parseFile("r.ao", head+fn); d == nil && checkFile(f) == nil {
 			if _, d := proveFile(f); d == nil {
 				src += fn
 			}

@@ -105,6 +105,15 @@ func (t *translator) def(id *ast.Ident) string {
 	return t.plain(id)
 }
 
+// keepName is keep where Go may not know the variable.
+func (t *translator) keepName(id *ast.Ident) {
+	if o := t.info.Defs[id]; o != nil {
+		t.keep(o)
+	} else if !t.unread {
+		t.line("_ = %s", t.plain(id))
+	}
+}
+
 // looseVars gives the variables of the package to the one function that uses them, else to main.
 func (t *translator) looseVars(f *ast.File) {
 	user := map[*ast.FuncDecl]bool{}
@@ -264,11 +273,12 @@ func (t *translator) looseVar(s *ast.ValueSpec) {
 			if ty == "" {
 				t.line("_ = %s", val)
 			} else {
-				t.line("var %s%s = %s", t.temp(), ty, val)
+				t.line("var _%s = %s", ty, val)
 			}
 			continue
 		}
 		t.line("var %s%s = %s", t.def(id), ty, val)
+		t.keepName(id)
 	}
 }
 
@@ -285,6 +295,11 @@ func (t *translator) looseSeveral(n ast.Node, ids []*ast.Ident, r ast.Expr) {
 		}
 	}
 	t.line("%s := %s", strings.Join(names, ", "), t.expr(r))
+	for _, id := range ids {
+		if id.Name != "_" {
+			t.keepName(id)
+		}
+	}
 }
 
 func (t *translator) looseFunc(d *ast.FuncDecl) {
@@ -608,6 +623,13 @@ func (t *translator) looseStmt(s ast.Stmt) bool {
 			names += ", " + t.def(s.Value.(*ast.Ident))
 		}
 		t.line("for %s := range %s {", names, t.expr(s.X))
+		t.depth++
+		for _, e := range []ast.Expr{s.Key, s.Value} {
+			if id, ok := e.(*ast.Ident); ok && id.Name != "_" {
+				t.keepName(id)
+			}
+		}
+		t.depth--
 		t.loopBody(s.Body, func() {})
 		t.line("}")
 	default:
@@ -670,8 +692,10 @@ func (t *translator) looseAssign(s *ast.AssignStmt) bool {
 			t.line("%s := %s", t.expr(id), t.expr(s.Rhs[0]))
 		case define && t.assigned[t.info.Defs[id]]:
 			t.line("var %s = %s", t.def(id), t.expr(s.Rhs[0]))
+			t.keepName(id)
 		case define:
 			t.line("%s := %s", t.def(id), t.expr(s.Rhs[0]))
+			t.keepName(id)
 		default:
 			if ix, ok := unparen(s.Lhs[0]).(*ast.IndexExpr); ok {
 				if _, m := typeUnder(t.info.TypeOf(ix.X)).(*types.Map); m {

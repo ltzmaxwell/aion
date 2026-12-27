@@ -170,10 +170,14 @@ A `.ao` file contains:
   - Multi-return destructuring `a, b := call(...)` and reassignment `a, b = call(...)` (exact arity checked -> `E200_TYPE_ERROR`); `_` discards a result and immediately releases any RC value.
 - **Errors are not dropped silently (`E319_ERROR_DROPPED`):** An error is a built-in `Result`, or a value of a type with the method `Error() str`, such as `errors.Error`. A `Ref` to such a type is an error too, for it has the methods of its type.
   - A statement, `defer` included, may not ignore a value that is an error or has one inside: in a field, an enum case, a slice, a map or one of several results.
-  - A variable that holds such a value, declared with `:=` or `var`, must be read somewhere. Parameters and names from a `match` case or `with` need not be. Giving it a new value is not reading it; a second value that is never read is not reported.
+  - A variable that holds such a value, declared with `:=` or `var`, must be read somewhere. Parameters need not be, and for names from a `match` case or `with` the next rule holds. Giving it a new value is not reading it; a second value that is never read is not reported.
   - `_ = save(x)`, `defer _ = f.Close()` and `n, _ := parse(s)` drop an error on purpose. So does a `match` with an empty case for it.
   - A `Result`, or a value with an error inside, does not count behind a `Ref`, `Chan` or `Mutex`: others may still look at it.
   - A generic function is judged with the types it is used with in its own package, not by a program that imports it.
+- **Every variable must be used (`E200_TYPE_ERROR`):** a name from `:=`, `var`, `for ... range`, `with` or a `match` case that nothing uses is refused; write `_` for one you do not need.
+  - `x = v` and `a, x = f()` are not uses of `x`, also inside a closure. Everything else is: `x += 1`, `x++`, `x.n = v`, `x[i] = v`, `mut x`, `_ = x`, and a mention in a contract, an `assert` or ghost code.
+  - `with mut p := s.f { p = v }` changes `s.f`, so it needs no other use of `p`.
+  - Parameters, results and constants may stay unused. A generic function is judged even when nothing calls it. Other mistakes are reported first.
 - **Lexical block scoping:** Declaring two variables with the same name in the **same lexical block** (including shadowing a function parameter at function top level) is rejected statically with `E200_TYPE_ERROR`. Inner blocks (`if`, `else`, `for`, `switch`, `match`, `region`, `with`) MAY shadow outer bindings without mutating them.
 
 ### §4.3 Assignments
