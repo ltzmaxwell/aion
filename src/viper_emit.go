@@ -3095,7 +3095,7 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 				g.markVprLine(buf, "fn", s.Span, "nil_ref", "", s)
 				fmt.Fprintf(buf, "%sassert %s != null // nil_ref\n", ind, entry.vName)
 			}
-			fmt.Fprintf(buf, "%s%s.%s := %s\n", ind, entry.vName, viperHeapField(entry.refType, s.Field), valExpr)
+			g.storeRefField(buf, ind, entry.vName, entry.refType, s.Field, valExpr)
 			g.assertRefRun(buf, ind, s)
 		} else if sd, ok2 := g.structs[entry.ty.Name]; ok2 {
 			for _, fld := range sd.Fields {
@@ -4183,7 +4183,7 @@ func (g *vipergen) emitWritebackWithSavedIdx(buf *bytes.Buffer, ind string, plac
 	case *FieldExpr:
 		baseExpr, baseTy := g.evalExpr(buf, ind, p.X)
 		if baseTy.Name == "Ref" {
-			fmt.Fprintf(buf, "%s%s.%s := %s\n", ind, baseExpr, viperHeapField(baseTy.DType, p.Field), newVal)
+			g.storeRefField(buf, ind, baseExpr, baseTy.DType, p.Field, newVal)
 			return
 		}
 		if sd, ok := g.structs[baseTy.Name]; ok {
@@ -5470,7 +5470,7 @@ func (g *vipergen) emitFnCallMulti(buf *bytes.Buffer, ind string, callee *FnDecl
 	for _, mo := range mutOuts {
 		if rd, isRef := refAutoDeref[mo.argIdx]; isRef {
 			for _, fld := range rd.sd.Fields {
-				fmt.Fprintf(buf, "%s%s.%s := %s.%s\n", ind, rd.refExpr, viperHeapField(rd.sd.Name, fld.Name), mo.tmp, viperADTField(rd.sd.Name, fld.Name))
+				g.storeRefField(buf, ind, rd.refExpr, rd.sd.Name, fld.Name, fmt.Sprintf("%s.%s", mo.tmp, viperADTField(rd.sd.Name, fld.Name)))
 			}
 			continue
 		}

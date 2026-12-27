@@ -381,7 +381,7 @@ func (g *vipergen) emitNewRef(buf *bytes.Buffer, ind string, ex *CallExpr) (stri
 		fmt.Fprintf(buf, "%svar %s: Ref\n", ind, tmp)
 		fmt.Fprintf(buf, "%s%s := new(%s)\n", ind, tmp, strings.Join(fields, ", "))
 		for _, fld := range sd.Fields {
-			fmt.Fprintf(buf, "%s%s.%s := %s.%s\n", ind, tmp, viperHeapField(sd.Name, fld.Name), valExpr, viperADTField(sd.Name, fld.Name))
+			g.storeRefField(buf, ind, tmp, sd.Name, fld.Name, fmt.Sprintf("%s.%s", valExpr, viperADTField(sd.Name, fld.Name)))
 		}
 		if g.refUsesPredicate(sd) {
 			if g.persistentRefStructs[sd.Name] {
@@ -412,7 +412,7 @@ func (g *vipergen) emitNewRef(buf *bytes.Buffer, ind string, ex *CallExpr) (stri
 	fmt.Fprintf(buf, "%svar %s: Ref\n", ind, tmp)
 	fmt.Fprintf(buf, "%s%s := new(%s)\n", ind, tmp, strings.Join(fields, ", "))
 	for i, fld := range sd.Fields {
-		fmt.Fprintf(buf, "%s%s.%s := %s\n", ind, tmp, viperHeapField(sd.Name, fld.Name), fieldVals[i])
+		g.storeRefField(buf, ind, tmp, sd.Name, fld.Name, fieldVals[i])
 	}
 	if g.refUsesPredicate(sd) {
 		if g.persistentRefStructs[sd.Name] {

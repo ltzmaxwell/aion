@@ -40,6 +40,22 @@ func (g *vipergen) readLengths(buf *bytes.Buffer, ind, val string, ty TypeRef, e
 	fmt.Fprintf(buf, "%s%s := %s(%s)\n", ind, tmp, name, val)
 }
 
+// storeRefField writes a field of a heap object. RefInv_<T> bounds the length of its slices and
+// strings, so the length of the stored value, which now exists in memory, is read here.
+func (g *vipergen) storeRefField(buf *bytes.Buffer, ind, ref, structName, field, val string) {
+	place := fmt.Sprintf("%s.%s", ref, viperHeapField(structName, field))
+	fmt.Fprintf(buf, "%s%s := %s\n", ind, place, val)
+	sd := g.structs[structName]
+	if !g.refUsesPredicate(sd) {
+		return
+	}
+	for _, fld := range sd.Fields {
+		if fld.Name == field && fld.Type.Name != "Map" { // the predicate says nothing about maps
+			g.readLength(buf, ind, place, fld.Type)
+		}
+	}
+}
+
 // readArgLengths reads the lengths that the precondition of callee bounds for parameter p.
 func (g *vipergen) readArgLengths(buf *bytes.Buffer, ind string, callee *FnDecl, p Param, val string) {
 	switch p.Type.Name {
