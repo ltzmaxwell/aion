@@ -226,6 +226,17 @@ func f(a i64, b i64) i64 {
 > f(5, 7) = 2
 > f(7, 5) stops "struct invariant of S"
 
+== rule-ref-defer
+: after the last write of a run
+type S struct { lo i64  hi i64 } invariant (s) s.lo <= s.hi
+func f(a i64, b i64) i64 {
+    var r Ref[S] = new(S{lo: 0, hi: b})
+    defer r.lo = a
+    return r.hi - r.lo
+}
+> f(5, 7) = 7
+> f(7, 5) stops "struct invariant of S"
+
 == rule-assumed-for-parameters
 : Parameters are assumed to keep the rule
 type S struct { n i64 } invariant (s) s.n > 0 && s.n < 100

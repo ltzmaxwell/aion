@@ -443,6 +443,12 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			}
 			params = append(params, viperTypedParam{name: fmt.Sprintf("_a%d", i), vtype: vt})
 		}
+		if len(ex.Args) == 0 {
+			evalArgs, params = []string{"0"}, []viperTypedParam{{name: "_a0", vtype: "Int"}}
+		} else if g.opts.CheckOverflow {
+			g.markVprLine(buf, "fn", ex.Span, "bounds", "", ex)
+			fmt.Fprintf(buf, "%sassert %s >= 0 // bounds: negative channel capacity\n", ind, evalArgs[0])
+		}
 		sname := "__aion_make_chan_" + viperSanitizeRaw(dt)
 		g.ensureStub(viperStubDecl{
 			name:    sname,

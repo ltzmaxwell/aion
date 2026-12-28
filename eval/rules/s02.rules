@@ -694,6 +694,29 @@ func f(a i64) i64 {
 > f(7) = 7
 > f(0) stops "nil interface method call"
 
+== nil-ref-behind-interface
+: A `Ref` that is `nil` may stand behind an interface, as in Go
+type I interface { get() i64 }
+type C struct { v i64 }
+type D struct { v i64 }
+func (c Ref[C]) get() i64 {
+    if c == nil { return -1 }
+    return c.v
+}
+func (d D) get() i64 { return d.v }
+func f(a i64) i64 {
+    var c Ref[C] = nil
+    var d Ref[D] = nil
+    if a == 1 { c = new(C{v: a}) }
+    var i I = c
+    if a == 2 { i = d }
+    return i.get()
+}
+> f(0) = -1
+> f(1) = 1
+> f(2) stops "nil Ref[T] dereference"
+~ gno: f(2) stops with Gno's own message, and only because get reads a field
+
 == nil-func-call
 type B struct { g func(i64) i64 }
 func add1(x i64) i64 { return x + 1 }
@@ -704,6 +727,35 @@ func f(a i64) i64 {
 }
 > f(7) = 8
 > f(0) stops "nil function value call"
+
+== channel-without-room
+: `make(Chan[T], n)` has room for `n` values
+func f(a i64) i64 {
+    ch := make(Chan[i64])
+    if chan_try_send(ch, a) != 0 { return -1 }
+    t := thread_spawn(func() i64 { return chan_send(ch, a | 1) })
+    x := chan_recv(ch)
+    if thread_join(t) != 0 { return -2 }
+    return x
+}
+> f(4) = 5
+
+== channel-waits-alone
+func f(a i64) i64 {
+    ch := make(Chan[i64], 1)
+    if a > 0 { _ = chan_send(ch, a) }
+    return chan_recv(ch)
+}
+> f(7) = 7
+> f(0) stops "deadlock: a channel waits and no other thread runs"
+
+== channel-negative-room
+func f(a i64) i64 {
+    ch := make(Chan[i64], a)
+    return chan_len(ch)
+}
+> f(2) = 0
+> f(-1) stops "negative channel capacity"
 
 == mutex-nil
 type B struct { m Mutex[i64] }

@@ -587,8 +587,8 @@ func (g *cgen) emitChanDef(out *bytes.Buffer, chanTy string) {
 };
 typedef struct { %s r0; int r1; } %s_RecvRes;
 static %s %s_new(int64_t cap) {
-    if (cap <= 0) cap = 1;
-    size_t _buf_sz = aion_checked_mul_size(cap, sizeof(%s), "channel allocation size overflow");
+    if (cap < 0) aion_fail(AION_MSG_CHAN_CAPACITY);
+    size_t _buf_sz = aion_checked_mul_size(cap > 0 ? cap : 1, sizeof(%s), "channel allocation size overflow");
     aion_mem_track_add((int64_t)_buf_sz);
     %s c = (%s)aion_rc_alloc((int64_t)sizeof(struct %sBody));
     aion_chan_hdr_init(&c->hdr, cap);
@@ -619,7 +619,7 @@ static int64_t %s_send(%s c, %s val) {
     if (!c) return -1;
     pthread_mutex_lock(&c->hdr.mu);
     while (c->hdr.count == c->hdr.cap && !c->hdr.closed) {
-        pthread_cond_wait(&c->hdr.not_full, &c->hdr.mu);
+        aion_chan_wait(&c->hdr, &c->hdr.not_full);
     }
     if (c->hdr.closed) {
         pthread_mutex_unlock(&c->hdr.mu);
@@ -631,8 +631,10 @@ static int64_t %s_send(%s c, %s val) {
     c->hdr.count++;
     pthread_cond_signal(&c->hdr.not_empty);
     aion_chan_notify_waiters_locked(&c->hdr);
+    int _ok = aion_chan_handover(&c->hdr);
+    if (!_ok) { %s; }
     pthread_mutex_unlock(&c->hdr.mu);
-    return 0;
+    return _ok ? 0 : -1;
 }
 static int64_t %s_try_send(%s c, %s val) {
     if (!c) return -1;
@@ -641,16 +643,18 @@ static int64_t %s_try_send(%s c, %s val) {
         pthread_mutex_unlock(&c->hdr.mu);
         return -1;
     }
-    if (c->hdr.count == c->hdr.cap) {
+    if (c->hdr.count == c->hdr.cap || (c->hdr.sync && c->hdr.receivers == 0)) {
         pthread_mutex_unlock(&c->hdr.mu);
         return 0;
     }
+    c->hdr.promised = c->hdr.sync;
     %s _v = val; (void)_v; %s;
     c->buf[c->hdr.tail] = val;
     c->hdr.tail = (c->hdr.tail + 1) %% c->hdr.cap;
     c->hdr.count++;
     pthread_cond_signal(&c->hdr.not_empty);
     aion_chan_notify_waiters_locked(&c->hdr);
+    aion_chan_handover(&c->hdr);
     pthread_mutex_unlock(&c->hdr.mu);
     return 1;
 }
@@ -658,30 +662,28 @@ static %s_RecvRes %s_recv(%s c) {
     if (!c) return (%s_RecvRes){ %s, 0 };
     pthread_mutex_lock(&c->hdr.mu);
     while (c->hdr.count == 0 && !c->hdr.closed) {
-        pthread_cond_wait(&c->hdr.not_empty, &c->hdr.mu);
+        c->hdr.receivers++;
+        aion_chan_wait(&c->hdr, &c->hdr.not_empty);
+        c->hdr.receivers--;
     }
-    if (c->hdr.count == 0) {
+    if (!aion_chan_has_value(&c->hdr)) {
         pthread_mutex_unlock(&c->hdr.mu);
         return (%s_RecvRes){ %s, 0 };
     }
     %s val = c->buf[c->hdr.head];
-    c->hdr.head = (c->hdr.head + 1) %% c->hdr.cap;
-    c->hdr.count--;
-    pthread_cond_signal(&c->hdr.not_full);
+    aion_chan_took_locked(&c->hdr);
     pthread_mutex_unlock(&c->hdr.mu);
     return (%s_RecvRes){ val, 1 };
 }
 static %s_RecvRes %s_try_recv(%s c) {
     if (!c) return (%s_RecvRes){ %s, 0 };
     pthread_mutex_lock(&c->hdr.mu);
-    if (c->hdr.count == 0) {
+    if (!aion_chan_has_value(&c->hdr)) {
         pthread_mutex_unlock(&c->hdr.mu);
         return (%s_RecvRes){ %s, 0 };
     }
     %s val = c->buf[c->hdr.head];
-    c->hdr.head = (c->hdr.head + 1) %% c->hdr.cap;
-    c->hdr.count--;
-    pthread_cond_signal(&c->hdr.not_full);
+    aion_chan_took_locked(&c->hdr);
     pthread_mutex_unlock(&c->hdr.mu);
     return (%s_RecvRes){ val, 1 };
 }
@@ -692,17 +694,17 @@ static %s_RecvRes %s_recv_timeout(%s c, int64_t timeout_ms) {
     struct timespec dl = aion_deadline_from_ms(timeout_ms);
     pthread_mutex_lock(&c->hdr.mu);
     while (c->hdr.count == 0 && !c->hdr.closed) {
+        c->hdr.receivers++;
         int rc = pthread_cond_timedwait(&c->hdr.not_empty, &c->hdr.mu, &dl);
+        c->hdr.receivers--;
         if (rc == ETIMEDOUT) break;
     }
-    if (c->hdr.count == 0) {
+    if (!aion_chan_has_value(&c->hdr)) {
         pthread_mutex_unlock(&c->hdr.mu);
         return (%s_RecvRes){ %s, 0 };
     }
     %s val = c->buf[c->hdr.head];
-    c->hdr.head = (c->hdr.head + 1) %% c->hdr.cap;
-    c->hdr.count--;
-    pthread_cond_signal(&c->hdr.not_full);
+    aion_chan_took_locked(&c->hdr);
     pthread_mutex_unlock(&c->hdr.mu);
     return (%s_RecvRes){ val, 1 };
 }
@@ -719,7 +721,7 @@ static int64_t %s_close(%s c) {
 static int64_t %s_len(%s c) {
     if (!c) return 0;
     pthread_mutex_lock(&c->hdr.mu);
-    int64_t n = c->hdr.count;
+    int64_t n = c->hdr.sync ? 0 : c->hdr.count;
     pthread_mutex_unlock(&c->hdr.mu);
     return n;
 }
@@ -736,7 +738,7 @@ static int64_t %s_len(%s c) {
 		ct, dec, ct,
 		cname, cname, cname,
 		cname, cname, ct,
-		ct, inc,
+		ct, inc, dec,
 		cname, cname, ct,
 		ct, inc,
 		cname, cname, cname,
