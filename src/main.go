@@ -29,6 +29,7 @@ Core commands (SPEC.md):
   cert         Certificate tools: cert keygen [-o <prefix>] | cert export-gnosight [--pkg-path <p>] [--pubkey <pub>] [--allow-unsigned] [-o <out>] <cert.json>
   sandbox      Run code in the 3-layer capability + OS kernel sandbox (pre-audit)
   mcp-sandbox  Serve the sandbox over stdio MCP JSON-RPC (pre-audit)
+  emit-c       Emit C11 source (-o <file.c>, --atomic-rc, --no-main, --freestanding, --viper-opt)
   emit-smt     Emit QF_LIA SMT-LIB2 verification queries
   emit-vpr     Emit native Aion Viper IVL (.vpr) verification model
   viper-setup  Install zero-Docker native Viper (JRE + viperserver.jar) into ~/.aion/solver/
@@ -62,6 +63,7 @@ type argSpec struct {
 
 const sourceFlags = "--json --report --stats --rc-stats -v --verbose --atomic-rc --strict-caps --proof-opt --no-proof-opt " +
 	"--report-elided -g --debug --dev --release --no-cache --no-auto-certs --target=metal --gnoprove " +
+	"--freestanding --no-main " +
 	"--viper --viper-opt --gnoprove-auto-fold --viper-auto-fold --gnoprove-auto-frame " +
 	"--gnoprove-local --viper-local --viper-daemon --no-viper-daemon --viper-docker " +
 	"--viper-no-sandbox --gnoprove-incremental --viper-incremental --gnoprove-isolate " +
@@ -81,6 +83,7 @@ var commandArgs = map[string]argSpec{
 	"test":        {sourceFlags, sourceValues + " --timeout", 1 << 30, false},
 	"verify-cert": {sourceFlags, sourceValues, 2, false},
 	"port-eval":   {sourceFlags, sourceValues, 2, false},
+	"emit-c":      {sourceFlags, sourceValues, 1, false},
 	"emit-smt":    {sourceFlags, sourceValues, 1, false},
 	"emit-gno":    {sourceFlags, sourceValues, 1, false},
 	"emit-vpr":    {sourceFlags, sourceValues, 1, false},
@@ -407,6 +410,9 @@ func main() {
 	reportProver := false
 	filePath := ""
 	outBin := "a.out"
+	outExplicit := false
+	freestandingFlag := false
+	noMainFlag := false
 	var cSources []string
 	certOut := ""
 	signCertKey := ""
@@ -478,10 +484,15 @@ func main() {
 			noAutoCerts = true
 		case "--target=metal":
 			targetMetalFlag = true
+		case "--freestanding":
+			freestandingFlag = true
+		case "--no-main":
+			noMainFlag = true
 		case "-o":
 			if i+1 < len(args) {
 				i++
 				outBin = args[i]
+				outExplicit = true
 			}
 		case "--c-src":
 			if i+1 < len(args) {
@@ -1095,6 +1106,38 @@ func main() {
 		}
 		if reportElidedFlag && f.Elisions != nil {
 			fmt.Println(formatElisionReport(f.Elisions.Stats, asJSON))
+		}
+		os.Exit(0)
+	case "emit-c":
+		if viperOptFlag {
+			_, info, emitted, vpDiag := runViperVerify(f, vpCfg)
+			if vpDiag != nil {
+				printDiagnostic(*vpDiag, asJSON)
+				os.Exit(1)
+			}
+			mergeViperElisions(f, emitted, info)
+		}
+		var csrc string
+		var err error
+		if freestandingFlag {
+			csrc, err = genCFreestanding(f, noMainFlag)
+		} else {
+			csrc, err = genC(f)
+			if err == nil && noMainFlag {
+				csrc = stripCMain(csrc)
+			}
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if outExplicit {
+			if err := os.WriteFile(outBin, []byte(csrc), 0o644); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+		} else {
+			fmt.Print(csrc)
 		}
 		os.Exit(0)
 	case "emit-vpr":
