@@ -131,11 +131,13 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | derive-debug | yes | - | - | - | - | - | - |
 | derive-to-json | yes | - | - | - | - | - | - |
 | derive-from-json | yes | - | - | - | - | - | - |
+| derive-json-largest-f32 | yes | - | - | - | - | - | - |
 | derive-json-depth | yes | - | - | - | - | - | - |
 | derive-invariant-too-hard | yes | - | - | - | - | - | - |
 | derive-secret-field | yes | - | - | - | - | - | - |
 | derive-field-without | yes | - | - | - | - | - | - |
 | derive-ref-field | yes | - | - | - | - | - | - |
+| derive-json-depth-unit | yes | - | - | - | - | - | - |
 | derive-json-option-option | yes | - | - | - | - | - | - |
 | derive-json-option-float | yes | - | - | - | - | - | - |
 | derive-json-inf | yes | - | - | - | - | - | - |
