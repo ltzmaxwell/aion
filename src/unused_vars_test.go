@@ -8,7 +8,7 @@ import (
 )
 
 // The first part of `a[i] = v`, or of `a, b[i] = v, w`, whose indexes and values come first.
-var insideIndex = regexp.MustCompile(`^\s*[\w.]+(\[|, )`)
+var insideIndex = regexp.MustCompile(`^\s*[\w.]+(\[|, ([^:]|:[^=])*$)`)
 
 var rangeHead = regexp.MustCompile(`^\s*for (.* := )?range `)
 
