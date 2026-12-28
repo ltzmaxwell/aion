@@ -97,6 +97,7 @@ The message says why. A stop ends the whole program: no `defer` runs, and there 
 | `x + 1`, `x` the largest `i64` | wraps around | stops: `integer overflow` (§3.1); write `wrap_add(x, 1)` |
 | `-x`, `x / -1`, `x` the smallest `i64` | gives `x` | stops: `integer overflow` (§3.1) |
 | `x << n`, `n` 64 or more | gives 0 | stops: `shift count out of range` (§3.3) |
+| `s := r`, `s.v = 3` in a call that has the `Ref` `r` | changes `r.v` | stops: `exclusivity violation` (§5.5); make `r` a `mut` parameter and write `r.v = 3` |
 | more than 2048 calls inside each other | goes on | stops: `stack overflow` (§4.4) |
 
 ## Refused by the compiler

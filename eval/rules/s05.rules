@@ -381,6 +381,57 @@ func f(share bool) i64 {
 > f(false) = 6
 > f(true) stops "exclusivity violation: cannot read Ref[T] while mutably borrowed"
 
+== ref-argument-held-for-reading
+: A call holds each `Ref[T]` argument as long as it runs
+type C struct { v i64 }
+func set(q Ref[C]) i64 {
+    var s Ref[C] = q
+    s.v = 9
+    return q.v
+}
+func set2(mut q Ref[C]) i64 {
+    q.v = 9
+    return q.v
+}
+func f(copy bool) i64 {
+    var r Ref[C] = new(C{v: 1})
+    if copy { return set(r) }
+    return set2(mut r)
+}
+> f(false) = 9
+> f(true) stops "exclusivity violation: cannot mutate borrowed Ref[T]"
+~ gno: Gno output keeps no borrow state (SPEC §5.5), so f(true) gives 9 there
+
+== ref-argument-of-a-function-value
+: A call of a function value holds none itself
+type C struct { v i64 }
+func f(a i64) i64 {
+    set := func(q Ref[C]) { var s Ref[C] = q
+        s.v = a }
+    var r Ref[C] = new(C{v: 1})
+    set(r)
+    return r.v
+}
+> f(9) = 9
+
+== ref-argument-held-exclusively
+: during one that has `mut r` a read does too
+: There only two arguments of one call that are the same object stop
+type C struct { v i64 }
+func get(mut q Ref[C]) i64 {
+    var s Ref[C] = q
+    return s.v
+}
+func get2(mut q Ref[C]) i64 { return q.v }
+func f(copy bool) i64 {
+    var r Ref[C] = new(C{v: 1})
+    if copy { return get(mut r) }
+    return get2(mut r)
+}
+> f(false) = 1
+> f(true) stops "exclusivity violation: cannot read Ref[T] while mutably borrowed"
+~ gno: Gno output keeps no borrow state (SPEC §5.5), so f(true) gives 1 there
+
 == region-escape
 : pushes a thread-local bump-allocated slab
 func f(n i64) i64 {
