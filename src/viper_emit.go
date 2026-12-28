@@ -3366,7 +3366,11 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 						}
 					}
 				}
-				for _, cl := range g.refParamPermClauses(p, entry.vName) {
+				cls := g.refParamPermClauses(p, entry.vName)
+				if cl := g.openRefClause(entry.vName, sd); cl != "" {
+					cls = []string{cl}
+				}
+				for _, cl := range cls {
 					fmt.Fprintf(buf, "%s  invariant %s\n", ind, cl)
 				}
 			}
