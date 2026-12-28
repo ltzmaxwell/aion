@@ -322,7 +322,7 @@ static int aion_str_cmp(AionStr a, AionStr b) {
     int64_t m = a.len < b.len ? a.len : b.len;
     if (m > 0) {
         int c = memcmp(a.data, b.data, (size_t)m);
-        if (c != 0) return c;
+        if (c != 0) return c < 0 ? -1 : 1; // memcmp gives any number, by machine
     }
     return a.len < b.len ? -1 : (a.len > b.len ? 1 : 0);
 }

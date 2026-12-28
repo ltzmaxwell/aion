@@ -31,6 +31,7 @@ func TestCheckKindTableIntegrity(t *testing.T) {
 		"nil interface method call",
 		"nil function value call",
 		"number too large in a struct invariant",
+		"deadlock: a channel waits and no other thread runs",
 	}
 	if !slices.Equal(viperLeavesOut, wantViper) {
 		t.Fatalf("viperLeavesOut out of sync with checkKindTable:\ngot:  %v\nwant: %v", viperLeavesOut, wantViper)

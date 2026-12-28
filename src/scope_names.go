@@ -242,6 +242,7 @@ type nameResolver struct {
 	outer   map[string]bool // packages and types
 	scopes  []map[string]*localName
 	all     []*localName
+	blank   []*string       // parameters written `_`
 	taken   map[string]bool // names no internal name may reuse
 	types   map[string]bool // `pkg.T` of the imported types
 	bare    map[string]bool // each T of a `pkg.T.v` seen: no local may keep that name, see settleTypes
@@ -256,10 +257,10 @@ type nameResolver struct {
 func (r *nameResolver) fn(fn *FnDecl) {
 	r.push()
 	if fn.Recv != nil {
-		r.declare(&fn.Recv.Name)
+		r.param(&fn.Recv.Name)
 	}
 	for i := range fn.Params {
-		r.declare(&fn.Params[i].Name)
+		r.param(&fn.Params[i].Name)
 	}
 	for i := range fn.Params {
 		r.typeRef(&fn.Params[i].Type)
@@ -302,6 +303,14 @@ func (r *nameResolver) declare(p *string) {
 	r.all = append(r.all, b)
 }
 
+// param declares a parameter. Each `_` gets a name of its own, which nothing in the program can read.
+func (r *nameResolver) param(p *string) {
+	if *p == "_" {
+		r.blank = append(r.blank, p)
+	}
+	r.declare(p)
+}
+
 // use records *p, which is either `name` or `name.member`.
 func (r *nameResolver) use(p *string) {
 	head := *p
@@ -330,6 +339,9 @@ func (r *nameResolver) store(p *string) {
 }
 
 func (r *nameResolver) apply() {
+	for _, p := range r.blank {
+		*p = r.fresh("_")
+	}
 	for _, b := range r.all {
 		if !b.hides && !(b.called && (r.own[b.name] || isBuiltinName(b.name) || b.name == "Weak")) && !(b.member && r.outer[b.name]) && !r.bare[b.name] {
 			continue
@@ -582,7 +594,7 @@ func (r *nameResolver) expr(e Expr) {
 		r.push()
 		for i := range x.Params {
 			r.typeRef(&x.Params[i].Type)
-			r.declare(&x.Params[i].Name)
+			r.param(&x.Params[i].Name)
 		}
 		r.contracts(x.Contracts)
 		r.stmts(x.Body)

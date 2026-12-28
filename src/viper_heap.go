@@ -206,47 +206,7 @@ func (g *vipergen) emitRefHeapDecls(buf *bytes.Buffer) {
 			// Emit predicate RefInv_<T>(r: Ref) bundling all field write permissions,
 			// recursive child Ref[U] predicates, and struct invariants.
 			fmt.Fprintf(buf, "predicate %s(r: Ref) {\n", viperRefInvName(sd.Name))
-			var parts []string
-			for _, fld := range sd.Fields {
-				hf := viperHeapField(sd.Name, fld.Name)
-				parts = append(parts, fmt.Sprintf("acc(r.%s)", hf))
-				if wp := viperIntWidthPred(fld.Type.Name); wp != "" {
-					parts = append(parts, fmt.Sprintf("%s(r.%s)", wp, hf))
-				} else if fld.Type.Name == "str" {
-					parts = append(parts, fmt.Sprintf("inI64(|r.%s|)", hf))
-					parts = append(parts, fmt.Sprintf("(forall __ti: Int :: { r.%s[__ti] } 0 <= __ti && __ti < |r.%s| ==> inU8(r.%s[__ti]))", hf, hf, hf))
-				} else if fld.Type.Name == "Slice" {
-					parts = append(parts, fmt.Sprintf("inI64(|r.%s|)", hf))
-				}
-				if fld.Type.Name == "Ref" {
-					childName := strings.TrimPrefix(fld.Type.DType, "Ref:")
-					if childSD, ok := g.structs[childName]; ok && len(childSD.Fields) > 0 && g.refStructs[childName] {
-						if g.persistentRefStructs[sd.Name] && g.persistentRefStructs[childName] {
-							parts = append(parts, fmt.Sprintf("%s(r.%s)", viperRefInvName(childName), hf))
-						} else {
-							parts = append(parts, fmt.Sprintf("(r.%s != null ==> %s(r.%s))", hf, viperRefInvName(childName), hf))
-						}
-					}
-				}
-			}
-			for _, inv := range sd.Invariants {
-				savedVars := g.varTypes
-				savedRef := g.refVars
-				savedPred := g.inRefPredDef
-				g.varTypes = map[string]TypeRef{inv.Binder: {Name: "Ref", DType: sd.Name}}
-				g.refVars = map[string]string{inv.Binder: sd.Name}
-				g.inSpec = true
-				g.inRefPredDef = true
-				invExpr := g.specExpr(inv.Expr)
-				g.inRefPredDef = savedPred
-				g.inSpec = false
-				g.varTypes = savedVars
-				g.refVars = savedRef
-				// Replace binder variable identifier with `r`.
-				bId := viperVarIdent(inv.Binder)
-				invExpr = replaceWholeIdent(invExpr, bId, "r")
-				parts = append(parts, "("+invExpr+")")
-			}
+			parts := g.bundleParts(sd, "r", "")
 			if g.persistentRefStructs[sd.Name] {
 				// Null-safe persistent predicate: `r != null ==> (...)` avoids exponential
 				// Silicon path-forking on `r != null ==> acc(RefInv_T(r), wildcard)` at every
@@ -357,6 +317,23 @@ func (g *vipergen) refReturnPermClauses(fn *FnDecl, rt TypeRef, rn string) []str
 	return g.refParamPermClauses(Param{Type: rt, Mode: ModeMut}, rn)
 }
 
+// alwaysNew reports whether every return of fn gives `new(…)` or the result of such a function, so that
+// callers need no `ensures result != nil`. Viper proves the clause like any other.
+func (g *vipergen) alwaysNew(fn *FnDecl, seen map[string]bool) bool {
+	if fn == nil || seen[fn.Name] {
+		return false
+	}
+	seen[fn.Name] = true
+	some, all := false, true
+	astWalk{stmt: func(st Stmt) {
+		if r, ok := st.(*ReturnStmt); ok {
+			c, call := r.Value.(*CallExpr)
+			some, all = true, all && call && (c.Callee == "new" || g.alwaysNew(g.funcs[c.Callee], seen))
+		}
+	}}.stmts(fn.Body)
+	return some && all
+}
+
 // emitNewRef lowers `new(T{...})` into a Viper `new(...)` heap allocation and initializes all fields.
 func (g *vipergen) emitNewRef(buf *bytes.Buffer, ind string, ex *CallExpr) (string, TypeRef) {
 	if len(ex.Args) != 1 {
@@ -448,4 +425,58 @@ func replaceWholeIdent(s, oldIdent, newIdent string) string {
 		i++
 	}
 	return out.String()
+}
+
+// bundleParts writes out what the bundle of r holds: the right to each field (perm "" is all of
+// it), what is always true of its value, the bundles of its children, and the struct's rules.
+func (g *vipergen) bundleParts(sd *StructDecl, r, perm string) []string {
+	var parts []string
+	for _, fld := range sd.Fields {
+		pl := r + "." + viperHeapField(sd.Name, fld.Name)
+		if perm == "" {
+			parts = append(parts, "acc("+pl+")")
+		} else {
+			parts = append(parts, fmt.Sprintf("acc(%s, %s)", pl, perm))
+		}
+		if wp := viperIntWidthPred(fld.Type.Name); wp != "" {
+			parts = append(parts, fmt.Sprintf("%s(%s)", wp, pl))
+		} else if fld.Type.Name == "str" {
+			parts = append(parts, fmt.Sprintf("inI64(|%s|)", pl))
+			parts = append(parts, fmt.Sprintf("(forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| ==> inU8(%s[__ti]))", pl, pl, pl))
+		} else if fld.Type.Name == "Slice" {
+			parts = append(parts, fmt.Sprintf("inI64(|%s|)", pl))
+		}
+		if child := g.childBundle(fld); child != "" {
+			if g.persistentRefStructs[sd.Name] && g.persistentRefStructs[strings.TrimPrefix(fld.Type.DType, "Ref:")] {
+				parts = append(parts, child+"("+pl+")")
+			} else if perm == "" {
+				parts = append(parts, fmt.Sprintf("(%s != null ==> %s(%s))", pl, child, pl))
+			} else {
+				// A share of none for a missing child: `==>` would split the proof in two each time.
+				parts = append(parts, fmt.Sprintf("acc(%s(%s), %s != null ? %s : none)", child, pl, pl, perm))
+			}
+		}
+	}
+	for _, inv := range sd.Invariants {
+		savedVars, savedRef, savedPred, savedSpec := g.varTypes, g.refVars, g.inRefPredDef, g.inSpec
+		g.varTypes = map[string]TypeRef{inv.Binder: {Name: "Ref", DType: sd.Name}}
+		g.refVars = map[string]string{inv.Binder: sd.Name}
+		g.inSpec, g.inRefPredDef = true, true
+		rule := g.specExpr(inv.Expr)
+		g.varTypes, g.refVars, g.inRefPredDef, g.inSpec = savedVars, savedRef, savedPred, savedSpec
+		parts = append(parts, "("+replaceWholeIdent(rule, viperVarIdent(inv.Binder), r)+")")
+	}
+	return parts
+}
+
+// childBundle names the bundle an object holds for one of its Ref fields, or "".
+func (g *vipergen) childBundle(f StructField) string {
+	if f.Type.Name != "Ref" {
+		return ""
+	}
+	child := strings.TrimPrefix(f.Type.DType, "Ref:")
+	if sd, ok := g.structs[child]; ok && len(sd.Fields) > 0 && g.refStructs[child] {
+		return viperRefInvName(child)
+	}
+	return ""
 }
