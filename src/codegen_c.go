@@ -2697,6 +2697,8 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 		buf.WriteString("    return NULL;\n")
 	} else if strings.HasPrefix(rt, "struct:") || strings.HasPrefix(rt, "enum:") || strings.HasPrefix(rt, "iface:") || strings.HasPrefix(rt, "fn:") || strings.HasPrefix(rt, "cap:") || rt == "str" {
 		fmt.Fprintf(&buf, "    return (%s){0};\n", cType(rt))
+	} else if rt == "u8x16" || rt == "u8x32" || rt == "f32x4" || rt == "i32x4" {
+		fmt.Fprintf(&buf, "    return %s;\n", g.zeroExprFor(rt))
 	} else {
 		buf.WriteString("    return 0;\n")
 	}

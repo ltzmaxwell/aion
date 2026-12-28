@@ -139,8 +139,10 @@ func (p *prover) walkStmt(st Stmt) bool {
 		}
 	case *IndexAssignStmt:
 		base := &IdentExpr{Name: s.Base}
-		vals := p.evalAll(append(append([]Expr{base, s.Index}, s.Rest...), s.Value)...)
-		inside := len(s.Rest) == 0 && p.checkIndex(vals[0], vals[1])
+		otherArgs := append(append([]Expr{s.Index}, s.Rest...), s.Value)
+		vals := p.evalAll(append([]Expr{base}, otherArgs...)...)
+		baseVal := p.freshBaseVal(base, vals[0], otherArgs...)
+		inside := len(s.Rest) == 0 && p.checkIndex(baseVal, vals[1])
 		if len(s.Rest) == 0 {
 			if im := p.meaning.Indexes[s]; im != nil {
 				p.markCheck(im.Check, inside)

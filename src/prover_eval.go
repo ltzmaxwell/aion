@@ -720,13 +720,42 @@ func (p *prover) evalStructLit(x *StructLitExpr) symVal {
 	return out
 }
 
+// freshBaseVal re-reads a place's current length from p.env after evaluating index/value
+// subexpressions, because C evaluates index/value arguments before loading or CoW-ing the base.
+func (p *prover) freshBaseVal(base Expr, orig symVal, otherArgs ...Expr) symVal {
+	if place, _, ok := p.placeOf(base); ok {
+		if l, has := p.env["len("+place+")"]; has {
+			orig.ln = l
+			orig.hasLen = true
+		} else {
+			orig.ln = lin{}
+			orig.hasLen = false
+		}
+		return orig
+	}
+	if orig.hasLen && len(otherArgs) > 0 {
+		fx := p.effectsOf(func(s *effScan) {
+			for _, a := range otherArgs {
+				s.expr(a)
+			}
+		})
+		if fx.all || len(fx.places) > 0 || len(fx.fields) > 0 {
+			orig.ln = lin{}
+			orig.hasLen = false
+		}
+	}
+	return orig
+}
+
 func (p *prover) evalIndex(x *IndexExpr) symVal {
 	base := x.BaseExpr
 	if base == nil {
 		base = &IdentExpr{Name: x.Base, Span: x.Span}
 	}
-	vals := p.evalAll(append([]Expr{base, x.Index}, x.Rest...)...)
-	inside := len(x.Rest) == 0 && p.checkIndex(vals[0], vals[1])
+	otherArgs := append([]Expr{x.Index}, x.Rest...)
+	vals := p.evalAll(append([]Expr{base}, otherArgs...)...)
+	baseVal := p.freshBaseVal(base, vals[0], otherArgs...)
+	inside := len(x.Rest) == 0 && p.checkIndex(baseVal, vals[1])
 	if len(x.Rest) == 0 {
 		if im := p.meaning.Indexes[x]; im != nil {
 			p.markCheck(im.Check, inside)
@@ -735,7 +764,7 @@ func (p *prover) evalIndex(x *IndexExpr) symVal {
 	p.stopUnless(inside, x, "may be out of range", addGuard)
 	ty := p.typeOf(x, p.look)
 	v := p.unknownOf(ty)
-	if bt := vals[0].ty; v.hasNum && (bt.Name == "str" || (bt.Name == "Slice" && bt.DType == "u8")) {
+	if bt := baseVal.ty; v.hasNum && (bt.Name == "str" || (bt.Name == "Slice" && bt.DType == "u8")) {
 		p.bx.tighten(cons{v.num, ">="})
 		p.bx.tighten(cons{v.num.scale(-1).add(linConst(255)), ">="})
 	}
@@ -1148,14 +1177,23 @@ func (p *prover) builtinCall(x *CallExpr, vals []symVal) symVal {
 		p.flush()
 		p.assume(condOf(vals[0]), true)
 	case x.Callee == "push" && len(vals) == 2:
+		baseVal := p.freshBaseVal(x.Args[0].Expr, vals[0], x.Args[1].Expr)
 		p.forget(p.effectsOf(func(s *effScan) { s.call(x) }))
-		if place, _, ok := p.placeOf(x.Args[0].Expr); ok && vals[0].hasLen {
-			p.storePlace(place, symVal{ln: p.oneLonger(vals[0].ln), hasLen: true})
+		if place, _, ok := p.placeOf(x.Args[0].Expr); ok && baseVal.hasLen {
+			p.storePlace(place, symVal{ln: p.oneLonger(baseVal.ln), hasLen: true})
 		}
 		return p.unknownOf(ty)
 	case isSimdBuiltin(x.Callee):
 		if im := p.meaning.Indexes[x]; im != nil && im.Width > 0 {
-			inside := len(vals) >= 2 && p.checkSimdRange(vals[0], vals[1], int64(im.Width))
+			var other []Expr
+			for i := 1; i < len(x.Args); i++ {
+				other = append(other, x.Args[i].Expr)
+			}
+			inside := false
+			if len(vals) >= 2 && len(x.Args) >= 2 {
+				baseVal := p.freshBaseVal(x.Args[0].Expr, vals[0], other...)
+				inside = p.checkSimdRange(baseVal, vals[1], int64(im.Width))
+			}
 			p.markCheck(im.Check, inside)
 			p.forget(p.effectsOf(func(s *effScan) { s.call(x) }))
 			if isSimdStoreBuiltin(x.Callee) {

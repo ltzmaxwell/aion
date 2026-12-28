@@ -120,7 +120,7 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 	if f == nil || f.Meaning == nil || emitted == nil || emitted.SourceMap == nil || info == nil {
 		return 0
 	}
-	if info.Verdict != "verified" || !info.CheckOverflow || !info.Vacuity || info.Dropped > 0 || noProofOptFlag {
+	if info.Verdict != "verified" || !info.CheckOverflow || !info.Vacuity || !info.StrictAI || info.Dropped > 0 || noProofOptFlag {
 		return 0
 	}
 	m := f.Meaning

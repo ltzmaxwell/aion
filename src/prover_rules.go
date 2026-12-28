@@ -513,7 +513,7 @@ func (p *prover) builtinRules(x *CallExpr, vals []symVal, ty TypeRef) (symVal, b
 			v = p.assumeRule(v)
 		}
 		return v, true
-	case len(x.Args) > 0 && x.Args[0].Mode == ModeMut:
+	case len(x.Args) > 0 && (x.Args[0].Mode == ModeMut || builtinEffect(x.Callee) == builtinMutates):
 		p.aroundRules(x.Args[0].Expr, x.Span)
 	}
 	return symVal{}, false
