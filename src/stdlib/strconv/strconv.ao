@@ -227,10 +227,9 @@ func base_digit_val(b i64) i64
     return -1
 }
 
-func FormatUint(v u64, base i64) str {
-    if base < 2 || base > 36 {
-        return ""
-    }
+func FormatUint(v u64, base i64) str
+    requires base >= 2 && base <= 36
+{
     if v == u64(0) {
         return "0"
     }
@@ -257,10 +256,9 @@ func FormatUint(v u64, base i64) str {
     return bytes_to_str(out)
 }
 
-func FormatInt(v i64, base i64) str {
-    if base < 2 || base > 36 {
-        return ""
-    }
+func FormatInt(v i64, base i64) str
+    requires base >= 2 && base <= 36
+{
     if base == 10 {
         return i64_to_str(v)
     }

@@ -102,6 +102,7 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | `url` | a wrong port or host is an error; `host_port()` gives `[::1]` with brackets; `URL` has a new field `raw_path` |
 | `toml` | duplicate keys, `[[t]]` and text after a value are errors |
 | `encoding/json`, `strconv` | `as_i64`, `parse_float`, `parse_hex` report a number that does not fit |
+| `strconv` | `FormatInt` and `FormatUint` with a base that is not 2 to 36 stop the program, as in Go; they gave `""` |
 | `encoding/pem` | text on the BEGIN line is refused |
 | `regexp` | lazy repeats (`a+?`), flags, `\p` and unknown escapes are errors |
 | `template` | a block without its end is an error |

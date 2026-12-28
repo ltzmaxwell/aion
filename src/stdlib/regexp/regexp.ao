@@ -6,7 +6,8 @@ import "std/errors"
 // (RE2 / Go `regexp` architecture — guaranteed immune to catastrophic
 // backtracking, zero GC, 0 Perceus RC leaks).
 //
-// Matching is leftmost-longest and works on bytes: `.` and [^x] match one byte. Syntax that has
+// Matching is leftmost-longest (Go: the first choice that fits) and works on bytes: `.` and [^x]
+// match one byte. Groups only group: there is no $1 in ReplaceAll. Syntax that has
 // no meaning here (lazy `x*?`, flags, \p{..}, non-ASCII in [...]) is a compile error.
 
 const (
