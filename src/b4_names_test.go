@@ -386,3 +386,37 @@ func TestB4NamesStrictJSONRefuses(t *testing.T) {
 		}
 	}
 }
+
+// Packages tested at the same time prove a common dependency each for itself and share one cert
+// file. What another run writes there must not change what this run goes on with.
+func TestSharedCertFileChangedByAnotherRun(t *testing.T) {
+	ws := t.TempDir()
+	b4WriteFile(t, filepath.Join(ws, "aion.mod"), "module example.com/ws\n")
+	b4WriteFile(t, filepath.Join(ws, "low", "low.ao"), "package low\nfunc V() i64 { return 1 }\n")
+	b4WriteFile(t, filepath.Join(ws, "mid", "mid.ao"), "package mid\nimport \"../low\"\nfunc W() i64 { return low.V() }\n")
+	main := filepath.Join(ws, "app", "main.ao")
+	b4WriteFile(t, main, "package main\nimport \"../mid\"\nfunc main() i64 { return mid.W() }\n")
+	cacheDir := filepath.Join(ws, ".aion", "certs")
+	certs, clean, d, err := autoProveDepsWithCache(main, nil, cacheDir)
+	defer clean()
+	if err != nil || d != nil {
+		t.Fatalf("%v %+v", err, d)
+	}
+	files, _ := filepath.Glob(filepath.Join(cacheDir, "low_*.cert.json"))
+	if len(files) != 1 {
+		t.Fatalf("the shared folder keeps %d certs of low, want 1", len(files))
+	}
+	list, err := loadCertList(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// On a busy machine Z3 proves what the built-in prover had no time for, and the cert says so.
+	c, info := list[0], *list[0].ProverInfo
+	info.ObligationsZ3++
+	other := buildCertFull(c.FileHash, c.Package, c.Deps, c.Obligations, c.TrustSummary, &info)
+	markProvedHere(other)
+	b3WriteCert(t, files[0], other)
+	if _, d, err := loadUnit(main, certs); err != nil || d != nil {
+		t.Fatalf("%v %+v", err, d)
+	}
+}

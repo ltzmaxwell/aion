@@ -373,13 +373,30 @@ func depCertSignedBy(c Cert, pub ed25519.PublicKey) (bool, error) {
 	return false, nil
 }
 
+// runCerts holds the certs this process made for its dependencies, by the name keepRunCert gives.
+var runCerts sync.Map
+
+// keepRunCert keeps raw, the cert in the file path, and returns the name to load it by. The file
+// is shared: another run may replace it before this one reads it again.
+func keepRunCert(path string, raw []byte) string {
+	h := sha256.Sum256(raw)
+	name := path + "@" + hex.EncodeToString(h[:])
+	runCerts.LoadOrStore(name, raw)
+	return name
+}
+
 // loadCertList reads each certificate in paths.
 func loadCertList(paths []string) ([]Cert, error) {
 	var out []Cert
 	for _, p := range paths {
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			return nil, err
+		var raw []byte
+		if kept, ok := runCerts.Load(p); ok {
+			raw = kept.([]byte)
+		} else {
+			var err error
+			if raw, err = os.ReadFile(p); err != nil {
+				return nil, err
+			}
 		}
 		var c Cert
 		if err := decodeStrictJSON(raw, &c); err != nil {
@@ -1007,16 +1024,19 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 		// only when its CertHash matches our fresh live proof.
 		keepExisting := false
 		if cacheDir != "" {
-			if cached, cerr := loadCerts([]string{certPath}); cerr == nil {
-				if c, ok := cached[imp.Name]; ok && c.FileHash == depHash && c.CertHash == written.CertHash && c.Status == "proven" && certSelfCheck(c) == nil {
-					keepExisting = true
-				}
+			var c Cert
+			if raw, rerr := os.ReadFile(certPath); rerr == nil && decodeStrictJSON(raw, &c) == nil && c.Package == imp.Name &&
+				c.FileHash == depHash && c.CertHash == written.CertHash && c.Status == "proven" && certSelfCheck(c) == nil {
+				keepExisting, certBytes = true, raw
 			}
 		}
 		if !keepExisting {
 			if err := writeFileAtomic(certPath, certBytes, 0o644); err != nil {
 				return nil, err
 			}
+		}
+		if cacheDir != "" {
+			certPath = keepRunCert(certPath, certBytes)
 		}
 		allCerts = append(allCerts, certPath)
 		done[key] = true
