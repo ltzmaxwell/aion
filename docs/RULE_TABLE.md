@@ -95,6 +95,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | interface-calls-own-method | yes | - | silent | silent | yes | refused | refused |
 | interface-several-results | yes | - | silent | silent | yes | refused | refused |
 | interface-wrong-signature | yes | - | - | - | - | - | - |
+| interface-from-another-interface | yes | - | - | - | - | - | - |
 | ref-shares | yes | - | silent | yes | yes | refused | refused |
 | ref-nil | yes | - | part | yes | yes | refused | refused |
 | ref-write-nil | yes | - | yes | yes | yes | refused | refused |
@@ -112,6 +113,12 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | type-args-enum | yes | - | - | - | - | - | - |
 | type-args-variant | yes | - | - | - | - | - | - |
 | type-args-constant | yes | - | - | - | - | - | - |
+| blank-parameters | yes | - | silent | yes | yes | refused | refused |
+| blank-is-no-value | yes | - | - | - | - | - | - |
+| generic-method-own-names | yes | - | silent | silent | yes | refused | refused |
+| generic-method-type-in-receiver | yes | - | - | - | - | - | - |
+| generic-method-too-few-names | yes | - | - | - | - | - | - |
+| generic-method-own-parameters | yes | - | - | - | - | - | - |
 | recursive-value-refused | yes | - | - | - | - | - | - |
 | recursive-by-slice | yes | - | silent | yes | yes | refused | refused |
 | string-index-negative | yes | - | part | yes | yes | refused | refused |
@@ -361,6 +368,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | region-escape | yes | - | silent | silent | yes | refused | refused |
 | region-return | yes | - | yes | yes | yes | refused | refused |
 | closure-captures-value | yes | - | silent | silent | refused | refused | refused |
+| closure-result-leaves-the-block | yes | - | part | silent | refused | refused | refused |
 | closure-copies-before-later-change | yes | - | - | - | - | - | - |
 | closure-sees-the-last-change-before-it | yes | - | silent | silent | refused | refused | refused |
 | closure-copy-may-not-change | yes | - | - | - | - | - | - |

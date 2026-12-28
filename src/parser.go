@@ -1401,6 +1401,8 @@ func (p *Parser) assignInner(target, base Expr, idx *Expr, val Expr, sp Span, st
 }
 
 func (p *Parser) parseBlock() ([]Stmt, *Diagnostic) {
+	defer func(prev bool) { p.noStructLit = prev }(p.noStructLit)
+	p.noStructLit = false // also for a closure in the header of an `if`
 	if err := p.enterDepth(p.peek().Span); err != nil {
 		return nil, err
 	}

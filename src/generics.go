@@ -180,6 +180,9 @@ func monomorphizeFile(f *File) *Diagnostic {
 			m.concreteFuncs[fn.Name] = fn
 		}
 	}
+	if d := m.checkReceivers(); d != nil {
+		return d
+	}
 	if !hasGenerics {
 		return nil
 	}
@@ -247,6 +250,72 @@ func monomorphizeFile(f *File) *Diagnostic {
 		}
 	}
 	return m.err
+}
+
+// receiverType is the type a method belongs to: T of T and of Ref[T].
+func receiverType(fn *FnDecl) TypeRef {
+	if ty := fn.Recv.Type; ty.Name != "Ref" || len(ty.Inner) != 1 {
+		return ty
+	}
+	return *fn.Recv.Type.Inner[0]
+}
+
+// checkReceivers refuses a method whose receiver does not name each type parameter of its type.
+// Go reads M[S] there as a parameter named S, never as "only for the type S".
+func (m *monomorphizer) checkReceivers() *Diagnostic {
+	types := map[string]bool{}
+	for _, sd := range m.file.Structs {
+		types[sd.Name] = true
+	}
+	for _, ed := range m.file.Enums {
+		types[ed.Name] = true
+	}
+	for _, id := range m.file.Interfaces {
+		types[id.Name] = true
+	}
+	for _, fn := range m.file.Funcs {
+		if fn.Recv == nil {
+			continue
+		}
+		ty := receiverType(fn)
+		var want []string
+		if sd := m.structTemplates[ty.Name]; sd != nil {
+			want = sd.TypeParams
+		} else if ed := m.enumTemplates[ty.Name]; ed != nil {
+			want = ed.TypeParams
+		} else if m.concreteStructs[ty.Name] == nil && m.concreteEnums[ty.Name] == nil {
+			continue
+		}
+		msg, spelled := "", ty.Name
+		if len(want) > 0 {
+			spelled += "[" + strings.Join(want, ", ") + "]"
+		}
+		if len(ty.TypeArgs) != len(want) {
+			msg = fmt.Sprintf("the receiver of %s names %d type parameter(s), but %s has %d", declName(fn), len(ty.TypeArgs), ty.Name, len(want))
+		}
+		if own := fn.TypeParams[len(ty.TypeArgs):]; msg == "" && len(own) > 0 {
+			d := diagAt(fn.File, fn.NameSpan, "E200_TYPE_ERROR", fmt.Sprintf("a method cannot have type parameters of its own, and %s has %q", declName(fn), own[0]))
+			d.SuggestedEdit = "make it a function that takes the receiver as its first argument"
+			return d
+		}
+		for i, a := range ty.TypeArgs {
+			if msg == "" && a.Name != want[i] && (len(a.Inner)+len(a.TypeArgs) > 0 || types[a.Name] || isBuiltinType(a.Name) || strings.HasPrefix(a.Name, "#const:")) {
+				msg = fmt.Sprintf("the receiver of %s must name the type parameters of %s, and %s is not a new name", declName(fn), ty.Name, formatTypeRefShort(a))
+			}
+		}
+		for i := range ty.TypeArgs {
+			if msg == "" && ty.TypeArgs[i].Name == "_" { // each _ is a parameter of its own
+				ty.TypeArgs[i].Name = fmt.Sprintf("_%d", i+1)
+				fn.TypeParams[i] = ty.TypeArgs[i].Name
+			}
+		}
+		if msg != "" {
+			d := diagAt(fn.File, fn.Recv.Span, "E200_TYPE_ERROR", msg)
+			d.SuggestedEdit = "write the receiver as " + spelled
+			return d
+		}
+	}
+	return nil
 }
 
 func (m *monomorphizer) fail(sp Span, code, msg string) {
@@ -534,7 +603,11 @@ func (m *monomorphizer) instantiateStruct(tmpl *StructDecl, args []TypeRef, sp S
 
 	// Instantiate all generic methods declared on this struct template.
 	for _, mtmpl := range m.methodTemplates[tmpl.Name] {
-		m.instantiateMethod(mtmpl, cname, env, sp)
+		names := map[string]TypeRef{}
+		for i, tp := range receiverType(mtmpl).TypeArgs {
+			names[tp.Name] = args[i] // by position, as in Go: a method names them itself
+		}
+		m.instantiateMethod(mtmpl, cname, names, sp)
 	}
 	m.announceDerived(cname, jsonReaderName(inst), inst.Derives)
 	if hasDerive(inst.Derives, "Json") {

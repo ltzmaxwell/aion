@@ -427,6 +427,23 @@ func get(s Sized) i64 { return s.size() }
 func main() i64 { return get(A{n: 1}) }
 > refused E200_TYPE_ERROR
 
+== interface-from-another-interface
+: A value of one interface cannot become a value of another
+type Big interface {
+    size() i64
+    name() i64
+}
+type Sized interface { size() i64 }
+type A struct { n i64 }
+func (a A) size() i64 { return a.n }
+func (a A) name() i64 { return 1 }
+func main() i64 {
+    var b Big = A{n: 1}
+    var s Sized = b
+    return s.size()
+}
+> refused E209_MISSING_METHOD
+
 == ref-shares
 : Perceus-RC heap-allocated struct pointers
 type C struct { v i64 }
@@ -577,6 +594,55 @@ func main() i64 {
 const K = i64[str](3)
 func main() i64 { return K }
 > refused E200_TYPE_ERROR "\"i64\" is not generic"
+
+== blank-parameters
+: `_` names nothing
+func pick(_ i64, b i64, _ i64) i64 {
+    return b
+}
+func f(a i64) i64 {
+    return pick(1, a, 2)
+}
+> f(7) = 7
+
+== blank-is-no-value
+func f(_ i64) i64 {
+    return _
+}
+> refused E100_UNBOUND_VAR
+
+== generic-method-own-names
+: A method of a generic type names the type's parameters
+type Pair[A, B] struct { x A  y B }
+func (p Pair[B, A]) First() B { return p.x }
+func (p mut Pair[_, T]) SetY(v T) { p.y = v }
+func (p Pair[X, Y]) Swap() Pair[Y, X] { return Pair[Y, X]{x: p.y, y: p.x} }
+func f(a i64) i64 {
+    var p Pair[i64, bool] = Pair[i64, bool]{x: a, y: false}
+    p.SetY(true)
+    q := p.Swap()
+    if q.x { return q.y + p.First() }
+    return -1
+}
+> f(5) = 10
+
+== generic-method-type-in-receiver
+type Box[T] struct { x T }
+func (b Box[i64]) Get() i64 { return b.x }
+func main() i64 { return Box[i64]{x: 1}.Get() }
+> refused E200_TYPE_ERROR
+
+== generic-method-too-few-names
+type Pair[A, B] struct { x A  y B }
+func (p Pair[A]) First() A { return p.x }
+func main() i64 { return Pair[i64, i64]{x: 1, y: 2}.First() }
+> refused E200_TYPE_ERROR
+
+== generic-method-own-parameters
+type Box[T] struct { x T }
+func (b Box[T]) Map[U](f func(T) U) U { return f(b.x) }
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR
 
 == recursive-value-refused
 : Direct infinite-size value cycles
