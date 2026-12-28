@@ -149,6 +149,7 @@ You cannot miss these, so this is only a list of what to write.
 | `var a A = b`, both interfaces | make the `A` from the value of its own type |
 | `chan int`, `c <- v`, `<-c`, `v, ok := <-c`, `close(c)`, `len(c)` | `Chan[i64]`, `chan_send(c, v)`, `chan_recv(c)`, `v, ok := chan_recv(c)`, `chan_close(c)`, `chan_len(c)` |
 | `go f(x)` | `_ = thread_spawn(func() i64 { … })` with `f(x)` and `return 0` in it; the closure may not use a variable that changes |
+| `http.Serve(l, h)` | `http.Serve(os.net(), os.spawn(), l, router, stop)`: also a thread for each visitor, at most 100 at once; closing the channel `stop` ends it |
 | `select` with receives; with one send and `default` | `switch chan_select(-1, a, b) { case 0: … }`, 0 instead of -1 with `default`; `chan_try_send(c, v)` |
 | variables of a package | pass a value, or keep them in a struct |
 | arrays, `struct` embedding, `goto`, labels, `fallthrough`, variadic functions | none |
