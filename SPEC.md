@@ -308,7 +308,7 @@ All side effects are gated by explicit capability ticket types rooted in `func m
 | `IO` | Standard output printing and CLI args | `os.io()` |
 | `Dir` | Kernel `openat(O_NOFOLLOW)` directory tree + `Dir`-bound file handles | `os.dir(path)`, `d.sub(rel)` |
 | `Net` | TCP, UDP, Unix sockets, DNS lookup (generational handle table). A port has one holder, unless every holder asks with `listen_shared` | `os.net()` |
-| `Clock` | Wall-clock time (`now_ms`) and sleep (`sleep_ms`) | `os.clock()` |
+| `Clock` | Date and time (`wall_ms`, milliseconds since 1970), a clock for measuring only (`now_ms`, which starts at any moment) and sleep (`sleep_ms`) | `os.clock()` |
 | `Rand` | Randomness (`os.rand()` or deterministic `os.rand_seeded(seed)`) | `os.rand()` / `os.rand_seeded(seed)` |
 | `Spawn` | OS threads (`sp.run(fn)`, `sp.join(id)`) | `os.spawn()` |
 | `Exec` | Subprocess execution (`run_capture*`, `run_opts`, `run_dir_opts`: input, shown output, time limit) | `os.exec()` |

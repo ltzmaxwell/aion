@@ -143,8 +143,9 @@ func (l Logger) InfoFields(msg str, fields Map[str, str]) i64 {
     return l.emit(LEVEL_INFO, msg, fields)
 }
 
+// InfoTimed adds the date and time as ts_ms: milliseconds since 1970.
 func (l Logger) InfoTimed(clk Clock, msg str) i64 {
     var f = make(Map[str, str])
-    map_set(mut f, "ts_ms", i64_to_str(clk.now_ms()))
+    map_set(mut f, "ts_ms", i64_to_str(clk.wall_ms()))
     return l.emit(LEVEL_INFO, msg, f)
 }
