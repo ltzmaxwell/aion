@@ -3,8 +3,8 @@
 // Go only compiles this file.
 func f(go_t1 i64) i64 {
     var n i64 = go_t1
-    n = (n * 1000000)
-    n = (n * 1000000)
+    n *= 1000000
+    n *= 1000000
     return n
 }
 func main() {

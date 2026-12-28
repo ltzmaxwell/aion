@@ -581,7 +581,7 @@ fixedbugs/issue21253.go	not translated: embedded field with a method of an inter
 fixedbugs/issue21317.go	not translated: package io/ioutil
 fixedbugs/issue21576.go	not translated: package io/ioutil
 fixedbugs/issue21655.go	compiles
-fixedbugs/issue21687.go	differs, SPEC §3.5: `x.f += v` reads `x.f` before `v`, and §4.3: finds `x` after it
+fixedbugs/issue21687.go	same
 fixedbugs/issue21808.go	same
 fixedbugs/issue21879.go	not translated: package runtime
 fixedbugs/issue21887.go	same

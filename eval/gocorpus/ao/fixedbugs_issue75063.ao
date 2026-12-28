@@ -58,10 +58,7 @@ func DoesNotCompile(ve []Element) []Element {
                 cc = go_append[Element](cc, dd)
                 entry.Child = cc
                 bb = append(bb, entry)
-                var go_t9 []Element = []Element{}
-                var go_t10 []Element = []Element{}
-                cc = go_t9
-                dd = go_t10
+                cc, dd = []Element{}, []Element{}
             }
             e.Child = bb
             aa = append(aa, e)

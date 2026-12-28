@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math/rand"
+	"slices"
 )
 
 // Statements and whole programs of the generator.
@@ -92,7 +93,12 @@ func (g *mgen) declareAs(t *mtype) *mstmt {
 
 func (g *mgen) effect() *mstmt {
 	for i := 0; i < 8; i++ {
-		switch g.r.Intn(7) {
+		switch g.r.Intn(8) {
+		case 7:
+			if s := g.setAll(); s != nil {
+				return s
+			}
+			continue
 		case 0, 1: // x = e, with any place
 			e := g.target()
 			if e == nil {
@@ -107,14 +113,28 @@ func (g *mgen) effect() *mstmt {
 			if e == nil || e.t.kind != "int" && e.t.kind != "float" {
 				continue
 			}
-			op := []string{"+=", "-=", "++", "--"}[g.r.Intn(4)]
-			s := &mstmt{op: "set", s: op, e: []*mexpr{e}}
-			if op == "+=" || op == "-=" {
-				s.e = append(s.e, g.expr(e.t, 1))
-			} else if e.t.kind == "float" {
-				continue
+			ops := []string{"+", "-", "+", "-", "*", "/"}
+			if e.t.kind == "int" {
+				ops = append(ops, "++", "--", "%")
+				if !g.small {
+					ops = append(ops, "&", "|", "^", "<<", ">>")
+				}
 			}
-			return s
+			op := ops[g.r.Intn(len(ops))]
+			var by *mexpr
+			switch {
+			case op == "++" || op == "--":
+				return &mstmt{op: "set", s: op, e: []*mexpr{e}}
+			case op == "<<" || op == ">>":
+				by = lit(tI64, int64(g.r.Intn(9)))
+			case e.t.kind == "int" && (op == "/" || op == "%"):
+				by = lit(e.t, int64(1+g.r.Intn(9)))
+			case e.t == tI64 && !g.gno && !g.small && g.one(3):
+				by = g.callNow(1) // it may change e: e is read after it
+			default:
+				by = g.expr(e.t, 1)
+			}
+			return &mstmt{op: "set", s: op + "=", e: []*mexpr{e, by}}
 		case 3, 4:
 			t := g.pickType([]*mtype{tI64, tI64, tU8, tStr})
 			if len(g.structs) > 0 && g.one(3) {
@@ -171,6 +191,49 @@ func (g *mgen) anyFn(ok func(*mfunc) bool) *mfunc {
 }
 
 // target is a place to assign to: x, x.f or x[i] (SPEC §4.3).
+// setAll is `x, y = e, f`; often a swap.
+func (g *mgen) setAll() *mstmt {
+	var to, vs []*mexpr
+	for i := 0; i < 2+g.r.Intn(2); i++ {
+		e := g.target()
+		if e == nil {
+			return nil
+		}
+		if i > 0 && g.one(2) {
+			if p := g.path(to[0].t, true); p != nil && (p.op == "var" || p.a[0].op == "var") {
+				e = p
+			}
+		}
+		way := mway(e)
+		for _, t := range to {
+			if w := mway(t); slices.Contains(way[:len(way)-1], w[len(w)-1]) {
+				return nil // refused: it is not clear which place e is
+			}
+		}
+		to = append(to, e)
+	}
+	for i, e := range to {
+		if o := to[(i+1)%len(to)]; o.t == e.t && !g.one(4) {
+			vs = append(vs, o)
+		} else {
+			vs = append(vs, g.expr(e.t, 1))
+		}
+	}
+	return &mstmt{op: "setall", n: len(to), e: append(to, vs...)}
+}
+
+// mway names the places on the way to a target, as SPEC §4.3 does.
+func mway(e *mexpr) []string {
+	switch e.op {
+	case "field":
+		return append(mway(e.a[0]), "."+e.s)
+	case "index":
+		way := mway(e.a[0])
+		return append(way, way[len(way)-1]+"[]")
+	}
+	return []string{e.s}
+}
+
 func (g *mgen) target() *mexpr {
 	for i := 0; i < 10; i++ {
 		t := g.scalar()
@@ -277,7 +340,7 @@ func (g *mgen) stmt() []*mstmt {
 	case k == 22:
 		if g.depth == 0 && g.loops == 0 && g.fn.name != "f" && g.one(2) {
 			s := g.effect()
-			if s != nil && s.op == "set" && s.e[0].op == "index" && !isPlain(s.e[0].a[1]) {
+			if s != nil && slices.ContainsFunc(s.targets(), func(e *mexpr) bool { return !isPlain(e) }) {
 				return one(s) // the target of a deferred assignment cannot have a call
 			}
 			if s != nil {
@@ -408,8 +471,10 @@ func (g *mgen) rangeLoop() (out []*mstmt) {
 	}
 	whole, part := false, false
 	eachStmt(body, func(b *mstmt) {
-		if b.op == "set" && root(b.e[0]) == over.s {
-			whole, part = whole || b.e[0].op == "var", part || b.e[0].op != "var"
+		for _, e := range b.targets() {
+			if root(e) == over.s {
+				whole, part = whole || e.op == "var", part || e.op != "var"
+			}
 		}
 		for _, n := range b.ss {
 			whole = whole || b.op == "multiset" && n == over.s

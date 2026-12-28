@@ -7,7 +7,7 @@ func main() {
     var go_t1 i64 = 0
     k = 0
     for (k < 2) {
-        r = (r + ("outer loop top k" + " " + i64_to_str(k) + "\n"))
+        r += ("outer loop top k" + " " + i64_to_str(k) + "\n")
         if (k != 0) {
             assert(false, "panic: k not zero")
         }
@@ -16,9 +16,9 @@ func main() {
             if (i != 0) {
                 assert(false, "panic: i not zero")
             }
-            r = (r + ("inner loop top i" + " " + i64_to_str(i) + "\n"))
+            r += ("inner loop top i" + " " + i64_to_str(i) + "\n")
             if true {
-                r = (r + "do break\n")
+                r += "do break\n"
                 go_t1 = 1
                 break
             }
@@ -29,7 +29,7 @@ func main() {
         }
         k = (k + 1)
     }
-    r = (r + "broke\n")
+    r += "broke\n"
     var expect str = "outer loop top k 0\ninner loop top i 0\ndo break\nbroke\n"
     if (r != expect) {
         print_str(r)

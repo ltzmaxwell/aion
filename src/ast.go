@@ -218,6 +218,7 @@ type VarDeclStmt struct {
 	Ghost     bool // true for `ghost var`/`ghost let`/`ghost x :=` (erased in C)
 	Secret    bool // true for `@secret var`/`@secret let` (static non-interference / taint tracking)
 	OrderTemp bool // true for compiler-hoisted evaluation-order temporaries
+	OneUse    bool // a helper variable that one later assignment stores; it lets go of its value there
 	MoveTemp  bool // true for compiler-generated single-use ownership transfer from an inner-scope temp
 	RangeOf   bool // Init is the length of what a `range` loop runs over, which must be a slice
 	Name      string
@@ -318,6 +319,16 @@ type BinaryExpr struct {
 	Left  Expr
 	Right Expr
 	Span  Span
+	// RightFirst is set in `x += v`, where x is read after v is computed (SPEC §3.5).
+	RightFirst bool
+}
+
+// inOrder gives the two operands in the order in which they are computed.
+func (e *BinaryExpr) inOrder() (first, second *Expr) {
+	if e.RightFirst {
+		return &e.Right, &e.Left
+	}
+	return &e.Left, &e.Right
 }
 
 func (e *BinaryExpr) exprSpan() Span { return e.Span }
@@ -497,6 +508,7 @@ type MultiVarDeclStmt struct {
 	NameSpans []Span
 	Init      Expr
 	Span      Span
+	OneUse    bool // as in VarDeclStmt
 }
 
 func (s *MultiVarDeclStmt) stmtSpan() Span { return s.Span }

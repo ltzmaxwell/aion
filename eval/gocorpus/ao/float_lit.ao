@@ -11,7 +11,7 @@ func pow10(v_pow1 i64) f64 {
 }
 func close(da f64, ia i64, ib i64, v_pow2 i64, mut bad bool) bool {
     var db f64 = (f64(ia) / f64(ib))
-    db = (db * pow10(v_pow2))
+    db *= pow10(v_pow2)
     if ((da == 0.0) || (db == 0.0)) {
         if ((da == 0.0) && (db == 0.0)) {
             return true

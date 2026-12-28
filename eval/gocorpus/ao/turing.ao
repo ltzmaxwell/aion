@@ -10,7 +10,7 @@ func scan(dir i64, mut pc i64) {
         case 91:
             nest = (nest + 1)
         }
-        pc = (pc + dir)
+        pc += dir
     }
 }
 func main() {
@@ -29,7 +29,7 @@ func main() {
         case 45:
             a[p] = (a[p] - 1)
         case 46:
-            r = (r + go_rune(i64(a[p])))
+            r += go_rune(i64(a[p]))
         case 91:
             if (a[p] == 0) {
                 scan(1, mut pc)

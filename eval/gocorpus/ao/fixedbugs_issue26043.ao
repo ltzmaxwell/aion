@@ -6,7 +6,7 @@ func f() {
     var b bool = false
     if b {
         b = !(b)
-        s1 = (s1 + "a")
+        s1 += "a"
     }
     var s2 str = ""
     var i i64 = 0
@@ -17,7 +17,7 @@ func f() {
         i = 1
     }
     for (j < 0) {
-        j = (j + i)
+        j += i
     }
 }
 func main() {

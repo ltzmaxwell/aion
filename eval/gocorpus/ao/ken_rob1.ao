@@ -26,7 +26,7 @@ func (v_list2 Ref[List]) Print() str {
     var r str = ""
     var v_i1 Ref[ListItem] = v_list2.head
     for (v_i1 != nil) {
-        r = (r + v_i1.item.Print())
+        r += v_i1.item.Print()
         v_i1 = v_i1.next
     }
     return r

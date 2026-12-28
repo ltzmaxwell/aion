@@ -157,8 +157,8 @@ func lexForFmt(src string) []fmtTok {
 			continue
 		}
 		// 3-char operator
-		if i+2 < n && src[i:i+3] == "==>" {
-			toks = append(toks, fmtTok{Kind: fTokOp, Raw: "==>", Line: line})
+		if i+2 < n && (src[i:i+3] == "==>" || src[i:i+3] == "<<=" || src[i:i+3] == ">>=") {
+			toks = append(toks, fmtTok{Kind: fTokOp, Raw: src[i : i+3], Line: line})
 			i += 3
 			continue
 		}
@@ -166,7 +166,7 @@ func lexForFmt(src string) []fmtTok {
 		if i+1 < n {
 			two := src[i : i+2]
 			switch two {
-			case ":=", "??", "++", "--", "+=", "-=", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>":
+			case ":=", "??", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>":
 				toks = append(toks, fmtTok{Kind: fTokOp, Raw: two, Line: line})
 				i += 2
 				continue
@@ -187,7 +187,7 @@ func lexForFmt(src string) []fmtTok {
 
 func isBinaryOpStr(s string) bool {
 	switch s {
-	case "+", "*", "/", "%", "=", ":=", "+=", "-=", "==", "!=", "<", "<=", ">", ">=",
+	case "+", "*", "/", "%", "=", ":=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "==", "!=", "<", "<=", ">", ">=",
 		"&&", "||", "??", "==>", "=>", "->", "|", "^", "&", "<<", ">>":
 		return true
 	}

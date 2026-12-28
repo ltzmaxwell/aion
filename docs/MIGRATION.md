@@ -19,6 +19,7 @@ To compare old and new behaviour, keep the old compiler beside the new one and r
 | :--- | :--- | :--- |
 | `P{b: next(mut x), a: next(mut x)}` | fields ran in the order of the `type` | in the order written; everything runs left to right (SPEC §3.5) |
 | `xs[next(mut i)] += 1` | `next` ran twice | once |
+| `n += f()`, `f` changes `n` | the change was lost | `n` is read after `f`, as Go does; the same for `-=` and for a field that `f` changes |
 | `defer f(i)` in a loop | ran once | once per pass, last first; all read `i` as it is at the end |
 | `n == 9007199254740992.0`, `n` an `i64` | `n` was rounded first | exact |
 | `switch x { case y: }`, `x` an `i8`, `y` an `i64` | `y` was cut to an `i8` first: 256 matched 0 | exact, as `x == y` |

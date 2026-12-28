@@ -2854,6 +2854,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			cv := g.coerce(c, t, ty)
 			g.flushPre(indent)
 			v := g.declare(s.Name, ty)
+			v.oneUse = s.OneUse
 			if s.OrderTemp && strings.HasPrefix(ty, "ref:") && g.isMutRef(s.Init) {
 				v.mutRef = true
 			}
@@ -2866,6 +2867,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				sc := g.scopes[len(g.scopes)-1]
 				sc.ownedRC = append(sc.ownedRC, rcTemp{name: v.c, ty: ty})
 			}
+			g.dropOneUse(s.Init, indent)
 			g.flushTemps(indent)
 		case *MultiVarDeclStmt:
 			ce, ok := s.Init.(*CallExpr)
@@ -2886,6 +2888,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 					continue
 				}
 				v := g.declare(nm, tys[i])
+				v.oneUse = s.OneUse
 				fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(tys[i]), v.c, fld)
 				if g.isManagedRC(tys[i]) {
 					sc.ownedRC = append(sc.ownedRC, rcTemp{name: v.c, ty: tys[i]})
@@ -2971,6 +2974,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			} else {
 				fmt.Fprintf(buf, "%s%s = %s;\n", indent, lhs, cv)
 			}
+			g.dropOneUse(s.Value, indent)
 			g.flushTemps(indent)
 		case *FieldAssignStmt:
 			bt := g.lookup(s.Base, s.Span)
@@ -3026,6 +3030,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				fmt.Fprintf(buf, "%s    %s = _fval;\n%s}\n", indent, target, indent)
 			}
 			g.refRules(s, indent)
+			g.dropOneUse(s.Value, indent)
 			g.flushTemps(indent)
 		case *IndexAssignStmt:
 			bt := g.lookup(s.Base, s.Span)
@@ -3063,6 +3068,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 					g.flushPre(indent)
 					fmt.Fprintf(buf, "%s{ int64_t _ix = %s; %s _iv = %s; %s%s(%s_cow(%s), _ix, _iv); }\n", indent, idx, cType(et), vcv, cType(bt), setFn, cType(bt), addr)
 				}
+				g.dropOneUse(s.Value, indent)
 				g.flushTemps(indent)
 				break
 			}
@@ -3310,6 +3316,9 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			g.emitScopeCleanup(buf, inner, withScope)
 			g.scopes = g.scopes[:len(g.scopes)-1]
 			fmt.Fprintf(buf, "%s}\n", indent)
+			if s.Assign {
+				g.dropOneUse(storedValue(s.Body[len(s.Body)-1]), indent)
+			}
 		case *ExprStmt:
 			g.discard(s.Expr, indent)
 		}
@@ -4176,7 +4185,8 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			}
 			return fmt.Sprintf("((%s) %s (%s))", lc, ex.Op, rc), "bool"
 		}
-		defer g.pinExprs(ex.Left, ex.Right)()
+		first, second := ex.inOrder()
+		defer g.pinExprs(*first, *second)()
 		lc, lt := g.expr(ex.Left)
 		rc, rt := g.expr(ex.Right)
 		if am := g.meaning.Arith[ex]; am != nil && am.Mode == ArithExact {

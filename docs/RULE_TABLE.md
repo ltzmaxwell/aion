@@ -228,6 +228,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | order-index-before-value | yes | - | silent | yes | refused | refused | refused |
 | order-returns | yes | - | yes | yes | refused | refused | refused |
 | compound-index-once | yes | - | silent | yes | refused | refused | refused |
+| compound-reads-late | yes | - | yes | yes | refused | refused | refused |
 | short-circuit | yes | - | part | yes | yes | yes | refused |
 | short-circuit-implies | yes | yes | part | yes | yes | yes | refused |
 | map-order | yes | - | silent | yes | yes | refused | refused |
@@ -265,6 +266,14 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | inner-block-hides | yes | - | yes | yes | yes | yes | yes |
 | inner-loop-hides | yes | - | silent | silent | yes | refused | refused |
 | compound-assign | yes | - | yes | yes | yes | yes | yes |
+| compound-operators | yes | - | yes | yes | yes | yes | yes |
+| compound-bits | yes | - | silent | silent | yes | refused | refused |
+| compound-divide-by-zero | yes | - | yes | yes | yes | yes | refused |
+| several-variables | yes | - | yes | yes | yes | yes | yes |
+| several-elements | yes | - | silent | yes | yes | refused | refused |
+| several-from-a-call | yes | - | silent | yes | yes | refused | refused |
+| several-unclear-place | yes | - | - | - | - | - | - |
+| several-wrong-count | yes | - | - | - | - | - | - |
 | field-assign | yes | - | yes | yes | yes | refused | yes |
 | field-assign-overflow | yes | - | yes | yes | yes | refused | yes |
 | element-assign | yes | - | silent | yes | yes | refused | refused |

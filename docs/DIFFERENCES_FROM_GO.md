@@ -93,19 +93,21 @@ Go picks a new order each time, so a correct Go program does not notice.
 ### Everything is computed from left to right, also a variable before a call (SPEC §3.5)
 
 Go's rules leave open whether `n` is read before or after a call that changes it; its compiler reads it after.
-Aion always reads it first, so the change is lost. `x.f += v` means `x.f = x.f + v` in the same way.
+Aion always reads it first. (`n += f()` reads `n` last in both.)
 
 ```go
 n := 10
-n += func() int { n = 15; return 1 }()
+n = n + func() int { n = 15; return 1 }()
 fmt.Print(n) // prints 16
 ```
 ```aion
 var n = 10
-n += func() i64 { n = 15
+n = n + func() i64 { n = 15
     return 1 }()
 print_i64(n) // prints 11
 ```
+
+The same holds for an index: in `xs[i] += f()`, Aion reads `i` before the call, Go's compiler after it.
 
 ### `std/regexp` takes the longest match, and works on bytes
 
@@ -135,7 +137,8 @@ You cannot miss these, so this is only a list of what to write.
 | :--- | :--- |
 | `int`, `string`, `byte`, `float64`, `map[K]V`, `*T` | `i64`, `str`, `u8`, `f64`, `Map[K, V]`, `Ref[T]` |
 | `var x int` | `var x i64 = 0` |
-| `var a, b = 1, 2`; `a, b = b, a` | one variable at a time; `a, b := 1, 2` is accepted |
+| `var a, b = 1, 2` | one variable at a time; `a, b := 1, 2` and `a, b = b, a` are accepted |
+| `p, p.next = p.next, nil`: the first target changes where the second is | two assignments, one below the other |
 | `for i := 0; i < n; i++ { … }`; `for range n` | `var i = 0`, then `for i < n { …; i += 1 }` |
 | `if x := f(); x > 0 { … }` | `x := f()` on the line before |
 | `m[k]`, `v, ok := m[k]`, `m[k] = v`, `delete(m, k)` | `map_get(m, k)`, `map_has(m, k)`, `map_set(mut m, k, v)`, `map_del(mut m, k)` |

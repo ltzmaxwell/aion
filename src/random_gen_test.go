@@ -575,8 +575,8 @@ func (g *mgen) tries(s *mstmt) {
 		}
 	}
 	eachStmt([]*mstmt{s}, func(s *mstmt) {
-		if s.op == "set" {
-			ban[root(s.e[0])] = true
+		for _, e := range s.targets() {
+			ban[root(e)] = true
 		}
 	})
 	switch s.op {

@@ -4,7 +4,7 @@ func main() {
     var s i64 = 0
     for _, go_t2 := range ([]i64{1}) {
         var v i64 = go_t2
-        s = (s + v)
+        s += v
     }
     if (s != 1) {
         print_str("BUG: s =" + " " + i64_to_str(s) + "\n")
