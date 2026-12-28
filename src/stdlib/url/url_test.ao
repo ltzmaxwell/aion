@@ -80,6 +80,9 @@ func test_the_host_is_never_misread() {
 func test_printing_keeps_the_parts() {
     assert(printed("/%2Fevil.com/x") == "/%2Fevil.com/x", "an escaped slash stays escaped")
     assert(printed("http://h/a%2Fb/c%3Fd") == "http://h/a%2Fb/c%3Fd", "escaped delimiters")
+    assert(printed("/a#x%41?é") == "/a#x%41?é" && parse_ok("#x%41").Fragment == "xA", "fragment")
+    assert(host_of("///evil.com/") == "" && printed("///evil.com/") == "/%2F/evil.com/", "three slashes are a path")
+    assert(host_of("a:b") == "" && host_of("1a:b") == "error" && host_of(":80") == "error", "colon first")
     assert(printed("x%3Ay/z") == "x%3Ay/z", "escaped colon")
     var u URL = URL{Path: "//evil.com/x"}
     assert(u.ToStr() == "/%2Fevil.com/x", "a path never turns into a host")

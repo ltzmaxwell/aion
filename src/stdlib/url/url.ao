@@ -16,6 +16,7 @@ type URL struct {
     RawPath str
     RawQuery str
     Fragment str
+    RawFragment str
 }
 
 func hex_val(b i64) i64
@@ -238,7 +239,7 @@ func check_authority_part(s str, is_user bool) bool {
                 return false
             }
             i = i + 2
-        } else if !is_unreserved(b) && !is_sub_delim(b) && b < 128 && !(is_user && (b == 58 || b == 64)) {
+        } else if !is_unreserved(b) && !is_sub_delim(b) && (b < 128 || is_user) && !(is_user && (b == 58 || b == 64)) {
             return false
         }
         i++
@@ -365,7 +366,11 @@ func Parse(raw str) Result[URL, errors.Error] {
     // 1. Fragment (#...)
     var hash i64 = str_find(rest, "#")
     if hash >= 0 {
-        u.Fragment = str_slice(rest, hash + 1, len(rest))
+        raw_fragment := str_slice(rest, hash + 1, len(rest))
+        u.Fragment = PathUnescape(raw_fragment)?
+        if PathEscape(u.Fragment) != raw_fragment {
+            u.RawFragment = raw_fragment
+        }
         rest = str_slice(rest, 0, hash)
     }
     // 2. Query (?...)
@@ -391,8 +396,17 @@ func Parse(raw str) Result[URL, errors.Error] {
             rest = str_slice(rest, col + 1, len(rest))
         }
     }
+    if len(u.Scheme) == 0 {
+        // Go refuses this too: the text before the colon would read as a scheme.
+        slash := str_find(rest, "/")
+        colon := str_find(rest, ":")
+        if colon >= 0 && (slash < 0 || colon < slash) {
+            return Result[URL, errors.Error].Err(errors.Invalid("the first part of the path in URL contains a colon"))
+        }
+    }
     // 4. Authority (//[user@]host[:port])
-    if len(rest) >= 2 && str_slice(rest, 0, 2) == "//" {
+    triple := len(u.Scheme) == 0 && len(rest) >= 3 && str_slice(rest, 0, 3) == "///"
+    if !triple && len(rest) >= 2 && str_slice(rest, 0, 2) == "//" {
         rest = str_slice(rest, 2, len(rest))
         var slash i64 = str_find(rest, "/")
         var auth str = rest
@@ -455,18 +469,23 @@ func escape_bytes(s str, unsafe str) str {
 }
 
 // path_text is the path as ToStr prints it.
-func (u URL) path_text() str {
-    if len(u.RawPath) > 0 && escape_bytes(u.RawPath, "?#") == u.RawPath {
-        match PathUnescape(u.RawPath) {
+// escaped_text gives raw when it still stands for text, and else text escaped.
+func escaped_text(text str, raw str, unsafe str) str {
+    if len(raw) > 0 && escape_bytes(raw, unsafe) == raw {
+        match PathUnescape(raw) {
             Ok(back) => {
-                if back == u.Path {
-                    return u.RawPath
+                if back == text {
+                    return raw
                 }
             }
             Err(_) => {}
         }
     }
-    return PathEscape(u.Path)
+    return PathEscape(text)
+}
+
+func (u URL) path_text() str {
+    return escaped_text(u.Path, u.RawPath, "?#")
 }
 
 // ToStr prints the URL so that parse gives the same parts back.
@@ -504,7 +523,7 @@ func (u URL) ToStr() str {
         out = out + "?" + escape_bytes(u.RawQuery, "#")
     }
     if len(u.Fragment) > 0 {
-        out = out + "#" + escape_bytes(u.Fragment, "")
+        out = out + "#" + escaped_text(u.Fragment, u.RawFragment, "")
     }
     return out
 }

@@ -2,6 +2,7 @@ package bytes
 
 import "std/errors"
 import "std/io"
+import "std/strings"
 
 // Certified zero-GC `std/bytes`: CoW byte-slice utilities and `Buffer`
 // implementing `io.Reader` and `io.Writer` (0 Perceus RC leaks).
@@ -48,38 +49,6 @@ func CompareLens(a i64, b i64) i64
         return 1
     }
     return 0
-}
-
-func is_ascii_space(b u8) bool
-    ensures !result || b <= 32
-{
-    if b == 32 {
-        return true
-    }
-    if b >= 9 && b <= 13 {
-        return true
-    }
-    return false
-}
-
-func to_lower_byte(b u8) u8
-    ensures result >= 0
-    ensures result <= 255
-{
-    if b >= 65 && b <= 90 {
-        return u8(i64(b) + 32)
-    }
-    return b
-}
-
-func to_upper_byte(b u8) u8
-    ensures result >= 0
-    ensures result <= 255
-{
-    if b >= 97 && b <= 122 {
-        return u8(i64(b) - 32)
-    }
-    return b
 }
 
 func Equal(a []u8, b []u8) bool {
@@ -267,10 +236,7 @@ func Count(s []u8, sep []u8) i64 {
     var ns i64 = len(s)
     var nsep i64 = len(sep)
     if nsep == 0 {
-        if ns == 9223372036854775807 {
-            return ns
-        }
-        return ns + 1
+        return strings.Count(bytes_to_str(s), "")
     }
     var total i64 = 0
     var pos i64 = 0
@@ -319,35 +285,15 @@ func TrimSuffix(s []u8, suffix []u8) []u8 {
 }
 
 func TrimSpace(s []u8) []u8 {
-    var lo i64 = 0
-    var hi i64 = len(s)
-    for lo < hi && is_ascii_space(s[lo]) {
-        lo++
-    }
-    for hi > lo && is_ascii_space(s[hi - 1]) {
-        hi = hi - 1
-    }
-    return SliceRange(s, lo, hi)
+    return str_to_bytes(strings.TrimSpace(bytes_to_str(s)))
 }
 
 func ToLower(s []u8) []u8 {
-    var out []u8 = make([]u8, 0)
-    var i i64 = 0
-    for i < len(s) {
-        push(mut out, to_lower_byte(s[i]))
-        i++
-    }
-    return out
+    return str_to_bytes(strings.ToLower(bytes_to_str(s)))
 }
 
 func ToUpper(s []u8) []u8 {
-    var out []u8 = make([]u8, 0)
-    var i i64 = 0
-    for i < len(s) {
-        push(mut out, to_upper_byte(s[i]))
-        i++
-    }
-    return out
+    return str_to_bytes(strings.ToUpper(bytes_to_str(s)))
 }
 
 func Split(s []u8, sep []u8) []ByteChunk {
@@ -355,12 +301,8 @@ func Split(s []u8, sep []u8) []ByteChunk {
     var ns i64 = len(s)
     var nsep i64 = len(sep)
     if nsep == 0 {
-        var i i64 = 0
-        for i < ns {
-            var ch []u8 = make([]u8, 0)
-            push(mut ch, s[i])
-            push(mut out, ByteChunk{Data: ch})
-            i++
+        for _, ch := range strings.Split(bytes_to_str(s), "") {
+            push(mut out, ByteChunk{Data: str_to_bytes(ch)})
         }
         return out
     }
@@ -401,7 +343,7 @@ func Join(parts []ByteChunk, sep []u8) []u8 {
 
 func ReplaceAll(s []u8, old []u8, rep []u8) []u8 {
     if len(old) == 0 {
-        return Clone(s)
+        return str_to_bytes(strings.ReplaceAll(bytes_to_str(s), "", bytes_to_str(rep)))
     }
     parts := Split(s, old)
     return Join(parts, rep)
