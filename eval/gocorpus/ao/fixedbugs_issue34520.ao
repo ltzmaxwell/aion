@@ -1,0 +1,9 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue34520.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f() {
+    for true {
+    }
+}
+func main() {
+}

@@ -1,0 +1,14 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug505.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type I interface {
+    M() 
+}
+type S struct {
+    f I
+}
+func F(i I) S {
+    return S{f: i}
+}
+func main() {
+}

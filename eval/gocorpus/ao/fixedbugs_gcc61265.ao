@@ -1,0 +1,13 @@
+// Translated by src/go2ao from Go's test/fixedbugs/gcc61265.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type go_S1 struct {
+}
+func main() {
+    var B []i64 = []i64{}
+    var a []i64 = ([][]i64{B})[0]
+    _ = a
+    var D go_S1 = go_S1{}
+    var c go_S1 = ([]go_S1{D})[0]
+    _ = c
+}

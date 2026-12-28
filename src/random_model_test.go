@@ -327,6 +327,8 @@ func (p *mprinter) expr(e *mexpr, depth int) string {
 		return p.expr(e.a[0], depth) + "." + e.s + "(" + p.list(e.a[1:], depth) + ")"
 	case "apply":
 		return e.s + "(" + p.list(e.a, depth) + ")"
+	case "callnow":
+		return p.expr(e.a[0], depth) + "(" + p.list(e.a[1:], depth) + ")"
 	case "struct":
 		var fs []string
 		for i, k := range e.n {
@@ -346,7 +348,11 @@ func (p *mprinter) expr(e *mexpr, depth int) string {
 	case "func":
 		q := &mprinter{line: p.line + 1}
 		q.block(e.body, depth+1)
-		return "func(" + e.s + " i64) i64 {\n" + q.sb.String() + strings.Repeat("    ", depth) + "}"
+		param := ""
+		if e.s != "" {
+			param = e.s + " i64"
+		}
+		return "func(" + param + ") i64 {\n" + q.sb.String() + strings.Repeat("    ", depth) + "}"
 	}
 	panic("print " + e.op)
 }
@@ -953,9 +959,17 @@ func (m *machine) eval(e *mexpr, env *menv, fr *mframe) mval {
 		return &mboxed{e.a[0].t, m.eval(e.a[0], env, fr)}
 	case "func":
 		return &mclosure{fn: e, home: captured(e, env)}
-	case "apply":
-		v := m.eval(e.a[0], env, fr)
-		c := (*env.find(e.s)).(*mclosure)
+	case "apply", "callnow":
+		var c *mclosure
+		if e.op == "apply" {
+			c = (*env.find(e.s)).(*mclosure)
+		} else {
+			c = m.eval(e.a[0], env, fr).(*mclosure)
+		}
+		var v mval
+		if e.op == "apply" || len(e.a) > 1 {
+			v = m.eval(e.a[len(e.a)-1], env, fr)
+		}
 		if c.named != nil {
 			return m.call(c.named, []*mexpr{{op: "lit", t: tI64, v: v}}, env, fr)[0]
 		}

@@ -1,0 +1,10 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug203.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func go_init1(mut s []str) {
+    s = []str{"now", "is", "the", "time", "to", "fix", "this", "bug"}
+}
+func main() {
+    var s []str = make([]str, 8)
+    _ = s
+    go_init1(mut s)
+}

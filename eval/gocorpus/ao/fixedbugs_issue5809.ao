@@ -1,0 +1,25 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue5809.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    const d16 = "0123456789ABCDEF"
+    var k i64 = 4660
+    var x []u8 = make([]u8, 4)
+    x[0] = u8((d16)[(i64(i64(k) >> i64(12)) & 15)])
+    x[1] = u8((d16)[(i64(i64(k) >> i64(8)) & 15)])
+    x[2] = u8((d16)[(i64(i64(k) >> i64(4)) & 15)])
+    x[3] = u8((d16)[(k & 15)])
+    if !go_eq_aau8(x, []u8{49, 50, 51, 52}) {
+        _ = x
+        print_str("<go2ao: not a number, string or bool>" + "\n")
+        assert(false, "panic: x != [4]byte{'1','2','3','4'}")
+    }
+}
+
+func go_eq_aau8(a []u8, b []u8) bool {
+    for i, x := range a {
+        if !(x == b[i]) {
+            return false
+        }
+    }
+    return true
+}

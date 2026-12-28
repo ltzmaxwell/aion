@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue40746.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f(go_t1 u8, b bool) u8 {
+    var x u8 = go_t1
+    var c u8 = 0
+    if b {
+        c = 1
+    }
+    if (i8(c) < 0) {
+        x = (x + 1)
+    }
+    return x
+}
+func main() {
+}

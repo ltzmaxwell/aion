@@ -1,0 +1,17 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug167.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type T struct {
+    x i64
+}
+type v_T1 struct {
+    x f64
+}
+func f1() {
+}
+func f2() {
+}
+func main() {
+    f1()
+    f2()
+}

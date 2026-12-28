@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue34395.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var v_test1 []u8 = func() []u8 {
+        var go_t1 []u8 = make([]u8, 104857600)
+        go_t1[0] = 42
+        return go_t1
+    }()
+    if (v_test1[0] != 42) {
+        assert(false, "panic: bad")
+    }
+}

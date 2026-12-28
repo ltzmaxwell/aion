@@ -1,0 +1,17 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue19696.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type s struct {
+    a i64
+    b i64
+    c i64
+    d i64
+    e i64
+}
+func f() {
+    var i i64 = 0
+    var arr []s = []s{}
+    arr[i].a = (arr[i].a + 1)
+}
+func main() {
+}

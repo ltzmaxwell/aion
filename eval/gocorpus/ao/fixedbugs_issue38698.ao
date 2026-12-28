@@ -1,0 +1,13 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue38698.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func ff(x str) bool {
+    var v_x1 i64 = 0
+    _ = v_x1
+    return (x == "")
+}
+func h(a str) bool {
+    return ff(a)
+}
+func main() {
+}

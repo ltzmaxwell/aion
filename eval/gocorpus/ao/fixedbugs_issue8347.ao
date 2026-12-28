@@ -1,0 +1,26 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue8347.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var c Chan[bool] = make(Chan[bool], 1)
+    var ok bool = true
+    var i i64 = 0
+    for (i < 12) {
+        let go_t1 Chan[bool] = c
+        switch chan_select(0, go_t1) {
+        case 0:
+            _, go_t2 := chan_recv(go_t1)
+            ok = go_t2
+            if ((i < 10) && !(ok)) {
+                assert(false, "panic: BUG")
+            }
+        default:
+        }
+        if ((i < 10) && !(ok)) {
+            assert(false, "panic: BUG")
+        }
+        if ((i >= 10) && ok) {
+            chan_close(c)
+        }
+        i = (i + 1)
+    }
+}

@@ -1,0 +1,15 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug425.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var s str = "hello"
+    print_str(go_bool((s == "")) + "\n")
+    print_str(go_bool(((s + "world") == "world")) + "\n")
+}
+
+func go_bool(b bool) str {
+    if b {
+        return "true"
+    }
+    return "false"
+}

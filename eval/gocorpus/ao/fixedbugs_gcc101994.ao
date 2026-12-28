@@ -1,0 +1,10 @@
+// Translated by src/go2ao from Go's test/fixedbugs/gcc101994.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type Empty struct {
+}
+func F() (i64, Empty) {
+    return 0, Empty{}
+}
+func main() {
+}

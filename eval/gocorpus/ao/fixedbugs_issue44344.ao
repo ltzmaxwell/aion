@@ -1,0 +1,23 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue44344.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var pv []i64 = []i64{3, 4, 5}
+    if (pv[1] != 9) {
+        pv = append(pv, 9)
+    }
+    var tryit bool = func() bool {
+        var lpv i64 = len(pv)
+        if (lpv == 101) {
+            return false
+        }
+        var worst i64 = pv[(pv[1] & 1)]
+        if (worst != 101) {
+            return true
+        }
+        return false
+    }()
+    if tryit {
+        print_str(i64_to_str(pv[0]) + "\n")
+    }
+}

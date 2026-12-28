@@ -1,0 +1,28 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug441.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var did i64 = 0
+    foo(side(mut did))
+    foo2(side(mut did), side(mut did))
+    foo3(side(mut did), side(mut did))
+    go_T_m1(i64(side(mut did)))
+    go_T_m2(1, side(mut did))
+    const want = 7
+    if (did != want) {
+        print_str("BUG: missing" + " " + i64_to_str((want - did)) + " " + "calls" + "\n")
+    }
+}
+func foo(go_t1 i64) {
+}
+func foo2(go_t2 i64, go_t3 i64) {
+}
+func foo3(go_t4 i64, go_t5 i64) {
+}
+func go_T_m1(go_t6 i64) {
+}
+func go_T_m2(t i64, go_t8 i64) {
+}
+func side(mut did i64) i64 {
+    did = (did + 1)
+    return 1
+}

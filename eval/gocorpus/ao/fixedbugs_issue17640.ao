@@ -1,0 +1,40 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue17640.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type TwoInts struct {
+    x i64
+    y i64
+}
+func f(v_x1 i64, mut results str) i64 {
+    results = (results + ("_" + i64_to_str(v_x1)))
+    return v_x1
+}
+func main() {
+    var results str = ""
+    _ = func() []i64 {
+        var go_t1 []i64 = make([]i64, 19)
+        go_t1[1] = f(1, mut results)
+        go_t1[0] = f(0, mut results)
+        go_t1[2] = f(2, mut results)
+        go_t1[3] = 6
+        go_t1[4] = 7
+        return go_t1
+    }()
+    _ = func() []i64 {
+        var go_t2 []i64 = make([]i64, 2)
+        go_t2[1] = f(4, mut results)
+        go_t2[0] = f(3, mut results)
+        return go_t2
+    }()
+    _ = TwoInts{y: f(6, mut results), x: f(5, mut results)}
+    _ = func() Map[i64, i64] {
+        var go_t3 = make(Map[i64, i64])
+        map_set(mut go_t3, f((f(9, mut results) + 1), mut results), f(8, mut results))
+        map_set(mut go_t3, 0, f(7, mut results))
+        map_set(mut go_t3, f(22, mut results), (-1))
+        return go_t3
+    }()
+    if (results != "_1_0_2_4_3_6_5_9_10_8_7_22") {
+        print_str(("unexpected: " + results + "\n"))
+        assert(false, "panic: fail")
+    }
+}

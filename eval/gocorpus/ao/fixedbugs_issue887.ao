@@ -1,0 +1,31 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue887.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f(x u8, y u64) {
+    var r u8 = 0
+    switch y {
+    case 1:
+        r = u8(i64(x) << i64(y))
+    case 2:
+        r = u8(i64(x) << i64(y))
+    case 3:
+        r = u8(i64(x) << i64(y))
+    case 4:
+        r = u8(i64(x) << i64(y))
+    case 5:
+        r = u8(i64(x) << i64(y))
+    case 6:
+        r = u8(i64(x) << i64(y))
+    case 7:
+        r = u8(i64(x) << i64(y))
+    case 8:
+        r = u8(i64(x) << i64(y))
+    case 9:
+        r = u8(i64(x) << i64(y))
+    case 10:
+        r = u8(i64(x) << i64(y))
+    }
+    _ = r
+}
+func main() {
+}

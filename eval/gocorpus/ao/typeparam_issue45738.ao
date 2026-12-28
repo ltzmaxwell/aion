@@ -1,0 +1,13 @@
+// Translated by src/go2ao from Go's test/typeparam/issue45738.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f[T any]() {
+    var x i64 = 5
+    g := func() i64 {
+        return x
+    }
+    g()
+}
+func main() {
+    f[i64]()
+}

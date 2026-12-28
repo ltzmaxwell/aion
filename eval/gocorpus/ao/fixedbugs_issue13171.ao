@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue13171.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(x f64, z []u8) f64 {
+    var y f64 = (x + 5.0)
+    return g(z, y)
+}
+func g(b []u8, v_y1 f64) f64 {
+    return v_y1
+}
+func main() {
+    var z []u8 = make([]u8, 64)
+    var got f64 = f(5.0, z)
+    if (got != 10.0) {
+        _ = got
+        print_str(("want 10, got " + "<go2ao: verb f>"))
+        assert(false, "panic")
+    }
+}

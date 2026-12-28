@@ -1,0 +1,23 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue65808.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type Stringer interface {
+    String() str
+}
+type stringer struct {
+}
+type foo struct {
+    stringers []stringer
+}
+func (go_t1 stringer) String() str {
+    return ""
+}
+func toString(s Stringer) str {
+    return s.String()
+}
+func go_stringers_toStrings(v []stringer) []str {
+    return []str{toString(v[0]), toString(v[1])}
+}
+func main() {
+    _ = make([]stringer, 2)
+}

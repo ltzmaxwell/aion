@@ -1,0 +1,13 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue11750.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    v_fn1 := func(names str) {
+    }
+    func(v_names1 []str) {
+        for _, go_t2 := range v_names1 {
+            var name str = go_t2
+            v_fn1(name)
+        }
+    }([]str{"one", "two"})
+}

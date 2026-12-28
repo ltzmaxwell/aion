@@ -1,0 +1,9 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue52020.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type go_S1 struct {
+    v_1 []i8
+}
+func main() {
+    _ = go_S1{v_1: make([]i8, 1)}
+}

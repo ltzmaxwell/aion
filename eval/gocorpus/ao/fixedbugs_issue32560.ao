@@ -1,0 +1,38 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue32560.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func a(x i32) {
+    if (x != (-1)) {
+        print_str(i64_to_str(1))
+        assert(false, "panic")
+    }
+    if ((x > 0) || (x != (-1))) {
+        print_str(i64_to_str(2))
+        assert(false, "panic")
+    }
+}
+func b(x i32) {
+    if (x != (-1)) {
+        print_str(i64_to_str(3))
+        assert(false, "panic")
+    }
+    if (x > 0) {
+        print_str(i64_to_str(4))
+        assert(false, "panic")
+    }
+}
+func c(x i32) {
+    if ((x > 0) || (x != (-1))) {
+        print_str(i64_to_str(5))
+        assert(false, "panic")
+    }
+    if ((x > 0) || (x != (-1))) {
+        print_str(i64_to_str(6))
+        assert(false, "panic")
+    }
+}
+func main() {
+    var x i32 = (-1)
+    a(x)
+    b(x)
+    c(x)
+}

@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue54911.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type go_S1 struct {
+}
+func go_Set_Add[v_T1 comparable](s Map[v_T1, go_S1]) Map[v_T1, go_S1] {
+    return s
+}
+func go_Set_Copy[v_T2 comparable](v_s1 Map[v_T2, go_S1]) Map[v_T2, go_S1] {
+    return go_Set_Add[v_T2](v_s1)
+}
+func main() {
+    _ = func() Map[i64, go_S1] {
+        var go_t3 = make(Map[i64, go_S1])
+        map_set(mut go_t3, 42, go_S1{})
+        return go_t3
+    }()
+}

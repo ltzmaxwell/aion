@@ -1,0 +1,9 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue12686.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f(i u64) u64 {
+    var x []u64 = []u64{u64(u64(1) << u64(i))}
+    return x[0]
+}
+func main() {
+}

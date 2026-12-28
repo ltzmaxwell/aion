@@ -1,0 +1,60 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue26495.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func checkorder(order i64, mut i i64) {
+    if (i != order) {
+        assert(false, "panic: FAIL: wrong evaluation order")
+    }
+    i = (i + 1)
+}
+func A(mut i i64) bool {
+    checkorder(1, mut i)
+    return true
+}
+func B(mut i i64) bool {
+    checkorder(2, mut i)
+    return true
+}
+func C(mut i i64) bool {
+    checkorder(5, mut i)
+    return false
+}
+func D() bool {
+    assert(false, "panic: FAIL: D should not be called")
+    assert(false, "unreachable")
+}
+func E(mut i i64) i64 {
+    checkorder(3, mut i)
+    return 0
+}
+func F(mut i i64) i64 {
+    checkorder(0, mut i)
+    return 0
+}
+func G(go_t1 bool, mut i i64) i64 {
+    checkorder(9, mut i)
+    return 0
+}
+func H(go_t2 i64, go_t3 bool, go_t4 i64, mut i i64) i64 {
+    checkorder(7, mut i)
+    return 0
+}
+func I(go_t5 i64, mut i i64) bool {
+    checkorder(8, mut i)
+    return true
+}
+func J(mut i i64) i64 {
+    checkorder(4, mut i)
+    return 0
+}
+func K(mut i i64) i64 {
+    checkorder(6, mut i)
+    return 0
+}
+func L(mut i i64) i64 {
+    checkorder(10, mut i)
+    return 0
+}
+func main() {
+    var i i64 = 0
+    _ = ((F(mut i) + G(((A(mut i) && B(mut i)) && I((E(mut i) + H(J(mut i), (C(mut i) && D()), K(mut i), mut i)), mut i)), mut i)) + L(mut i))
+}

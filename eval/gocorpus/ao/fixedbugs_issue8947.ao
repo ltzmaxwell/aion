@@ -1,0 +1,45 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue8947.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type T struct {
+    V i64
+}
+func f1() {
+    var p []i64 = []i64{0, 1}
+    var go_t1 []i64 = p
+    switch {
+    case go_eq_aai64(go_t1, []i64{0, 0}):
+        assert(false, "panic: wrong1")
+    case go_eq_aai64(go_t1, []i64{0, 1}):
+    default:
+        assert(false, "panic: wrong2")
+    }
+    if go_eq_aai64(p, ([]i64{0, 0})) {
+        assert(false, "panic: wrong3")
+    } else if go_eq_aai64(p, ([]i64{0, 1})) {
+    } else {
+        assert(false, "panic: wrong4")
+    }
+}
+func f2(X i64) {
+    var x i64 = T{}.V
+    if (x != 0) {
+        assert(false, "panic: wrongx")
+    }
+    if (X != 0) {
+        assert(false, "panic: wrongX")
+    }
+}
+func main() {
+    var X i64 = T{}.V
+    f1()
+    f2(X)
+}
+
+func go_eq_aai64(a []i64, b []i64) bool {
+    for i, x := range a {
+        if !(x == b[i]) {
+            return false
+        }
+    }
+    return true
+}

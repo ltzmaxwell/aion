@@ -1,0 +1,23 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue77613.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var str1 str = "你好世界"
+    if !(go_has_suffix(str1, "世界")) {
+        print_str(i64_to_str(1))
+        assert(false, "panic")
+    }
+    var str2 str = "こんにちは"
+    if !(go_has_suffix(str2, "ちは")) {
+        print_str(i64_to_str(2))
+        assert(false, "panic")
+    }
+    var str3 str = "спасибо"
+    if !(go_has_suffix(str3, "ибо")) {
+        print_str(i64_to_str(3))
+        assert(false, "panic")
+    }
+}
+
+func go_has_suffix(s str, p str) bool {
+    return len(p) <= len(s) && s[len(s) - len(p):] == p
+}

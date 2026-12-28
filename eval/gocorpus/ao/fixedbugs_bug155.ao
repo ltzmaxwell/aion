@@ -1,0 +1,9 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug155.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f(a u64) u64 {
+    return u64(u64(a) << u64(9223372036854775808))
+}
+func main() {
+    f(1)
+}

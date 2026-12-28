@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug283.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type Point struct {
+    x i64
+    y i64
+}
+func dist(p0 Point, p1 Point) f64 {
+    return f64(((((p0.x - p1.x)) * ((p0.x - p1.x))) + (((p0.y - p1.y)) * ((p0.y - p1.y)))))
+}
+func main() {
+}

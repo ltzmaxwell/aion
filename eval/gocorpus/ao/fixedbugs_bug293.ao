@@ -1,0 +1,46 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug293.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func x() (i64, bool) {
+    var a i64 = 0
+    var b bool = false
+    func() {
+        defer func() {
+            a = (a + 1)
+        }()
+        go_t3, go_t4 := y()
+        a = go_t3
+        b = go_t4
+        return
+    }()
+    return a, b
+}
+func x2() (i64, bool) {
+    var v_a1 i64 = 0
+    var v_b1 bool = false
+    _ = v_b1
+    func() {
+        defer func() {
+            v_a1 = (v_a1 + 1)
+        }()
+        go_t7, go_t8 := y()
+        v_a1 = go_t7
+        v_b1 = go_t8
+        return
+    }()
+    return v_a1, v_b1
+}
+func y() (i64, bool) {
+    return 4, false
+}
+func main() {
+    go_t9, _ := x()
+    var v_a2 i64 = go_t9
+    if (v_a2 != 5) {
+        print_str("BUG" + " " + i64_to_str(v_a2) + "\n")
+    }
+    go_t10, _ := x2()
+    var v_a3 i64 = go_t10
+    if (v_a3 != 5) {
+        print_str("BUG" + " " + i64_to_str(v_a3) + "\n")
+    }
+}

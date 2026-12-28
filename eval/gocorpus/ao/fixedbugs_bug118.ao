@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug118.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func Send(c Chan[i64]) i64 {
+    switch 0 {
+    default:
+        return 1
+    }
+    return 2
+}
+func main() {
+}

@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/typeparam/issue47684.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f[G any]() i64 {
+    return func() i64 {
+        return func() i64 {
+            return 0
+        }()
+    }()
+}
+func main() {
+    f[i64]()
+}

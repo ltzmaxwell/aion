@@ -1,0 +1,14 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue19705.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f1() {
+    f2()
+}
+func f2() {
+    if false {
+        _ = func() {
+        }
+    }
+}
+func main() {
+}

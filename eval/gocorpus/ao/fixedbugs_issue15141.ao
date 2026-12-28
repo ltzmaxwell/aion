@@ -1,0 +1,24 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue15141.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var a []u8 = f(1, 99)
+    var b []u8 = g(268435454, 98)
+    var c []u8 = h(268435454, 98)
+    print_str(i64_to_str(a[1]) + " " + i64_to_str(b[1]) + " " + i64_to_str(c[1]) + " " + i64_to_str(a[268435454]) + " " + i64_to_str(b[268435454]) + " " + i64_to_str(c[268435454]) + "\n")
+}
+func f(i i64, y i64) []u8 {
+    var v_a1 []u8 = make([]u8, 268435455)
+    v_a1[i] = u8(y)
+    return v_a1
+}
+func g(v_i1 i64, v_y1 i64) []u8 {
+    var v_a2 []u8 = make([]u8, 268435455)
+    v_a2[v_i1] = u8(v_y1)
+    return v_a2
+}
+func h(v_i2 i64, v_y2 i64) []u8 {
+    var v_a3 []u8 = make([]u8, 268435455)
+    v_a3[v_i2] = u8(v_y2)
+    return v_a3
+}

@@ -1,0 +1,32 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue9006.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type T1 struct {
+    X i64
+}
+func NewT1(x i64) T1 {
+    return T1{X: x}
+}
+func NewT2(v_x1 i64) i64 {
+    return i64(v_x1)
+}
+func main() {
+    var go_t1 T1 = (T1{})
+    switch {
+    case go_eq_T1(go_t1, NewT1(1)):
+        assert(false, "panic: bad1")
+    case go_eq_T1(go_t1, NewT1(0)):
+    default:
+        assert(false, "panic: bad2")
+    }
+    switch 0 {
+    case NewT2(2):
+        assert(false, "panic: bad3")
+    case NewT2(0):
+    default:
+        assert(false, "panic: bad4")
+    }
+}
+
+func go_eq_T1(a T1, b T1) bool {
+    return true && (a.X == b.X)
+}

@@ -1,0 +1,61 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue23719.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var v1 []i32 = []i32{(-1), 88}
+    var v2 []i32 = []i32{(-1), 99}
+    if go_eq_aai32(v1, v2) {
+        assert(false, "panic: bad comparison")
+    }
+    var w1 []i16 = []i16{(-1), 88}
+    var w2 []i16 = []i16{(-1), 99}
+    if go_eq_aai16(w1, w2) {
+        assert(false, "panic: bad comparison")
+    }
+    var x1 []i16 = []i16{(-1), 88, 88, 88}
+    var x2 []i16 = []i16{(-1), 99, 99, 99}
+    if go_eq_aai16(x1, x2) {
+        assert(false, "panic: bad comparison")
+    }
+    var a1 []i8 = []i8{(-1), 88}
+    var a2 []i8 = []i8{(-1), 99}
+    if go_eq_aai8(a1, a2) {
+        assert(false, "panic: bad comparison")
+    }
+    var b1 []i8 = []i8{(-1), 88, 88, 88}
+    var b2 []i8 = []i8{(-1), 99, 99, 99}
+    if go_eq_aai8(b1, b2) {
+        assert(false, "panic: bad comparison")
+    }
+    var c1 []i8 = []i8{(-1), 88, 88, 88, 88, 88, 88, 88}
+    var c2 []i8 = []i8{(-1), 99, 99, 99, 99, 99, 99, 99}
+    if go_eq_aai8(c1, c2) {
+        assert(false, "panic: bad comparison")
+    }
+}
+
+func go_eq_aai16(a []i16, b []i16) bool {
+    for i, x := range a {
+        if !(x == b[i]) {
+            return false
+        }
+    }
+    return true
+}
+
+func go_eq_aai32(a []i32, b []i32) bool {
+    for i, x := range a {
+        if !(x == b[i]) {
+            return false
+        }
+    }
+    return true
+}
+
+func go_eq_aai8(a []i8, b []i8) bool {
+    for i, x := range a {
+        if !(x == b[i]) {
+            return false
+        }
+    }
+    return true
+}

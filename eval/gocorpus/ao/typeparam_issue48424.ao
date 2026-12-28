@@ -1,0 +1,31 @@
+// Translated by src/go2ao from Go's test/typeparam/issue48424.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func identity[T any](x T) T {
+    return x
+}
+func min[v_T1 any](v_x1 v_T1, y v_T1) v_T1 {
+    if (v_x1 < y) {
+        return v_x1
+    }
+    return y
+}
+func max[v_T2 any](v_x2 v_T2, v_y1 v_T2) v_T2 {
+    if (v_x2 > v_y1) {
+        return v_x2
+    }
+    return v_y1
+}
+func main() {
+    if (identity[i64](1) != 1) {
+        assert(false, "panic: identity(1) failed")
+    }
+    if (min[i64](2, 3) != 2) {
+        assert(false, "panic: min(2, 3) failed")
+    }
+    if (min[str]("foo", "bar") != "bar") {
+        assert(false, "panic: min(\"foo\", \"bar\") failed")
+    }
+    if (max[i64](2, 3) != 3) {
+        assert(false, "panic: max(2, 3) failed")
+    }
+}

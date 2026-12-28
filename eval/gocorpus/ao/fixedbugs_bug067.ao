@@ -1,0 +1,13 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug067.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var c Chan[i64] = nil
+    c = make(Chan[i64])
+    _ = thread_spawn(func() i64 {
+        func() {
+            assert(chan_send(c, 0) == 0, "panic: send on closed channel")
+        }()
+        return 0
+    })
+    _ = chan_recv(c)
+}

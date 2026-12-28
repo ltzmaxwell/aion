@@ -1,0 +1,29 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue4448.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const b26 u64 = 157587932685088877
+func go_init1(mut bitPos []i64) {
+    var p u64 = 0
+    for (p < 64) {
+        bitPos[u64(u64(u64(u64(b26) << u64(p))) >> u64(58))] = i64(p)
+        p = (p + 1)
+    }
+}
+func MinPos(w u64, bitPos []i64) i64 {
+    if (w == 0) {
+        assert(false, "panic: bit: MinPos(0) undefined")
+    }
+    return bitPos[u64(u64(((((w & (-w))) * b26))) >> u64(58))]
+}
+func main() {
+    var bitPos []i64 = make([]i64, 64)
+    go_init1(mut bitPos)
+    const one u64 = 1
+    var i i64 = 0
+    for (i < 64) {
+        if (MinPos(u64(u64(1) << u64(u64(i))), bitPos) != i) {
+            print_str("i =" + " " + i64_to_str(i) + "\n")
+            assert(false, "panic: MinPos(1<<uint(i)) != i")
+        }
+        i = (i + 1)
+    }
+}

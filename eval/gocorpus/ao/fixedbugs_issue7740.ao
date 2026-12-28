@@ -1,0 +1,24 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue7740.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const ulp f64 = 0.0
+func main() {
+    var prec f64 = 0.0
+    switch "gc" {
+    case "gc":
+        prec = f64_inf(1)
+    case "gccgo":
+        prec = 256.0
+    default:
+        return
+    }
+    var p f64 = (1.0 - (log(go_abs(0.0)) / log(2.0)))
+    if (go_abs((p - prec)) > 1e-10) {
+        _ = p
+        _ = prec
+        print_str(("BUG: got " + "<go2ao: verb g>" + "; want " + "<go2ao: verb g>" + "\n"))
+    }
+}
+
+func go_abs(x f64) f64 {
+    return f64_from_bits(f64_to_bits(x) & 9223372036854775807)
+}

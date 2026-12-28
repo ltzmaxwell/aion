@@ -1,0 +1,11 @@
+// Translated by src/go2ao from Go's test/fixedbugs/gcc61204.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var v []i64 = make([]i64, 0)
+    var go_t1 []i64 = []i64{}
+    var go_t2 i64 = 0
+    v = go_t1
+    _ = go_t2
+    _ = v
+}

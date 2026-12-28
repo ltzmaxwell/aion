@@ -1,0 +1,6 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug017.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var s2 str = bytes_to_str([]u8{7, 8, 12, 10, 13, 9, 11})
+    _ = s2
+}

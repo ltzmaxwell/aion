@@ -1,0 +1,31 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue63505.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type explainer struct {
+    m Map[str, str]
+}
+type Explainer interface {
+    Map() Map[str, str]
+    Name() str
+}
+func go_init1(mut explainers Map[str, Explainer]) {
+    RegisterExplainer(newExplainer(), mut explainers)
+}
+func (e explainer) Name() str {
+    return "HelloWorldExplainer"
+}
+func (v_e1 explainer) Map() Map[str, str] {
+    return v_e1.m
+}
+func newExplainer() explainer {
+    var v_m1 Map[str, str] = make(Map[str, str])
+    map_set(mut v_m1, "Hello", "World!")
+    return explainer{m: v_m1}
+}
+func RegisterExplainer(v_e2 Explainer, mut explainers Map[str, Explainer]) {
+    map_set(mut explainers, v_e2.Name(), v_e2)
+}
+func main() {
+    var explainers Map[str, Explainer] = make(Map[str, Explainer])
+    go_init1(mut explainers)
+}

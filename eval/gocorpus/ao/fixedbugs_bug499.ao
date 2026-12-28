@@ -1,0 +1,8 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug499.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type go_S1 struct {
+}
+func main() {
+    _ = make(Map[u8, u8])
+    _ = make(Map[[]u8, Chan[go_S1]])
+}

@@ -1,0 +1,17 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue41680.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func F(s str) bool {
+    const m = 16
+    const n f64 = 100000.0
+    _ = make([]i64, 100000)
+    return (len(s) < 1600000)
+}
+func G() {
+    const v_n1 f64 = 100000.0
+    _ = make([]i64, 100000)
+    var f f64 = 100000.0
+    _ = f
+}
+func main() {
+}

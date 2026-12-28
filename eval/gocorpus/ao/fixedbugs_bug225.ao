@@ -1,0 +1,20 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug225.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var c Chan[bool] = make(Chan[bool], 1)
+    let go_t1 Chan[bool] = c
+    switch chan_select(0, go_t1) {
+    case 0:
+        _ = chan_recv(go_t1)
+        assert(false, "panic: BUG: recv should not")
+    default:
+    }
+    assert(chan_send(c, true) == 0, "panic: send on closed channel")
+    let go_t2 Chan[bool] = c
+    switch chan_select(0, go_t2) {
+    case 0:
+        _ = chan_recv(go_t2)
+    default:
+        assert(false, "panic: BUG: recv should")
+    }
+}

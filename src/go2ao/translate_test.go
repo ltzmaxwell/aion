@@ -59,6 +59,78 @@ func TestTranslate(t *testing.T) {
         _ = n
         return 1
     }()`},
+		{"goroutine", `c, n := make(chan int), 1; go func(k int) { c <- k }(n + 1); n = 5; println(<-c, n)`, `
+    var go_t1 Chan[i64] = make(Chan[i64])
+    var go_t2 i64 = 1
+    var c Chan[i64] = go_t1
+    var n i64 = go_t2
+    let go_t3 i64 = (n + 1)
+    _ = thread_spawn(func() i64 {
+        func(k i64) {
+            assert(chan_send(c, k) == 0, "panic: send on closed channel")
+        }(go_t3)
+        return 0
+    })
+    n = 5
+    print_str(i64_to_str(chan_recv(c)) + " " + i64_to_str(n) + "\n")`},
+		{"range over a channel", `c := make(chan int, 2); c <- 1; close(c); for v := range c { if v == 0 { continue }; println(v) }`, `
+    var c Chan[i64] = make(Chan[i64], 2)
+    assert(chan_send(c, 1) == 0, "panic: send on closed channel")
+    chan_close(c)
+    let go_t1 Chan[i64] = c
+    for true {
+        go_t3, go_t2 := chan_recv(go_t1)
+        if !go_t2 {
+            break
+        }
+        var v i64 = go_t3
+        if (v == 0) {
+            continue
+        }
+        print_str(i64_to_str(v) + "\n")
+    }`},
+		{"receive two", `c := make(<-chan bool, uint8(3)); v, ok := <-c; _, ok = <-c; _, _ = <-c; <-c; println(v, ok, len(c))`, `
+    var c Chan[bool] = make(Chan[bool], i64(3))
+    go_t1, go_t2 := chan_recv(c)
+    var v bool = go_t1
+    var ok bool = go_t2
+    _, go_t3 := chan_recv(c)
+    ok = go_t3
+    _ = chan_recv(c)
+    _ = chan_recv(c)
+    print_str(go_bool(v) + " " + go_bool(ok) + " " + i64_to_str(chan_len(c)) + "\n")
+}
+
+func go_bool(b bool) str {
+    if b {
+        return "true"
+    }
+    return "false"`},
+		{"select", `a, b := make(chan int), make(chan string); select { case v := <-a: println(v); case <-b: default: println("none") }`, `
+    var go_t1 Chan[i64] = make(Chan[i64])
+    var go_t2 Chan[str] = make(Chan[str])
+    var a Chan[i64] = go_t1
+    var b Chan[str] = go_t2
+    let go_t3 Chan[i64] = a
+    let go_t4 Chan[str] = b
+    switch chan_select(0, go_t3, go_t4) {
+    case 0:
+        var v i64 = chan_recv(go_t3)
+        print_str(i64_to_str(v) + "\n")
+    case 1:
+        _ = chan_recv(go_t4)
+    default:
+        print_str("none" + "\n")
+    }`},
+		{"select with a send", `c := make(chan int); select { case c <- 1: default: println("full") }`, `
+    var c Chan[i64] = make(Chan[i64])
+    switch chan_try_send(c, 1) {
+    case 1:
+    case 0:
+        print_str("full" + "\n")
+    default:
+        assert(false, "panic: send on closed channel")
+    }`},
 	} {
 		got, err := Translate("x.go", []byte("package main\nfunc main() {"+c.src+"}\n"))
 		if want := "func main() {" + c.want + "\n}\n"; err != nil || got != want {
@@ -72,11 +144,14 @@ func TestUnsupported(t *testing.T) {
 	for src, want := range map[string]string{
 		`x := 1; p := &x; _ = p`:                                   "pointer",
 		`defer func() { recover() }()`:                             "built-in recover",
-		`a := []int{1}; i := 0; i, a[i] = 1, 2; _ = a`:             "assignment whose targets depend on each other",
+		`a := []int{1}; a, a[0] = nil, 2; _ = a`:                   "assignment whose targets depend on each other",
 		`f := func() int { return 0 }; a := []int{1}; a[f()] += 1`: "assignment like += whose target has a call",
 		`f := func(a []int) { a[0] = 1; a = nil }; f(nil)`:         "parameter that gets a new slice and new elements",
-		`var c chan int; c <- 1`:                                   "channel",
-		`s := "\x00"; _ = s`:                                       "string with a byte that has no escape",
+		`a := make(chan int); select { case a <- 1: case <-a: }`:   "select with a send and other cases",
+		`a := make(chan int); a = nil; _ = a`:                      "nil channel",
+		`L: x := 1; if x > 1 { goto L }`:                           "goto",
+		`a := []int{1}; for copy(a, a) > 1 { }`:                    "built-in copy",
+		`var c chan int; c <- 1`:                                   "nil channel",
 	} {
 		_, err := Translate("x.go", []byte("package main\nfunc main() {"+src+"}\n"))
 		var no *Unsupported
@@ -86,5 +161,102 @@ func TestUnsupported(t *testing.T) {
 	}
 	if _, err := Translate("x.go", []byte("package main\nfunc main() { x }\n")); err == nil || !strings.Contains(err.Error(), "undefined") {
 		t.Errorf("a file that Go refuses: %v", err)
+	}
+}
+
+// Declarations of a package: what main gets for them.
+func TestTranslateDeclarations(t *testing.T) {
+	for _, c := range []struct{ name, src, want string }{
+		{"package variables", `
+var n = 2
+var seen int
+func add(d int) { seen += d * n }
+func init() { seen = 1 }
+func main() { add(3); println(seen) }`, `
+func add(d i64, n i64, mut seen i64) {
+    seen = (seen + (d * n))
+}
+func go_init1(mut seen i64) {
+    seen = 1
+}
+func main() {
+    var seen i64 = 0
+    var n i64 = 2
+    go_init1(mut seen)
+    add(3, n, mut seen)
+    print_str(i64_to_str(seen) + "\n")
+}`},
+		{"generics", `
+type P[K comparable, V any] struct { k K; v V }
+func (p P[A, B]) Val() B { return p.v }
+func mk[K comparable, V any](k K, v V) P[K, V] { return P[K, V]{k, v} }
+func main() { println(mk(1, "a").Val()) }`, `
+type P[K comparable, V any] struct {
+    k K
+    v V
+}
+func (p P[A, B]) Val() B {
+    return p.v
+}
+func mk[v_K1 comparable, v_V1 any](v_k1 v_K1, v_v1 v_V1) P[v_K1, v_V1] {
+    return P[v_K1, v_V1]{k: v_k1, v: v_v1}
+}
+func main() {
+    print_str(mk[i64, str](1, "a").Val() + "\n")
+}`},
+		{"variadic function and method of a basic type", `
+type T int
+func (t T) plus(xs ...int) int { for _, x := range xs { t2 := x; _ = t2 }; return int(t) + len(xs) }
+func main() { println(T(1).plus(), T(1).plus(2, 3), T(1).plus([]int{4}...)) }`, `
+func go_T_plus(t i64, xs []i64) i64 {
+    for _, go_t3 := range xs {
+        var x i64 = go_t3
+        var t2 i64 = x
+        _ = t2
+    }
+    return (i64(t) + len(xs))
+}
+func main() {
+    print_str(i64_to_str(go_T_plus(1, nil)) + " " + i64_to_str(go_T_plus(1, []i64{2, 3})) + " " + i64_to_str(go_T_plus(1, []i64{4})) + "\n")
+}`},
+		{"methods as values, fields without a name, no main", `
+type S struct { a, _ int; _ bool }
+func (s S) add(n int) int { return s.a + n }
+var used, unused = 1, 2
+func f(s S) bool { g, h := s.add, S.add; return g(used) == h(s, 1) && s == s }`, `
+type S struct {
+    a i64
+    v_1 i64
+    v_2 bool
+}
+func (s S) add(n i64) i64 {
+    return (s.a + n)
+}
+func f(v_s1 S, used i64) bool {
+    var go_t2 func(i64) i64 = func(go_t3 i64) i64 {
+        return v_s1.add(go_t3)
+    }
+    var go_t4 func(S, i64) i64 = func(go_t5 S, go_t6 i64) i64 {
+        return go_t5.add(go_t6)
+    }
+    var g func(i64) i64 = go_t2
+    var h func(S, i64) i64 = go_t4
+    return ((g(used) == h(v_s1, 1)) && go_eq_S(v_s1, v_s1))
+}
+func main() {
+    var used i64 = 1
+    var unused i64 = 2
+    _ = unused
+    _ = used
+}
+
+func go_eq_S(a S, b S) bool {
+    return true && (a.a == b.a)
+}`},
+	} {
+		got, err := Translate("x.go", []byte("package main\n"+c.src+"\n"))
+		if want := strings.TrimPrefix(c.want, "\n") + "\n"; err != nil || got != want {
+			t.Errorf("%s: %v\n got: %s\nwant: %s", c.name, err, got, want)
+		}
 	}
 }

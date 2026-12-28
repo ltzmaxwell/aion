@@ -1,0 +1,57 @@
+// Translated by src/go2ao from Go's test/chan/fifo.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const N = 10
+func AsynchFifo() {
+    var ch Chan[i64] = make(Chan[i64], N)
+    var i i64 = 0
+    for (i < N) {
+        assert(chan_send(ch, i) == 0, "panic: send on closed channel")
+        i = (i + 1)
+    }
+    var v_i1 i64 = 0
+    for (v_i1 < N) {
+        if (chan_recv(ch) != v_i1) {
+            print_str("bad receive\n")
+            assert(false, "os.Exit")
+        }
+        v_i1 = (v_i1 + 1)
+    }
+}
+func Chain(v_ch1 Chan[i64], val i64, v_in1 Chan[i64], out Chan[i64]) {
+    _ = chan_recv(v_in1)
+    if (chan_recv(v_ch1) != val) {
+        print_str(i64_to_str(val))
+        assert(false, "panic")
+    }
+    assert(chan_send(out, 1) == 0, "panic: send on closed channel")
+}
+func SynchFifo() {
+    var v_ch2 Chan[i64] = make(Chan[i64])
+    var v_in2 Chan[i64] = make(Chan[i64])
+    var start Chan[i64] = v_in2
+    var v_i2 i64 = 0
+    for (v_i2 < N) {
+        var v_out1 Chan[i64] = make(Chan[i64])
+        let go_t1 Chan[i64] = v_ch2
+        let go_t2 i64 = v_i2
+        let go_t3 Chan[i64] = v_in2
+        let go_t4 Chan[i64] = v_out1
+        _ = thread_spawn(func() i64 {
+            Chain(go_t1, go_t2, go_t3, go_t4)
+            return 0
+        })
+        v_in2 = v_out1
+        v_i2 = (v_i2 + 1)
+    }
+    assert(chan_send(start, 0) == 0, "panic: send on closed channel")
+    var v_i3 i64 = 0
+    for (v_i3 < N) {
+        assert(chan_send(v_ch2, v_i3) == 0, "panic: send on closed channel")
+        v_i3 = (v_i3 + 1)
+    }
+    _ = chan_recv(v_in2)
+}
+func main() {
+    AsynchFifo()
+    SynchFifo()
+}

@@ -1,0 +1,24 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue7998.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f(ch Chan[i64]) bool {
+    let go_t1 Chan[i64] = ch
+    switch chan_select(-1, go_t1) {
+    case 0:
+        _, go_t2 := chan_recv(go_t1)
+        var ok bool = go_t2
+        return ok
+    }
+    _, go_t3 := chan_recv(ch)
+    var v_ok1 bool = go_t3
+    _ = v_ok1
+    let go_t4 Chan[i64] = ch
+    switch chan_select(-1, go_t4) {
+    case 0:
+        _ = chan_recv(go_t4)
+        return true
+    }
+    return false
+}
+func main() {
+}

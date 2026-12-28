@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue23504.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f() {
+    var B bool = false
+    var B2 bool = (((B || (B && !(B)))) && !(B))
+    var B3 bool = (B2 || B)
+    for ((((B3 || B2)) && !(B2)) && B) {
+    }
+}
+func main() {
+}

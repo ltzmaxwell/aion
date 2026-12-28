@@ -1,0 +1,48 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue56777.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type singleRange struct {
+    first i32
+    last i32
+}
+func v_fn1(go_t1 []i32, negate bool) i64 {
+    var setText []i32 = go_t1
+    var ranges []singleRange = []singleRange{}
+    if (len(setText) > 0) {
+        var fillFirst bool = false
+        var l i64 = len(setText)
+        if negate {
+            if (setText[0] == 0) {
+                setText = setText[1:]
+            } else {
+                l = (l + 1)
+                fillFirst = true
+            }
+        }
+        if ((l % 2) == 0) {
+            ranges = make([]singleRange, (l / 2))
+        } else {
+            ranges = make([]singleRange, ((l / 2) + 1))
+        }
+        var first bool = true
+        if fillFirst {
+            ranges[0] = singleRange{first: 0}
+            first = false
+        }
+        var i i64 = 0
+        for _, go_t3 := range setText {
+            var r i32 = go_t3
+            if first {
+                ranges[i] = singleRange{first: r}
+                first = false
+            } else {
+                ranges[i].last = (r - 1)
+                i = (i + 1)
+                first = true
+            }
+        }
+    }
+    return len(ranges)
+}
+func main() {
+}

@@ -1,0 +1,17 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue58325.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type S1 struct {
+    s2 S2
+}
+type S2 struct {
+}
+func (go_t1 S2) Make() S2 {
+    return S2{}
+}
+func (go_t2 S1) Make() S1 {
+    return S1{s2: S2{}.Make()}
+}
+func main() {
+    _ = S1{}.Make()
+}

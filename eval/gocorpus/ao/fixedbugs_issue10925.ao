@@ -13,6 +13,7 @@ func main() {
         f([]str{s})
     }
     if (((got[0][0] != "one") || (got[1][0] != "two")) || (got[2][0] != "three")) {
+        _ = got
         print_str("Expected [[one] [two] [three]], got" + " " + "<go2ao: not a number, string or bool>" + "\n")
     }
 }

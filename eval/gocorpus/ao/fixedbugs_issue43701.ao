@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue43701.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type go_S1 struct {
+    s str
+    i i16
+}
+func f() {
+    var st go_S1 = go_S1{}
+    _ = func() {
+        var m Map[i16, i64] = make(Map[i16, i64])
+        map_set(mut m, st.i, 0)
+    }
+}
+func main() {
+}

@@ -1,0 +1,22 @@
+// Translated by src/go2ao from Go's test/fixedbugs/gcc89321.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type go_S1 struct {
+}
+func main() {
+    var M1 Map[u8, go_S1] = func() Map[u8, go_S1] {
+        var go_t1 = make(Map[u8, go_S1])
+        map_set(mut go_t1, 1, go_S1{})
+        map_set(mut go_t1, 2, go_S1{})
+        map_set(mut go_t1, 3, go_S1{})
+        return go_t1
+    }()
+    _ = M1
+    var M2 Map[u8, go_S1] = func() Map[u8, go_S1] {
+        var go_t2 = make(Map[u8, go_S1])
+        map_set(mut go_t2, 1, go_S1{})
+        map_set(mut go_t2, 2, go_S1{})
+        return go_t2
+    }()
+    _ = M2
+}

@@ -1,0 +1,8 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug232.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type I interface {
+    X(p0 []i64) 
+}
+func main() {
+}

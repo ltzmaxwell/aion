@@ -1,0 +1,11 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug156.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f(a i64) i64 {
+    const b i64 = 0
+    var n i64 = (a & (-1 - b))
+    return n
+}
+func main() {
+    f(1)
+}

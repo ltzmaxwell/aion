@@ -1,0 +1,72 @@
+// Translated by src/go2ao from Go's test/for.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type go_S1 struct {
+}
+func assertequal(is i64, shouldbe i64, msg str) {
+    if (is != shouldbe) {
+        print_str("assertion fail" + msg + "\n")
+        print_str(i64_to_str(1))
+        assert(false, "panic")
+    }
+}
+func main() {
+    var i i64 = 0
+    var sum i64 = 0
+    i = 0
+    for true {
+        i = (i + 1)
+        if (i > 5) {
+            break
+        }
+    }
+    assertequal(i, 6, "break")
+    sum = 0
+    var v_i1 i64 = 0
+    for (v_i1 <= 10) {
+        sum = (sum + v_i1)
+        v_i1 = (v_i1 + 1)
+    }
+    assertequal(sum, 55, "all three")
+    sum = 0
+    var v_i2 i64 = 0
+    for (v_i2 <= 10) {
+        sum = (sum + v_i2)
+        v_i2 = (v_i2 + 1)
+    }
+    assertequal(sum, 55, "only two")
+    sum = 0
+    for (sum < 100) {
+        sum = (sum + 9)
+    }
+    assertequal(sum, (99 + 9), "only one")
+    sum = 0
+    var v_i3 i64 = 0
+    for (v_i3 <= 10) {
+        if ((v_i3 % 2) == 0) {
+            v_i3 = (v_i3 + 1)
+            continue
+        }
+        sum = (sum + v_i3)
+        v_i3 = (v_i3 + 1)
+    }
+    assertequal(sum, ((((1 + 3) + 5) + 7) + 9), "continue")
+    i = 0
+    for go_t1 := range make([]go_S1, 5) {
+        i = go_t1
+    }
+    assertequal(i, 4, " incorrect index value after range loop")
+    i = 0
+    var a1 []go_S1 = make([]go_S1, 5)
+    for go_t3 := range a1 {
+        i = go_t3
+        a1[i] = go_S1{}
+    }
+    assertequal(i, 4, " incorrect index value after array with zero size elem range clear")
+    i = 0
+    var a2 []i64 = make([]i64, 5)
+    for go_t5 := range a2 {
+        i = go_t5
+        a2[i] = 0
+    }
+    assertequal(i, 4, " incorrect index value after array range clear")
+}

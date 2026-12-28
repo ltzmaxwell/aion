@@ -1,0 +1,66 @@
+// Translated by src/go2ao from Go's test/turing.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const prog = "++++++++++[>+++++++>++++++++++>+++>+<<<<-]>++.>+.+++++++..+++.>++.<<+++++++++++++++.>.+++.------.--------.>+.>.!"
+func scan(dir i64, mut pc i64) {
+    var nest i64 = dir
+    for ((dir * nest) > 0) {
+        switch u8((prog)[(pc + dir)]) {
+        case 93:
+            nest = (nest - 1)
+        case 91:
+            nest = (nest + 1)
+        }
+        pc = (pc + dir)
+    }
+}
+func main() {
+    var p i64 = 0
+    var pc i64 = 0
+    var a []u8 = make([]u8, 30000)
+    var r str = ""
+    for true {
+        switch u8((prog)[pc]) {
+        case 62:
+            p = (p + 1)
+        case 60:
+            p = (p - 1)
+        case 43:
+            a[p] = (a[p] + 1)
+        case 45:
+            a[p] = (a[p] - 1)
+        case 46:
+            r = (r + go_rune(i64(a[p])))
+        case 91:
+            if (a[p] == 0) {
+                scan(1, mut pc)
+            }
+        case 93:
+            if (a[p] != 0) {
+                scan((-1), mut pc)
+            }
+        default:
+            if (r != "Hello World!\n") {
+                print_str(r)
+                assert(false, "panic")
+            }
+            return
+        }
+        pc = (pc + 1)
+    }
+}
+
+func go_rune(r i64) str {
+    if r < 0 || r > 0x10FFFF || r >= 0xD800 && r <= 0xDFFF {
+        return go_rune(0xFFFD)
+    }
+    if r < 0x80 {
+        return bytes_to_str([]u8{u8(r)})
+    }
+    if r < 0x800 {
+        return bytes_to_str([]u8{u8(0xC0 | (r >> 6)), u8(0x80 | (r & 63))})
+    }
+    if r < 0x10000 {
+        return bytes_to_str([]u8{u8(0xE0 | (r >> 12)), u8(0x80 | ((r >> 6) & 63)), u8(0x80 | (r & 63))})
+    }
+    return bytes_to_str([]u8{u8(0xF0 | (r >> 18)), u8(0x80 | ((r >> 12) & 63)), u8(0x80 | ((r >> 6) & 63)), u8(0x80 | (r & 63))})
+}

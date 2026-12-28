@@ -1,0 +1,21 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug500.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type s struct {
+    v_str1 str
+}
+type go_S1 struct {
+    v_str1 str
+}
+func go_init1(b str, c str, mut a []go_S1) {
+    a[0].v_str1 = (b + c)
+}
+func main() {
+    var a []go_S1 = []go_S1{go_S1{v_str1: ""}}
+    var b str = "b"
+    var c str = "c"
+    go_init1(b, c, mut a)
+    if (a[0].v_str1 != (b + c)) {
+        print_str(a[0].v_str1)
+        assert(false, "panic")
+    }
+}

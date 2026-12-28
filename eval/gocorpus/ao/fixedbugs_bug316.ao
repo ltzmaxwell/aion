@@ -1,0 +1,7 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug316.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+const r f64 = 1.0
+const i f64 = 2.0
+func main() {
+}

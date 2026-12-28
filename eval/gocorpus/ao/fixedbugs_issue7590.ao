@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue7590.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type S struct {
+    F i64
+}
+func main() {
+    var M Map[str, S] = func() Map[str, S] {
+        var go_t1 = make(Map[str, S])
+        map_set(mut go_t1, "a", S{F: 1})
+        return go_t1
+    }()
+    var P S = map_get(M, "a")
+    var F i64 = P.F
+    _ = F
+}

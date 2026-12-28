@@ -1,0 +1,9 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug445.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f(x u64) u64 {
+    var m i64 = (-1 - (i64(i64(1) << i64(x))))
+    return u64(m)
+}
+func main() {
+}

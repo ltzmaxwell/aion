@@ -1,0 +1,9 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue66873.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f(go_t1 i64) {
+}
+func go_T_m(go_t2 i64) {
+}
+func main() {
+}

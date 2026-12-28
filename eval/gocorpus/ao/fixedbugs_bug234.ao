@@ -1,0 +1,28 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug234.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var c Chan[i64] = make(Chan[i64], 1)
+    assert(chan_send(c, 100) == 0, "panic: send on closed channel")
+    go_t1, go_t2 := chan_recv(c)
+    var x i64 = go_t1
+    var ok bool = go_t2
+    if ((x != 100) || !(ok)) {
+        print_str("x=" + " " + i64_to_str(x) + " " + " ok=" + " " + go_bool(ok) + " " + " want 100, true" + "\n")
+        assert(false, "panic: fail")
+    }
+    chan_close(c)
+    go_t3, go_t4 := chan_recv(c)
+    x = go_t3
+    ok = go_t4
+    if ((x != 0) || ok) {
+        print_str("x=" + " " + i64_to_str(x) + " " + " ok=" + " " + go_bool(ok) + " " + " want 0, false" + "\n")
+        assert(false, "panic: fail")
+    }
+}
+
+func go_bool(b bool) str {
+    if b {
+        return "true"
+    }
+    return "false"
+}

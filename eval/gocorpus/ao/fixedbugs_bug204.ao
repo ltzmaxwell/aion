@@ -1,0 +1,67 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug204.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var nchar i64 = 0
+    var a []i32 = []i32{26085, 26412, 35486, 65533}
+    var go_t1 go_Runes = go_runes(bytes_to_str([]u8{230, 151, 165, 230, 156, 172, 232, 170, 158, 192}))
+    for _, go_t2 := range go_t1.Rs {
+        var char i32 = go_t2
+        if (nchar >= len(a)) {
+            print_str("BUG" + "\n")
+            break
+        }
+        if (char != a[nchar]) {
+            print_str("expected" + " " + i64_to_str(a[nchar]) + " " + "got" + " " + i64_to_str(char) + "\n")
+            print_str("BUG" + "\n")
+            break
+        }
+        nchar = (nchar + 1)
+    }
+}
+
+type go_Runes struct {
+    Rs []i32
+    At []i64
+}
+func go_runes(s str) go_Runes {
+    b := str_to_bytes(s)
+    var out go_Runes = go_Runes{Rs: []i32{}, At: []i64{}}
+    var i i64 = 0
+    for i < len(b) {
+        c := i64(b[i])
+        var n i64 = 0
+        var r i64 = 0xFFFD
+        var least i64 = 0
+        if c < 0x80 {
+            r = c
+        } else if c >= 0xC2 && c <= 0xDF {
+            n = 1
+            r = c & 31
+            least = 0x80
+        } else if c >= 0xE0 && c <= 0xEF {
+            n = 2
+            r = c & 15
+            least = 0x800
+        } else if c >= 0xF0 && c <= 0xF4 {
+            n = 3
+            r = c & 7
+            least = 0x10000
+        }
+        var k i64 = 1
+        var ok bool = i + n < len(b)
+        for ok && k <= n {
+            d := i64(b[i + k])
+            ok = d >= 0x80 && d <= 0xBF
+            r = (r << 6) | (d & 63)
+            k += 1
+        }
+        if n > 0 && (!ok || r < least || r > 0x10FFFF || r >= 0xD800 && r <= 0xDFFF) {
+            r = 0xFFFD
+            n = 0
+        }
+        push(mut out.Rs, i32(r))
+        push(mut out.At, i)
+        i += n + 1
+    }
+    return out
+}

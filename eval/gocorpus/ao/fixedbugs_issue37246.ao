@@ -1,0 +1,26 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue37246.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var n i64 = 0
+    var a i64 = 0
+    var b i64 = 0
+    var i i64 = 2
+    for (i < 10) {
+        var j i64 = i
+        for (j < 10) {
+            if (((((n % ((i * j)))) == 0)) && (((j > 1) && (((n / ((i * j)))) == 1)))) {
+                var go_t1 i64 = i
+                var go_t2 i64 = 0
+                a = go_t1
+                b = go_t2
+                a = (n / ((i * j)))
+            }
+            j = (j + 1)
+        }
+        i = (i + 1)
+    }
+    if ((a != b) && (a != n)) {
+        print_str("yes" + "\n")
+    }
+}

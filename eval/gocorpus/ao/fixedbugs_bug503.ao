@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug503.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type go_S1 struct {
+    a i64
+    b i64
+    c i64
+}
+func main() {
+    var V go_S1 = go_S1{}
+    _ = V
+}

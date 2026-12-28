@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue27961.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var a []f64 = make([]f64, 2)
+    go_Vec2_D(go_Vec2_C(go_Vec2_B(go_Vec2_A(a))))
+}
+func go_Vec2_A(v []f64) []f64 {
+    return []f64{v[0], v[0]}
+}
+func go_Vec2_B(v_v1 []f64) []f64 {
+    return []f64{(1.0 / go_Vec2_D(v_v1)), 0.0}
+}
+func go_Vec2_C(v_v2 []f64) []f64 {
+    return []f64{v_v2[0], v_v2[0]}
+}
+func go_Vec2_D(v_v3 []f64) f64 {
+    return sqrt(v_v3[0])
+}

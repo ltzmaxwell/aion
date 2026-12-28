@@ -1,0 +1,13 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue68264.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func y() ([]i64, []i64) {
+    return []i64{0}, []i64{1}
+}
+func main() {
+    go_t1, go_t2 := y()
+    var a []i64 = go_t1
+    _ = a
+    var b []i64 = go_t2
+    _ = b
+}

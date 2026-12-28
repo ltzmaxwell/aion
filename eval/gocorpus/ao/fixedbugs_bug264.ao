@@ -1,0 +1,37 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug264.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func foo(mut fooCount i64) (i64, i64) {
+    fooCount = (fooCount + 1)
+    return 0, 0
+}
+func bar(mut barCount i64) (i64, i64) {
+    barCount = (barCount + 1)
+    return 0, 0
+}
+func bal(mut balCount i64) (i64, i64) {
+    balCount = (balCount + 1)
+    return 0, 0
+}
+func main() {
+    var fooCount i64 = 0
+    var barCount i64 = 0
+    var balCount i64 = 0
+    go_t1, go_t2 := foo(mut fooCount)
+    var a i64 = go_t1
+    _ = a
+    var b i64 = go_t2
+    _ = b
+    go_t3, _ := bar(mut barCount)
+    var c i64 = go_t3
+    _ = c
+    _, _ = bal(mut balCount)
+    if (fooCount != 1) {
+        assert(false, "panic: fooCount != 1")
+    }
+    if (barCount != 1) {
+        assert(false, "panic: barCount != 1")
+    }
+    if (balCount != 1) {
+        assert(false, "panic: balCount != 1")
+    }
+}

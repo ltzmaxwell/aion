@@ -1,0 +1,50 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug227.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func look(s str, m Map[str, str]) (str, bool) {
+    var go_t1 str = s
+    var go_t2 str = map_get(m, go_t1)
+    var go_t3 bool = map_has(m, go_t1)
+    var v_x1 str = go_t2
+    var ok bool = go_t3
+    return v_x1, ok
+}
+func f(mut nf i64) i64 {
+    nf = (nf + 1)
+    return nf
+}
+func main() {
+    var nf i64 = 0
+    var x i64 = f(mut nf)
+    var y i64 = f(mut nf)
+    var z i64 = f(mut nf)
+    var m Map[str, str] = func() Map[str, str] {
+        var go_t4 = make(Map[str, str])
+        map_set(mut go_t4, "a", "A")
+        return go_t4
+    }()
+    var go_t5 str = "a"
+    var go_t6 str = map_get(m, go_t5)
+    var go_t7 bool = map_has(m, go_t5)
+    var a str = go_t6
+    var aok bool = go_t7
+    var go_t8 str = "b"
+    var go_t9 str = map_get(m, go_t8)
+    var go_t10 bool = map_has(m, go_t8)
+    var b str = go_t9
+    var bok bool = go_t10
+    if ((((nf != 3) || (x != 1)) || (y != 2)) || (z != 3)) {
+        print_str("nf=" + " " + i64_to_str(nf) + " " + " x=" + " " + i64_to_str(x) + " " + " y=" + " " + i64_to_str(y) + "\n")
+        assert(false, "panic: fail")
+    }
+    if ((((a != "A") || (aok != true)) || (b != "")) || (bok != false)) {
+        print_str("a=" + " " + a + " " + " aok=" + " " + go_bool(aok) + " " + " b=" + " " + b + " " + " bok=" + " " + go_bool(bok) + "\n")
+        assert(false, "panic: fail")
+    }
+}
+
+func go_bool(b bool) str {
+    if b {
+        return "true"
+    }
+    return "false"
+}

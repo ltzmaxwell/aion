@@ -1,0 +1,24 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue26043.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f() {
+    var s1 str = ""
+    var b bool = false
+    if b {
+        b = !(b)
+        s1 = (s1 + "a")
+    }
+    var s2 str = ""
+    var i i64 = 0
+    var j i64 = 0
+    if (((str_cmp(s1, "") <= 0)) || ((str_cmp(s2, "") >= 0))) {
+        j = len(s1[:6])
+    } else {
+        i = 1
+    }
+    for (j < 0) {
+        j = (j + i)
+    }
+}
+func main() {
+}

@@ -1,0 +1,25 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue63490.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type ResourceFunc struct {
+    junk []i64
+    base assignmentBaseResource
+}
+type SubscriptionAssignmentResource struct {
+    base assignmentBaseResource
+}
+type assignmentBaseResource struct {
+}
+func (a assignmentBaseResource) f(s str) ResourceFunc {
+    print_str(s + "\n")
+    return ResourceFunc{junk: make([]i64, 8)}
+}
+func (r SubscriptionAssignmentResource) Hi() ResourceFunc {
+    var rf ResourceFunc = r.base.f("Hello world")
+    rf.base = r.base
+    return rf
+}
+func main() {
+    var v_r1 SubscriptionAssignmentResource = SubscriptionAssignmentResource{}
+    v_r1.Hi()
+}

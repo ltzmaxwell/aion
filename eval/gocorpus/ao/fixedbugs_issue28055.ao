@@ -1,0 +1,11 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue28055.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f() {
+    var s str = ""
+    var v_as1 []str = nil
+    switch (false && (((((((s + "a") + v_as1[0]) + s) + v_as1[0]) + s) == ""))) {
+    }
+}
+func main() {
+}

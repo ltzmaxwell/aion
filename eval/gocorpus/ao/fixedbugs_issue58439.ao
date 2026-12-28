@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue58439.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f(v_x1 i64) i64 {
+    return i64(i64(1) << i64(v_x1))
+}
+func main() {
+    var x i64 = f((-1))
+    _ = x
+    var y i64 = f(64)
+    _ = y
+}

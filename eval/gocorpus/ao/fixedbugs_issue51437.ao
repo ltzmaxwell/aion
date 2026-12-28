@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue51437.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type T struct {
+}
+func (go_t1 T) m() []T {
+    return nil
+}
+func f(x T) {
+    for _, go_t3 := range func() []T {
+        return x.m()
+    }() {
+        var v_x1 T = go_t3
+        _ = v_x1
+    }
+}
+func main() {
+}

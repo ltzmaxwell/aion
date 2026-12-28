@@ -1,0 +1,35 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug244.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(mut nf i64) (i64, i64, i64) {
+    nf = (nf + 1)
+    return 1, 2, 3
+}
+func g(mut ng i64) i64 {
+    ng = (ng + 1)
+    return 4
+}
+func main() {
+    var nf i64 = 0
+    var ng i64 = 0
+    go_t1, go_t2, go_t3 := f(mut nf)
+    var x i64 = go_t1
+    var y i64 = go_t2
+    var z i64 = go_t3
+    var m Map[i64, i64] = make(Map[i64, i64])
+    var go_t4 i64 = g(mut ng)
+    var go_t5 i64 = map_get(m, go_t4)
+    var go_t6 bool = map_has(m, go_t4)
+    var v i64 = go_t5
+    var ok bool = go_t6
+    if (((((((x != 1) || (y != 2)) || (z != 3)) || (nf != 1)) || (v != 0)) || (ok != false)) || (ng != 1)) {
+        print_str("x=" + " " + i64_to_str(x) + " " + " y=" + " " + i64_to_str(y) + " " + " z=" + " " + i64_to_str(z) + " " + " nf=" + " " + i64_to_str(nf) + " " + " v=" + " " + i64_to_str(v) + " " + " ok=" + " " + go_bool(ok) + " " + " ng=" + " " + i64_to_str(ng) + "\n")
+        assert(false, "panic: fail")
+    }
+}
+
+func go_bool(b bool) str {
+    if b {
+        return "true"
+    }
+    return "false"
+}

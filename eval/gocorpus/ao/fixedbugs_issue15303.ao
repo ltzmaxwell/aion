@@ -1,0 +1,24 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue15303.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var x i64 = 0
+    f := func() []i64 {
+        var r []i64 = make([]i64, 4)
+        x = (x + 1)
+        return r
+    }
+    _ = go_eq_aai64(f(), f())
+    if (x != 2) {
+        print_str("f evaluated " + " " + i64_to_str(x) + " " + " times, want 2" + "\n")
+        assert(false, "os.Exit")
+    }
+}
+
+func go_eq_aai64(a []i64, b []i64) bool {
+    for i, x := range a {
+        if !(x == b[i]) {
+            return false
+        }
+    }
+    return true
+}

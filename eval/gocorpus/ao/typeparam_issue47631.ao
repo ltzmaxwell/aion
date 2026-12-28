@@ -1,0 +1,17 @@
+// Translated by src/go2ao from Go's test/typeparam/issue47631.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type S[v_T1 any] struct {
+}
+type X struct {
+}
+func g[T any]() {
+}
+func (s S[v_T2]) m() {
+}
+func f() {
+}
+func (x X) m() {
+}
+func main() {
+}

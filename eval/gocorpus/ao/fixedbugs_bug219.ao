@@ -1,0 +1,33 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug219.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f(go_t1 func()) i64 {
+    return 0
+}
+func g1() {
+    var x i64 = f(func() {
+        if true {
+        }
+    })
+    if true {
+        _ = x
+    }
+}
+func g2() {
+    var v_x1 i64 = f(func() {
+    })
+    if true {
+        _ = v_x1
+    }
+}
+func g3() {
+    var v_x2 i64 = f(func() {
+        if true {
+        }
+    })
+    if true {
+        _ = v_x2
+    }
+}
+func main() {
+}

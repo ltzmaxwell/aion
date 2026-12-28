@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue23414.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type go_S1 struct {
+}
+func f(x go_S1) bool {
+    return (go_eq_go_S1(x, x) && go_eq_go_S1(x, x))
+}
+func main() {
+    var x go_S1 = go_S1{}
+    _ = x
+}
+
+func go_eq_go_S1(a go_S1, b go_S1) bool {
+    return true
+}

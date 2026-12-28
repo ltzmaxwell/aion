@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue56109.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    f := func(p bool) {
+        if p {
+            print_str("hi" + "\n")
+        }
+    }
+    let go_t1 func(bool) = f
+    let go_t2 bool = (true || (sqrt(2.0) > 1.0))
+    _ = thread_spawn(func() i64 {
+        go_t1(go_t2)
+        return 0
+    })
+}

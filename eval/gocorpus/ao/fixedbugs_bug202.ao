@@ -1,0 +1,9 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug202.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f() {
+    var v []str = []str{"a", "b"}
+    _ = v
+}
+func main() {
+    f()
+}

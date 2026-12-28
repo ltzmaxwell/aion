@@ -1,0 +1,19 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue52673.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f() {
+    var x str = ""
+    func() [][]bool {
+        return func() [][]bool {
+            var go_t1 [][]bool = make([][]bool, 10)
+            go_t1[0] = []bool{((str_cmp(x, "") < 0))}
+            go_t1[1] = []bool{}
+            go_t1[2] = []bool{}
+            go_t1[3] = []bool{}
+            go_t1[4] = []bool{}
+            return go_t1
+        }()
+    }()
+}
+func main() {
+}

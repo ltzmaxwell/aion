@@ -1,0 +1,8 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug087.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+const s str = "foo"
+func main() {
+    var i i64 = 3
+    _ = i
+}

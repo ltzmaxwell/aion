@@ -1,0 +1,13 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue42587.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f() {
+    var i i64 = 0
+    var j i64 = 0
+    _ = func() {
+        i = 32
+        j = (i64(i64(j) >> i64(i)) | len([]i64{}))
+    }
+}
+func main() {
+}

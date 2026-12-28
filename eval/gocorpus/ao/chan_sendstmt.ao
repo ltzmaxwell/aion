@@ -1,0 +1,28 @@
+// Translated by src/go2ao from Go's test/chan/sendstmt.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    chanchan()
+    sendprec()
+}
+func chanchan() {
+    var cc Chan[Chan[i64]] = make(Chan[Chan[i64]], 1)
+    var c Chan[i64] = make(Chan[i64], 1)
+    assert(chan_send(cc, c) == 0, "panic: send on closed channel")
+    switch chan_try_send(chan_recv(cc), 2) {
+    case 1:
+    case 0:
+        assert(false, "panic: nonblock")
+    default:
+        assert(false, "panic: send on closed channel")
+    }
+    if (chan_recv(c) != 2) {
+        assert(false, "panic: bad receive")
+    }
+}
+func sendprec() {
+    var v_c1 Chan[bool] = make(Chan[bool], 1)
+    assert(chan_send(v_c1, true) == 0, "panic: send on closed channel")
+    if !(chan_recv(v_c1)) {
+        assert(false, "panic: sent false")
+    }
+}

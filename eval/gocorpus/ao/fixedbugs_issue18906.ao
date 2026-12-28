@@ -1,0 +1,24 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue18906.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(x i64) {
+}
+func val() i8 {
+    return (-1)
+}
+func go_init1(mut array []i64) {
+    for go_t1 := range array {
+        var i i64 = go_t1
+        array[i] = (i - 1)
+    }
+}
+func main() {
+    var array []i64 = make([]i64, 257)
+    var slice []i64 = array[1:]
+    go_init1(mut array)
+    var v_x1 i8 = val()
+    var y i64 = i64(u8(v_x1))
+    f(y)
+    if (slice[y] != 255) {
+        assert(false, "panic: incorrect value")
+    }
+}

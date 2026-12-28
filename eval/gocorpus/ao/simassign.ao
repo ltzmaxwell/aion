@@ -1,0 +1,88 @@
+// Translated by src/go2ao from Go's test/simassign.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func printit(a i64, b i64, c i64, d i64, e i64, f i64, g i64, h i64, i i64) {
+    print_str(i64_to_str(a) + " " + i64_to_str(b) + " " + i64_to_str(c) + " " + i64_to_str(d) + " " + i64_to_str(e) + " " + i64_to_str(f) + " " + i64_to_str(g) + " " + i64_to_str(h) + " " + i64_to_str(i) + "\n")
+}
+func testit(permuteok bool, a i64, b i64, c i64, d i64, e i64, f i64, g i64, h i64, i i64) bool {
+    if (((((((((a + b) + c) + d) + e) + f) + g) + h) + i) != 45) {
+        print_str("sum does not add to 45\n")
+        printit(a, b, c, d, e, f, g, h, i)
+        return false
+    }
+    return (permuteok || (((((((((a == 1) && (b == 2)) && (c == 3)) && (d == 4)) && (e == 5)) && (f == 6)) && (g == 7)) && (h == 8)) && (i == 9)))
+}
+func swap(x i64, y i64) (i64, i64) {
+    var u i64 = 0
+    _ = u
+    var v i64 = 0
+    _ = v
+    return y, x
+}
+func main() {
+    var a i64 = 0
+    var b i64 = 0
+    var c i64 = 0
+    var d i64 = 0
+    var e i64 = 0
+    var f i64 = 0
+    var g i64 = 0
+    var h i64 = 0
+    var i i64 = 0
+    a = 1
+    b = 2
+    c = 3
+    d = 4
+    e = 5
+    f = 6
+    g = 7
+    h = 8
+    i = 9
+    if !(testit(false, a, b, c, d, e, f, g, h, i)) {
+        assert(false, "panic: init val\n")
+    }
+    var z i64 = 0
+    for (z < 100) {
+        var go_t3 i64 = b
+        var go_t4 i64 = c
+        var go_t5 i64 = d
+        var go_t6 i64 = a
+        var go_t7 i64 = i
+        var go_t8 i64 = e
+        var go_t9 i64 = f
+        var go_t10 i64 = g
+        var go_t11 i64 = h
+        a = go_t3
+        b = go_t4
+        c = go_t5
+        d = go_t6
+        e = go_t7
+        f = go_t8
+        g = go_t9
+        h = go_t10
+        i = go_t11
+        if !(testit(((z % 20) != 19), a, b, c, d, e, f, g, h, i)) {
+            print_str("on " + i64_to_str(z) + "th iteration\n")
+            printit(a, b, c, d, e, f, g, h, i)
+            assert(false, "panic: fail")
+        }
+        z = (z + 1)
+    }
+    if !(testit(false, a, b, c, d, e, f, g, h, i)) {
+        print_str("final val\n")
+        printit(a, b, c, d, e, f, g, h, i)
+        assert(false, "panic: fail")
+    }
+    go_t12, go_t13 := swap(1, 2)
+    a = go_t12
+    b = go_t13
+    if ((a != 2) || (b != 1)) {
+        assert(false, "panic: bad swap")
+    }
+    go_t14, go_t15 := swap(a, b)
+    go_t16, go_t17 := swap(go_t14, go_t15)
+    a = go_t16
+    b = go_t17
+    if ((a != 2) || (b != 1)) {
+        assert(false, "panic: bad swap")
+    }
+}

@@ -1,0 +1,21 @@
+// Translated by src/go2ao from Go's test/closure7.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func g(f func()) {
+}
+func F() {
+    g(func() {
+        var ch Chan[i64] = make(Chan[i64])
+        for true {
+            let go_t1 Chan[i64] = ch
+            switch chan_select(0, go_t1) {
+            case 0:
+                _ = chan_recv(go_t1)
+                return
+            default:
+            }
+        }
+    })
+}
+func main() {
+    F()
+}

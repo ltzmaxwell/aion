@@ -35,6 +35,8 @@ var b = append(a[0:1], 9)
 print_str(i64_to_str(a[1]) + " " + i64_to_str(len(b))) // prints 2 2
 ```
 
+For the same reason `cap(a[0:1])` is the room of that slice alone, not of all of `a`.
+
 To share, put the slice in a struct behind a `Ref[T]`, or pass it as `mut`.
 A function that writes to a slice parameter without `mut` is refused (`E103_IMMUTABLE_MUT`).
 
@@ -117,8 +119,17 @@ You cannot miss these, so this is only a list of what to write.
 | `x &^ y`, `^x` | `x & (-1 - y)`, `-1 - x` for signed integers |
 | `func f() (n int, err error)` | `func f() Result[i64, str]`: results have no names |
 | a function type with several results | return a struct |
+| `f := x.m`, a method as a value | `f := func(n i64) i64 { return x.m(n) }` |
+| `var a A = b`, both interfaces | make the `A` from the value of its own type |
+| `"\x00"`, `"\u00e9"`, text in back quotes | a string knows only `\n \r \t \" \\`; for other bytes use `bytes_to_str` of a `[]u8` |
+| `chan int`, `c <- v`, `<-c`, `v, ok := <-c`, `close(c)`, `len(c)` | `Chan[i64]`, `chan_send(c, v)`, `chan_recv(c)`, `v, ok := chan_recv(c)`, `chan_close(c)`, `chan_len(c)` |
+| `go f(x)` | `_ = thread_spawn(func() i64 { … })` with `f(x)` and `return 0` in it; the closure may not use a variable that changes |
+| `select` with receives; with one send and `default` | `switch chan_select(-1, a, b) { case 0: … }`, 0 instead of -1 with `default`; `chan_try_send(c, v)` |
 | variables of a package | pass a value, or keep them in a struct |
 | arrays, `struct` embedding, `goto`, labels, `fallthrough`, `recover`, variadic functions | none |
+
+Three channel calls also do something else than in Go: sending on a closed channel gives -1 and closing it again does
+nothing (Go panics), and a `nil` channel acts as a closed one (in Go it waits for ever).
 
 ## How we look for more
 

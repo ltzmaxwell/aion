@@ -1,0 +1,25 @@
+// Translated by src/go2ao from Go's test/typeparam/adder.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func Add[T any](a T, b T) T {
+    return (a + b)
+}
+func main() {
+    var go_t1 i64 = Add[i64](5, 3)
+    var go_t2 i64 = 8
+    var got i64 = go_t1
+    var want i64 = go_t2
+    if (got != want) {
+        print_str(("got " + i64_to_str(got) + ", want " + i64_to_str(want)))
+        assert(false, "panic")
+    }
+    var go_t3 str = Add[str]("ab", "cd")
+    var go_t4 str = "abcd"
+    var v_got1 str = go_t3
+    var v_want1 str = go_t4
+    if (v_got1 != v_want1) {
+        _ = v_got1
+        _ = v_want1
+        print_str(("got " + "<go2ao: verb d>" + ", want " + "<go2ao: verb d>"))
+        assert(false, "panic")
+    }
+}

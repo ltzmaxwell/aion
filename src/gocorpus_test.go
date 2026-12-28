@@ -19,16 +19,27 @@ import (
 	"time"
 )
 
-// The run files of Go's own test folder, translated by go2ao and compared with real Go.
+// The run and compile files of Go's own test folder, translated by go2ao and compared with real Go.
 // eval/gocorpus/verdicts.txt has one line for each: README.md there says what they mean.
 
 const goCorpusDir = "../eval/gocorpus"
 
 // decidedStops are the ways in which Aion stops and Go goes on, with the place that decides it.
 var decidedStops = map[string]string{
-	"integer overflow":         "§3.1",
-	"shift count out of range": "§3.3",
+	"integer overflow":                               "§3.1",
+	"shift count out of range":                       "§3.3",
+	"stack overflow: recursion depth limit exceeded": "§4.4",
 }
+
+// decidedResults are files whose two programs print different things, with the place that decides it.
+var decidedResults = map[string]string{
+	"fixedbugs/issue18906.go": "§5.3: a slice of an array is a copy",
+	"ken/slicearray.go":       "§2.2: a slice has the capacity of its own storage",
+	"ken/sliceslice.go":       "§2.2: a slice has the capacity of its own storage",
+}
+
+// onlyCompiled marks a program that Go's tests compile and never run.
+const onlyCompiled = "// Go only compiles this file.\n"
 
 type goVerdict struct{ file, verdict string }
 
@@ -37,7 +48,7 @@ func (v goVerdict) base() string {
 }
 
 // goCorpusVerdict runs Aion text and judges it against what Go printed.
-func goCorpusVerdict(t *testing.T, path, wantOut string) string {
+func goCorpusVerdict(t *testing.T, file, path, wantOut string) string {
 	u, d, err := loadUnit(path, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -55,9 +66,15 @@ func goCorpusVerdict(t *testing.T, path, wantOut string) string {
 	if err := buildNative(u.File, bin, nil); err != nil {
 		return "BUG: C compiler: " + firstLine(err.Error())
 	}
+	text, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(text, []byte(onlyCompiled)) {
+		return "compiles"
+	}
 	out, code := runForCorpus(t, 60*time.Second, bin)
 	if code == 0 && out == wantOut {
-		text, _ := os.ReadFile(path)
 		if wantOut == "" && !regexp.MustCompile(`print_str\(|assert\(false, "(panic|os)`).Match(text) {
 			return "same, nothing checked"
 		}
@@ -66,13 +83,16 @@ func goCorpusVerdict(t *testing.T, path, wantOut string) string {
 	for msg, where := range decidedStops {
 		// what was printed before the stop must be the start of what Go printed
 		if i := strings.Index(out, msg+"\n  at "); code == 1 && i >= 0 {
-			rest := regexp.MustCompile(`(?m)^  at .*\n`).ReplaceAllString(out[i+len(msg)+1:], "")
+			rest := regexp.MustCompile(`(?m)^  (at .*|\.\.\. \(\d+ more frames\))\n`).ReplaceAllString(out[i+len(msg)+1:], "")
 			if strings.HasPrefix(wantOut, out[:i]+rest) {
 				return "stops, SPEC " + where + ": " + msg
 			}
 		}
 	}
-	return fmt.Sprintf("BUG: exit %d, printed %.80q, Go printed %.80q", code, out, wantOut)
+	if where := decidedResults[file]; where != "" {
+		return "differs, SPEC " + where
+	}
+	return fmt.Sprintf("BUG: exit %d, printed %.200q, Go printed %.80q", code, out, wantOut)
 }
 
 func firstLine(s string) string { return strings.SplitN(s, "\n", 2)[0] }
@@ -130,7 +150,7 @@ func TestGoCorpus(t *testing.T) {
 		t.Run(v.base(), func(t *testing.T) {
 			t.Parallel()
 			want, _ := os.ReadFile(filepath.Join(goCorpusDir, "out", v.base()+".txt")) // absent: Go prints nothing
-			if got := goCorpusVerdict(t, filepath.Join(goCorpusDir, "ao", v.base()+".ao"), string(want)); got != v.verdict {
+			if got := goCorpusVerdict(t, v.file, filepath.Join(goCorpusDir, "ao", v.base()+".ao"), string(want)); got != v.verdict {
 				t.Errorf("%s\n got: %s\nwant: %s\nIf this is meant, run TestGoCorpusWrite (see eval/gocorpus/README.md).", v.file, got, v.verdict)
 			}
 			if strings.HasPrefix(v.verdict, "BUG") {
@@ -153,20 +173,22 @@ func TestGoCorpusWrite(t *testing.T) {
 	}
 	root := filepath.Join(runtime.GOROOT(), "test")
 	var files []string
+	toRun := map[string]bool{}
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || filepath.Ext(p) != ".go" {
 			return err
 		}
 		if src, err := os.ReadFile(p); err != nil {
 			return err
-		} else if goTestAction(string(src)) == "// run" {
+		} else if a := goTestAction(string(src)); a == "// run" || a == "// compile" || a == "// build" {
 			rel, _ := filepath.Rel(root, p)
 			files = append(files, filepath.ToSlash(rel))
+			toRun[filepath.ToSlash(rel)] = a == "// run"
 		}
 		return nil
 	})
-	if err != nil || len(files) < 500 {
-		t.Fatalf("%d run files in %s: %v", len(files), root, err)
+	if err != nil || len(files) < 1000 {
+		t.Fatalf("%d run and compile files in %s: %v", len(files), root, err)
 	}
 	sort.Strings(files)
 	for _, dir := range []string{"ao", "out"} {
@@ -186,7 +208,7 @@ func TestGoCorpusWrite(t *testing.T) {
 		slots <- true
 		go func() {
 			defer func() { <-slots; wg.Done() }()
-			out[i] = goVerdict{files[i], translateGoTest(t, root, files[i])}
+			out[i] = goVerdict{files[i], translateGoTest(t, root, files[i], toRun[files[i]])}
 		}()
 	}
 	wg.Wait()
@@ -212,7 +234,7 @@ func goTestAction(src string) string {
 	return ""
 }
 
-func translateGoTest(t *testing.T, root, file string) string {
+func translateGoTest(t *testing.T, root, file string, run bool) string {
 	path := filepath.Join(root, filepath.FromSlash(file))
 	src, err := os.ReadFile(path)
 	if err != nil {
@@ -227,12 +249,18 @@ func translateGoTest(t *testing.T, root, file string) string {
 		return "not translated: Go does not accept the file by itself"
 	}
 	v := goVerdict{file: file}
-	want, code := runForCorpus(t, 2*time.Minute, "go", "run", path)
-	if code != 0 {
-		return fmt.Sprintf("BUG: Go itself fails: %.80q", want)
+	var want string
+	if run {
+		var code int
+		if want, code = runForCorpus(t, 2*time.Minute, "go", "run", path); code != 0 {
+			return fmt.Sprintf("BUG: Go itself fails: %.80q", want)
+		}
 	}
 	ao := filepath.Join(goCorpusDir, "ao", v.base()+".ao")
 	head := "// Translated by src/go2ao from Go's test/" + file + ".\n// Copyright The Go Authors; BSD licence in ../LICENSE.\n"
+	if !run {
+		head += onlyCompiled
+	}
 	if err := os.WriteFile(ao, []byte(head+text), 0o644); err != nil {
 		t.Error(err)
 	}
@@ -241,7 +269,20 @@ func translateGoTest(t *testing.T, root, file string) string {
 			t.Error(err)
 		}
 	}
-	return goCorpusVerdict(t, ao, want)
+	verdict := goCorpusVerdict(t, file, ao, want)
+	if !strings.HasPrefix(verdict, "BUG") {
+		return verdict
+	}
+	// go2ao left out the text of a value, and the program printed it
+	if m := regexp.MustCompile(`<go2ao: ([^>]*)>`).FindStringSubmatch(verdict); m != nil {
+		for _, f := range []string{ao, filepath.Join(goCorpusDir, "out", v.base()+".txt")} {
+			if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				t.Error(err)
+			}
+		}
+		return "not translated: printing " + m[1]
+	}
+	return verdict
 }
 
 // TestDifferencesFromGo runs each pair of examples in docs/DIFFERENCES_FROM_GO.md on Go and on Aion.
@@ -276,7 +317,7 @@ func TestDifferencesFromGo(t *testing.T) {
 				if err := os.WriteFile(path, []byte("func main() {\n"+body+"\n}\n"), 0o644); err != nil {
 					t.Fatal(err)
 				}
-				if v := goCorpusVerdict(t, path, want); !strings.HasPrefix(v, "same") {
+				if v := goCorpusVerdict(t, "", path, want); !strings.HasPrefix(v, "same") {
 					t.Error(v)
 				}
 				return

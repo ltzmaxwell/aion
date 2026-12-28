@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue8011.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var c Chan[Chan[i64]] = make(Chan[Chan[i64]], 1)
+    var c1 Chan[i64] = make(Chan[i64], 1)
+    assert(chan_send(c1, 42) == 0, "panic: send on closed channel")
+    assert(chan_send(c, c1) == 0, "panic: send on closed channel")
+    var x i64 = chan_recv(chan_recv(c))
+    if (x != 42) {
+        print_str("BUG:" + " " + i64_to_str(x) + " " + "!= 42" + "\n")
+    }
+}

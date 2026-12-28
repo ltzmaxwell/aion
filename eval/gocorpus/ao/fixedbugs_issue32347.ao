@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue32347.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+const X1 str = "🐱"
+func main() {
+    var S1 str = X1
+    _ = S1
+    var S2 str = bytes_to_str([]u8{239, 191, 189})
+    _ = S2
+    var S3 str = bytes_to_str([]u8{239, 191, 189})
+    _ = S3
+}

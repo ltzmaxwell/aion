@@ -1,0 +1,28 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue29215.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f() {
+    var s str = ""
+    var p bool = false
+    var q bool = false
+    s = "a"
+    for p {
+        p = (false == ((true != q)))
+        s = ""
+    }
+    _ = (s == "bbb")
+}
+func g() {
+    var i i64 = 0
+    var v_s1 str = ""
+    if true {
+        v_s1 = "a"
+    }
+    var v_f1 f64 = 0.0
+    if ((-v_f1) < 0.0) {
+        i = len(v_s1[:4])
+    }
+    _ = ((v_s1[(i - 1):0] != "bb") && true)
+}
+func main() {
+}

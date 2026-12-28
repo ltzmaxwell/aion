@@ -1,0 +1,22 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue61992.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type S1 struct {
+    a []i64
+    b []i64
+    c []i64
+    i i64
+}
+type S2 struct {
+    a []i64
+    b []i64
+    m Map[i64, i64]
+}
+func F(v_i1 i64, f func(S1, S2, i64) i64) i64 {
+    return f(S1{}, S2{m: func() Map[i64, i64] {
+        var go_t1 = make(Map[i64, i64])
+        return go_t1
+    }()}, i64(i64(1) << i64(v_i1)))
+}
+func main() {
+}

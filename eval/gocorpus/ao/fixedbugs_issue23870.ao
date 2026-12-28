@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue23870.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type go_S1 struct {
+    A i64
+}
+func main() {
+    var F func() []go_S1 = nil
+    var i i64 = 0
+    var V i64 = (F()[i]).A
+    _ = V
+}

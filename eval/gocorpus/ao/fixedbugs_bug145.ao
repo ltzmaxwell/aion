@@ -1,0 +1,7 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug145.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var v_t1 i64 = 0
+    _ = v_t1
+}

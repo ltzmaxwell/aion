@@ -1,0 +1,15 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug080.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f1() (i64, f64) {
+    var x i64 = 0
+    var y f64 = 0.0
+    return x, y
+}
+func f2(v_x1 i64, v_y1 f64) {
+    return
+}
+func main() {
+    go_t3, go_t4 := f1()
+    f2(go_t3, go_t4)
+}

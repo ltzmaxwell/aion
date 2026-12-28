@@ -1,0 +1,26 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue52907.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f[T any](go_t1 T) {
+    var t T = go_t1
+    for true {
+        func() {
+            t = func() T {
+                return t
+            }()
+        }()
+    }
+}
+func g[v_T1 any](v_g1 v_T1) {
+    for true {
+        _ = func() v_T1 {
+            return func(go_t2 i64) v_T1 {
+                return v_g1
+            }(0)
+        }()
+    }
+}
+func main() {
+    f[i64](0)
+    g[i64](0)
+}

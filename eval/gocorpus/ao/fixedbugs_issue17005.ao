@@ -1,0 +1,33 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue17005.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type DrotmParams struct {
+    Flag i64
+}
+const Identity i64 = -2
+const Rescaling i64 = -1
+func Drotmg(d1 f64, d2 f64, x1 f64, y1 f64) (DrotmParams, f64, f64, f64) {
+    var p DrotmParams = DrotmParams{}
+    var rd1 f64 = 0.0
+    var rd2 f64 = 0.0
+    var rx1 f64 = 0.0
+    const gam f64 = 4.0
+    const gamsq f64 = 16.0
+    const rgamsq f64 = 5e-08
+    if (d1 < 0.0) {
+        p.Flag = Rescaling
+        return p, rd1, rd2, rx1
+    }
+    for ((rd1 <= 5e-08) || (rd1 >= 16.0)) {
+        if (rd1 <= 5e-08) {
+            rd1 = (rd1 * 16.0)
+            rx1 = (rx1 / 4.0)
+        } else {
+            rd1 = (rd1 / 16.0)
+            rx1 = (rx1 * 4.0)
+        }
+    }
+    return p, rd1, rd2, rx1
+}
+func main() {
+}

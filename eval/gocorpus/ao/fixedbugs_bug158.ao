@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug158.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var x i64 = 0
+    switch x {
+    case 0:
+    }
+    switch 0 {
+    case 0:
+    }
+}

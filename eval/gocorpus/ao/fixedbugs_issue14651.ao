@@ -1,0 +1,53 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue14651.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const p149 f64 = 1.401298464324817e-45
+const p500 f64 = 3.054936363499605e-151
+const p1074 f64 = 5e-324
+const m0000p149 f64 = 0.0
+const m1000p149 f64 = 7.006492321624085e-46
+const m1001p149 f64 = 7.882303861827096e-46
+const m1011p149 f64 = 9.633926942233117e-46
+const m1100p149 f64 = 1.0509738482436128e-45
+const m0000p1074 f64 = 0.0
+const m1000p1074 f64 = 0.0
+const m1001p1074 f64 = 5e-324
+const m1011p1074 f64 = 5e-324
+const m1100p1074 f64 = 5e-324
+func main() {
+    test32(0.0, v_f321(0.0))
+    test32(0.0, v_f321(7.006492321624085e-46))
+    test32(1.401298464324817e-45, v_f321(7.882303861827096e-46))
+    test32(1.401298464324817e-45, v_f321(9.633926942233117e-46))
+    test32(1.401298464324817e-45, v_f321(1.0509738482436128e-45))
+    test64(0.0, v_f641(0.0))
+    test64(0.0, v_f641(0.0))
+    test64(5e-324, v_f641(5e-324))
+    test64(5e-324, v_f641(5e-324))
+    test64(5e-324, v_f641(5e-324))
+}
+func v_f321(x f64) f32 {
+    return f32(x)
+}
+func v_f641(v_x1 f64) f64 {
+    return f64(v_x1)
+}
+func test32(a f32, b f32) {
+    var abits u32 = u32(f32_to_bits(a))
+    var bbits u32 = u32(f32_to_bits(b))
+    if (abits != bbits) {
+        _ = abits
+        _ = bbits
+        print_str(("<go2ao: verb x>" + " != " + "<go2ao: verb x>" + "\n"))
+        assert(false, "panic")
+    }
+}
+func test64(v_a1 f64, v_b1 f64) {
+    var v_abits1 u64 = u64(f64_to_bits(v_a1))
+    var v_bbits1 u64 = u64(f64_to_bits(v_b1))
+    if (v_abits1 != v_bbits1) {
+        _ = v_abits1
+        _ = v_bbits1
+        print_str(("<go2ao: verb x>" + " != " + "<go2ao: verb x>" + "\n"))
+        assert(false, "panic")
+    }
+}

@@ -1,0 +1,15 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug261.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(mut n i64) i64 {
+    n = (n + 1)
+    return n
+}
+func main() {
+    var n i64 = 0
+    var x []i64 = []i64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+    n = 5
+    var y []i64 = x[f(mut n):f(mut n)]
+    if ((len(y) != 1) || (y[0] != 6)) {
+        print_str("BUG bug261" + " " + i64_to_str(len(y)) + " " + i64_to_str(y[0]) + "\n")
+    }
+}

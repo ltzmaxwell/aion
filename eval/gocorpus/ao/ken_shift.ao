@@ -1,0 +1,111 @@
+// Translated by src/go2ao from Go's test/ken/shift.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func testi(i i64, t1 i64, t2 i64, t3 i64, ians []i64, pass str) {
+    var n i64 = ((((((t1 * 3)) + t2)) * 2) + t3)
+    if (i != ians[n]) {
+        print_str("itest " + i64_to_str(t1) + i64_to_str(t2) + i64_to_str(t3) + pass + " is " + i64_to_str(i) + " sb " + i64_to_str(ians[n]) + "\n")
+    }
+}
+func index(v_t11 i64, v_t21 i64, v_t31 i64) i64 {
+    return ((((((v_t11 * 3)) + v_t21)) * 2) + v_t31)
+}
+func testu(u u64, v_t12 i64, v_t22 i64, v_t32 i64, uans []u64, pass str) {
+    var v_n1 i64 = index(v_t12, v_t22, v_t32)
+    if (u != uans[v_n1]) {
+        print_str("utest " + i64_to_str(v_t12) + i64_to_str(v_t22) + i64_to_str(v_t32) + pass + " is " + go_u64(u) + " sb " + go_u64(uans[v_n1]) + "\n")
+    }
+}
+func main() {
+    var ians []i64 = make([]i64, 18)
+    var uans []u64 = make([]u64, 18)
+    var pass str = ""
+    go_init1(mut ians, mut uans)
+    var v_i1 i64 = 0
+    var v_u1 u64 = 0
+    var c u64 = 0
+    pass = "con"
+    testi((1234 << 0), 0, 0, 0, ians, pass)
+    testi((1234 >> 0), 0, 0, 1, ians, pass)
+    testi((1234 << 5), 0, 1, 0, ians, pass)
+    testi((1234 >> 5), 0, 1, 1, ians, pass)
+    testi((-1234 << 0), 1, 0, 0, ians, pass)
+    testi((-1234 >> 0), 1, 0, 1, ians, pass)
+    testi((-1234 << 5), 1, 1, 0, ians, pass)
+    testi((-1234 >> 5), 1, 1, 1, ians, pass)
+    testu(u64((5678 << 0)), 2, 0, 0, uans, pass)
+    testu(u64((5678 >> 0)), 2, 0, 1, uans, pass)
+    testu(u64((5678 << 5)), 2, 1, 0, uans, pass)
+    testu(u64((5678 >> 5)), 2, 1, 1, uans, pass)
+    pass = "var"
+    var v_t13 i64 = 0
+    for (v_t13 < 3) {
+        var v_t23 i64 = 0
+        for (v_t23 < 3) {
+            var v_t33 i64 = 0
+            for (v_t33 < 2) {
+                switch v_t13 {
+                case 0:
+                    v_i1 = 1234
+                case 1:
+                    v_i1 = (-1234)
+                case 2:
+                    v_u1 = 5678
+                }
+                switch v_t23 {
+                case 0:
+                    c = 0
+                case 1:
+                    c = 5
+                case 2:
+                    c = 1025
+                }
+                switch v_t33 {
+                case 0:
+                    v_i1 = i64(i64(v_i1) << i64(c))
+                    v_u1 = u64(u64(v_u1) << u64(c))
+                case 1:
+                    v_i1 = i64(i64(v_i1) >> i64(c))
+                    v_u1 = u64(u64(v_u1) >> u64(c))
+                }
+                switch v_t13 {
+                case 0:
+                    testi(v_i1, v_t13, v_t23, v_t33, ians, pass)
+                case 1:
+                    testi(v_i1, v_t13, v_t23, v_t33, ians, pass)
+                case 2:
+                    testu(v_u1, v_t13, v_t23, v_t33, uans, pass)
+                }
+                v_t33 = (v_t33 + 1)
+            }
+            v_t23 = (v_t23 + 1)
+        }
+        v_t13 = (v_t13 + 1)
+    }
+}
+func go_init1(mut ians []i64, mut uans []u64) {
+    ians[index(0, 0, 0)] = 1234
+    ians[index(0, 0, 1)] = 1234
+    ians[index(0, 1, 0)] = 39488
+    ians[index(0, 1, 1)] = 38
+    ians[index(0, 2, 0)] = 0
+    ians[index(0, 2, 1)] = 0
+    ians[index(1, 0, 0)] = (-1234)
+    ians[index(1, 0, 1)] = (-1234)
+    ians[index(1, 1, 0)] = (-39488)
+    ians[index(1, 1, 1)] = (-39)
+    ians[index(1, 2, 0)] = 0
+    ians[index(1, 2, 1)] = (-1)
+    uans[index(2, 0, 0)] = 5678
+    uans[index(2, 0, 1)] = 5678
+    uans[index(2, 1, 0)] = 181696
+    uans[index(2, 1, 1)] = 177
+    uans[index(2, 2, 0)] = 0
+    uans[index(2, 2, 1)] = 0
+}
+
+func go_u64(n u64) str {
+    if n < 10 {
+        return i64_to_str(i64(n))
+    }
+    return i64_to_str(i64(n / 10)) + i64_to_str(i64(n % 10))
+}

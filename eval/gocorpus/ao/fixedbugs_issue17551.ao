@@ -1,0 +1,23 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue17551.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    _, go_t1 := X()
+    var x bool = go_t1
+    print_str(("x = " + go_bool(x) + "\n"))
+}
+func X() (i64, bool) {
+    var i i64 = 0
+    _ = i
+    var ok bool = false
+    _ = ok
+    var ii i64 = 1
+    return ii, ((0 <= ii) && (ii <= 2147483647))
+}
+
+func go_bool(b bool) str {
+    if b {
+        return "true"
+    }
+    return "false"
+}

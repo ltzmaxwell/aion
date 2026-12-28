@@ -45,6 +45,7 @@ func main() {
         v_f641 = 0.0
         switch ((f * 100) + v_t1) {
         default:
+            _ = v
             print_str("missing case" + " " + i64_to_str(i) + " " + "<go2ao: a float or complex number>" + " " + i64_to_str(f) + " " + i64_to_str(v_t1) + "\n")
             w = v
         case ((ti8 * 100) + ti8):
@@ -449,6 +450,8 @@ func main() {
             w = f64(v_f641)
         }
         if (v != w) {
+            _ = v
+            _ = w
             print_str(i64_to_str(i) + " " + "<go2ao: a float or complex number>" + " " + "<go2ao: a float or complex number>" + " " + i64_to_str(f) + " " + i64_to_str(v_t1) + "\n")
         }
         i = (i + 1)

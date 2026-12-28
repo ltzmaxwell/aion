@@ -1,0 +1,46 @@
+// Translated by src/go2ao from Go's test/typeparam/min.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func min[T any](x T, y T) T {
+    if (x < y) {
+        return x
+    }
+    return y
+}
+func main() {
+    const want = 2
+    var got i64 = min[i64](2, 3)
+    if (got != want) {
+        print_str(("got " + i64_to_str(got) + ", want " + i64_to_str(want)))
+        assert(false, "panic")
+    }
+    var v_got1 i64 = min[i64](2, 3)
+    if (v_got1 != want) {
+        print_str(("want " + i64_to_str(want) + ", got " + i64_to_str(v_got1)))
+        assert(false, "panic")
+    }
+    var v_got2 f64 = min[f64](3.5, 2.0)
+    if (v_got2 != 2.0) {
+        _ = v_got2
+        print_str(("got " + "<go2ao: verb d>" + ", want " + i64_to_str(want)))
+        assert(false, "panic")
+    }
+    var v_got3 f64 = min[f64](3.5, 2.0)
+    if (v_got3 != 2.0) {
+        _ = v_got3
+        print_str(("got " + "<go2ao: verb d>" + ", want " + i64_to_str(want)))
+        assert(false, "panic")
+    }
+    const want2 = "ay"
+    var v_got4 str = min[str]("bb", "ay")
+    if (v_got4 != want2) {
+        _ = v_got4
+        print_str(("got " + "<go2ao: verb d>" + ", want " + "<go2ao: verb d>"))
+        assert(false, "panic")
+    }
+    var v_got5 str = min[str]("bb", "ay")
+    if (v_got5 != want2) {
+        _ = v_got5
+        print_str(("got " + "<go2ao: verb d>" + ", want " + "<go2ao: verb d>"))
+        assert(false, "panic")
+    }
+}

@@ -1,0 +1,19 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue31777.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type i interface {
+    j() 
+}
+type s struct {
+}
+func (go_t1 s) j() {
+}
+func main() {
+    var f Map[str, i] = func() Map[str, i] {
+        var go_t2 = make(Map[str, i])
+        map_set(mut go_t2, "1", s{})
+        map_set(mut go_t2, "2", s{})
+        return go_t2
+    }()
+    _ = f
+}

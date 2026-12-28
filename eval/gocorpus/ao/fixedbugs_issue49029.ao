@@ -1,0 +1,19 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue49029.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type s struct {
+    f func()
+}
+type go_S1 struct {
+}
+type go_S2 struct {
+    slice []s
+}
+func f() {
+    var ch Chan[go_S1] = make(Chan[go_S1], 1)
+    _ = []go_S2{go_S2{}, go_S2{}, go_S2{}, go_S2{}, go_S2{slice: []s{s{f: func() {
+        assert(chan_send(ch, go_S1{}) == 0, "panic: send on closed channel")
+    }}}}}
+}
+func main() {
+}

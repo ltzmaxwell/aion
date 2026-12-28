@@ -1,0 +1,22 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug102.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var b []u8 = make([]u8, 0)
+    var s str = bytes_to_str(b[0:])
+    if (s != "") {
+        assert(false, "panic: bad convert")
+    }
+    var b1 []u8 = []u8{104, 101, 108, 108, 111}
+    if (bytes_to_str(b1[0:]) != "hello") {
+        assert(false, "panic: bad convert 1")
+    }
+    var b2 []u8 = make([]u8, 5)
+    var i i64 = 0
+    for (i < 5) {
+        b2[i] = b1[i]
+        i = (i + 1)
+    }
+    if (bytes_to_str(b2) != "hello") {
+        assert(false, "panic: bad convert 2")
+    }
+}

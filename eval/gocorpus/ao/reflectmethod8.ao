@@ -1,0 +1,24 @@
+// Translated by src/go2ao from Go's test/reflectmethod8.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type I interface {
+    Method(p0 i64) 
+    MethodByName(p0 str) 
+}
+type M struct {
+}
+func (go_t1 M) MethodByName(go_t2 str) {
+}
+func (go_t3 M) Method(go_t4 i64) {
+}
+func f() {
+    var m M = M{}
+    func(go_t5 I, go_t6 str) {
+        go_t5.MethodByName(go_t6)
+    }(m, "")
+    func(go_t7 I, go_t8 i64) {
+        go_t7.Method(go_t8)
+    }(m, 42)
+}
+func main() {
+}

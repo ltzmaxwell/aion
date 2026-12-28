@@ -1,0 +1,13 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue22344.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+const zero = 0
+const one = 1
+const three = 3
+func main() {
+    _ = make([]i64, 3)
+    const v_zero1 = 0
+    const v_one1 = 1
+    const v_three1 = 3
+    _ = make([]i64, 3)
+}

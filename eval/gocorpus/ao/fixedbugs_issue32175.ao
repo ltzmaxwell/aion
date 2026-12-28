@@ -1,0 +1,19 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue32175.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f() i64 {
+    var x i64 = 0
+    func() {
+        let go_t2 func() = func() func() {
+            return func() {
+                print_str(i64_to_str(x) + "\n")
+            }
+        }()
+        defer go_t2()
+        x = 42
+        return
+    }()
+    return x
+}
+func main() {
+    f()
+}

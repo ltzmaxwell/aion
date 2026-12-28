@@ -1,0 +1,14 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue61908.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f(p []u8) i64 {
+    switch (str_cmp("", bytes_to_str(p)) < 0) {
+    case true:
+        return 0
+    default:
+        return 1
+    }
+    assert(false, "unreachable")
+}
+func main() {
+}

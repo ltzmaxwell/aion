@@ -1,0 +1,28 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue15039.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var u u64 = 4295095465
+    var big str = go_rune(i64(u))
+    if (big != bytes_to_str([]u8{239, 191, 189})) {
+        assert(false, "panic: big != bad")
+    }
+    if false {
+        assert(false, "panic: huge != bad")
+    }
+}
+
+func go_rune(r i64) str {
+    if r < 0 || r > 0x10FFFF || r >= 0xD800 && r <= 0xDFFF {
+        return go_rune(0xFFFD)
+    }
+    if r < 0x80 {
+        return bytes_to_str([]u8{u8(r)})
+    }
+    if r < 0x800 {
+        return bytes_to_str([]u8{u8(0xC0 | (r >> 6)), u8(0x80 | (r & 63))})
+    }
+    if r < 0x10000 {
+        return bytes_to_str([]u8{u8(0xE0 | (r >> 12)), u8(0x80 | ((r >> 6) & 63)), u8(0x80 | (r & 63))})
+    }
+    return bytes_to_str([]u8{u8(0xF0 | (r >> 18)), u8(0x80 | ((r >> 12) & 63)), u8(0x80 | ((r >> 6) & 63)), u8(0x80 | (r & 63))})
+}

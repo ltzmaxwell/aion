@@ -1,0 +1,15 @@
+// Translated by src/go2ao from Go's test/typeparam/issue48198.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type Foo[T any] struct {
+}
+func (foo Foo[v_T1]) Get() {
+}
+func main() {
+    _ = Foo[u8]{}
+    _ = Foo[[]u8]{}
+    _ = Foo[Map[u8, i32]]{}
+    _ = Foo[i32]{}
+    _ = Foo[[]i32]{}
+    _ = Foo[Map[i32, u8]]{}
+}

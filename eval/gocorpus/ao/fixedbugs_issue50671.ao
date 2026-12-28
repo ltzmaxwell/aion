@@ -1,0 +1,24 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue50671.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func F(x i32) (f64, i64) {
+    var v_a1 f64 = f64(x)
+    var v_b1 i64 = i64(x)
+    return v_a1, v_b1
+}
+func poison(v_x1 f64, mut a f64, mut b f64, mut c f64) {
+    a = (v_x1 - 123.45)
+    b = (a * 1.2)
+    c = (b + 3.4)
+}
+func main() {
+    var a f64 = 0.0
+    var b f64 = 0.0
+    var c f64 = 0.0
+    _ = c
+    poison(333.3, mut a, mut b, mut c)
+    _, go_t1 := F(123)
+    var v_b2 i64 = go_t1
+    if (v_b2 != 123) {
+        assert(false, "panic: FAIL")
+    }
+}

@@ -1,0 +1,25 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue20530.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(mut a u8) {
+    var b i8 = i8(func() i32 {
+        return (-1)
+    }())
+    a = u8(b)
+    if (i32(a) != 255) {
+        print_str("got" + " " + i64_to_str(a) + " " + "expected 255" + "\n")
+    }
+}
+func g(mut a u8) {
+    var v_b1 i8 = i8(func() u32 {
+        return 4294967295
+    }())
+    a = u8(v_b1)
+    if (i32(a) != 255) {
+        print_str("got" + " " + i64_to_str(a) + " " + "expected 255" + "\n")
+    }
+}
+func main() {
+    var a u8 = 0
+    f(mut a)
+    g(mut a)
+}

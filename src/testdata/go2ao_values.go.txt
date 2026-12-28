@@ -1,0 +1,78 @@
+package main
+
+import (
+	"math"
+	"math/rand"
+)
+
+var calls int
+
+func count(n int) int { calls++; return n + calls }
+
+func twice[T any](x T, f func(T) T) T { return f(f(x)) }
+
+func same[T any](x T) T { return x }
+
+type P struct{ x, y int }
+
+func (p P) add(n int) int { calls++; return p.x + n }
+
+func kind(p P) string {
+	switch p {
+	case P{1, 2}, P{2, 1}:
+		return "small"
+	case P{}:
+		return "zero"
+	default:
+		return "other"
+	}
+}
+
+func roll() bool {
+	n := rand.Intn(6)
+	return n >= 0 && n < 6 && rand.Uint32()>>31 < 2 && rand.Int63() >= 0
+}
+
+func each(n int, f func(int) int) int {
+	s := 0
+	for i := 0; i < n; i++ {
+		s += f(i)
+	}
+	return s
+}
+
+func grid(a, b int, f func(int, int) int) int {
+	return each(a, func(x int) int {
+		return each(b, func(y int) int { return f(x, y) })
+	})
+}
+
+func product(x, y int) int { calls++; return x * y }
+
+func main() {
+	f := count
+	println(f(10), f(10), twice(1, count), calls)
+	seen := 0
+	println(each(4, func(i int) int { seen += i; return seen }), seen, grid(3, 4, product), calls)
+	g := same[string]
+	println(g("same"), twice(5, same[int]))
+	p := P{3, 4}
+	add := p.add
+	println(add(1), P.add(p, 1), calls)
+	println(kind(P{2, 1}), kind(P{}), kind(P{1, 1}))
+	var fn func(int) int
+	switch fn {
+	case nil:
+		println("no function")
+	}
+	ok := true
+	for i := 0; i < 1000; i++ {
+		ok = ok && roll()
+	}
+	println(ok)
+	nan, zero := math.NaN(), 0.0
+	println(nan == nan, nan < 1, math.IsNaN(nan), math.Signbit(-zero), math.Signbit(math.Copysign(0, -1)))
+	println(math.Float64bits(-2.5), math.Float32bits(1.5), math.Float64frombits(4613937818241073152) == 3)
+	println(math.Trunc(-2.7) == -2, math.Trunc(1e300) == 1e300, math.Signbit(math.Trunc(-0.5)), math.Abs(-3) == 3, math.Sqrt(49) == 7)
+	println(math.Inf(1) > 1e308, math.Inf(-1) < -1e308, math.Trunc(math.Inf(-1)) == math.Inf(-1))
+}

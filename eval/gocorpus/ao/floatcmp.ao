@@ -1,0 +1,33 @@
+// Translated by src/go2ao from Go's test/floatcmp.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type floatTest struct {
+    name str
+    expr bool
+    want bool
+}
+func main() {
+    var nan f64 = f64_from_bits(9221120237041090561)
+    var f f64 = 1.0
+    var tests []floatTest = []floatTest{floatTest{name: "nan == nan", expr: (nan == nan), want: false}, floatTest{name: "nan != nan", expr: (nan != nan), want: true}, floatTest{name: "nan < nan", expr: (nan < nan), want: false}, floatTest{name: "nan > nan", expr: (nan > nan), want: false}, floatTest{name: "nan <= nan", expr: (nan <= nan), want: false}, floatTest{name: "nan >= nan", expr: (nan >= nan), want: false}, floatTest{name: "f == nan", expr: (f == nan), want: false}, floatTest{name: "f != nan", expr: (f != nan), want: true}, floatTest{name: "f < nan", expr: (f < nan), want: false}, floatTest{name: "f > nan", expr: (f > nan), want: false}, floatTest{name: "f <= nan", expr: (f <= nan), want: false}, floatTest{name: "f >= nan", expr: (f >= nan), want: false}, floatTest{name: "nan == f", expr: (nan == f), want: false}, floatTest{name: "nan != f", expr: (nan != f), want: true}, floatTest{name: "nan < f", expr: (nan < f), want: false}, floatTest{name: "nan > f", expr: (nan > f), want: false}, floatTest{name: "nan <= f", expr: (nan <= f), want: false}, floatTest{name: "nan >= f", expr: (nan >= f), want: false}, floatTest{name: "!(nan == nan)", expr: !(((nan == nan))), want: true}, floatTest{name: "!(nan != nan)", expr: !(((nan != nan))), want: false}, floatTest{name: "!(nan < nan)", expr: !(((nan < nan))), want: true}, floatTest{name: "!(nan > nan)", expr: !(((nan > nan))), want: true}, floatTest{name: "!(nan <= nan)", expr: !(((nan <= nan))), want: true}, floatTest{name: "!(nan >= nan)", expr: !(((nan >= nan))), want: true}, floatTest{name: "!(f == nan)", expr: !(((f == nan))), want: true}, floatTest{name: "!(f != nan)", expr: !(((f != nan))), want: false}, floatTest{name: "!(f < nan)", expr: !(((f < nan))), want: true}, floatTest{name: "!(f > nan)", expr: !(((f > nan))), want: true}, floatTest{name: "!(f <= nan)", expr: !(((f <= nan))), want: true}, floatTest{name: "!(f >= nan)", expr: !(((f >= nan))), want: true}, floatTest{name: "!(nan == f)", expr: !(((nan == f))), want: true}, floatTest{name: "!(nan != f)", expr: !(((nan != f))), want: false}, floatTest{name: "!(nan < f)", expr: !(((nan < f))), want: true}, floatTest{name: "!(nan > f)", expr: !(((nan > f))), want: true}, floatTest{name: "!(nan <= f)", expr: !(((nan <= f))), want: true}, floatTest{name: "!(nan >= f)", expr: !(((nan >= f))), want: true}, floatTest{name: "!!(nan == nan)", expr: !(!(((nan == nan)))), want: false}, floatTest{name: "!!(nan != nan)", expr: !(!(((nan != nan)))), want: true}, floatTest{name: "!!(nan < nan)", expr: !(!(((nan < nan)))), want: false}, floatTest{name: "!!(nan > nan)", expr: !(!(((nan > nan)))), want: false}, floatTest{name: "!!(nan <= nan)", expr: !(!(((nan <= nan)))), want: false}, floatTest{name: "!!(nan >= nan)", expr: !(!(((nan >= nan)))), want: false}, floatTest{name: "!!(f == nan)", expr: !(!(((f == nan)))), want: false}, floatTest{name: "!!(f != nan)", expr: !(!(((f != nan)))), want: true}, floatTest{name: "!!(f < nan)", expr: !(!(((f < nan)))), want: false}, floatTest{name: "!!(f > nan)", expr: !(!(((f > nan)))), want: false}, floatTest{name: "!!(f <= nan)", expr: !(!(((f <= nan)))), want: false}, floatTest{name: "!!(f >= nan)", expr: !(!(((f >= nan)))), want: false}, floatTest{name: "!!(nan == f)", expr: !(!(((nan == f)))), want: false}, floatTest{name: "!!(nan != f)", expr: !(!(((nan != f)))), want: true}, floatTest{name: "!!(nan < f)", expr: !(!(((nan < f)))), want: false}, floatTest{name: "!!(nan > f)", expr: !(!(((nan > f)))), want: false}, floatTest{name: "!!(nan <= f)", expr: !(!(((nan <= f)))), want: false}, floatTest{name: "!!(nan >= f)", expr: !(!(((nan >= f)))), want: false}}
+    var bad bool = false
+    for _, go_t2 := range tests {
+        var t floatTest = go_t2
+        if (t.expr != t.want) {
+            if !(bad) {
+                bad = true
+                print_str("BUG: floatcmp" + "\n")
+            }
+            print_str(t.name + " " + "=" + " " + go_bool(t.expr) + " " + "want" + " " + go_bool(t.want) + "\n")
+        }
+    }
+    if bad {
+        assert(false, "panic: floatcmp failed")
+    }
+}
+
+func go_bool(b bool) str {
+    if b {
+        return "true"
+    }
+    return "false"
+}

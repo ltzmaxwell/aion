@@ -1,0 +1,50 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue12577.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const z0 f64 = 0.0
+const z1 f64 = 0.0
+const z2 f64 = 0.0
+const z3 f64 = 0.0
+func test32(f f32) {
+    if ((f != 0.0) || (f64_to_bits(f64(f)) < 0)) {
+        _ = f
+        print_str("BUG: got" + " " + "<go2ao: a float or complex number>" + " " + "want 0.0" + "\n")
+        return
+    }
+}
+func test64(v_f1 f64) {
+    if ((v_f1 != 0.0) || (f64_to_bits(v_f1) < 0)) {
+        _ = v_f1
+        print_str("BUG: got" + " " + "<go2ao: a float or complex number>" + " " + "want 0.0" + "\n")
+        return
+    }
+}
+func main() {
+    var x0 f32 = 0.0
+    var x1 f32 = 0.0
+    var x2 f32 = 0.0
+    var x3 f32 = 0.0
+    var y0 f64 = 0.0
+    var y1 f64 = 0.0
+    var y2 f64 = 0.0
+    var y3 f64 = 0.0
+    var v_f2 f32 = (-x0)
+    if ((v_f2 != 0.0) || !((f64_to_bits(f64(v_f2)) < 0))) {
+        _ = v_f2
+        print_str("BUG: got" + " " + "<go2ao: a float or complex number>" + " " + "want -0.0" + "\n")
+    }
+    test32(0.0)
+    test32(x0)
+    test32(x1)
+    test32(x2)
+    test32(x3)
+    var v_f3 f64 = (-y0)
+    if ((v_f3 != 0.0) || !((f64_to_bits(v_f3) < 0))) {
+        _ = v_f3
+        print_str("BUG: got" + " " + "<go2ao: a float or complex number>" + " " + "want -0.0" + "\n")
+    }
+    test64(0.0)
+    test64(y0)
+    test64(y1)
+    test64(y2)
+    test64(y3)
+}

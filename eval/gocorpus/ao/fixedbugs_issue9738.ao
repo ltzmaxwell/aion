@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue9738.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func F() i64 {
+    var x i64 = 0
+    func() {
+        defer func() {
+            if (x != 42) {
+                print_str("BUG: x =" + " " + i64_to_str(x) + "\n")
+            }
+        }()
+        x = 42
+        return
+    }()
+    return x
+}
+func main() {
+    F()
+}

@@ -1,0 +1,15 @@
+// Translated by src/go2ao from Go's test/typeparam/issue53406.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type Outer[v_T11 any, T2 any] struct {
+    Inner i64
+}
+func main() {
+    f[i64]()
+}
+func f[T1 any]() {
+    var x Outer[T1, i64] = Outer[T1, i64]{}
+    go_Inner_M[i64](x.Inner)
+}
+func go_Inner_M[v_2 any](go_t1 i64) {
+}
