@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue24173.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type go_S1 struct {
+}
+func Exported() {
+    _ = make([]i64, 10)
+    _ = func() Map[i64, i64] {
+        var go_t1 = make(Map[i64, i64])
+        return go_t1
+    }()
+    _ = []i64{}
+    _ = go_S1{}
+}
+func main() {
+}

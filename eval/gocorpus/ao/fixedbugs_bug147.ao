@@ -1,0 +1,22 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug147.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var count i64 = 0
+    var c Chan[u8] = make(Chan[u8])
+    let go_t1 Chan[u8] = c
+    _ = thread_spawn(func() i64 {
+        func(v_c1 Chan[u8]) {
+            _ = chan_recv(v_c1)
+            count = (count + 1)
+            sleep_ms(1)
+            count = (count + 1)
+            _ = chan_recv(v_c1)
+        }(go_t1)
+        return 0
+    })
+    assert(chan_send(c, 1) == 0, "panic: send on closed channel")
+    assert(chan_send(c, 2) == 0, "panic: send on closed channel")
+    if (count != 2) {
+        assert(false, "panic: synchronous send did not wait")
+    }
+}

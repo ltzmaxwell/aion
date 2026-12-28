@@ -1,0 +1,7 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue8073.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var x i64 = 0
+    _ = f64((x * 0))
+}

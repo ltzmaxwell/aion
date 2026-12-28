@@ -1,0 +1,20 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue29562.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func il(s str) str {
+    switch len(s) {
+    case 0:
+        return "zero"
+    case 1:
+        return "one"
+    }
+    return s
+}
+func f() {
+    var v_s1 str = ""
+    var v_as1 []str = nil
+    switch (false && (((((((v_s1 + "a") + v_as1[0]) + il(v_s1)) + v_as1[0]) + v_s1) == ""))) {
+    }
+}
+func main() {
+}

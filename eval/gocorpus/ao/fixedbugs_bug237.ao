@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug237.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var indent u64 = 10
+    const dots = ". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . "
+    const n u64 = 128
+    var i u64 = (2 * indent)
+    var s str = ""
+    for (i > n) {
+        s = (s + dots)
+        i = (i - n)
+    }
+    s = (s + (dots)[0:i])
+    if (s != ". . . . . . . . . . ") {
+        print_str(s)
+        assert(false, "panic")
+    }
+}

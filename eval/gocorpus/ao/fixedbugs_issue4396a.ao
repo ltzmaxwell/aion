@@ -1,0 +1,15 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue4396a.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type go_S1 struct {
+    a u16
+    b u16
+    c u16
+    d u16
+    e u16
+    f []u8
+    g []u8
+}
+func main() {
+    var s go_S1 = go_S1{f: make([]u8, 4096), g: make([]u8, 4096)}
+    s.g[0] = 1
+}

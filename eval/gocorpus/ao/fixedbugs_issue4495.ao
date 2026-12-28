@@ -1,0 +1,20 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue4495.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type I interface {
+    m() i64
+}
+type T struct {
+}
+func (go_t1 T) m() i64 {
+    return 3
+}
+func main() {
+    var t T = T{}
+    var ret i64 = func(go_t2 I) i64 {
+        return go_t2.m()
+    }(t)
+    if (ret != 3) {
+        print_str("ret = " + " " + i64_to_str(ret) + "\n")
+        assert(false, "panic: ret != 3")
+    }
+}

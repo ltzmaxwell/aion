@@ -1,0 +1,30 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue45242.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func repro(b []u8, bit i32) {
+    _ = b[3]
+    var v u32 = u32(u32(u32(u32(u32(b[0]) | u32(i64(u32(b[1])) << i64(8))) | u32(i64(u32(b[2])) << i64(16))) | u32(i64(u32(b[3])) << i64(24))) | u32(i64(1) << i64((i32(bit & 31)))))
+    b[0] = u8(v)
+    b[1] = u8(u32(i64(v) >> i64(8)))
+    b[2] = u8(u32(i64(v) >> i64(16)))
+    b[3] = u8(u32(i64(v) >> i64(24)))
+}
+func main() {
+    var v_b1 []u8 = make([]u8, 8)
+    repro(v_b1[:], 32)
+    var want []u8 = []u8{1, 0, 0, 0, 0, 0, 0, 0}
+    if !go_eq_aau8(v_b1, want) {
+        _ = v_b1
+        _ = want
+        print_str(("got " + "<go2ao: verb v>" + ", want " + "<go2ao: verb v>" + "\n"))
+        assert(false, "panic")
+    }
+}
+
+func go_eq_aau8(a []u8, b []u8) bool {
+    for i, x := range a {
+        if !(x == b[i]) {
+            return false
+        }
+    }
+    return true
+}

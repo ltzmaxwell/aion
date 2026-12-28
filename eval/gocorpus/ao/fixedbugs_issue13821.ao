@@ -1,0 +1,8 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue13821.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+const A = true
+const B bool = true
+const C bool = true
+func main() {
+}

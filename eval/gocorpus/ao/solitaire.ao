@@ -1,0 +1,142 @@
+// Translated by src/go2ao from Go's test/solitaire.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+const N = (11 + 1)
+func go_init1(board []i32, mut center i64) {
+    var n i64 = 0
+    for go_t1, go_t2 := range board {
+        var pos i64 = go_t1
+        var field i32 = go_t2
+        if (field == 9675) {
+            center = pos
+            n = (n + 1)
+        }
+    }
+    if (n != 1) {
+        center = (-1)
+    }
+}
+func v_move1(v_pos1 i64, dir i64, mut board []i32, mut moves i64) bool {
+    moves = (moves + 1)
+    if (((board[v_pos1] == 9679) && (board[(v_pos1 + dir)] == 9679)) && (board[(v_pos1 + (2 * dir))] == 9675)) {
+        board[v_pos1] = 9675
+        board[(v_pos1 + dir)] = 9675
+        board[(v_pos1 + (2 * dir))] = 9679
+        return true
+    }
+    return false
+}
+func unmove(v_pos2 i64, v_dir1 i64, mut board []i32) {
+    board[v_pos2] = 9679
+    board[(v_pos2 + v_dir1)] = 9679
+    board[(v_pos2 + (2 * v_dir1))] = 9675
+}
+func solve(center i64, mut board []i32, mut moves i64) bool {
+    var last i64 = 0
+    var v_n1 i64 = 0
+    for go_t3, go_t4 := range board {
+        var v_pos3 i64 = go_t3
+        var v_field1 i32 = go_t4
+        if (v_field1 == 9679) {
+            for _, go_t6 := range []i64{(-1), (-N), 1, 12} {
+                var v_dir2 i64 = go_t6
+                if v_move1(v_pos3, v_dir2, mut board, mut moves) {
+                    if solve(center, mut board, mut moves) {
+                        unmove(v_pos3, v_dir2, mut board)
+                        print_str(go_from_runes(board) + "\n")
+                        return true
+                    }
+                    unmove(v_pos3, v_dir2, mut board)
+                }
+            }
+            last = v_pos3
+            v_n1 = (v_n1 + 1)
+        }
+    }
+    if ((v_n1 == 1) && (((center < 0) || (last == center)))) {
+        print_str(go_from_runes(board) + "\n")
+        return true
+    }
+    return false
+}
+func main() {
+    var center i64 = 0
+    var moves i64 = 0
+    var board []i32 = go_runes("...........\n...........\n....●●●....\n....●●●....\n..●●●●●●●..\n..●●●○●●●..\n..●●●●●●●..\n....●●●....\n....●●●....\n...........\n...........\n").Rs
+    go_init1(board, mut center)
+    if !(solve(center, mut board, mut moves)) {
+        print_str("no solution found" + "\n")
+    }
+    print_str(i64_to_str(moves) + " " + "moves tried" + "\n")
+}
+
+func go_from_runes(rs []i32) str {
+    var s str = ""
+    for _, r := range rs {
+        s = s + go_rune(i64(r))
+    }
+    return s
+}
+
+func go_rune(r i64) str {
+    if r < 0 || r > 0x10FFFF || r >= 0xD800 && r <= 0xDFFF {
+        return go_rune(0xFFFD)
+    }
+    if r < 0x80 {
+        return bytes_to_str([]u8{u8(r)})
+    }
+    if r < 0x800 {
+        return bytes_to_str([]u8{u8(0xC0 | (r >> 6)), u8(0x80 | (r & 63))})
+    }
+    if r < 0x10000 {
+        return bytes_to_str([]u8{u8(0xE0 | (r >> 12)), u8(0x80 | ((r >> 6) & 63)), u8(0x80 | (r & 63))})
+    }
+    return bytes_to_str([]u8{u8(0xF0 | (r >> 18)), u8(0x80 | ((r >> 12) & 63)), u8(0x80 | ((r >> 6) & 63)), u8(0x80 | (r & 63))})
+}
+
+type go_Runes struct {
+    Rs []i32
+    At []i64
+}
+func go_runes(s str) go_Runes {
+    b := str_to_bytes(s)
+    var out go_Runes = go_Runes{Rs: []i32{}, At: []i64{}}
+    var i i64 = 0
+    for i < len(b) {
+        c := i64(b[i])
+        var n i64 = 0
+        var r i64 = 0xFFFD
+        var least i64 = 0
+        if c < 0x80 {
+            r = c
+        } else if c >= 0xC2 && c <= 0xDF {
+            n = 1
+            r = c & 31
+            least = 0x80
+        } else if c >= 0xE0 && c <= 0xEF {
+            n = 2
+            r = c & 15
+            least = 0x800
+        } else if c >= 0xF0 && c <= 0xF4 {
+            n = 3
+            r = c & 7
+            least = 0x10000
+        }
+        var k i64 = 1
+        var ok bool = i + n < len(b)
+        for ok && k <= n {
+            d := i64(b[i + k])
+            ok = d >= 0x80 && d <= 0xBF
+            r = (r << 6) | (d & 63)
+            k += 1
+        }
+        if n > 0 && (!ok || r < least || r > 0x10FFFF || r >= 0xD800 && r <= 0xDFFF) {
+            r = 0xFFFD
+            n = 0
+        }
+        push(mut out.Rs, i32(r))
+        push(mut out.At, i)
+        i += n + 1
+    }
+    return out
+}

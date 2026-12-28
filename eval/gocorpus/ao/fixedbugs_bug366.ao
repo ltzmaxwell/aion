@@ -1,0 +1,21 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug366.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func five(x i64) {
+    if (x != 5) {
+        print_str(i64_to_str(x))
+        assert(false, "panic")
+    }
+}
+func main() {
+    five(5)
+    five(5)
+    var go_t1 u8 = 5
+    var go_t2 u8 = 3
+    var a u8 = go_t1
+    var b u8 = go_t2
+    five(i64((a / ((a / b)))))
+    var v_x1 []u8 = []u8{2, 3, 5}
+    five(i64((v_x1[2] / ((v_x1[2] / v_x1[1])))))
+    var y []u8 = v_x1[1:3]
+    five(i64((y[1] / ((y[1] / y[0])))))
+}

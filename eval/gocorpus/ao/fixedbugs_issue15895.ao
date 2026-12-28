@@ -1,0 +1,30 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue15895.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func bad(x []i64) {
+    var go_t1 []i64 = x
+    switch {
+    case go_eq_aai64(go_t1, ([]i64{1})):
+    case go_eq_aai64(go_t1, ([]i64{1})):
+    }
+}
+func good(v_x1 []i64) {
+    var y []i64 = ([]i64{1})
+    var z []i64 = ([]i64{1})
+    var go_t2 []i64 = v_x1
+    switch {
+    case go_eq_aai64(go_t2, y):
+    case go_eq_aai64(go_t2, z):
+    }
+}
+func main() {
+}
+
+func go_eq_aai64(a []i64, b []i64) bool {
+    for i, x := range a {
+        if !(x == b[i]) {
+            return false
+        }
+    }
+    return true
+}

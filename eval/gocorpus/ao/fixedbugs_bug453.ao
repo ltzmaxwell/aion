@@ -1,0 +1,26 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug453.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func formula() f32 {
+    var mA []f32 = []f32{1.0}
+    var det1 f32 = mA[0]
+    var det2 f32 = mA[0]
+    var det3 f32 = mA[0]
+    var det4 f32 = mA[0]
+    var det5 f32 = mA[0]
+    var det6 f32 = mA[0]
+    var det7 f32 = mA[0]
+    var det8 f32 = mA[0]
+    var det9 f32 = mA[0]
+    var det10 f32 = mA[0]
+    var det11 f32 = mA[0]
+    var det12 f32 = mA[0]
+    return ((((((det1 + (det2 * det3)) + (det4 * det5)) + (det6 * det7)) + (det8 * det9)) + (det10 * det11)) + det12)
+}
+func main() {
+    var x f32 = formula()
+    if (x != 7.0) {
+        _ = x
+        print_str("<go2ao: a float or complex number>" + " " + "<go2ao: a float or complex number>" + "\n")
+        assert(false, "panic: x != 7.0")
+    }
+}

@@ -1,0 +1,21 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug064.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func swap(x i64, y i64) (i64, i64) {
+    var u i64 = 0
+    _ = u
+    var v i64 = 0
+    _ = v
+    return y, x
+}
+func main() {
+    var a i64 = 1
+    var b i64 = 2
+    go_t3, go_t4 := swap(a, b)
+    go_t5, go_t6 := swap(go_t3, go_t4)
+    a = go_t5
+    b = go_t6
+    if ((a != 2) || (b != 1)) {
+        assert(false, "panic: bad swap")
+    }
+}

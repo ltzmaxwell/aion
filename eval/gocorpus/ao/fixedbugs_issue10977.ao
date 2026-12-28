@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue10977.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type T struct {
+}
+func x(go_t1 T) (i64, i64) {
+    return 0, 0
+}
+func (go_t2 T) New() T {
+    return T{}
+}
+func main() {
+    var t T = T{}
+    var u T = t.New()
+    _, _ = x(u)
+}

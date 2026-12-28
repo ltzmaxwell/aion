@@ -1,0 +1,24 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue35652.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func e() {
+    for true {
+        if true {
+            continue
+        }
+    }
+}
+func g() {
+}
+func f() {
+    var i i64 = 0
+    if true {
+        i = (i + 1)
+    }
+    for true {
+        continue
+        g()
+    }
+}
+func main() {
+}

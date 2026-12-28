@@ -1,0 +1,7 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug174.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var x u64 = 0
+    print_str(i64_to_str(i64(i64(1) << i64(x))) + "\n")
+}

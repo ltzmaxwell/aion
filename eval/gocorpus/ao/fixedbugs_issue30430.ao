@@ -1,0 +1,14 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue30430.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f() {
+    var v_s1 str = ""
+    _ = func() Map[str, str] {
+        var go_t1 = make(Map[str, str])
+        map_set(mut go_t1, v_s1, "")
+        return go_t1
+    }()
+}
+const s = ""
+func main() {
+}

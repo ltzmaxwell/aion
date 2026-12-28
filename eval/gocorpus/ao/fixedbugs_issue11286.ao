@@ -1,0 +1,30 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue11286.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type T struct {
+    a []f64
+    b Map[str, i64]
+    c []f64
+}
+const D = 57
+func main() {
+    var ts []T = nil
+    ts = go_make[T](4, T{a: make([]f64, 57), c: make([]f64, 57)})
+    for go_t1 := range ts {
+        var i i64 = go_t1
+        ts[i].b = make(Map[str, i64])
+    }
+    map_set(mut ts[3].b, "abc", 42)
+    if (map_get(ts[3].b, "abc") != 42) {
+        assert(false, "panic: bad field value")
+    }
+}
+
+func go_make[T any](n i64, zero T) []T {
+    var r []T = make([]T, n)
+    var i i64 = 0
+    for i < n {
+        r[i] = zero
+        i += 1
+    }
+    return r
+}

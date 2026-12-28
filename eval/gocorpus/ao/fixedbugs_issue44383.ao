@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue44383.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var b1 u8 = 0
+    var b2 u8 = 0
+    f := func() i64 {
+        var m Map[u8, i64] = make(Map[u8, i64])
+        return map_get(m, (b1 / b2))
+    }
+    f()
+}

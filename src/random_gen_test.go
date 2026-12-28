@@ -397,7 +397,7 @@ func same(a, b *mexpr) bool {
 }
 
 func isConst(e *mexpr) bool {
-	if e.op == "var" || e.op == "call" || e.op == "method" || e.op == "apply" || e.op == "index" || e.op == "field" {
+	if e.op == "var" || e.op == "call" || e.op == "method" || e.op == "apply" || e.op == "callnow" || e.op == "index" || e.op == "field" {
 		return false
 	}
 	if e.op == "builtin" && e.s == "len" {
@@ -716,6 +716,9 @@ func (g *mgen) call(t *mtype, depth int) *mexpr {
 			return &mexpr{op: "apply", t: tI64, s: v.name, a: []*mexpr{g.expr(tI64, depth)}}
 		}
 	}
+	if t == tI64 && !g.gno && !g.small && !g.pure && g.one(12) {
+		return g.callNow(depth)
+	}
 	for _, i := range g.r.Perm(len(g.p.fns)) {
 		fn := g.p.fns[i]
 		if fn.generic && t.kind != "func" && t.kind != "iface" {
@@ -767,19 +770,46 @@ func (g *mgen) call(t *mtype, depth int) *mexpr {
 	return nil
 }
 
+// callNow is a closure that is called where it stands. It reads any variable: none can change before it is done.
+func (g *mgen) callNow(depth int) *mexpr {
+	arg := g.expr(tI64, depth)
+	seen := g.visible(func(v mvar) bool { return v.t.kind != "func" && v.t.kind != "ref" && v.t.kind != "iface" })
+	for i := range seen {
+		seen[i].set, seen[i].loop = false, false
+	}
+	e := g.closureOver(seen, !g.one(2))
+	for _, v := range seen {
+		if v.t == tI64 && g.one(2) {
+			last := e.body[len(e.body)-1]
+			last.e[0] = builtin("wrap_add", tI64, last.e[0], ref(v))
+			break
+		}
+	}
+	call := &mexpr{op: "callnow", t: tI64, a: []*mexpr{e}}
+	if e.s != "" {
+		call.a = append(call.a, arg)
+	}
+	return call
+}
+
 // closure reads outer names that nothing changes.
 func (g *mgen) closure() *mexpr {
+	return g.closureOver(g.visible(func(v mvar) bool {
+		return !v.set && !v.loop && v.t.kind != "func" && v.t.kind != "ref" && v.t.kind != "iface"
+	}), true)
+}
+
+func (g *mgen) closureOver(fixed []mvar, param bool) *mexpr {
 	was, loops, depth, fn := g.vars, g.loops, g.depth, g.fn
 	defer func() { g.vars, g.loops, g.depth, g.fn = was, loops, depth, fn }()
-	fixed := g.visible(func(v mvar) bool {
-		return !v.set && !v.loop && v.t.kind != "func" && v.t.kind != "ref" && v.t.kind != "iface"
-	})
 	g.vars, g.loops, g.depth = [][]mvar{fixed}, 0, 2
 	g.fn = &mfunc{res: []*mtype{tI64}}
-	x := g.fresh("x")
-	e := &mexpr{op: "func", t: tFunc, s: x}
+	e := &mexpr{op: "func", t: tFunc}
 	g.push()
-	g.add(mvar{name: x, t: tI64})
+	if param {
+		e.s = g.fresh("x")
+		g.add(mvar{name: e.s, t: tI64})
+	}
 	e.body = g.stmts(g.r.Intn(2))
 	e.body = append(e.body, &mstmt{op: "return", e: []*mexpr{g.expr(tI64, 2)}})
 	return e

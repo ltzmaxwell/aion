@@ -1,0 +1,23 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue73716.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var eps []func() = []func(){ep1, ep2}
+    var h func() = nil
+    for _, go_t2 := range eps {
+        var ep func() = go_t2
+        h = (func(e func()) func() {
+            return func() {
+                ep()
+                e()
+            }
+        })(h)
+    }
+    h()
+}
+func ep1() {
+    print_str(("ep1\n"))
+}
+func ep2() {
+    print_str(("ep2\n"))
+}

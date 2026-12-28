@@ -1,0 +1,87 @@
+package main
+
+type T struct{ A []int }
+
+func two() (int, int) { return 3, 4 }
+func add(a, b int) int { return a + b }
+func f() int { b := make([]int, 2); return copy(b, []int{9}) }
+func g() (int, int)  { return swap(two()) }
+func swap(a, b int) (int, int) { return b, a }
+
+func main() {
+outer:
+	for i := 0; i < 5; i++ {
+		for j := 0; j < 5; j++ {
+			switch {
+			case j == 2 && i < 3:
+				println("next", i)
+				continue outer
+			case i == 4:
+				println("stop", i, j)
+				break outer
+			case j == 3:
+				break
+			default:
+				if j == 4 {
+					continue
+				}
+			}
+			println(i, j)
+		}
+		println("end", i)
+	}
+one:
+	for i := range 4 {
+		switch i {
+		case 1:
+			continue one
+		case 3:
+			break one
+		}
+		println("one", i)
+	}
+sw:
+	switch {
+	default:
+		for {
+			break sw
+		}
+	}
+a:
+	for x := 0; ; x++ {
+	b:
+		for y := 0; ; y++ {
+			for z := range 3 {
+				if y == 2 {
+					continue a
+				}
+				if z == 1 && x < 2 {
+					continue b
+				}
+				if x == 2 {
+					break a
+				}
+				println("abc", x, y, z)
+			}
+		}
+	}
+	arr := [5]int{1, 2, 3, 4, 5}
+	n := copy(arr[1:], arr[:])
+	println(n, arr[0], arr[1], arr[4])
+	t := T{A: make([]int, 3)}
+	copy(t.A, []int{7, 8})
+	copy(t.A[2:3], t.A)
+	bs := make([]byte, 2)
+	m := copy(bs, "xyz"); println(m == 2)
+	println(t.A[0], t.A[1], t.A[2], bs[1], min(3, 1, 2), max(uint8(3), 200))
+	println(f()); println(two())
+	k := add(two())
+	k = add(g())
+	println(k)
+	println(g())
+	x, y := swap(swap(two()))
+	x, t.A[0] = swap(x, y)
+	s := make([]int, 1, len(t.A)+2)
+	s = append(s, x)
+	println(x, y, t.A[0], len(s), s[0], s[1])
+}

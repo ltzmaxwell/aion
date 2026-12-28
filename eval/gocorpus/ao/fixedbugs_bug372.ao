@@ -1,0 +1,21 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug372.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type T struct {
+}
+type TT struct {
+    T T
+    m func() str
+}
+func (go_t1 T) m() str {
+    return "T"
+}
+func ff() str {
+    return "ff"
+}
+func main() {
+    var tt TT = TT{}
+    tt.m = ff
+    if (tt.m() != "ff") {
+        print_str(tt.m() + " " + "!= \"ff\"" + "\n")
+    }
+}

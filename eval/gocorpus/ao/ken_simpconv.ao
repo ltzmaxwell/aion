@@ -18,6 +18,7 @@ func main() {
         v_i1 = (v_i1 + 1)
     }
     if (s2 != 45.0) {
+        _ = s2
         print_str("<go2ao: a float or complex number>")
         assert(false, "panic")
     }

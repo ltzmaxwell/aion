@@ -1,0 +1,15 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug250.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type I1 interface {
+    m() I2
+}
+type I2 interface {
+    m() I2
+}
+func main() {
+    var i2 I2 = nil
+    var i1 I1 = i2
+    var i2a I2 = i1
+    _ = i2a
+}

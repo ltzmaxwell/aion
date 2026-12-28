@@ -1,0 +1,109 @@
+// Translated by src/go2ao from Go's test/ken/range.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+const size = 16
+func f(k i64) u8 {
+    return u8(((k * 10007) % size))
+}
+func go_init1(mut a []u8, mut p []u8, mut m Map[i64, u8]) {
+    p = make([]u8, size)
+    m = make(Map[i64, u8])
+    var v_k1 i64 = 0
+    for (v_k1 < size) {
+        var v u8 = f(v_k1)
+        a[v_k1] = v
+        p[v_k1] = v
+        map_set(mut m, v_k1, v)
+        v_k1 = (v_k1 + 1)
+    }
+}
+func main() {
+    var a []u8 = make([]u8, 16)
+    var p []u8 = nil
+    var m Map[i64, u8] = make(Map[i64, u8])
+    go_init1(mut a, mut p, mut m)
+    var i i64 = 0
+    i = 0
+    for go_t1 := range a {
+        var v_k2 i64 = go_t1
+        var v_v1 u8 = a[v_k2]
+        if (v_v1 != f(v_k2)) {
+            print_str("key array range" + " " + i64_to_str(v_k2) + " " + i64_to_str(v_v1) + " " + i64_to_str(a[v_k2]) + "\n")
+            assert(false, "panic: fail")
+        }
+        i = (i + 1)
+    }
+    if (i != size) {
+        print_str("key array size" + " " + i64_to_str(i) + "\n")
+        assert(false, "panic: fail")
+    }
+    i = 0
+    for go_t3 := range p {
+        var v_k3 i64 = go_t3
+        var v_v2 u8 = p[v_k3]
+        if (v_v2 != f(v_k3)) {
+            print_str("key pointer range" + " " + i64_to_str(v_k3) + " " + i64_to_str(v_v2) + " " + i64_to_str(p[v_k3]) + "\n")
+            assert(false, "panic: fail")
+        }
+        i = (i + 1)
+    }
+    if (i != size) {
+        print_str("key pointer size" + " " + i64_to_str(i) + "\n")
+        assert(false, "panic: fail")
+    }
+    i = 0
+    for _, go_t5 := range map_keys(m) {
+        var v_k4 i64 = go_t5
+        var v_v3 u8 = map_get(m, v_k4)
+        if (v_v3 != f(v_k4)) {
+            print_str("key map range" + " " + i64_to_str(v_k4) + " " + i64_to_str(v_v3) + " " + i64_to_str(map_get(m, v_k4)) + "\n")
+            assert(false, "panic: fail")
+        }
+        i = (i + 1)
+    }
+    if (i != size) {
+        print_str("key map size" + " " + i64_to_str(i) + "\n")
+        assert(false, "panic: fail")
+    }
+    i = 0
+    for go_t6, go_t7 := range a {
+        var v_k5 i64 = go_t6
+        var v_v4 u8 = go_t7
+        if (v_v4 != f(v_k5)) {
+            print_str("key:value array range" + " " + i64_to_str(v_k5) + " " + i64_to_str(v_v4) + " " + i64_to_str(a[v_k5]) + "\n")
+            assert(false, "panic: fail")
+        }
+        i = (i + 1)
+    }
+    if (i != size) {
+        print_str("key:value array size" + " " + i64_to_str(i) + "\n")
+        assert(false, "panic: fail")
+    }
+    i = 0
+    for go_t8, go_t9 := range p {
+        var v_k6 i64 = go_t8
+        var v_v5 u8 = go_t9
+        if (v_v5 != f(v_k6)) {
+            print_str("key:value pointer range" + " " + i64_to_str(v_k6) + " " + i64_to_str(v_v5) + " " + i64_to_str(p[v_k6]) + "\n")
+            assert(false, "panic: fail")
+        }
+        i = (i + 1)
+    }
+    if (i != size) {
+        print_str("key:value pointer size" + " " + i64_to_str(i) + "\n")
+        assert(false, "panic: fail")
+    }
+    i = 0
+    for _, go_t10 := range map_keys(m) {
+        var v_k7 i64 = go_t10
+        var v_v6 u8 = map_get(m, go_t10)
+        if (v_v6 != f(v_k7)) {
+            print_str("key:value map range" + " " + i64_to_str(v_k7) + " " + i64_to_str(v_v6) + " " + i64_to_str(map_get(m, v_k7)) + "\n")
+            assert(false, "panic: fail")
+        }
+        i = (i + 1)
+    }
+    if (i != size) {
+        print_str("key:value map size" + " " + i64_to_str(i) + "\n")
+        assert(false, "panic: fail")
+    }
+}

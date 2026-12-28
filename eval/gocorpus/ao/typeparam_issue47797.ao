@@ -1,0 +1,17 @@
+// Translated by src/go2ao from Go's test/typeparam/issue47797.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type Foo[T any] struct {
+    Val T
+}
+type Bar struct {
+    Foo Foo[i64]
+}
+func (f Foo[v_T1]) Bat() {
+}
+func foo() {
+    var b Bar = Bar{}
+    b.Foo.Bat()
+}
+func main() {
+}

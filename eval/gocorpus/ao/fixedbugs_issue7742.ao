@@ -1,0 +1,11 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue7742.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var m Map[str, str] = make(Map[str, str])
+    var v str = ""
+    var go_t1 str = v
+    var go_t2 str = v
+    map_set(mut m, v, go_t1)
+    _ = go_t2
+}

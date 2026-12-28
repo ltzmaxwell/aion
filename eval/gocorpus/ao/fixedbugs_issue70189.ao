@@ -1,0 +1,37 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue70189.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func nan() f64 {
+    var x f64 = 0.0
+    var y f64 = 0.0
+    return (x / y)
+}
+func main() {
+    var m Map[f64, i64] = func() Map[f64, i64] {
+        var go_t1 = make(Map[f64, i64])
+        return go_t1
+    }()
+    var i i64 = 0
+    for (i < 8) {
+        map_set(mut m, nan(), i)
+        i = (i + 1)
+    }
+    var start bool = true
+    for _, go_t2 := range map_keys(m) {
+        if !map_has(m, go_t2) {
+            continue
+        }
+        var v i64 = map_get(m, go_t2)
+        if start {
+            var v_i1 i64 = 0
+            for (v_i1 < 10) {
+                map_set(mut m, f64(v_i1), v_i1)
+                v_i1 = (v_i1 + 1)
+            }
+            m = make(Map[f64, i64])
+            start = false
+        } else {
+            print_str(i64_to_str(v))
+            assert(false, "panic")
+        }
+    }
+}

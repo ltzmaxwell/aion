@@ -1,0 +1,27 @@
+// Translated by src/go2ao from Go's test/typeparam/fact.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func fact[T any](n T) T {
+    if (n == 1) {
+        return 1
+    }
+    return (n * fact[T]((n - 1)))
+}
+func main() {
+    const want = 120
+    var got i64 = fact[i64](5)
+    if (got != want) {
+        print_str(("got " + i64_to_str(got) + ", want " + i64_to_str(want)))
+        assert(false, "panic")
+    }
+    var v_got1 i64 = fact[i64](5)
+    if (v_got1 != want) {
+        print_str(("got " + i64_to_str(v_got1) + ", want " + i64_to_str(want)))
+        assert(false, "panic")
+    }
+    var v_got2 f64 = fact[f64](5.0)
+    if (v_got2 != 120.0) {
+        _ = v_got2
+        print_str(("got " + "<go2ao: verb f>" + ", want " + "<go2ao: verb f>"))
+        assert(false, "panic")
+    }
+}

@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue45606.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func x() {
+    func() func() {
+        return func() {
+            f := func() {
+            }
+            var go_t1 func() = f
+            var go_t2 i64 = 0
+            var g func() = go_t1
+            _ = go_t2
+            g()
+        }
+    }()()
+}
+func main() {
+}

@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue59404part2.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func callclo(q i64, r i64, mut G func(i64) i64) i64 {
+    p := func(z i64) i64 {
+        G = func(go_t1 i64) i64 {
+            return 1
+        }
+        return (z + 1)
+    }
+    var res i64 = (p(q) ^ p(r))
+    G = p
+    return res
+}
+func main() {
+    var G func(i64) i64 = nil
+    _ = G
+    callclo(1, 2, mut G)
+}

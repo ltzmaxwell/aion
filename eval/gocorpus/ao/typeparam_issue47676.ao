@@ -1,0 +1,20 @@
+// Translated by src/go2ao from Go's test/typeparam/issue47676.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var d func() = diff[i64]([]i64{}, func(go_t1 i64) str {
+        return "foo"
+    })
+    d()
+}
+func diff[T any](previous []T, uniqueKey func(T) str) func() {
+    return func() {
+        var newJSON Map[str, T] = func() Map[str, T] {
+            var go_t2 = make(Map[str, T])
+            return go_t2
+        }()
+        for _, go_t4 := range previous {
+            var prev T = go_t4
+            _ = map_del(mut newJSON, uniqueKey(prev))
+        }
+    }
+}

@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/typeparam/mdempsky/2.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func go_T_m[v_A1 any, v_B1 any, v_C1 any](go_t1 i64, x i64) {
+    if (x <= 0) {
+        return
+    }
+    go_T_m[v_B1, v_C1, v_A1](0, (x - 1))
+}
+func main() {
+    go_T_m[i8, i16, i32](0, 3)
+}

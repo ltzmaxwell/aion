@@ -98,8 +98,6 @@ chan/perm.go:22	not translated: channel
 chan/perm.go:23	not translated: channel
 chan/perm.go:24	not translated: channel
 chan/perm.go:25	not translated: channel
-chan/perm.go:28	not translated: goroutine or channel
-chan/perm.go:29	not translated: goroutine or channel
 chan/perm.go:36	not translated: channel
 chan/perm.go:42	not translated: channel
 chan/perm.go:43	not translated: mistakes that need each other
@@ -232,7 +230,7 @@ convlit.go:25	not translated: type Pointer
 convlit.go:26	not translated: type Pointer
 convlit1.go:13	not translated: a mistake that go2ao has no spelling for
 convlit1.go:19	not translated: function without a body
-copy1.go:17	not translated: built-in copy
+copy1.go:17	not translated: a mistake that go2ao has no spelling for
 copy1.go:18	not translated: built-in copy
 copy1.go:20	not translated: built-in copy
 copy1.go:21	not translated: built-in copy
@@ -413,7 +411,7 @@ fixedbugs/bug256.go:14	not translated: alias
 fixedbugs/bug274.go:23	not translated: syntax error
 fixedbugs/bug274.go:25	not translated: syntax error
 fixedbugs/bug278.go:18	not translated: array
-fixedbugs/bug278.go:19	not translated: array
+fixedbugs/bug278.go:19	not translated: a mistake that go2ao has no spelling for
 fixedbugs/bug278.go:22	not translated: array
 fixedbugs/bug280.go:11	not translated: alias
 fixedbugs/bug284.go:33	not translated: named type that is not a struct or interface
@@ -576,7 +574,7 @@ fixedbugs/issue13365.go:19	not translated: array
 fixedbugs/issue13365.go:22	not translated: struct type without a name
 fixedbugs/issue13365.go:23	not translated: struct type without a name
 fixedbugs/issue13365.go:24	not translated: struct type without a name
-fixedbugs/issue13415.go:14	not translated: goroutine or channel
+fixedbugs/issue13415.go:14	not translated: channel
 fixedbugs/issue13471.go:12	not translated: number too large for a float64
 fixedbugs/issue13471.go:13	not translated: number too large for a float64
 fixedbugs/issue13471.go:14	not translated: number too large for a float64
@@ -816,8 +814,8 @@ fixedbugs/issue25727.go:13	not translated: type of a package
 fixedbugs/issue25727.go:14	not translated: type of a package
 fixedbugs/issue25727.go:15	not translated: type of a package
 fixedbugs/issue25727.go:21	not translated: pointer
-fixedbugs/issue25958.go:14	not translated: goroutine or channel
-fixedbugs/issue25958.go:15	not translated: goroutine or channel
+fixedbugs/issue25958.go:14	not translated: a mistake that go2ao has no spelling for
+fixedbugs/issue25958.go:15	not translated: a mistake that go2ao has no spelling for
 fixedbugs/issue26616.go:9	not translated: function without a body
 fixedbugs/issue26616.go:12	not translated: function without a body
 fixedbugs/issue26616.go:13	not translated: function without a body
@@ -1008,17 +1006,11 @@ fixedbugs/issue4463.go:26	not translated: pointer
 fixedbugs/issue4463.go:28	not translated: package unsafe
 fixedbugs/issue4463.go:29	not translated: struct type without a name
 fixedbugs/issue4463.go:30	not translated: package unsafe
-fixedbugs/issue4463.go:48	not translated: goroutine or channel
-fixedbugs/issue4463.go:49	not translated: goroutine or channel
-fixedbugs/issue4463.go:50	not translated: goroutine or channel
-fixedbugs/issue4463.go:51	not translated: goroutine or channel
-fixedbugs/issue4463.go:52	not translated: goroutine or channel
-fixedbugs/issue4463.go:53	not translated: goroutine or channel
-fixedbugs/issue4463.go:54	not translated: goroutine or channel
-fixedbugs/issue4463.go:55	not translated: goroutine or channel
-fixedbugs/issue4463.go:56	not translated: goroutine or channel
+fixedbugs/issue4463.go:50	not translated: complex number
+fixedbugs/issue4463.go:54	not translated: pointer
+fixedbugs/issue4463.go:56	not translated: type invalid type
 fixedbugs/issue4463.go:57	not translated: struct type without a name
-fixedbugs/issue4463.go:58	not translated: goroutine or channel
+fixedbugs/issue4463.go:58	not translated: type invalid type
 fixedbugs/issue4463.go:68	not translated: defer of a built-in
 fixedbugs/issue4463.go:69	not translated: defer of a built-in
 fixedbugs/issue4463.go:70	not translated: defer of a built-in
@@ -1046,7 +1038,7 @@ fixedbugs/issue45804.go:17	not translated: function without a body
 fixedbugs/issue45913.go:16	not translated: call with ...
 fixedbugs/issue4610.go:15	not translated: pointer
 fixedbugs/issue46525.go	not tried, its first line is: errorcheck -lang=go1.16
-fixedbugs/issue4654.go:16	not translated: goroutine or channel
+fixedbugs/issue4654.go:16	not translated: goroutine that converts a value
 fixedbugs/issue4654.go:23	not translated: defer of a built-in
 fixedbugs/issue4654.go:24	not translated: defer of a built-in
 fixedbugs/issue4654.go:25	not translated: defer of a built-in
@@ -1068,7 +1060,7 @@ fixedbugs/issue4654.go:40	not translated: struct type without a name
 fixedbugs/issue4654.go:55	not translated: complex number
 fixedbugs/issue4654.go:56	not translated: built-in complex
 fixedbugs/issue4654.go:58	not translated: type complex128
-fixedbugs/issue4654.go:61	not translated: goroutine or channel
+fixedbugs/issue4654.go:61	not translated: channel
 fixedbugs/issue4654.go:63	not translated: pointer
 fixedbugs/issue4654.go:65	not translated: type complex128
 fixedbugs/issue4654.go:68	not translated: struct type without a name
@@ -1160,7 +1152,7 @@ fixedbugs/issue50372.go:28	not translated: syntax error
 fixedbugs/issue50788.go	not tried, its first line is: errorcheckdir
 fixedbugs/issue5089.go:13	not translated: pointer
 fixedbugs/issue51531.go	not tried, its first line is: errorcheck -lang=go1.17
-fixedbugs/issue5172.go:21	not translated: goroutine or channel
+fixedbugs/issue5172.go:21	not translated: type <nil>
 fixedbugs/issue5172.go:24	not translated: struct literal without field names
 fixedbugs/issue52193.go	not tried, its first line is: errorcheck -0 -m
 fixedbugs/issue52697.go:11	not translated: found by another part of the Go compiler
@@ -1261,7 +1253,7 @@ fixedbugs/issue7525c.go:11	not translated: package variable
 fixedbugs/issue7525d.go:13	not translated: package variable
 fixedbugs/issue7525e.go:13	not translated: package variable
 fixedbugs/issue75278.go	not tried, its first line is: errorcheck -0 -m=2
-fixedbugs/issue7538a.go:14	not translated: label
+fixedbugs/issue7538a.go:14	not translated: goto
 fixedbugs/issue7675.go:16	not translated: function without a body
 fixedbugs/issue7675.go:18	not translated: function without a body
 fixedbugs/issue7675.go:19	not translated: function without a body
@@ -1374,22 +1366,22 @@ funcdup2.go:15	not translated: function type with names for its parameters
 funcdup2.go:16	not translated: function type with names for its parameters
 funcdup2.go:17	not translated: named result
 fuse.go	not tried, its first line is: errorcheck -0 -d=ssa/late_fuse/debug=1
-goto.go:42	not translated: label
-goto.go:60	not translated: label
-goto.go:80	not translated: label
-goto.go:90	not translated: label
-goto.go:117	not translated: label
+goto.go:42	not translated: goto
+goto.go:60	not translated: goto
+goto.go:80	not translated: goto
+goto.go:90	not translated: goto
+goto.go:117	not translated: goto
 goto.go:128	not translated: label
-goto.go:133	not translated: label
-goto.go:145	not translated: label
-goto.go:182	not translated: label
-goto.go:189	not translated: label
-goto.go:197	not translated: label
+goto.go:133	not translated: goto
+goto.go:145	not translated: goto
+goto.go:182	not translated: goto
+goto.go:189	not translated: goto
+goto.go:197	not translated: goto
 goto.go:208	not translated: label
-goto.go:214	not translated: label
-goto.go:222	not translated: label
-goto.go:230	not translated: label
-goto.go:244	not translated: label
+goto.go:214	not translated: goto
+goto.go:222	not translated: goto
+goto.go:230	not translated: goto
+goto.go:244	not translated: goto
 goto.go:268	not translated: found by another part of the Go compiler
 goto.go:293	not translated: label
 goto.go:302	not translated: label
@@ -1406,7 +1398,7 @@ goto.go:427	not translated: mistakes that need each other
 goto.go:439	not translated: mistakes that need each other
 goto.go:495	not translated: mistakes that need each other
 goto.go:503	not translated: mistakes that need each other
-goto.go:513	not translated: label
+goto.go:513	not translated: goto
 goto.go:524	not translated: mistakes that need each other
 goto.go:536	not translated: mistakes that need each other
 import1.go:12	not translated: the mistake is lost in translation
@@ -1500,9 +1492,8 @@ label.go:24	not translated: label
 label.go:27	not translated: label
 label.go:31	not translated: label
 label.go:53	not translated: label
-label.go:64	not translated: label
-label1.go:22	not translated: goroutine or channel
-label1.go:46	not translated: goroutine or channel
+label.go:64	not translated: goto
+label1.go:46	not translated: label
 label1.go:53	not translated: label
 label1.go:64	not translated: label
 label1.go:72	not translated: label
@@ -1794,7 +1785,7 @@ used.go:89	not translated: method used as a value
 used.go:90	not translated: method used as a value
 used.go:91	not translated: empty or constraint interface
 used.go:98	not translated: pointer
-used.go:102	not translated: goroutine or channel
+used.go:102	not translated: channel
 used.go:111	not translated: operator &^
 used.go:112	not translated: pointer
 used.go:114	not translated: unary ^ or +
@@ -2105,6 +2096,32 @@ func main() {
 func main() {
     var x i64 = 7
     _ = x
+}
+
+== chan/perm.go:28
+Go: invalid operation: cannot receive from non-channel int n (variable of type int)
+Aion: refused E200_TYPE_ERROR: chan_recv expects (Chan[T])
+func main() {
+    var n i64 = 0
+    chan_recv(n)
+}
+-- the same without it
+func main() {
+    var n i64 = 0
+    _ = n
+}
+
+== chan/perm.go:29
+Go: invalid operation: cannot send to non-channel int n (variable of type int)
+Aion: refused E200_TYPE_ERROR: chan_send expects (Chan[T], T)
+func main() {
+    var n i64 = 0
+    assert(chan_send(n, 2) == 0, "panic: send on closed channel")
+}
+-- the same without it
+func main() {
+    var n i64 = 0
+    _ = n
 }
 
 == cmp6.go:66
@@ -7117,6 +7134,121 @@ func F() {
 func main() {
 }
 
+== fixedbugs/issue4463.go:48
+Go: go discards result of append(a, 0) (value of type []int)
+Aion: refused E200_TYPE_ERROR: nothing uses this value
+func F() {
+    var a []i64 = nil
+    let go_t1 []i64 = a
+    _ = thread_spawn(func() i64 {
+        append(go_t1, 0)
+        return 0
+    })
+}
+func main() {
+}
+-- the same without it
+func F() {
+    var a []i64 = nil
+    _ = a
+}
+func main() {
+}
+
+== fixedbugs/issue4463.go:49
+Go: go discards result of cap(a) (value of type int)
+Aion: refused E200_TYPE_ERROR: nothing uses this value
+func F() {
+    var a []i64 = nil
+    let go_t1 []i64 = a
+    _ = thread_spawn(func() i64 {
+        cap(go_t1)
+        return 0
+    })
+}
+func main() {
+}
+-- the same without it
+func F() {
+    var a []i64 = nil
+    _ = a
+}
+func main() {
+}
+
+== fixedbugs/issue4463.go:51
+Go: go discards result of imag(1i) (untyped float constant 1)
+Aion: refused E200_TYPE_ERROR: nothing uses this value
+func F() {
+    _ = thread_spawn(func() i64 {
+        1.0
+        return 0
+    })
+}
+func main() {
+}
+-- the same without it
+func F() {
+}
+func main() {
+}
+
+== fixedbugs/issue4463.go:52
+Go: go discards result of len(a) (value of type int)
+Aion: refused E200_TYPE_ERROR: nothing uses this value
+func F() {
+    var a []i64 = nil
+    let go_t1 []i64 = a
+    _ = thread_spawn(func() i64 {
+        len(go_t1)
+        return 0
+    })
+}
+func main() {
+}
+-- the same without it
+func F() {
+    var a []i64 = nil
+    _ = a
+}
+func main() {
+}
+
+== fixedbugs/issue4463.go:53
+Go: go discards result of make([]int, 10) (value of type []int)
+Aion: refused E001_PARSE_ERROR: expected '{' with the elements after []i64, got "_"
+func F() {
+    let go_t1 []i64 = []i64
+    _ = thread_spawn(func() i64 {
+        make([]i64, 10)
+        return 0
+    })
+}
+func main() {
+}
+-- the same without it
+func F() {
+}
+func main() {
+}
+
+== fixedbugs/issue4463.go:55
+Go: go discards result of real(1i) (untyped float constant 0)
+Aion: refused E200_TYPE_ERROR: nothing uses this value
+func F() {
+    _ = thread_spawn(func() i64 {
+        0
+        return 0
+    })
+}
+func main() {
+}
+-- the same without it
+func F() {
+}
+func main() {
+}
+
 == fixedbugs/issue4517a.go:9
 Go: cannot declare init - must be func
 Aion: accepted, SPEC §4.1: only main has a special name
@@ -8592,6 +8724,26 @@ func main() {
 }
 -- the same without it
 func f1() {
+}
+func main() {
+}
+
+== label1.go:22
+Go: continue not in for statement
+Aion: refused E200_TYPE_ERROR: `continue` is not inside a loop
+func f1() {
+    switch 0 {
+    default:
+        continue
+    }
+}
+func main() {
+}
+-- the same without it
+func f1() {
+    switch 0 {
+    default:
+    }
 }
 func main() {
 }

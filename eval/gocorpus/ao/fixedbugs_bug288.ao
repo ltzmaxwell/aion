@@ -1,0 +1,10 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug288.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var r u32 = 0
+    var buf []u8 = make([]u8, 4)
+    var a []u8 = buf[0:4]
+    r = u32((u32(i64((u32((u32(i64((u32((u32(i64(u32(a[3])) << i64(8))) | u32(a[2])))) << i64(8))) | u32(a[1])))) << i64(8))) | u32(a[0]))
+    _ = r
+}

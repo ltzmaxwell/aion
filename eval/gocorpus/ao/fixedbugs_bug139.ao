@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug139.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var x bool = false
+    func() {
+        if x {
+            print_str(i64_to_str(1) + "\n")
+        }
+    }()
+    func() {
+        if (x == false) {
+            print_str(i64_to_str(2) + "\n")
+        }
+    }()
+}

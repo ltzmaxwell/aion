@@ -1,0 +1,15 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue17752.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(m Map[str, i64]) i64 {
+    return map_get(m, "a")
+}
+func g(v_m1 Map[[]str, i64]) i64 {
+    return map_get(v_m1, []str{"a", "a", "a", "a", "a", "a", "a", "a"})
+}
+func main() {
+    var v_m2 Map[[]str, i64] = func() Map[[]str, i64] {
+        var go_t1 = make(Map[[]str, i64])
+        return go_t1
+    }()
+    g(v_m2)
+}

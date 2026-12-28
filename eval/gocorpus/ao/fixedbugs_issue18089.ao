@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue18089.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type T struct {
+    x i64
+    v_1 i64
+}
+func main() {
+    _ = T{x: 0, v_1: 0}
+    var v_x1 T = T{x: 1, v_1: 1}
+    _ = v_x1
+}

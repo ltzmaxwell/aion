@@ -1,0 +1,53 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug452.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func foo(a i64, b i64, c i64, d i64, e i64, f i64, g i64, h i64, i i64, j i64, k i64, l i64, m i64, n i64, o i64, p i64, q i64, r i64, s i64, t i64, u i64, v i64, w i64, x i64, y i64, z i64, A i64, B i64, C i64, D i64, E i64, F i64, G i64) i64 {
+    return (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((a + 1) + b) + 2) + c) + 3) + d) + 4) + e) + 5) + f) + 6) + g) + 7) + h) + 8) + i) + 9) + j) + 10) + k) + 1) + l) + 2) + m) + 3) + n) + 4) + o) + 5) + p) + 6) + q) + 7) + r) + 8) + s) + 9) + t) + 10) + u) + 1) + v) + 2) + w) + 3) + x) + 4) + y) + 5) + z) + 6) + A) + 7) + B) + 8) + C) + 9) + D) + 10) + E) + 1) + F) + 2) + G) + 3)
+}
+func bar() i8 {
+    var W i16 = 0
+    var X i32 = 0
+    var Y i32 = 0
+    var Z i32 = 0
+    return (i8(((W + i16((X + 3))) + 3)) * i8(((Y + 3) + (Z * 3))))
+}
+func main() {
+    var a i64 = 0
+    var b i64 = 0
+    var c i64 = 0
+    var d i64 = 0
+    var e i64 = 0
+    var f i64 = 0
+    var g i64 = 0
+    var h i64 = 0
+    var i i64 = 0
+    var j i64 = 0
+    var k i64 = 0
+    var l i64 = 0
+    var m i64 = 0
+    var n i64 = 0
+    var o i64 = 0
+    var p i64 = 0
+    var q i64 = 0
+    var r i64 = 0
+    var s i64 = 0
+    var t i64 = 0
+    var u i64 = 0
+    var v i64 = 0
+    var w i64 = 0
+    var x i64 = 0
+    var y i64 = 0
+    var z i64 = 0
+    var A i64 = 0
+    var B i64 = 0
+    var C i64 = 0
+    var D i64 = 0
+    var E i64 = 0
+    var F i64 = 0
+    var G i64 = 0
+    if (foo(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, w, x, y, z, A, B, C, D, E, F, G) == 0) {
+        assert(false, "panic: foo")
+    }
+    if (bar() == 0) {
+        assert(false, "panic: bar")
+    }
+}

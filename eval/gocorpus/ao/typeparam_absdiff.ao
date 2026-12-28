@@ -1,0 +1,8 @@
+// Translated by src/go2ao from Go's test/typeparam/absdiff.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func absDifference[v_T1 any](a v_T1, b v_T1) v_T1 {
+    var d v_T1 = (a - b)
+    return d.Abs()
+}
+func main() {
+}

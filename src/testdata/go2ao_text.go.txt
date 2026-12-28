@@ -1,0 +1,25 @@
+package main
+
+import "fmt"
+
+const odd = "a\x00\xff日"
+
+type N int
+
+func main() {
+	s := "a\x00\xff日"
+	n, b := 3, true
+	fmt.Print(n, b, "x", n, n, "\n")
+	fmt.Print(fmt.Sprintln(n, "y", b), fmt.Sprint(), len(s), len(fmt.Sprint(s, N(4), uint8(200))))
+	r := ""
+	r += fmt.Sprint(n+1) + " "
+	r += fmt.Sprint(r+"q", n)
+	fmt.Println(r, s == odd, s[2], len(odd+"b"))
+	for i, c := range "x\xffy" {
+		fmt.Println(i, c)
+	}
+	switch s[1:2] {
+	case "\x00":
+		fmt.Println("zero")
+	}
+}

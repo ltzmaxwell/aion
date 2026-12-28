@@ -1,0 +1,12 @@
+g 7
+show 2
+size 0
+lit 50 60
+one
+two
+one
+show 7
+size 1
+val 1 1
+val 1 2
+show 1

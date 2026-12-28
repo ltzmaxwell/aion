@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue66096.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type Message struct {
+    Header Map[str, []str]
+}
+func f() {
+    var m Message = Message{Header: func() Map[str, []str] {
+        var go_t1 = make(Map[str, []str])
+        return go_t1
+    }()}
+    map_set(mut m.Header, "", append((map_get(m.Header, "")), ""))
+    _ = m
+}
+func main() {
+}

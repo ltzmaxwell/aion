@@ -1,0 +1,44 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug221.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(n i64, mut gen i32) str {
+    var s str = (go_rune(i64(gen)) + go_rune(i64(((n + 65) - 1))))
+    gen = (gen + 1)
+    return s
+}
+func g(x str, y str) str {
+    return (x + y)
+}
+func main() {
+    var gen i32 = 97
+    var v_s1 str = (f(1, mut gen) + f(2, mut gen))
+    if (v_s1 != "aAbB") {
+        print_str("BUG: bug221a: " + " " + v_s1 + "\n")
+        assert(false, "panic: fail")
+    }
+    v_s1 = g(f(3, mut gen), f(4, mut gen))
+    if (v_s1 != "cCdD") {
+        print_str("BUG: bug221b: " + " " + v_s1 + "\n")
+        assert(false, "panic: fail")
+    }
+    v_s1 = ((((f(5, mut gen) + f(6, mut gen)) + f(7, mut gen)) + f(8, mut gen)) + f(9, mut gen))
+    if (v_s1 != "eEfFgGhHiI") {
+        print_str("BUG: bug221c: " + " " + v_s1 + "\n")
+        assert(false, "panic: fail")
+    }
+}
+
+func go_rune(r i64) str {
+    if r < 0 || r > 0x10FFFF || r >= 0xD800 && r <= 0xDFFF {
+        return go_rune(0xFFFD)
+    }
+    if r < 0x80 {
+        return bytes_to_str([]u8{u8(r)})
+    }
+    if r < 0x800 {
+        return bytes_to_str([]u8{u8(0xC0 | (r >> 6)), u8(0x80 | (r & 63))})
+    }
+    if r < 0x10000 {
+        return bytes_to_str([]u8{u8(0xE0 | (r >> 12)), u8(0x80 | ((r >> 6) & 63)), u8(0x80 | (r & 63))})
+    }
+    return bytes_to_str([]u8{u8(0xF0 | (r >> 18)), u8(0x80 | ((r >> 12) & 63)), u8(0x80 | ((r >> 6) & 63)), u8(0x80 | (r & 63))})
+}

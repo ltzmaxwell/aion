@@ -1,0 +1,34 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue20029.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(m Map[i64, i64]) {
+    var go_t2 i64 = 0
+    var i i64 = 0
+    for (i < 10) {
+        for _, go_t1 := range map_keys(m) {
+            var k i64 = go_t1
+            if (k == 5) {
+                go_t2 = 2
+                break
+            }
+        }
+        if go_t2 == 2 {
+            go_t2 = 0
+            i = (i + 1)
+            continue
+        }
+        if go_t2 == 1 {
+            break
+        }
+        break
+    }
+}
+func main() {
+    var v_m1 Map[i64, i64] = func() Map[i64, i64] {
+        var go_t3 = make(Map[i64, i64])
+        map_set(mut go_t3, 1, 2)
+        map_set(mut go_t3, 2, 3)
+        map_set(mut go_t3, 3, 4)
+        return go_t3
+    }()
+    f(v_m1)
+}

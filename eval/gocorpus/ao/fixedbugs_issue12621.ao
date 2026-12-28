@@ -1,0 +1,10 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue12621.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var m f64 = 0.0
+    if (f64_to_bits(m) < 0) {
+        _ = m
+        print_str("<go2ao: a float or complex number>")
+        assert(false, "panic")
+    }
+}

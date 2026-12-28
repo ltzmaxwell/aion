@@ -1,0 +1,13 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue13263.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var x u64 = 0
+    var y u64 = x
+    var z u64 = u64(y)
+    _ = z
+    var a u32 = u32(y)
+    _ = a
+    var b u64 = u64(y)
+    _ = b
+}

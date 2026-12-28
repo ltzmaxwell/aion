@@ -1,0 +1,9 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug115.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func isuint(i u64) {
+}
+func main() {
+    var v_i1 u64 = 18446744073709551615
+    isuint(v_i1)
+}

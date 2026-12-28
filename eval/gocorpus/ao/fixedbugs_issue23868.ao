@@ -1,0 +1,9 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue23868.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var F func([]i64) i64 = nil
+    var G func() []i64 = nil
+    var V []i64 = make([]i64, F(G()))
+    _ = V
+}

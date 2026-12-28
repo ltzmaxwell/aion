@@ -4,8 +4,6 @@ const ulp1 f64 = 0.0
 const ulp2 f64 = 0.0
 func main() {
     if false {
-        _ = 0.0
-        _ = 0.0
         print_str(("<go2ao: verb g>" + " != " + "<go2ao: verb g>" + "\n"))
         assert(false, "panic")
     }

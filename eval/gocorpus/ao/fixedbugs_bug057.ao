@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug057.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type T struct {
+    s str
+}
+func main() {
+    var v_s1 str = ""
+    var l1 i64 = len(v_s1)
+    var t T = T{}
+    var l2 i64 = len(t.s)
+    var go_t1 i64 = l1
+    var go_t2 i64 = l2
+    _ = go_t1
+    _ = go_t2
+}

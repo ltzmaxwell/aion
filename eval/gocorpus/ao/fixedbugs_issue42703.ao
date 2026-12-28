@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue42703.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var ok []bool = make([]bool, 2)
+    f(mut ok)()
+    if (!(ok[0]) || !(ok[1])) {
+        assert(false, "panic: FAIL")
+    }
+}
+func f(mut ok []bool) func() {
+    ok[0] = true
+    return func() {
+        g(mut ok)
+    }
+}
+func g(mut ok []bool) {
+    ok[1] = true
+}

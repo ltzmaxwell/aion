@@ -1,0 +1,37 @@
+// Translated by src/go2ao from Go's test/clear.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func checkClearSlice() {
+    var s []i64 = []i64{1, 2, 3}
+    s = make([]i64, len(s))
+    for go_t1 := range s {
+        var i i64 = go_t1
+        if (s[i] != 0) {
+            assert(false, "panic: clear not zeroing slice elem")
+        }
+    }
+    _ = []i64{}
+}
+func checkClearMap() {
+    var m1 Map[i64, i64] = make(Map[i64, i64])
+    map_set(mut m1, 0, 0)
+    map_set(mut m1, 1, 1)
+    m1 = make(Map[i64, i64])
+    if (len(m1) != 0) {
+        assert(false, "panic: m1 is not cleared")
+    }
+    var m2 Map[f64, i64] = make(Map[f64, i64])
+    map_set(mut m2, f64_from_bits(9221120237041090561), 1)
+    map_set(mut m2, f64_from_bits(9221120237041090561), 1)
+    m2 = make(Map[f64, i64])
+    if (len(m2) != 0) {
+        assert(false, "panic: m2 is not cleared")
+    }
+    _ = func() Map[i64, i64] {
+        var go_t3 = make(Map[i64, i64])
+        return go_t3
+    }()
+}
+func main() {
+    checkClearSlice()
+    checkClearMap()
+}

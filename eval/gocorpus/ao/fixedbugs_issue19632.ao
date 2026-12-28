@@ -1,0 +1,19 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue19632.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func F() {
+    _ = []str{(((((go_repeat("\n\n\t\t        \n", 10) + "# ") + go_repeat("foo bar ", 10)) + "\n") + go_repeat("longlit_", 10)) + "\n")}
+}
+func main() {
+}
+
+func go_repeat(s str, n i64) str {
+    assert(n >= 0, "panic: strings: negative Repeat count")
+    var r str = ""
+    var i i64 = 0
+    for i < n {
+        r = r + s
+        i += 1
+    }
+    return r
+}

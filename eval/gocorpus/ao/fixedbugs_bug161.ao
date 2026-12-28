@@ -1,0 +1,11 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug161.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+const a = 0
+func f(go_t1 i64) {
+    var v_a1 i64 = go_t1
+    _ = v_a1
+    v_a1 = 0
+}
+func main() {
+}

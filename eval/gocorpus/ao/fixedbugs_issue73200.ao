@@ -1,0 +1,30 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue73200.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var g bool = false
+    _ = g
+    var l_4 u32 = 1851059847
+    var v4 i8 = i8((-Int64FromInt64(1)))
+    g = (i32(v4) >= safe_mod_func_int32_t_s_s(BoolInt32((l_4 >= 1)), 7))
+}
+func safe_mod_func_int32_t_s_s(si1 i32, si2 i32) i32 {
+    var r i32 = 0
+    _ = r
+    var v1 i32 = 0
+    if (si2 == 0) {
+        v1 = si1
+    } else {
+        v1 = (si1 % si2)
+    }
+    return v1
+}
+func Int64FromInt64(n i64) i64 {
+    return n
+}
+func BoolInt32(b bool) i32 {
+    if b {
+        return 1
+    }
+    return 0
+}

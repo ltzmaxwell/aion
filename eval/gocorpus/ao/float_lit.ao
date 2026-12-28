@@ -1,0 +1,174 @@
+// Translated by src/go2ao from Go's test/float_lit.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func pow10(v_pow1 i64) f64 {
+    if (v_pow1 < 0) {
+        return (1.0 / pow10((-v_pow1)))
+    }
+    if (v_pow1 > 0) {
+        return (pow10((v_pow1 - 1)) * 10.0)
+    }
+    return 1.0
+}
+func close(da f64, ia i64, ib i64, v_pow2 i64, mut bad bool) bool {
+    var db f64 = (f64(ia) / f64(ib))
+    db = (db * pow10(v_pow2))
+    if ((da == 0.0) || (db == 0.0)) {
+        if ((da == 0.0) && (db == 0.0)) {
+            return true
+        }
+        return false
+    }
+    var de f64 = (((da - db)) / da)
+    if (de < 0.0) {
+        de = (-de)
+    }
+    if (de < 1e-14) {
+        return true
+    }
+    if !(bad) {
+        print_str("BUG" + "\n")
+        bad = true
+    }
+    return false
+}
+func main() {
+    var bad bool = false
+    if !(close(0.0, 0, 1, 0, mut bad)) {
+        print_str("0. is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(10.0, 10, 1, 0, mut bad)) {
+        print_str("+10. is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(-210.0, (-210), 1, 0, mut bad)) {
+        print_str("-210. is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(0.0, 0, 1, 0, mut bad)) {
+        print_str(".0 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(0.01, 1, 100, 0, mut bad)) {
+        print_str("+.01 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(-0.012, (-12), 1000, 0, mut bad)) {
+        print_str("-.012 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(0.0, 0, 1, 0, mut bad)) {
+        print_str("0.0 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(10.01, 1001, 100, 0, mut bad)) {
+        print_str("+10.01 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(-210.012, (-210012), 1000, 0, mut bad)) {
+        print_str("-210.012 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(0.0, 0, 1, 0, mut bad)) {
+        print_str("0E+1 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(1000.0, 10, 1, 2, mut bad)) {
+        print_str("+10e2 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(-210000.0, (-210), 1, 3, mut bad)) {
+        print_str("-210e3 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(0.0, 0, 1, 0, mut bad)) {
+        print_str("0E-1 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(0.0, 0, 1, 1, mut bad)) {
+        print_str("+0e23 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(0.0, 0, 1, 1, mut bad)) {
+        print_str("-0e345 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(0.0, 0, 1, 1, mut bad)) {
+        print_str("0E1 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(1e+24, 10, 1, 23, mut bad)) {
+        print_str("+10e23 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(-2.1e+36, (-210), 1, 34, mut bad)) {
+        print_str("-210e34 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(0.0, 0, 1, 1, mut bad)) {
+        print_str("0.E1 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(1000.0, 10, 1, 2, mut bad)) {
+        print_str("+10.e+2 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(-0.21, (-210), 1, (-3), mut bad)) {
+        print_str("-210.e-3 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(0.0, 0, 1, 1, mut bad)) {
+        print_str(".0E1 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(1.0, 1, 100, 2, mut bad)) {
+        print_str("+.01e2 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(-12.0, (-12), 1000, 3, mut bad)) {
+        print_str("-.012e3 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(0.0, 0, 1, 0, mut bad)) {
+        print_str("0.0E1 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(1001.0, 1001, 100, 2, mut bad)) {
+        print_str("+10.01e2 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(-210012.0, (-210012), 1000, 3, mut bad)) {
+        print_str("-210.012e3 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(0.0, 0, 1, 0, mut bad)) {
+        print_str("0.E+12 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(1e+24, 10, 1, 23, mut bad)) {
+        print_str("+10.e23 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(-2.1e+35, (-210), 1, 33, mut bad)) {
+        print_str("-210.e33 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(0.0, 0, 1, 0, mut bad)) {
+        print_str(".0E-12 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(1e+21, 1, 100, 23, mut bad)) {
+        print_str("+.01e23 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(-1.2e+32, (-12), 1000, 34, mut bad)) {
+        print_str("-.012e34 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(0.0, 0, 1, 12, mut bad)) {
+        print_str("0.0E12 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(1.001e+24, 1001, 100, 23, mut bad)) {
+        print_str("+10.01e23 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(-2.10012e+35, (-210012), 1000, 33, mut bad)) {
+        print_str("-210.012e33 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(0.0, 0, 1, 123, mut bad)) {
+        print_str("0.E123 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(1e+24, 10, 1, 23, mut bad)) {
+        print_str("+10.e+234 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(-2.1e-33, (-210), 1, (-35), mut bad)) {
+        print_str("-210.e-35 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(0.0, 0, 1, 123, mut bad)) {
+        print_str(".0E123 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(1e+27, 1, 100, 29, mut bad)) {
+        print_str("+.01e29 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(-1.2e+27, (-12), 1000, 29, mut bad)) {
+        print_str("-.012e29 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(0.0, 0, 1, 123, mut bad)) {
+        print_str("0.0E123 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(1.001e+32, 1001, 100, 31, mut bad)) {
+        print_str("+10.01e31 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if !(close(-2.10012e+21, (-210012), 1000, 19, mut bad)) {
+        print_str("-210.012e19 is " + "<go2ao: a float or complex number>" + "\n")
+    }
+    if bad {
+        assert(false, "panic: float_lit")
+    }
+}

@@ -1,0 +1,13 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug110.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+const a = 0
+func f() {
+    const v_a1 = 5
+}
+func main() {
+    if false {
+        print_str("a=" + " " + i64_to_str(a) + "\n")
+        assert(false, "panic: fail")
+    }
+}

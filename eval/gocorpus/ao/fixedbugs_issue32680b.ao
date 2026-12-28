@@ -1,0 +1,11 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue32680b.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func hashBytesRaw(b0 u8, b1 u8, b2 u8, b3 u8, b7 u8) u64 {
+    return ((((u64(b0) | u64(u64(u64(b1)) << u64(8))) | u64(u64(u64(b2)) << u64(16))) | u64(u64(u64(b3)) << u64(24))))
+}
+func doStuff(data []u8) u64 {
+    return hashBytesRaw(data[0], data[1], data[2], data[3], data[7])
+}
+func main() {
+}

@@ -1,0 +1,42 @@
+// Translated by src/go2ao from Go's test/sieve.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func Generate(ch Chan[i64]) {
+    var i i64 = 2
+    for true {
+        assert(chan_send(ch, i) == 0, "panic: send on closed channel")
+        i = (i + 1)
+    }
+}
+func Filter(v_in1 Chan[i64], out Chan[i64], prime i64) {
+    for true {
+        var v_i1 i64 = chan_recv(v_in1)
+        if ((v_i1 % prime) != 0) {
+            assert(chan_send(out, v_i1) == 0, "panic: send on closed channel")
+        }
+    }
+}
+func Sieve() {
+    var v_ch1 Chan[i64] = make(Chan[i64])
+    let go_t1 Chan[i64] = v_ch1
+    _ = thread_spawn(func() i64 {
+        Generate(go_t1)
+        return 0
+    })
+    for true {
+        var v_prime1 i64 = chan_recv(v_ch1)
+        print_str(i64_to_str(v_prime1) + "\n")
+        var ch1 Chan[i64] = make(Chan[i64])
+        let go_t2 Chan[i64] = v_ch1
+        let go_t3 Chan[i64] = ch1
+        let go_t4 i64 = v_prime1
+        _ = thread_spawn(func() i64 {
+            Filter(go_t2, go_t3, go_t4)
+            return 0
+        })
+        v_ch1 = ch1
+    }
+}
+func main() {
+    Sieve()
+}

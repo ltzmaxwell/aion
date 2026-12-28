@@ -1,0 +1,32 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue23912.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type X struct {
+}
+type go_S1 struct {
+}
+type v_X1 struct {
+}
+func F1() {
+    var x X = X{}
+    var y go_S1 = x
+    _ = y
+}
+func F2() {
+    var v_x1 v_X1 = v_X1{}
+    var s []go_S1 = []go_S1{go_S1{}}
+    var t []go_S1 = []go_S1{go_S1{}}
+    _ = append(s, v_x1)
+    _ = append(s, t[0])
+    _ = go_append[go_S1](s, t)
+}
+func main() {
+}
+
+func go_append[T any](a []T, b []T) []T {
+    var r []T = a
+    for _, x := range b {
+        push(mut r, x)
+    }
+    return r
+}

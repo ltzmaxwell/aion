@@ -1,0 +1,19 @@
+// Translated by src/go2ao from Go's test/typeparam/issue47877.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type v_Map1[K comparable, V any] struct {
+    m Map[K, V]
+}
+type go_S1 struct {
+}
+func NewMap[v_K1 comparable, v_V1 any]() v_Map1[v_K1, v_V1] {
+    return v_Map1[v_K1, v_V1]{m: func() Map[v_K1, v_V1] {
+        var go_t1 = make(Map[v_K1, v_V1])
+        return go_t1
+    }()}
+}
+func (v_m1 v_Map1[v_K2, v_V2]) Get(key v_K2) v_V2 {
+    return map_get(v_m1.m, key)
+}
+func main() {
+    _ = NewMap[i64, go_S1]()
+}

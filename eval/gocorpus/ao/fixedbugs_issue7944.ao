@@ -1,0 +1,22 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue7944.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(go_t1 []u8) {
+    var b []u8 = go_t1
+    for (len(b) > 0) {
+        var n i64 = len(b)
+        n = f1(n)
+        f2(b[n:])
+        b = b[n:]
+    }
+    g()
+}
+func f1(v_n1 i64) i64 {
+    return v_n1
+}
+func f2(v_b1 []u8) {
+}
+func g() {
+}
+func main() {
+    f(make([]u8, 100))
+}

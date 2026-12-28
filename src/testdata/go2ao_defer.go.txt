@@ -1,0 +1,46 @@
+package main
+
+import "fmt"
+
+type s struct{ x int }
+
+func (p s) val(i int)  { fmt.Println("val", p.x, i) }
+func show(a s)         { fmt.Println("show", a.x) }
+func size(l []int)     { fmt.Println("size", len(l)) }
+func g(i int) int      { fmt.Println("g", i); return i }
+func one()             { fmt.Println("one") }
+func two()             { fmt.Println("two") }
+
+type h struct{ f func() }
+
+func inner(n int) {
+	m := n
+	if n > 1 {
+		defer size(nil)
+	}
+	defer show(s{m})
+	m = 3
+}
+
+func main() {
+	b := s{1}
+	defer show(b)
+	defer b.val(2)
+	defer b.val(b.x)
+	b.x += 10
+	b.x = 50
+	l := []int{1}
+	defer size(l)
+	l = append(l, 2)
+	defer show(s{g(7)})
+	f := one
+	defer f()
+	f = two
+	defer f()
+	k := h{one}
+	defer k.f()
+	k.f = two
+	defer func(i int) { fmt.Println("lit", i, b.x) }(b.x)
+	b.x = 60
+	inner(2)
+}

@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/typeparam/issue47723.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f[v_1 any]() i64 {
+    var a []i64 = make([]i64, 1)
+    _ = func() i64 {
+        return func() i64 {
+            return 0
+        }()
+    }()
+    return a[func() i64 {
+        return 0
+    }()]
+}
+func main() {
+    f[i64]()
+}

@@ -1,0 +1,14 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug216.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func complexSqrt(i i64) (i64, i64) {
+    return 0, 1
+}
+func main() {
+    go_t1, go_t2 := complexSqrt((-1))
+    var re i64 = go_t1
+    var im i64 = go_t2
+    if ((re != 0) || (im != 1)) {
+        print_str("BUG: bug216: want 0,-1 have " + " " + i64_to_str(re) + " " + i64_to_str(im) + "\n")
+    }
+}

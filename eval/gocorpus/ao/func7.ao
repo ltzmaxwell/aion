@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/func7.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(mut calledf bool) i64 {
+    calledf = true
+    return 1
+}
+func g(calledf bool) i64 {
+    if !(calledf) {
+        assert(false, "panic: BUG: func7 - called g before f")
+    }
+    return 0
+}
+func main() {
+    var calledf bool = false
+    if (f(mut calledf) < g(calledf)) {
+        assert(false, "panic: wrong answer")
+    }
+}

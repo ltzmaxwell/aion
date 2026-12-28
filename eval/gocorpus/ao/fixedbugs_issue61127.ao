@@ -1,0 +1,9 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue61127.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type go_S1 struct {
+}
+func main() {
+    var V []go_S1 = []go_S1{}
+    V = make([]go_S1, len(V))
+}

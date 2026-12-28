@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug498.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func F(mut a i64) {
+    var go_t1 i64 = 1
+    var go_t2 i64 = 2
+    var go_t3 i64 = 3
+    a = go_t1
+    a = go_t2
+    a = go_t3
+}
+func main() {
+    var a i64 = 0
+    F(mut a)
+    if (a != 3) {
+        print_str(i64_to_str(a))
+        assert(false, "panic")
+    }
+}

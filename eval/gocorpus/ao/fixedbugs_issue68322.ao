@@ -1,0 +1,19 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue68322.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var doNotFold f64 = 1.844674407370955e+19
+    if (go_trunc(doNotFold) != doNotFold) {
+        assert(false, "panic: big (over 2**63-1) math.Trunc is incorrect")
+    }
+}
+
+func go_trunc(x f64) f64 {
+    if x > -4503599627370496.0 && x < 4503599627370496.0 && x != 0.0 {
+        var n i64 = i64(x)
+        if n == 0 && x < 0.0 {
+            return -0.0
+        }
+        return f64(n)
+    }
+    return x
+}

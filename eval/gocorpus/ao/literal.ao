@@ -1,0 +1,196 @@
+// Translated by src/go2ao from Go's test/literal.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func v_assert1(cond bool, msg str, mut nbad i64) {
+    if !(cond) {
+        if (nbad == 0) {
+            print_str("BUG")
+        }
+        nbad = (nbad + 1)
+        print_str(" " + msg)
+    }
+}
+func equal(a f32, b f32) bool {
+    return (a == b)
+}
+func main() {
+    var nbad i64 = 0
+    var t bool = true
+    var f bool = false
+    v_assert1((t == !(f)), "bool", mut nbad)
+    var i00 i8 = 0
+    var i01 i8 = 1
+    var i02 i8 = (-1)
+    var i03 i8 = 127
+    var i04 i8 = (-127)
+    var i05 i8 = (-128)
+    var i06 i8 = 127
+    v_assert1((i01 == (i00 + 1)), "i01", mut nbad)
+    v_assert1((i02 == (-i01)), "i02", mut nbad)
+    v_assert1((i03 == (-i04)), "i03", mut nbad)
+    v_assert1(((-((i05 + 1))) == i06), "i05", mut nbad)
+    var i10 i16 = 0
+    var i11 i16 = 1
+    var i12 i16 = (-1)
+    var i13 i16 = 32767
+    var i14 i16 = (-32767)
+    var i15 i16 = (-32768)
+    var v_i161 i16 = 32767
+    v_assert1((i11 == (i10 + 1)), "i11", mut nbad)
+    v_assert1((i12 == (-i11)), "i12", mut nbad)
+    v_assert1((i13 == (-i14)), "i13", mut nbad)
+    v_assert1(((-((i15 + 1))) == v_i161), "i15", mut nbad)
+    var i20 i32 = 0
+    var i21 i32 = 1
+    var i22 i32 = (-1)
+    var i23 i32 = 2147483647
+    var i24 i32 = (-2147483647)
+    var i25 i32 = (-2147483648)
+    var i26 i32 = 2147483647
+    v_assert1((i21 == (i20 + 1)), "i21", mut nbad)
+    v_assert1((i22 == (-i21)), "i22", mut nbad)
+    v_assert1((i23 == (-i24)), "i23", mut nbad)
+    v_assert1(((-((i25 + 1))) == i26), "i25", mut nbad)
+    v_assert1((i23 == i32(((1 << 31) - 1))), "i23 size", mut nbad)
+    var i30 i64 = 0
+    var i31 i64 = 1
+    var v_i321 i64 = (-1)
+    var i33 i64 = 9223372036854775807
+    var i34 i64 = (-9223372036854775807)
+    var i35 i64 = -9223372036854775808
+    var i36 i64 = 9223372036854775807
+    v_assert1((i31 == (i30 + 1)), "i31", mut nbad)
+    v_assert1((v_i321 == (-i31)), "i32", mut nbad)
+    v_assert1((i33 == (-i34)), "i33", mut nbad)
+    v_assert1(((-((i35 + 1))) == i36), "i35", mut nbad)
+    v_assert1((i33 == 9223372036854775807), "i33 size", mut nbad)
+    var u00 u8 = 0
+    var u01 u8 = 1
+    var u02 u8 = 255
+    var u03 u8 = 255
+    v_assert1((u01 == (u00 + 1)), "u01", mut nbad)
+    v_assert1((u02 == u03), "u02", mut nbad)
+    v_assert1((u03 == u8(((1 << 8) - 1))), "u03 size", mut nbad)
+    var u10 u16 = 0
+    var u11 u16 = 1
+    var u12 u16 = 65535
+    var u13 u16 = 65535
+    v_assert1((u11 == (u10 + 1)), "u11", mut nbad)
+    v_assert1((u12 == u13), "u12", mut nbad)
+    var u20 u32 = 0
+    var u21 u32 = 1
+    var u22 u32 = 4294967295
+    var u23 u32 = 4294967295
+    v_assert1((u21 == (u20 + 1)), "u21", mut nbad)
+    v_assert1((u22 == u23), "u22", mut nbad)
+    var u30 u64 = 0
+    var u31 u64 = 1
+    var v_u321 u64 = 18446744073709551615
+    var u33 u64 = 18446744073709551615
+    var go_t1 u64 = u30
+    var go_t2 u64 = u31
+    var go_t3 u64 = v_u321
+    var go_t4 u64 = u33
+    _ = go_t1
+    _ = go_t2
+    _ = go_t3
+    _ = go_t4
+    var f00 f32 = 3.141590118408203
+    var f01 f32 = -3.141590118408203
+    var f02 f32 = 3.141590118408203
+    var f03 f32 = 0.0
+    var f04 f32 = 0.0
+    var f05 f32 = 0.0
+    var f06 f32 = 0.0
+    var f07 f32 = 1e+10
+    var f08 f32 = -1e+10
+    var f09 f32 = 1.000000013351432e-10
+    var f10 f32 = 1e+10
+    var f11 f32 = 1.000000013351432e-10
+    var f12 f32 = 1e+10
+    var f13 f32 = 9.999999960041972e-12
+    var f14 f32 = 1e+09
+    var f15 f32 = 1.100000021625469e-10
+    var f16 f32 = 1.1000000512e+10
+    v_assert1((f01 == (-f00)), "f01", mut nbad)
+    v_assert1((f02 == (-f01)), "f02", mut nbad)
+    v_assert1((f03 == f04), "f03", mut nbad)
+    v_assert1((f04 == f05), "f04", mut nbad)
+    v_assert1((f05 == f06), "f05", mut nbad)
+    v_assert1((f07 == (-f08)), "f07", mut nbad)
+    v_assert1(equal(f09, (1.0 / f10)), "f09", mut nbad)
+    v_assert1((f11 == f09), "f11", mut nbad)
+    v_assert1((f12 == f10), "f12", mut nbad)
+    v_assert1(equal(f13, (f09 / 10.0)), "f13", mut nbad)
+    v_assert1(equal(f14, (f12 / 10.0)), "f14", mut nbad)
+    v_assert1(equal(f15, (f16 / 1.0000000200408773e+20)), "f15", mut nbad)
+    var c0 u8 = 97
+    var c1 u8 = 228
+    var c2 u8 = 7
+    var c3 u8 = 8
+    var c4 u8 = 12
+    var c5 u8 = 10
+    var c6 u8 = 13
+    var c7 u8 = 9
+    var c8 u8 = 11
+    var c9 u16 = 26412
+    v_assert1((c0 == 97), "c0", mut nbad)
+    v_assert1((c1 == 228), "c1", mut nbad)
+    v_assert1((c2 == 7), "c2", mut nbad)
+    v_assert1((c3 == 8), "c3", mut nbad)
+    v_assert1((c4 == 12), "c4", mut nbad)
+    v_assert1((c5 == 10), "c4", mut nbad)
+    v_assert1((c6 == 13), "c6", mut nbad)
+    v_assert1((c7 == 9), "c7", mut nbad)
+    v_assert1((c8 == 11), "c8", mut nbad)
+    v_assert1((c9 == 26412), "c9", mut nbad)
+    var c00 u8 = 0
+    var c01 u8 = 7
+    var c02 u8 = 127
+    var c03 u8 = 255
+    v_assert1((c00 == 0), "c00", mut nbad)
+    v_assert1((c01 == 7), "c01", mut nbad)
+    v_assert1((c02 == 127), "c02", mut nbad)
+    v_assert1((c03 == 255), "c03", mut nbad)
+    var cx0 u8 = 0
+    var cx1 u8 = 15
+    var cx2 u8 = 255
+    v_assert1((cx0 == 0), "cx0", mut nbad)
+    v_assert1((cx1 == 15), "cx1", mut nbad)
+    v_assert1((cx2 == 255), "cx2", mut nbad)
+    var cu0 u16 = 4660
+    var cu1 u32 = 1053236
+    v_assert1((cu0 == 4660), "cu0", mut nbad)
+    v_assert1((cu1 == 1053236), "cu1", mut nbad)
+    var s0 str = ""
+    var s1 str = "hellô"
+    v_assert1((u8(s1[0]) == 104), "s1-0", mut nbad)
+    v_assert1((u8(s1[4]) == 195), "s1-4", mut nbad)
+    v_assert1((u8(s1[5]) == 180), "s1-5", mut nbad)
+    var s2 str = bytes_to_str([]u8{7, 8, 12, 10, 13, 9, 11})
+    var go_t5 str = s0
+    var go_t6 str = s2
+    _ = go_t5
+    _ = go_t6
+    var s00 str = bytes_to_str([]u8{0})
+    var s01 str = bytes_to_str([]u8{7})
+    var s02 str = bytes_to_str([]u8{255})
+    v_assert1((u8(s00[0]) == 0), "s00", mut nbad)
+    v_assert1((u8(s01[0]) == 7), "s01", mut nbad)
+    v_assert1((u8(s02[0]) == 255), "s02", mut nbad)
+    var x00 str = bytes_to_str([]u8{0})
+    var x01 str = bytes_to_str([]u8{15})
+    var x02 str = bytes_to_str([]u8{255})
+    v_assert1((u8(x00[0]) == 0), "x00", mut nbad)
+    v_assert1((u8(x01[0]) == 15), "x01", mut nbad)
+    v_assert1((u8(x02[0]) == 255), "x02", mut nbad)
+    var sj0 str = "日本語"
+    var sj1 str = "日本語"
+    var sj2 str = "日本語"
+    var sj3 str = "日本語"
+    v_assert1((sj0 == sj1), "sj1", mut nbad)
+    v_assert1((sj0 == sj2), "sj2", mut nbad)
+    v_assert1((sj0 == sj3), "sj3", mut nbad)
+    if (nbad > 0) {
+        assert(false, "panic: literal failed")
+    }
+}

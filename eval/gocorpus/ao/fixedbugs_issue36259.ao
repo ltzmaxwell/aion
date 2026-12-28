@@ -1,0 +1,33 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue36259.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func rotate(s []i64, go_t1 i64) {
+    var m i64 = go_t1
+    var l i64 = len(s)
+    m = (m % l)
+    var buf []i64 = make([]i64, m)
+    let go_t2 []i64 = s
+    _ = go_copy[i64](mut buf, 0, len(buf), go_t2)
+    let go_t3 []i64 = s[m:]
+    _ = go_copy[i64](mut s, 0, len(s), go_t3)
+    let go_t4 []i64 = buf
+    _ = go_copy[i64](mut s, (l - m), len(s), go_t4)
+}
+func main() {
+    var a0 []i64 = []i64{1, 2, 3, 4, 5}
+    print_str(i64_to_str(a0[0]) + "\n")
+    rotate(a0[:], 1)
+    print_str(i64_to_str(a0[0]) + "\n")
+    rotate(a0[:], (-3))
+    print_str(i64_to_str(a0[0]) + "\n")
+}
+
+func go_copy[T any](mut d []T, lo i64, hi i64, s []T) i64 {
+    assert(lo >= 0 && lo <= hi && hi <= len(d), "slice bounds out of range")
+    var i i64 = 0
+    for i < hi - lo && i < len(s) {
+        d[lo + i] = s[i]
+        i += 1
+    }
+    return i
+}

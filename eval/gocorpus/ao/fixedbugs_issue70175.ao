@@ -1,0 +1,8 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue70175.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f() {
+}
+func main() {
+    f()
+}

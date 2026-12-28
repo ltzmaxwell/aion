@@ -1,0 +1,15 @@
+// Translated by src/go2ao from Go's test/abi/store_reg_args.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func F(x f32, y f32, mut g []f32) {
+    if (x < 0.0) {
+        assert(false, "panic: FAIL")
+    }
+    g = []f32{x, y, x, y}
+}
+func main() {
+    var g []f32 = make([]f32, 4)
+    F(1.0, 2.0, mut g)
+    if ((((g[0] != 1.0) || (g[1] != 2.0)) || (g[2] != 1.0)) || (g[3] != 2.0)) {
+        assert(false, "panic: FAIL")
+    }
+}

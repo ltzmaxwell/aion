@@ -1,0 +1,23 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug446.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func go_T_Method1(r i64, a i64) i64 {
+    return a
+}
+func go_T_Method2(v_r1 i64, b i64) i64 {
+    return b
+}
+func identity(v_a1 i64) i64 {
+    return v_a1
+}
+func main() {
+    var a i64 = identity(1)
+    var dummy1 i64 = go_T_Method1(0, a)
+    var b i64 = identity(2)
+    var dummy2 i64 = go_T_Method2(0, b)
+    if (dummy1 != 1) {
+        assert(false, "panic: dummy1 != 1")
+    }
+    if (dummy2 != 2) {
+        assert(false, "panic: dummy2 != 2")
+    }
+}

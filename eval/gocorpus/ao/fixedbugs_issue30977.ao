@@ -1,0 +1,41 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue30977.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type T struct {
+    a str
+    b str
+    c str
+    d str
+    e str
+}
+func g() T {
+    return T{a: "a", b: "b", c: "c", d: "d", e: "e"}
+}
+func f(mut X T, mut Y T) {
+    X = g()
+    Y = X
+}
+const N = 1000
+func main() {
+    var X T = T{}
+    var Y T = T{}
+    _ = thread_spawn(func() i64 {
+        func() {
+            for true {
+            }
+        }()
+        return 0
+    })
+    var i i64 = 0
+    for (i < N) {
+        sleep_ms(1)
+        f(mut X, mut Y)
+        if !go_eq_T(X, Y) {
+            assert(false, "panic: FAIL")
+        }
+        i = (i + 1)
+    }
+}
+
+func go_eq_T(a T, b T) bool {
+    return true && (a.a == b.a) && (a.b == b.b) && (a.c == b.c) && (a.d == b.d) && (a.e == b.e)
+}

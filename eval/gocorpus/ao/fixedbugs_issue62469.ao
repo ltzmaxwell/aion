@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue62469.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type point struct {
+    x i64
+    y i64
+}
+func sign(p1 point, p2 point, p3 point) bool {
+    return (((((p1.x - p3.x)) * ((p2.y - p3.y))) - (((p2.x - p3.x)) * ((p1.y - p3.y)))) < 0)
+}
+func main() {
+}

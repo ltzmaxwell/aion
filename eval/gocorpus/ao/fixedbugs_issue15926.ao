@@ -1,0 +1,13 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue15926.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type S struct {
+}
+func (s S) def() {
+}
+func main() {
+    var I func(S) = func(go_t2 S) {
+        go_t2.def()
+    }
+    I(S{})
+}

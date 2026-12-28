@@ -1,0 +1,14 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue27143.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var c u64 = 0
+    var b1 bool = ((9223372036854775807 < c) && (c < 9223372036854775808))
+    _ = b1
+    var b2 bool = ((c < 9223372036854775808) && (9223372036854775807 < c))
+    _ = b2
+    var b3 bool = ((9223372036854775808 < c) && (c < 9223372036854775809))
+    _ = b3
+    var b4 bool = ((c < 9223372036854775809) && (9223372036854775808 < c))
+    _ = b4
+}

@@ -1,0 +1,11 @@
+// Translated by src/go2ao from Go's test/typeparam/issue50259.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type T[v_1 any] struct {
+}
+type A struct {
+}
+func main() {
+    var x T[T[A]] = T[T[A]]{}
+    _ = x
+}

@@ -1,0 +1,38 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug070.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var i i64 = 0
+    var k i64 = 0
+    var r str = ""
+    var go_t1 i64 = 0
+    k = 0
+    for (k < 2) {
+        r = (r + ("outer loop top k" + " " + i64_to_str(k) + "\n"))
+        if (k != 0) {
+            assert(false, "panic: k not zero")
+        }
+        i = 0
+        for (i < 2) {
+            if (i != 0) {
+                assert(false, "panic: i not zero")
+            }
+            r = (r + ("inner loop top i" + " " + i64_to_str(i) + "\n"))
+            if true {
+                r = (r + "do break\n")
+                go_t1 = 1
+                break
+            }
+            i = (i + 1)
+        }
+        if go_t1 == 1 {
+            break
+        }
+        k = (k + 1)
+    }
+    r = (r + "broke\n")
+    var expect str = "outer loop top k 0\ninner loop top i 0\ndo break\nbroke\n"
+    if (r != expect) {
+        print_str(r)
+        assert(false, "panic")
+    }
+}

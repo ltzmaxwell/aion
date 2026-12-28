@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug254.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var a []i64 = make([]i64, 10)
+    _ = a
+    var b []i64 = make([]i64, 10)
+    _ = b
+    if false {
+        print_str("len" + " " + i64_to_str(10) + " " + i64_to_str(10) + "\n")
+        assert(false, "panic: fail")
+    }
+}

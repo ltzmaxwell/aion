@@ -1,0 +1,69 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue43619.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type testCase struct {
+    f func(f64, f64, u64) u64
+    a f64
+    b f64
+    x u64
+    want u64
+}
+func fcmplt(a f64, b f64, go_t1 u64) u64 {
+    var x u64 = go_t1
+    if (a < b) {
+        x = 0
+    }
+    return x
+}
+func fcmple(v_a1 f64, v_b1 f64, go_t2 u64) u64 {
+    var v_x1 u64 = go_t2
+    if (v_a1 <= v_b1) {
+        v_x1 = 0
+    }
+    return v_x1
+}
+func fcmpgt(v_a2 f64, v_b2 f64, go_t3 u64) u64 {
+    var v_x2 u64 = go_t3
+    if (v_a2 > v_b2) {
+        v_x2 = 0
+    }
+    return v_x2
+}
+func fcmpge(v_a3 f64, v_b3 f64, go_t4 u64) u64 {
+    var v_x3 u64 = go_t4
+    if (v_a3 >= v_b3) {
+        v_x3 = 0
+    }
+    return v_x3
+}
+func fcmpeq(v_a4 f64, v_b4 f64, go_t5 u64) u64 {
+    var v_x4 u64 = go_t5
+    if (v_a4 == v_b4) {
+        v_x4 = 0
+    }
+    return v_x4
+}
+func fcmpne(v_a5 f64, v_b5 f64, go_t6 u64) u64 {
+    var v_x5 u64 = go_t6
+    if (v_a5 != v_b5) {
+        v_x5 = 0
+    }
+    return v_x5
+}
+func main() {
+    var NaN f64 = f64_from_bits(9221120237041090561)
+    for _, go_t8 := range []testCase{testCase{f: fcmplt, a: 1.0, b: 1.0, x: 123, want: 123}, testCase{f: fcmple, a: 1.0, b: 1.0, x: 123, want: 0}, testCase{f: fcmpgt, a: 1.0, b: 1.0, x: 123, want: 123}, testCase{f: fcmpge, a: 1.0, b: 1.0, x: 123, want: 0}, testCase{f: fcmpeq, a: 1.0, b: 1.0, x: 123, want: 0}, testCase{f: fcmpne, a: 1.0, b: 1.0, x: 123, want: 123}, testCase{f: fcmplt, a: 1.0, b: 2.0, x: 123, want: 0}, testCase{f: fcmple, a: 1.0, b: 2.0, x: 123, want: 0}, testCase{f: fcmpgt, a: 1.0, b: 2.0, x: 123, want: 123}, testCase{f: fcmpge, a: 1.0, b: 2.0, x: 123, want: 123}, testCase{f: fcmpeq, a: 1.0, b: 2.0, x: 123, want: 123}, testCase{f: fcmpne, a: 1.0, b: 2.0, x: 123, want: 0}, testCase{f: fcmplt, a: 2.0, b: 1.0, x: 123, want: 123}, testCase{f: fcmple, a: 2.0, b: 1.0, x: 123, want: 123}, testCase{f: fcmpgt, a: 2.0, b: 1.0, x: 123, want: 0}, testCase{f: fcmpge, a: 2.0, b: 1.0, x: 123, want: 0}, testCase{f: fcmpeq, a: 2.0, b: 1.0, x: 123, want: 123}, testCase{f: fcmpne, a: 2.0, b: 1.0, x: 123, want: 0}, testCase{f: fcmplt, a: 1.0, b: NaN, x: 123, want: 123}, testCase{f: fcmple, a: 1.0, b: NaN, x: 123, want: 123}, testCase{f: fcmpgt, a: 1.0, b: NaN, x: 123, want: 123}, testCase{f: fcmpge, a: 1.0, b: NaN, x: 123, want: 123}, testCase{f: fcmpeq, a: 1.0, b: NaN, x: 123, want: 123}, testCase{f: fcmpne, a: 1.0, b: NaN, x: 123, want: 0}, testCase{f: fcmplt, a: NaN, b: 1.0, x: 123, want: 123}, testCase{f: fcmple, a: NaN, b: 1.0, x: 123, want: 123}, testCase{f: fcmpgt, a: NaN, b: 1.0, x: 123, want: 123}, testCase{f: fcmpge, a: NaN, b: 1.0, x: 123, want: 123}, testCase{f: fcmpeq, a: NaN, b: 1.0, x: 123, want: 123}, testCase{f: fcmpne, a: NaN, b: 1.0, x: 123, want: 0}, testCase{f: fcmplt, a: NaN, b: NaN, x: 123, want: 123}, testCase{f: fcmple, a: NaN, b: NaN, x: 123, want: 123}, testCase{f: fcmpgt, a: NaN, b: NaN, x: 123, want: 123}, testCase{f: fcmpge, a: NaN, b: NaN, x: 123, want: 123}, testCase{f: fcmpeq, a: NaN, b: NaN, x: 123, want: 123}, testCase{f: fcmpne, a: NaN, b: NaN, x: 123, want: 0}} {
+        var t testCase = go_t8
+        var got u64 = t.f(t.a, t.b, t.x)
+        if (got != t.want) {
+            print_str(("want " + go_u64(t.want) + ", got " + go_u64(got)))
+            assert(false, "panic")
+        }
+    }
+}
+
+func go_u64(n u64) str {
+    if n < 10 {
+        return i64_to_str(i64(n))
+    }
+    return i64_to_str(i64(n / 10)) + i64_to_str(i64(n % 10))
+}

@@ -1,0 +1,45 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue38356.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f1(x f64, y f64, z i64) f64 {
+    var a f64 = (x + y)
+    if (z == 0) {
+        return a
+    }
+    if (a > 0.0) {
+        return y
+    }
+    return x
+}
+func f2(v_x1 f64, v_y1 f64, v_z1 i64) f64 {
+    var v_a1 f64 = (v_x1 - v_y1)
+    if (v_z1 == 0) {
+        return v_a1
+    }
+    if (v_a1 > 0.0) {
+        return v_y1
+    }
+    return v_x1
+}
+func f3(v_x2 f32, v_y2 f32, v_z2 i64) f32 {
+    var v_a2 f32 = (v_x2 + v_y2)
+    if (v_z2 == 0) {
+        return v_a2
+    }
+    if (v_a2 > 0.0) {
+        return v_y2
+    }
+    return v_x2
+}
+func f4(v_x3 f32, v_y3 f32, v_z3 i64) f32 {
+    var v_a3 f32 = (v_x3 - v_y3)
+    if (v_z3 == 0) {
+        return v_a3
+    }
+    if (v_a3 > 0.0) {
+        return v_y3
+    }
+    return v_x3
+}
+func main() {
+}

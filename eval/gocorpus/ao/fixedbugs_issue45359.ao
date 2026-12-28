@@ -1,0 +1,21 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue45359.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f() {
+    var i i64 = 0
+    var j i64 = 0
+    var b bool = false
+    i = (-((i & (-1 - i))))
+    for (i64(i64(1) >> i64(u64(i))) == 0) {
+        _ = func() {
+            var go_t1 i64 = 0
+            var go_t2 bool = true
+            i = go_t1
+            b = go_t2
+        }
+        _ = b
+        i = (i % j)
+    }
+}
+func main() {
+}

@@ -1,0 +1,9 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue8154.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var c Chan[i64] = make(Chan[i64])
+    _ = [][]func(){[]func(){func() {
+        _ = chan_recv(c)
+    }}}
+}

@@ -1,0 +1,17 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue26120.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type go_S1 struct {
+    f []i64
+    i i64
+    j i64
+}
+func F() {
+    var v []go_S1 = make([]go_S1, 1)
+    v_f1 := func() []go_S1 {
+        return v
+    }
+    _ = ([]i64{})[v_f1()[0].i]
+}
+func main() {
+}

@@ -2,6 +2,8 @@
 // Copyright The Go Authors; BSD licence in ../LICENSE.
 func check(v_test1 str, got f64, want f64) bool {
     if (got != want) {
+        _ = got
+        _ = want
         print_str(v_test1 + " " + "got" + " " + "<go2ao: a float or complex number>" + " " + "want" + " " + "<go2ao: a float or complex number>" + "\n")
         return false
     }

@@ -1,0 +1,47 @@
+package main
+
+import (
+	"bytes"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type pair struct {
+	a int
+	b string
+}
+
+
+func main() {
+	m := map[string]int{"old": 7, "older": 8}
+	clear(m)
+	m["new"] = 2
+	println(len(m), m["old"], m["new"])
+	s := []int{1, 2, 3}
+	clear(s)
+	s[1] = 5
+	println(len(s), s[0], s[1], s[2])
+	p := []pair{{1, "a"}, {2, "b"}}
+	clear(p)
+	println(len(p), p[0].a, p[1].b == "")
+	clear([]int{4})
+	clear(map[int]int{})
+
+	println(strings.Contains("gopher", "oph"), strings.Contains("gopher", "x"), strings.Contains("", ""))
+	println(strings.Index("chicken", "ken"), strings.Index("chicken", "dmr"), strings.Index("abc", ""))
+	println(strings.Repeat("ab", 3), strings.Repeat("ab", 0) == "")
+	println(strings.HasPrefix("golang", "go"), strings.HasPrefix("go", "golang"), strings.HasPrefix("go", ""))
+	println(strings.HasSuffix("golang", "ng"), strings.HasSuffix("go", "ago"), strings.HasSuffix("go", ""))
+	println(strings.IndexByte("chicken", 'k'), strings.IndexByte("chicken", 'z'), strings.IndexByte("", 'z'))
+	b := []byte{3, 1, 2}
+	println(bytes.IndexByte(b, 2), bytes.IndexByte(b, 9), bytes.Equal(b, []byte{3, 1, 2}), bytes.Equal(b, b[:2]), bytes.Equal(nil, []byte{}))
+	println(strconv.Itoa(-45), strconv.Itoa(0))
+
+	runtime.GC()
+	runtime.GOMAXPROCS(2)
+	runtime.Gosched()
+	time.Sleep(time.Millisecond)
+	println("done")
+}

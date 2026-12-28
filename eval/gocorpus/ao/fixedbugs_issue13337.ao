@@ -1,0 +1,53 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue13337.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type S0 struct {
+    f i64
+}
+type S1 struct {
+    S0 S0
+}
+type S2 struct {
+    S1 S1
+}
+type S3 struct {
+    S2 S2
+}
+type S4 struct {
+    S3 S3
+}
+type S5 struct {
+    S4 S4
+}
+type S6 struct {
+    S5 S5
+}
+type S7 struct {
+    S6 S6
+}
+type S8 struct {
+    S7 S7
+}
+type S9 struct {
+    S8 S8
+}
+type S10 struct {
+    S9 S9
+}
+type S11 struct {
+    S10 S10
+}
+type S12 struct {
+    S11 S11
+}
+type S13 struct {
+    S12 S12
+}
+func (go_t1 S0) m() {
+}
+func main() {
+    _ = S13{}.S12.S11.S10.S9.S8.S7.S6.S5.S4.S3.S2.S1.S0.f
+    _ = func(go_t2 S13) {
+        go_t2.S12.S11.S10.S9.S8.S7.S6.S5.S4.S3.S2.S1.S0.m()
+    }
+}

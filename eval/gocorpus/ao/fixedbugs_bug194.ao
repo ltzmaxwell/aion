@@ -1,0 +1,44 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug194.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type T2 struct {
+    f i64
+}
+func main() {
+    var pf func(i64) = nil
+    _ = pf
+    var v1 i64 = 1
+    var v2 T2 = T2{f: 2}
+    var v3 []i64 = func() []i64 {
+        var go_t1 []i64 = make([]i64, 2)
+        go_t1[0] = 3
+        go_t1[1] = 4
+        return go_t1
+    }()
+    var v4 []i64 = func() []i64 {
+        var go_t2 []i64 = make([]i64, 2)
+        go_t2[0] = 5
+        go_t2[1] = 6
+        return go_t2
+    }()
+    var v5 Map[i64, i64] = func() Map[i64, i64] {
+        var go_t3 = make(Map[i64, i64])
+        map_set(mut go_t3, 0, 7)
+        map_set(mut go_t3, 1, 8)
+        return go_t3
+    }()
+    var v6 T2 = T2{f: 9}
+    var v7 []i64 = func() []i64 {
+        var go_t4 []i64 = make([]i64, 2)
+        go_t4[0] = 10
+        return go_t4
+    }()
+    var v8 Map[i64, i64] = func() Map[i64, i64] {
+        var go_t5 = make(Map[i64, i64])
+        map_set(mut go_t5, f, 11)
+        return go_t5
+    }()
+    if (((((((((((v1 != 1) || (v2.f != 2)) || (v3[0] != 3)) || (v3[1] != 4)) || (v4[0] != 5)) || (v4[1] != 6)) || (map_get(v5, 0) != 7)) || (map_get(v5, 1) != 8)) || (v6.f != 9)) || (v7[0] != 10)) || (map_get(v8, 0) != 11)) {
+        assert(false, "panic: fail")
+    }
+}
+const f = 0

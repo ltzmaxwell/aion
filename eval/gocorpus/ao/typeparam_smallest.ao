@@ -1,0 +1,32 @@
+// Translated by src/go2ao from Go's test/typeparam/smallest.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func Smallest[T any](s []T) T {
+    var r T = s[0]
+    for _, go_t2 := range s[1:] {
+        var v T = go_t2
+        if (v < r) {
+            r = v
+        }
+    }
+    return r
+}
+func main() {
+    var vec1 []f64 = []f64{5.3, 1.2, 32.8}
+    var vec2 []str = []str{"abc", "def", "aaa"}
+    var want1 f64 = 1.2
+    var got f64 = Smallest[f64](vec1)
+    if (got != want1) {
+        _ = got
+        _ = want1
+        print_str(("got " + "<go2ao: verb d>" + ", want " + "<go2ao: verb d>"))
+        assert(false, "panic")
+    }
+    var want2 str = "aaa"
+    var v_got1 str = Smallest[str](vec2)
+    if (v_got1 != want2) {
+        _ = v_got1
+        _ = want2
+        print_str(("got " + "<go2ao: verb d>" + ", want " + "<go2ao: verb d>"))
+        assert(false, "panic")
+    }
+}

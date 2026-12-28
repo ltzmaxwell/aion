@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue16193.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func glob() {
+    func() {
+    }()
+}
+func main() {
+    var c1 func() = func() {
+    }
+    var c2 func() = func() {
+    }
+    glob()
+    c1()
+    c2()
+}

@@ -1,0 +1,25 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue7366.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type T struct {
+    data []u8
+}
+func main() {
+    var a T = T{data: make([]u8, 10)}
+    var b T = T{data: make([]u8, 10)}
+    if go_eq_T(a, b) {
+    }
+}
+
+func go_eq_T(a T, b T) bool {
+    return true && go_eq_aau8(a.data, b.data)
+}
+
+func go_eq_aau8(a []u8, b []u8) bool {
+    for i, x := range a {
+        if !(x == b[i]) {
+            return false
+        }
+    }
+    return true
+}

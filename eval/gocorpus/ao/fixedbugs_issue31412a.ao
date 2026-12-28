@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue31412a.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func Register(f func(i64) i64, names []str) i64 {
+    return f(len(names))
+}
+const B str = "B"
+func RegisterIt() {
+    var n str = "BDuck"
+    var d str = "BGoose"
+    v_f1 := func(x i64) i64 {
+        return (x + 9)
+    }
+    Register(v_f1, []str{n, d})
+}
+func main() {
+    RegisterIt()
+}

@@ -12,6 +12,7 @@ import (
 	"go/token"
 	"go/types"
 	"math"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,7 +48,7 @@ func Translate(name string, src []byte) (out string, err error) {
 		return "", err
 	}
 	tr := newTranslator(fset, &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
-		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}})
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}, Instances: map[*ast.Ident]types.Instance{}})
 	for _, im := range f.Imports {
 		if p, _ := strconv.Unquote(im.Path.Value); p == "C" || strings.HasPrefix(p, ".") {
 			return "", &Unsupported{Feature: "import of C or of a folder", Line: fset.Position(im.Pos()).Line}
@@ -71,7 +72,7 @@ func Translate(name string, src []byte) (out string, err error) {
 
 func newTranslator(fset *token.FileSet, info *types.Info) *translator {
 	return &translator{fset: fset, info: info, names: map[types.Object]string{}, used: map[string]bool{}, helpers: map[string]string{},
-		assigned: map[types.Object]bool{}, reads: map[types.Object]bool{}, elems: map[types.Object]bool{}, open: map[types.Type]bool{}}
+		assigned: map[types.Object]bool{}, reads: map[types.Object]bool{}, elems: map[types.Object]bool{}, open: map[types.Type]bool{}, needs: map[types.Object]map[*types.Var]bool{}, printed: map[ast.Expr]bool{}, scoped: map[types.Object]bool{}}
 }
 
 type translator struct {
@@ -92,16 +93,28 @@ type translator struct {
 	depth    int
 	tmp      int
 	fn       *funcCtx
-	vars     []*ast.GenDecl // variables of the package
-	varsIn   *ast.FuncDecl  // loose: the function that gets them
-	hasMain  bool           // loose: main is written already
-	loops    []func()       // what `continue` runs first in each open loop
+	vars     []*ast.GenDecl                       // variables of the package
+	needs    map[types.Object]map[*types.Var]bool // the package variables a function gets, true when it writes them
+	inits    []types.Object                       // the functions named init
+	structs  []*types.Struct                      // struct types without a name: go_S1, go_S2, …
+	varsEnd  int                                  // where in main the package variables end
+	printed  map[ast.Expr]bool                    // values that go into the output as they are
+	varsIn   *ast.FuncDecl                        // loose: the function that gets them
+	hasMain  bool                                 // loose: main is written already
+	loops    []func()                             // what `continue` runs first in each open loop
+	frames   []*frame                             // the open statements that `break` can leave
+	label    string                               // of the statement that comes next
+	scoped   map[types.Object]bool                // parameters that are `scoped func`
+	seed     *types.Var                           // the state of math/rand, when the program uses it
 }
 
 type funcCtx struct {
-	results *types.Tuple
-	named   []string // named results
-	hasDef  bool
+	results  *types.Tuple
+	named    []string // named results
+	hasDef   bool
+	late     bool         // the body is a func of its own: named results, then `return`
+	namedIds []*ast.Ident // the named results
+	generic  bool
 }
 
 func (t *translator) no(n ast.Node, feature string) string {
@@ -128,6 +141,12 @@ func init() {
 
 // name gives obj one Aion name, different from every other name in the file.
 func (t *translator) name(obj types.Object) string {
+	switch o := obj.(type) { // P[int].f and P[T].f are one name
+	case *types.Var:
+		obj = o.Origin()
+	case *types.Func:
+		obj = o.Origin()
+	}
 	if n, ok := t.names[obj]; ok {
 		return n
 	}
@@ -137,6 +156,9 @@ func (t *translator) name(obj types.Object) string {
 		return "main"
 	}
 	n := base
+	for i := 1; base == "_" && (n == "_" || t.used[n]); i++ {
+		n = "v_" + strconv.Itoa(i)
+	}
 	for i := 1; reserved[n] || t.used[n] && obj.Parent() != nil || !ascii(n) || strings.HasPrefix(n, "go_"); i++ {
 		n = "v_" + strings.Map(func(r rune) rune {
 			if r < 128 {
@@ -186,7 +208,7 @@ func (t *translator) typ(n ast.Node, ty types.Type) string {
 	case *types.Map:
 		return "Map[" + t.typ(n, ty.Key()) + ", " + t.typ(n, ty.Elem()) + "]"
 	case *types.Named:
-		if ty.TypeArgs().Len() > 0 {
+		if t.loose && ty.TypeArgs().Len() > 0 {
 			return t.no(n, "generics")
 		}
 		if ty.Obj().Pkg() == nil {
@@ -196,14 +218,16 @@ func (t *translator) typ(n ast.Node, ty types.Type) string {
 			return t.no(n, "type "+ty.String())
 		}
 		switch u := ty.Underlying().(type) {
-		case *types.Struct, *types.Interface:
+		case *types.Struct:
+			return t.name(ty.Obj()) + t.typeArgs(n, ty.TypeArgs())
+		case *types.Interface:
+			if ty.TypeArgs().Len() > 0 {
+				return t.no(n, "interface with type parameters")
+			}
 			return t.name(ty.Obj())
 		default: // `type T int` has no Aion form; without methods T and int act the same
 			if t.loose {
 				return t.no(n, "named type that is not a struct or interface")
-			}
-			if ty.NumMethods() > 0 {
-				return t.no(n, "methods on a named basic type")
 			}
 			if t.open[ty] {
 				return t.no(n, "type that contains itself")
@@ -213,7 +237,7 @@ func (t *translator) typ(n ast.Node, ty types.Type) string {
 			return t.typ(n, u)
 		}
 	case *types.Signature:
-		if ty.Variadic() {
+		if t.loose && ty.Variadic() {
 			return t.no(n, "variadic function")
 		}
 		var ps []string
@@ -222,19 +246,134 @@ func (t *translator) typ(n ast.Node, ty types.Type) string {
 		}
 		return strings.TrimSpace("func(" + strings.Join(ps, ", ") + ") " + t.resultType(n, ty.Results()))
 	case *types.Struct:
-		return t.no(n, "struct type without a name")
-	case *types.Array:
-		return t.no(n, "array")
+		return t.namedStruct(n, ty)
+	case *types.Array: // a slice of Aion is a value, as an array of Go is
+		if t.loose {
+			return t.no(n, "array")
+		}
+		return "[]" + t.typ(n, ty.Elem())
 	case *types.Pointer:
 		return t.no(n, "pointer")
 	case *types.Chan:
-		return t.no(n, "channel")
+		return t.chanType(n, ty)
 	case *types.Interface:
 		return t.no(n, "interface without a name")
 	case *types.TypeParam:
-		return t.no(n, "generics")
+		if t.loose {
+			return t.no(n, "generics")
+		}
+		return t.name(ty.Obj())
 	}
 	return t.no(n, fmt.Sprintf("type %T", ty))
+}
+
+func (t *translator) typeArgs(n ast.Node, l *types.TypeList) string {
+	var as []string
+	for i := 0; i < l.Len(); i++ {
+		as = append(as, t.typ(n, l.At(i)))
+	}
+	if len(as) == 0 {
+		return ""
+	}
+	return "[" + strings.Join(as, ", ") + "]"
+}
+
+// typeParams writes `[T any, K comparable]`. Aion has no other limits: it checks each use of the function.
+func (t *translator) typeParams(l *types.TypeParamList) string {
+	var ps []string
+	for i := 0; i < l.Len(); i++ {
+		limit := "any"
+		if c := l.At(i).Constraint(); types.Identical(c, types.Universe.Lookup("comparable").Type()) {
+			limit = "comparable"
+		}
+		ps = append(ps, t.name(l.At(i).Obj())+" "+limit)
+	}
+	if len(ps) == 0 {
+		return ""
+	}
+	return "[" + strings.Join(ps, ", ") + "]"
+}
+
+// holdsArray reports whether the zero value of ty has elements, which Aion wants written.
+func holdsArray(ty types.Type) bool {
+	switch u := ty.Underlying().(type) {
+	case *types.Array:
+		return true
+	case *types.Struct:
+		for i := 0; i < u.NumFields(); i++ {
+			if holdsArray(u.Field(i).Type()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// makeSlice makes n elements with the zero value of elem.
+func (t *translator) makeSlice(at ast.Node, elem types.Type, n string) string {
+	ty := t.typ(at, elem)
+	if !holdsArray(elem) {
+		return "make([]" + ty + ", " + n + ")"
+	}
+	t.helpers["go_make"] = "func go_make[T any](n i64, zero T) []T {\n    var r []T = make([]T, n)\n    var i i64 = 0\n    for i < n {\n        r[i] = zero\n        i += 1\n    }\n    return r\n}"
+	return "go_make[" + ty + "](" + n + ", " + t.zero(at, elem) + ")"
+}
+
+// namedStruct gives a struct type without a name one: equal types get the same.
+func (t *translator) namedStruct(n ast.Node, ty *types.Struct) string {
+	if t.loose || t.fn != nil && t.fn.generic {
+		return t.no(n, "struct type without a name")
+	}
+	for i, old := range t.structs {
+		if types.Identical(old, ty) {
+			return "go_S" + strconv.Itoa(i+1)
+		}
+	}
+	t.structs = append(t.structs, ty)
+	name := "go_S" + strconv.Itoa(len(t.structs))
+	var b strings.Builder
+	b.WriteString("type " + name + " struct {\n")
+	t.fields(&b, n, ty)
+	t.types.WriteString(b.String() + "}\n")
+	return name
+}
+
+// fields writes the fields of a struct. An embedded one gets the name that Go gives it, and a use of
+// what it brings along is written in full: see path.
+func (t *translator) fields(b *strings.Builder, n ast.Node, u *types.Struct) {
+	for i := 0; i < u.NumFields(); i++ {
+		f := u.Field(i)
+		if f.Embedded() {
+			ms := types.NewMethodSet(f.Type())
+			for j := 0; j < ms.Len(); j++ {
+				if t.loose || t.inInterface(ms.At(j).Obj().Name()) {
+					t.no(n, "embedded field with a method of an interface")
+				}
+			}
+			if t.loose {
+				t.no(n, "embedded field")
+			}
+		}
+		if f.Name() == "_" && t.loose {
+			t.no(n, "field named _")
+		}
+		fmt.Fprintf(b, "    %s %s\n", t.name(f), t.typ(n, f.Type()))
+	}
+}
+
+// path writes the embedded fields between x and what it names: all of index but the last.
+func (t *translator) path(n ast.Node, ty types.Type, index []int) string {
+	out := ""
+	for _, i := range index[:len(index)-1] {
+		u, ok := ty.Underlying().(*types.Struct)
+		if !ok {
+			return t.no(n, "pointer")
+		}
+		f := u.Field(i)
+		out += "." + t.name(f)
+		ty = f.Type()
+	}
+	return out
 }
 
 func (t *translator) resultType(n ast.Node, r *types.Tuple) string {
@@ -250,6 +389,9 @@ func (t *translator) resultType(n ast.Node, r *types.Tuple) string {
 
 // zero is the zero value of ty, which Aion wants written.
 func (t *translator) zero(n ast.Node, ty types.Type) string {
+	if _, ok := ty.(*types.TypeParam); ok {
+		return t.no(n, "zero value of a type parameter")
+	}
 	switch u := ty.Underlying().(type) {
 	case *types.Basic:
 		switch {
@@ -264,8 +406,16 @@ func (t *translator) zero(n ast.Node, ty types.Type) string {
 	case *types.Map: // a nil map reads like an empty one; writing to it stops a Go program
 		return "make(" + t.typ(n, ty) + ")"
 	case *types.Struct:
-		return t.typ(n, ty) + "{}"
-	case *types.Slice, *types.Signature, *types.Interface:
+		var fs []string
+		for i := 0; i < u.NumFields(); i++ {
+			if f := u.Field(i); holdsArray(f.Type()) {
+				fs = append(fs, t.name(f)+": "+t.zero(n, f.Type()))
+			}
+		}
+		return t.typ(n, ty) + "{" + strings.Join(fs, ", ") + "}"
+	case *types.Array:
+		return t.makeSlice(n, u.Elem(), strconv.FormatInt(u.Len(), 10))
+	case *types.Slice, *types.Signature, *types.Interface, *types.Chan:
 		return "nil"
 	}
 	return t.no(n, "zero value of "+ty.String())
@@ -297,14 +447,25 @@ func (t *translator) file(f *ast.File) string {
 				case *ast.SelectorExpr:
 					e = x.X
 				case *ast.IndexExpr:
+					if _, ok := t.info.TypeOf(x.X).Underlying().(*types.Array); ok && !t.loose {
+						e = x.X
+						continue
+					}
 					if id, ok := unparen(x.X).(*ast.Ident); ok {
-						t.elems[t.obj(id)] = true
+						o := t.obj(id)
+						t.elems[o] = true
+						if v, ok := o.(*types.Var); ok && !t.loose && v.Parent() == t.pkg.Scope() {
+							t.assigned[o] = true
+						}
 					}
 					return // the variable keeps its slice or map
 				default:
 					return
 				}
 			}
+		}
+		if !t.loose {
+			t.nilChan(n)
 		}
 		switch n := n.(type) {
 		case *ast.AssignStmt:
@@ -327,8 +488,19 @@ func (t *translator) file(f *ast.File) string {
 				t.no(n, "pointer")
 			}
 		case *ast.CallExpr:
-			if id, ok := n.Fun.(*ast.Ident); ok && id.Name == "delete" && len(n.Args) == 2 {
-				mark(n.Args[0])
+			if b := t.isBuiltin(n.Fun); (b == "delete" || b == "clear") && len(n.Args) > 0 {
+				if t.loose {
+					mark(n.Args[0])
+				} else { // Go's caller sees it, like a write to an element
+					mark(&ast.IndexExpr{X: unparen(n.Args[0])})
+				}
+			}
+			if t.isBuiltin(n.Fun) == "copy" { // it writes elements
+				dst := unparen(n.Args[0])
+				if s, ok := dst.(*ast.SliceExpr); ok {
+					dst = s.X
+				}
+				mark(&ast.IndexExpr{X: dst})
 			}
 		}
 		return true
@@ -337,6 +509,7 @@ func (t *translator) file(f *ast.File) string {
 		t.looseVars(f)
 	} else {
 		t.packageVars(f)
+		t.findScoped(f)
 	}
 	for _, d := range f.Decls {
 		switch d := d.(type) {
@@ -346,8 +519,20 @@ func (t *translator) file(f *ast.File) string {
 			t.funcDecl(d)
 		}
 	}
-	if t.loose && !t.hasMain && t.pkg.Scope().Lookup("main") == nil {
-		t.line("func main() {\n}")
+	if !t.hasMain && t.pkg.Scope().Lookup("main") == nil { // a file that Go only compiles
+		t.line("func main() {")
+		if !t.loose {
+			t.fn, t.depth = &funcCtx{results: types.NewTuple()}, t.depth+1
+			done := t.out
+			t.out = strings.Builder{}
+			t.mainVars()
+			t.useVars()
+			text := t.out.String()
+			t.out = done
+			t.out.WriteString(text)
+			t.depth--
+		}
+		t.line("}")
 	}
 	var b strings.Builder
 	b.WriteString(t.types.String())
@@ -363,30 +548,201 @@ func (t *translator) file(f *ast.File) string {
 	return b.String()
 }
 
-// packageVars finds the variables of the package. Aion has none, so one that only main uses
-// becomes a variable of main, made in the order in which Go sets them.
+// packageVars finds the variables of the package. Aion has none: they become variables of main, made in
+// the order in which Go sets them, and each function that uses one, or calls such a function, gets it.
 func (t *translator) packageVars(f *ast.File) {
+	calls := map[types.Object]map[types.Object]bool{}
+	var methods []*types.Func
 	for _, d := range f.Decls {
 		if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.VAR {
 			t.vars = append(t.vars, g)
 		}
 		fd, ok := d.(*ast.FuncDecl)
-		if !ok || fd.Recv == nil && fd.Name.Name == "main" {
+		if !ok {
 			continue
 		}
-		ast.Inspect(fd, func(n ast.Node) bool {
-			if id, ok := n.(*ast.Ident); ok {
-				if v, ok := t.info.Uses[id].(*types.Var); ok && v.Parent() == t.pkg.Scope() {
-					t.no(n, "package variable")
+		if fd.Recv == nil && fd.Name.Name == "main" {
+			ast.Inspect(fd, func(n ast.Node) bool {
+				if o, ok := t.useOf(n).(*types.Func); ok {
+					t.usesSeed(o)
 				}
+				return true
+			})
+			continue
+		}
+		fn := t.info.Defs[fd.Name].(*types.Func)
+		if fd.Recv == nil && fd.Name.Name == "init" {
+			t.inits = append(t.inits, fn)
+			t.names[fn] = "go_init" + strconv.Itoa(len(t.inits))
+		}
+		if fd.Recv != nil {
+			methods = append(methods, fn)
+		}
+		t.needs[fn], calls[fn] = map[*types.Var]bool{}, map[types.Object]bool{}
+		ast.Inspect(fd, func(n ast.Node) bool {
+			switch o := t.useOf(n).(type) {
+			case *types.Var:
+				if o.Parent() == t.pkg.Scope() {
+					t.needs[fn][o] = t.needs[fn][o] || t.assigned[o] && t.writes(fd, o)
+				}
+			case *types.Func:
+				if t.usesSeed(o) {
+					t.needs[fn][t.seed] = true
+				}
+				calls[fn][o.Origin()] = true
 			}
 			return true
 		})
 	}
+	for more := true; more; {
+		more = false
+		for fn, cs := range calls {
+			for c := range cs {
+				for v, w := range t.needs[c] {
+					if old, ok := t.needs[fn][v]; !ok || w && !old {
+						t.needs[fn][v], more = w || old, true
+					}
+				}
+			}
+		}
+	}
+	for _, m := range methods {
+		if len(t.needs[m]) > 0 && t.inInterface(m.Name()) {
+			t.no(f, "package variable in a method of an interface")
+		}
+	}
+}
+
+func (t *translator) useOf(n ast.Node) types.Object {
+	if id, ok := n.(*ast.Ident); ok {
+		return t.info.Uses[id]
+	}
+	return nil
+}
+
+// writes reports whether fd gives v, or a part of it, a new value.
+func (t *translator) writes(fd ast.Node, v *types.Var) bool {
+	found := false
+	target := func(e ast.Expr) {
+		for {
+			switch x := unparen(e).(type) {
+			case *ast.Ident:
+				found = found || t.obj(x) == v
+				return
+			case *ast.SelectorExpr:
+				e = x.X
+			case *ast.IndexExpr:
+				e = x.X
+			case *ast.SliceExpr: // of copy
+				e = x.X
+			default:
+				return
+			}
+		}
+	}
+	ast.Inspect(fd, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for _, l := range n.Lhs {
+				target(l)
+			}
+		case *ast.IncDecStmt:
+			target(n.X)
+		case *ast.RangeStmt:
+			if n.Tok == token.ASSIGN {
+				target(n.Key)
+				if n.Value != nil {
+					target(n.Value)
+				}
+			}
+		case *ast.CallExpr:
+			if b := t.isBuiltin(n.Fun); b == "delete" || b == "copy" || b == "clear" {
+				target(n.Args[0])
+			}
+		}
+		return true
+	})
+	return found
+}
+
+// inInterface reports whether an interface of the package has a method with this name.
+func (t *translator) inInterface(name string) bool {
+	for _, o := range t.info.Defs {
+		if tn, ok := o.(*types.TypeName); ok {
+			if it, ok := tn.Type().Underlying().(*types.Interface); ok {
+				for i := 0; i < it.NumMethods(); i++ {
+					if it.Method(i).Name() == name {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// needed lists the package variables that fn gets, those it only reads first.
+func (t *translator) needed(fn types.Object) []*types.Var {
+	var vs []*types.Var
+	for v := range t.needs[fn] {
+		vs = append(vs, v)
+	}
+	sort.Slice(vs, func(i, j int) bool {
+		if a, b := t.needs[fn][vs[i]], t.needs[fn][vs[j]]; a != b {
+			return b
+		}
+		return vs[i].Pos() < vs[j].Pos()
+	})
+	return vs
+}
+
+func (t *translator) varParams(n ast.Node, fn types.Object) string {
+	var out []string
+	for _, v := range t.needed(fn) {
+		mut := ""
+		if t.needs[fn][v] {
+			mut = "mut "
+		}
+		out = append(out, mut+t.name(v)+" "+t.typ(n, v.Type()))
+	}
+	return strings.Join(out, ", ")
+}
+
+// varArgs are the arguments for varParams.
+func (t *translator) varArgs(fn types.Object) string {
+	var out []string
+	for _, v := range t.needed(fn) {
+		if t.needs[fn][v] {
+			out = append(out, "mut "+t.name(v))
+		} else {
+			out = append(out, t.name(v))
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+// withVars adds the package variables that fn needs to the arguments of a call. Aion does not take x and `mut x` together.
+func (t *translator) withVars(c *ast.CallExpr, fn types.Object, args string) string {
+	extra := t.varArgs(fn)
+	if extra == "" {
+		return args
+	}
+	for _, a := range c.Args {
+		ast.Inspect(a, func(n ast.Node) bool {
+			if v, ok := t.useOf(n).(*types.Var); ok && t.needs[fn][v] {
+				t.no(c, "package variable given to a function that writes it")
+			}
+			return true
+		})
+	}
+	return strings.TrimPrefix(args+", "+extra, ", ")
 }
 
 // mainVars writes the package variables at the top of main.
 func (t *translator) mainVars() {
+	if t.seed != nil {
+		t.line("var %s u64 = 88172645463325252", t.name(t.seed))
+	}
 	for _, g := range t.vars { // those without a value first: a later value may read them
 		for _, s := range g.Specs {
 			if s := s.(*ast.ValueSpec); len(s.Values) == 0 {
@@ -408,6 +764,38 @@ func (t *translator) mainVars() {
 			t.multi(ids[0], ids, in.Rhs, true)
 		}
 	}
+	for _, fn := range t.inits {
+		t.line("%s(%s)", t.name(fn), t.varArgs(fn))
+	}
+	t.varsEnd = t.out.Len()
+}
+
+// useVars uses the package variables that main has and only other functions, which it never calls, read.
+func (t *translator) useVars() {
+	text, uses := t.out.String(), ""
+	for _, v := range t.info.InitOrder {
+		for _, l := range v.Lhs {
+			uses += t.useVar(l, text)
+		}
+	}
+	for _, g := range t.vars {
+		for _, s := range g.Specs {
+			for _, id := range s.(*ast.ValueSpec).Names {
+				if len(s.(*ast.ValueSpec).Values) == 0 {
+					uses += t.useVar(t.info.Defs[id], text)
+				}
+			}
+		}
+	}
+	t.out.Reset()
+	t.out.WriteString(text[:t.varsEnd] + uses + text[t.varsEnd:])
+}
+
+func (t *translator) useVar(v types.Object, text string) string {
+	if v == nil || v.Name() == "_" || len(regexp.MustCompile(`(^|[^.\w])`+t.name(v)+`\b`).FindAllString(text, 2)) > 1 {
+		return ""
+	}
+	return strings.Repeat("    ", t.depth) + "_ = " + t.name(v) + "\n"
 }
 
 // findReads fills t.reads. `x = 1` does not read x, and a constant such as `len("a")` reads nothing.
@@ -465,7 +853,7 @@ func (t *translator) genDecl(d *ast.GenDecl, top bool) {
 	for i, s := range d.Specs {
 		switch s := s.(type) {
 		case *ast.TypeSpec:
-			t.typeSpec(s)
+			t.typeSpec(s, top)
 		case *ast.ValueSpec:
 			if d.Tok == token.CONST {
 				// go/types reads a repeated line again and forgets what its names meant first
@@ -492,6 +880,9 @@ func (t *translator) constSpec(s *ast.ValueSpec, keep bool) {
 			continue // every use is written as its value
 		}
 		ty, val := "", t.constant(s, c.Val(), c.Type())
+		if strings.HasPrefix(val, "bytes_to_str(") {
+			continue // the same: a constant of Aion cannot be a call
+		}
 		if b, ok := c.Type().Underlying().(*types.Basic); ok && b.Info()&types.IsUntyped == 0 || c.Val().Kind() == constant.Float {
 			ty = " " + t.typ(s, c.Type())
 		} else if keep && i < len(s.Values) && len(s.Values) == len(s.Names) && !usesIota(s.Values[i]) {
@@ -563,7 +954,10 @@ func (t *translator) str(n ast.Node, s string) string {
 		case r == '"' || r == '\\':
 			b.WriteString(`\` + string(r))
 		case r < 32 || r == 127 || r == 0xFFFD:
-			return t.no(n, "string with a byte that has no escape")
+			if t.loose || len(s) > 64 {
+				return t.no(n, "string with a byte that has no escape")
+			}
+			return "bytes_to_str([]u8{" + strings.Trim(strings.ReplaceAll(fmt.Sprint([]byte(s)), " ", ", "), "[]") + "})"
 		default:
 			b.WriteRune(r)
 		}
@@ -571,11 +965,15 @@ func (t *translator) str(n ast.Node, s string) string {
 	return b.String() + `"`
 }
 
-func (t *translator) typeSpec(s *ast.TypeSpec) {
-	if s.TypeParams != nil {
-		t.no(s, "generics")
-	}
+func (t *translator) typeSpec(s *ast.TypeSpec, top bool) {
 	obj := t.info.Defs[s.Name]
+	params := ""
+	if nt, ok := obj.Type().(*types.Named); ok && nt.TypeParams().Len() > 0 {
+		if t.loose {
+			t.no(s, "generics")
+		}
+		params = t.typeParams(nt.TypeParams())
+	}
 	if s.Assign.IsValid() {
 		return // an alias is written as the type it stands for
 	}
@@ -585,18 +983,15 @@ func (t *translator) typeSpec(s *ast.TypeSpec) {
 	var b strings.Builder
 	switch u := obj.Type().Underlying().(type) {
 	case *types.Struct:
-		fmt.Fprintf(&b, "type %s struct {\n", t.name(obj))
-		for i := 0; i < u.NumFields(); i++ {
-			f := u.Field(i)
-			if f.Embedded() {
-				t.no(s, "embedded field")
-			}
-			if f.Name() == "_" {
-				t.no(s, "field named _")
-			}
-			fmt.Fprintf(&b, "    %s %s\n", t.name(f), t.typ(s, f.Type()))
+		if !top && t.fn != nil && t.fn.generic {
+			t.no(s, "type declared in a generic function")
 		}
+		fmt.Fprintf(&b, "type %s%s struct {\n", t.name(obj), params)
+		t.fields(&b, s, u)
 	case *types.Interface:
+		if !t.loose && (!u.IsMethodSet() || params != "") {
+			return // a limit for type parameters; typ refuses other uses
+		}
 		if u.NumMethods() == 0 || !u.IsMethodSet() {
 			t.no(s, "empty or constraint interface")
 		}
@@ -619,8 +1014,35 @@ func (t *translator) typeSpec(s *ast.TypeSpec) {
 
 func (t *translator) method(m types.Object) string { return m.Name() }
 
+// plainMethod reports whether fn is a method of a type such as `type T int`. Aion has no such type,
+// so T is written as i64 and its methods become functions, unless an interface may call them.
+func (t *translator) plainMethod(n ast.Node, fn *types.Func) bool {
+	ty := fn.Type().(*types.Signature).Recv().Type()
+	switch ty.Underlying().(type) {
+	case *types.Struct, *types.Interface, *types.Pointer:
+		return false
+	}
+	if t.inInterface(fn.Name()) {
+		t.no(n, "interface with a named basic type in it")
+	}
+	return true
+}
+
+func (t *translator) plainName(fn *types.Func) string {
+	fn = fn.Origin()
+	n, ok := t.names[fn]
+	if !ok {
+		n = "go_" + fn.Type().(*types.Signature).Recv().Type().(*types.Named).Obj().Name() + "_" + fn.Name()
+		if !ascii(n) {
+			n = "go_method" + strconv.Itoa(len(t.names))
+		}
+		t.names[fn] = n
+	}
+	return n
+}
+
 func (t *translator) funcDecl(d *ast.FuncDecl) {
-	if d.Type.TypeParams != nil {
+	if t.loose && d.Type.TypeParams != nil {
 		t.no(d, "generics")
 	}
 	if d.Body == nil {
@@ -632,7 +1054,7 @@ func (t *translator) funcDecl(d *ast.FuncDecl) {
 	}
 	obj := t.info.Defs[d.Name].(*types.Func)
 	sig := obj.Type().(*types.Signature)
-	name, recv := "", ""
+	name, recv, first := "", "", ""
 	if d.Recv != nil {
 		if _, ptr := sig.Recv().Type().(*types.Pointer); ptr {
 			t.no(d, "pointer")
@@ -645,18 +1067,25 @@ func (t *translator) funcDecl(d *ast.FuncDecl) {
 			}
 			r = t.name(o)
 		}
-		recv = "(" + r + " " + t.typ(d, sig.Recv().Type()) + ") "
-		name = t.method(obj)
-	} else {
-		if d.Name.Name == "init" {
-			t.no(d, "func init")
+		recv = r + " " + t.typ(d, sig.Recv().Type())
+		if name = t.method(obj); t.plainMethod(d, obj) {
+			name, first, recv = t.plainName(obj)+t.typeParams(sig.RecvTypeParams()), recv, ""
+		} else {
+			recv = "(" + recv + ") "
 		}
+	} else {
 		if d.Name.Name == "_" {
 			return
 		}
-		name = t.name(obj)
+		name = t.name(obj) + t.typeParams(sig.TypeParams())
 	}
 	params, body := t.funcParts(d, d.Type, sig, d.Body)
+	if first != "" {
+		params = strings.TrimSuffix(first+", "+params, ", ")
+	}
+	if vs := t.varParams(d, obj); vs != "" {
+		params = strings.TrimPrefix(params+", "+vs, ", ")
+	}
 	t.line("func %s%s(%s) %s{", recv, name, params, spaced(t.resultType(d, sig.Results())))
 	t.out.WriteString(body)
 	t.line("}")
@@ -671,11 +1100,14 @@ func spaced(s string) string {
 
 // funcParts writes parameters and body. A parameter that the body changes is copied first.
 func (t *translator) funcParts(n ast.Node, ft *ast.FuncType, sig *types.Signature, body *ast.BlockStmt) (string, string) {
-	if sig.Variadic() {
+	if t.loose && sig.Variadic() {
 		t.no(n, "variadic function")
 	}
 	saved, savedLoops, savedFn, savedDepth := t.out, t.loops, t.fn, t.depth
+	defer func(old []*frame) { t.frames = old }(t.frames)
+	t.frames = nil
 	t.out, t.loops, t.fn, t.depth = strings.Builder{}, nil, &funcCtx{results: sig.Results()}, t.depth+1
+	t.fn.generic = sig.TypeParams().Len() > 0 || sig.RecvTypeParams().Len() > 0 || savedFn != nil && savedFn.generic
 	ast.Inspect(body, func(m ast.Node) bool {
 		if _, lit := m.(*ast.FuncLit); lit {
 			return false
@@ -696,9 +1128,12 @@ func (t *translator) funcParts(n ast.Node, ft *ast.FuncType, sig *types.Signatur
 				continue
 			}
 			o := t.info.Defs[id]
-			name := t.name(o)
+			name, ty := t.name(o), ty
+			if t.scoped[o] {
+				ty = "scoped " + ty
+			}
 			if t.assigned[o] {
-				if t.elems[o] { // a copy would hide that Go's caller sees the write
+				if _, array := o.Type().Underlying().(*types.Array); t.elems[o] && !array { // a copy would hide that Go's caller sees the write
 					t.no(f, "parameter that gets a new slice and new elements")
 				}
 				in := t.temp()
@@ -713,7 +1148,10 @@ func (t *translator) funcParts(n ast.Node, ft *ast.FuncType, sig *types.Signatur
 		for _, f := range ft.Results.List {
 			for _, id := range f.Names {
 				if t.fn.hasDef {
-					t.no(f, "named result and defer")
+					if t.loose || id.Name == "_" {
+						t.no(f, "named result and defer")
+					}
+					t.fn.late, t.fn.namedIds = true, append(t.fn.namedIds, id)
 				}
 				name := t.temp()
 				if id.Name != "_" {
@@ -731,8 +1169,18 @@ func (t *translator) funcParts(n ast.Node, ft *ast.FuncType, sig *types.Signatur
 	if d, ok := n.(*ast.FuncDecl); ok && d.Recv == nil && d.Name.Name == "main" {
 		t.mainVars()
 	}
-	t.stmts(body.List)
-	if sig.Results().Len() > 0 {
+	if t.fn.late {
+		t.line("func() {")
+		t.block(body.List)
+		t.line("}()")
+		t.line("return %s", strings.Join(t.fn.named, ", "))
+	} else {
+		t.stmts(body.List)
+	}
+	if d, ok := n.(*ast.FuncDecl); ok && d.Recv == nil && d.Name.Name == "main" {
+		t.useVars()
+	}
+	if sig.Results().Len() > 0 && !t.fn.late {
 		if k := len(body.List); k == 0 || !isReturn(body.List[k-1]) {
 			t.line(`assert(false, "unreachable")`) // Go sees that the end is not reached, Aion may not
 		}

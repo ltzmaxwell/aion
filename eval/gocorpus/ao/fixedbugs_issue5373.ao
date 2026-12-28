@@ -1,0 +1,56 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue5373.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func check(n i64) {
+    var i i64 = (-1)
+    var s []u8 = make([]u8, n)
+    for go_t1 := range s {
+        i = go_t1
+        s[i] = 0
+    }
+    var want i64 = (n - 1)
+    if (i != want) {
+        print_str(("index after range with side-effect = " + i64_to_str(i) + " want " + i64_to_str(want) + "\n"))
+        assert(false, "os.Exit")
+    }
+    i = (n + 1)
+    for go_t3 := range s {
+        var v_i1 i64 = go_t3
+        s[v_i1] = 0
+    }
+    var v_want1 i64 = (n + 1)
+    if (i != v_want1) {
+        print_str(("index after range without side-effect = " + i64_to_str(i) + " want " + i64_to_str(v_want1) + "\n"))
+        assert(false, "os.Exit")
+    }
+    var x i64 = 0
+    f := func() i64 {
+        x = (x + 1)
+        return 0
+    }
+    var a []i64 = make([]i64, 1)
+    for go_t5 := range s {
+        a[f()] = go_t5
+        s[a[f()]] = 0
+    }
+    var v_want2 i64 = (n * 2)
+    if (x != v_want2) {
+        print_str(("index function calls = " + i64_to_str(x) + " want " + i64_to_str(v_want2) + "\n"))
+        assert(false, "os.Exit")
+    }
+    x = 0
+    var b [][]u8 = [][]u8{s}
+    for go_t7 := range b[f()] {
+        var v_i2 i64 = go_t7
+        b[f()][v_i2] = 0
+    }
+    var v_want3 i64 = (n + 1)
+    if (x != (n + 1)) {
+        print_str(("range expr function calls = " + i64_to_str(x) + " want " + i64_to_str(v_want3) + "\n"))
+        assert(false, "os.Exit")
+    }
+}
+func main() {
+    check(0)
+    check(1)
+    check(15)
+}

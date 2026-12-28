@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug508.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var M Map[bool, u8] = func() Map[bool, u8] {
+        var go_t1 = make(Map[bool, u8])
+        map_set(mut go_t1, false, 0)
+        map_set(mut go_t1, true, 1)
+        return go_t1
+    }()
+    _ = M
+}

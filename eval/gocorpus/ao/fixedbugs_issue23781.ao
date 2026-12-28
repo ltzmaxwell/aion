@@ -1,0 +1,10 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue23781.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    _ = func() []i64 {
+        var go_t1 []i64 = make([]i64, 2147483649)
+        go_t1[2147483648] = 1
+        return go_t1
+    }()
+}

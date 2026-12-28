@@ -90,6 +90,9 @@ func (g *mgen) effect() *mstmt {
 			if e == nil {
 				continue
 			}
+			if e.t == tI64 && !g.gno && !g.small && g.one(4) {
+				return &mstmt{op: "set", s: "=", e: []*mexpr{e, g.callNow(1)}}
+			}
 			return &mstmt{op: "set", s: "=", e: []*mexpr{e, g.expr(e.t, 2)}}
 		case 2: // x += e
 			e := g.target()
@@ -699,7 +702,7 @@ func randomProg(seed int64) *mprog {
 func isPlain(e *mexpr) (plain bool) {
 	plain = true
 	eachExpr(e, func(x *mexpr) {
-		plain = plain && x.op != "call" && x.op != "apply" && x.op != "method" && (x.op != "builtin" || x.s == "len")
+		plain = plain && x.op != "call" && x.op != "apply" && x.op != "callnow" && x.op != "method" && (x.op != "builtin" || x.s == "len")
 	})
 	return plain
 }

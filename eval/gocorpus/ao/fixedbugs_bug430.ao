@@ -1,0 +1,14 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug430.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type S struct {
+    f [][]i64
+}
+func F() [][]i64 {
+    var r [][]i64 = make([][]i64, 2)
+    return r
+}
+func main() {
+    var a []S = nil
+    a[0].f = F()
+}

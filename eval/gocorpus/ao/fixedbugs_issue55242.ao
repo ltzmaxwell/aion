@@ -1,0 +1,13 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue55242.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type go_S1 struct {
+}
+func F1() (i64, go_S1) {
+    return 0, go_S1{}
+}
+func F2() {
+    F1()
+}
+func main() {
+}

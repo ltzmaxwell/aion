@@ -1,0 +1,40 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue24817.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var failed bool = false
+    var s str = "abc"
+    var e str = ""
+    want(true, (str_cmp("", s) < 0), "\"\" < s", mut failed)
+    want(false, (str_cmp(s, "") < 0), "s < \"\"", mut failed)
+    want(false, (str_cmp("", e) < 0), "\"\" < e", mut failed)
+    want(false, (str_cmp(e, "") < 0), "e < \"\"", mut failed)
+    want(true, (str_cmp("", s) <= 0), "\"\" <= s", mut failed)
+    want(false, (str_cmp(s, "") <= 0), "s <= \"\"", mut failed)
+    want(true, (str_cmp("", e) <= 0), "\"\" <= e", mut failed)
+    want(true, (str_cmp(e, "") <= 0), "e <= \"\"", mut failed)
+    want(false, (str_cmp("", s) > 0), "\"\" > s", mut failed)
+    want(true, (str_cmp(s, "") > 0), "s > \"\"", mut failed)
+    want(false, (str_cmp("", e) > 0), "\"\" > e", mut failed)
+    want(false, (str_cmp(e, "") > 0), "e > \"\"", mut failed)
+    want(false, (str_cmp("", s) >= 0), "\"\" >= s", mut failed)
+    want(true, (str_cmp(s, "") >= 0), "s >= \"\"", mut failed)
+    want(true, (str_cmp("", e) >= 0), "\"\" >= e", mut failed)
+    want(true, (str_cmp(e, "") >= 0), "e >= \"\"", mut failed)
+    want(false, ("" == s), "\"\" == s", mut failed)
+    want(false, (s == ""), "s == \"\"", mut failed)
+    want(true, ("" == e), "\"\" == e", mut failed)
+    want(true, (e == ""), "e == \"\"", mut failed)
+    want(true, ("" != s), "\"\" != s", mut failed)
+    want(true, (s != ""), "s != \"\"", mut failed)
+    want(false, ("" != e), "\"\" != e", mut failed)
+    want(false, (e != ""), "e != \"\"", mut failed)
+    if failed {
+        assert(false, "os.Exit")
+    }
+}
+func want(b bool, have bool, msg str, mut failed bool) {
+    if (b != have) {
+        print_str(msg + "\n")
+        failed = true
+    }
+}

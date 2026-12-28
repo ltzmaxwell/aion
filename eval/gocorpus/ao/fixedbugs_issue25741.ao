@@ -1,0 +1,8 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue25741.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var s []i64 = nil
+    var i i64 = (-1)
+    s[i] = 0
+}

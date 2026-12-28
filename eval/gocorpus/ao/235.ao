@@ -1,0 +1,76 @@
+// Translated by src/go2ao from Go's test/235.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func M(f u64) (Chan[u64], Chan[u64]) {
+    var v_in1 Chan[u64] = nil
+    var out Chan[u64] = nil
+    v_in1 = make(Chan[u64], 100)
+    out = make(Chan[u64], 100)
+    let go_t3 Chan[u64] = v_in1
+    let go_t4 Chan[u64] = out
+    let go_t5 u64 = f
+    _ = thread_spawn(func() i64 {
+        func(v_in2 Chan[u64], v_out1 Chan[u64], v_f1 u64) {
+            for true {
+                assert(chan_send(v_out1, (v_f1 * chan_recv(v_in2))) == 0, "panic: send on closed channel")
+            }
+        }(go_t3, go_t4, go_t5)
+        return 0
+    })
+    return v_in1, out
+}
+func min(xs []u64) u64 {
+    var m u64 = xs[0]
+    var i i64 = 1
+    for (i < len(xs)) {
+        if (xs[i] < m) {
+            m = xs[i]
+        }
+        i = (i + 1)
+    }
+    return m
+}
+func main() {
+    var F []u64 = []u64{2, 3, 5}
+    var n i64 = len(F)
+    var OUT []u64 = []u64{2, 3, 4, 5, 6, 8, 9, 10, 12, 15, 16, 18, 20, 24, 25, 27, 30, 32, 36, 40, 45, 48, 50, 54, 60, 64, 72, 75, 80, 81, 90, 96, 100, 108, 120, 125, 128, 135, 144, 150, 160, 162, 180, 192, 200, 216, 225, 240, 243, 250, 256, 270, 288, 300, 320, 324, 360, 375, 384, 400, 405, 432, 450, 480, 486, 500, 512, 540, 576, 600, 625, 640, 648, 675, 720, 729, 750, 768, 800, 810, 864, 900, 960, 972, 1000, 1024, 1080, 1125, 1152, 1200, 1215, 1250, 1280, 1296, 1350, 1440, 1458, 1500, 1536, 1600}
+    var x u64 = 1
+    var ins []Chan[u64] = make([]Chan[u64], n)
+    var outs []Chan[u64] = make([]Chan[u64], n)
+    var v_xs1 []u64 = make([]u64, n)
+    var v_i1 i64 = 0
+    for (v_i1 < n) {
+        go_t6, go_t7 := M(F[v_i1])
+        ins[v_i1] = go_t6
+        outs[v_i1] = go_t7
+        v_xs1[v_i1] = x
+        v_i1 = (v_i1 + 1)
+    }
+    var v_i2 i64 = 0
+    for (v_i2 < len(OUT)) {
+        var v_i3 i64 = 0
+        for (v_i3 < n) {
+            assert(chan_send(ins[v_i3], x) == 0, "panic: send on closed channel")
+            v_i3 = (v_i3 + 1)
+        }
+        var v_i4 i64 = 0
+        for (v_i4 < n) {
+            if (v_xs1[v_i4] == x) {
+                v_xs1[v_i4] = chan_recv(outs[v_i4])
+            }
+            v_i4 = (v_i4 + 1)
+        }
+        x = min(v_xs1)
+        if (x != OUT[v_i2]) {
+            print_str("bad: " + " " + go_u64(x) + " " + " should be " + " " + go_u64(OUT[v_i2]) + "\n")
+            assert(false, "panic: 235")
+        }
+        v_i2 = (v_i2 + 1)
+    }
+}
+
+func go_u64(n u64) str {
+    if n < 10 {
+        return i64_to_str(i64(n))
+    }
+    return i64_to_str(i64(n / 10)) + i64_to_str(i64(n % 10))
+}

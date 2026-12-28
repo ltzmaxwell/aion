@@ -1,0 +1,10 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug020.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func putint(buf []u8, i i64, base i64, val i64, v_digits1 str) {
+    buf[i] = u8(v_digits1[val])
+}
+func main() {
+    var digits str = ""
+    _ = digits
+}

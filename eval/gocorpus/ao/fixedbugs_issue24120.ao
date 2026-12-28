@@ -1,0 +1,14 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue24120.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func G(F func(i64)) {
+    F(func() i64 {
+        return 1
+    }())
+    if false {
+    }
+}
+func main() {
+    var F func(i64) = nil
+    _ = F
+}

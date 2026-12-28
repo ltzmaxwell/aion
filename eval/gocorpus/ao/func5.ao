@@ -1,0 +1,101 @@
+// Translated by src/go2ao from Go's test/func5.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func caller(v_f1 func(i64, i64) i64, a i64, b i64, c Chan[i64]) {
+    assert(chan_send(c, v_f1(a, b)) == 0, "panic: send on closed channel")
+}
+func gocall(v_f2 func(i64, i64) i64, v_a1 i64, v_b1 i64) i64 {
+    var v_c1 Chan[i64] = make(Chan[i64])
+    let go_t1 func(i64, i64) i64 = v_f2
+    let go_t2 i64 = v_a1
+    let go_t3 i64 = v_b1
+    let go_t4 Chan[i64] = v_c1
+    _ = thread_spawn(func() i64 {
+        caller(go_t1, go_t2, go_t3, go_t4)
+        return 0
+    })
+    return chan_recv(v_c1)
+}
+func call(v_f3 func(i64, i64) i64, v_a2 i64, v_b2 i64) i64 {
+    return v_f3(v_a2, v_b2)
+}
+func call1(v_f4 func(i64, i64) i64, v_a3 i64, v_b3 i64) i64 {
+    return call(v_f4, v_a3, v_b3)
+}
+func add(x i64, y i64) i64 {
+    return (x + y)
+}
+func v_fn1(f func(i64, i64) i64) func(i64, i64) i64 {
+    return f
+}
+func addc(v_x1 i64, v_y1 i64, v_c2 Chan[i64]) {
+    assert(chan_send(v_c2, (v_x1 + v_y1)) == 0, "panic: send on closed channel")
+}
+func fnc(fc func(i64, i64, Chan[i64])) func(i64, i64, Chan[i64]) {
+    return fc
+}
+func three(v_x2 i64) {
+    if (v_x2 != 3) {
+        print_str("wrong val" + " " + i64_to_str(v_x2) + "\n")
+        assert(false, "panic: fail")
+    }
+}
+func emptyresults() {
+}
+func noresults() {
+}
+func main() {
+    var f func(i64, i64) i64 = nil
+    var fc func(i64, i64, Chan[i64]) = nil
+    var notmain func() = nil
+    _ = notmain
+    var nothing func() = nil
+    three(call(add, 1, 2))
+    three(call1(add, 1, 2))
+    f = add
+    three(call(f, 1, 2))
+    three(call1(f, 1, 2))
+    three(call(v_fn1(f), 1, 2))
+    three(call1(v_fn1(f), 1, 2))
+    three(call(func(v_a4 i64, v_b4 i64) i64 {
+        return (v_a4 + v_b4)
+    }, 1, 2))
+    three(call1(func(v_a5 i64, v_b5 i64) i64 {
+        return (v_a5 + v_b5)
+    }, 1, 2))
+    fc = addc
+    var v_c3 Chan[i64] = make(Chan[i64])
+    let go_t5 Chan[i64] = v_c3
+    _ = thread_spawn(func() i64 {
+        addc(1, 2, go_t5)
+        return 0
+    })
+    three(chan_recv(v_c3))
+    let go_t6 func(i64, i64, Chan[i64]) = fc
+    let go_t7 Chan[i64] = v_c3
+    _ = thread_spawn(func() i64 {
+        go_t6(1, 2, go_t7)
+        return 0
+    })
+    three(chan_recv(v_c3))
+    let go_t8 func(i64, i64, Chan[i64]) = fnc(fc)
+    let go_t9 Chan[i64] = v_c3
+    _ = thread_spawn(func() i64 {
+        go_t8(1, 2, go_t9)
+        return 0
+    })
+    three(chan_recv(v_c3))
+    let go_t10 Chan[i64] = v_c3
+    _ = thread_spawn(func() i64 {
+        func(v_a6 i64, v_b6 i64, v_c4 Chan[i64]) {
+            assert(chan_send(v_c4, (v_a6 + v_b6)) == 0, "panic: send on closed channel")
+        }(1, 2, go_t10)
+        return 0
+    })
+    three(chan_recv(v_c3))
+    emptyresults()
+    noresults()
+    nothing = emptyresults
+    nothing()
+    nothing = noresults
+    nothing()
+}

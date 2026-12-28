@@ -1,0 +1,6 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue11370.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    print_str(i64_to_str(u8(i64((-u8(("abc")[1]))) >> i64(1))) + "\n")
+}

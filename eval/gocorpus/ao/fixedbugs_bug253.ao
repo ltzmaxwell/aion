@@ -1,0 +1,22 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug253.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type S1 struct {
+    i i64
+}
+type S2 struct {
+    i i64
+}
+type S3 struct {
+    S1 S1
+    S2 S2
+}
+type S4 struct {
+    S3 S3
+    S1 S1
+}
+func main() {
+    var s4 S4 = S4{}
+    if (s4.S1.i != 0) {
+        assert(false, "panic: fail")
+    }
+}

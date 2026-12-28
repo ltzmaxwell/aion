@@ -1,0 +1,5 @@
+// Translated by src/go2ao from Go's test/fixedbugs/gcc61258.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    _ = map_del(mut make(Map[[]bool, i64]), []bool{})
+}

@@ -1,0 +1,30 @@
+// Translated by src/go2ao from Go's test/func8.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(mut calledf i64) i64 {
+    calledf = (calledf + 1)
+    return 0
+}
+func g(calledf i64) i64 {
+    return calledf
+}
+func x(mut xy str) bool {
+    xy = (xy + "x")
+    return false
+}
+func y(mut xy str) str {
+    xy = (xy + "y")
+    return "abc"
+}
+func main() {
+    var calledf i64 = 0
+    var xy str = ""
+    if (f(mut calledf) == g(calledf)) {
+        assert(false, "panic: wrong f,g order")
+    }
+    if (x(mut xy) == ((y(mut xy) == "abc"))) {
+        assert(false, "panic: wrong compare")
+    }
+    if (xy != "xy") {
+        assert(false, "panic: wrong x,y order")
+    }
+}

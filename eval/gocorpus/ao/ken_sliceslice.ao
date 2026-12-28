@@ -1,0 +1,186 @@
+// Translated by src/go2ao from Go's test/ken/sliceslice.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var bx []u8 = nil
+    var v_by1 []u8 = nil
+    var fx []f64 = nil
+    var fy []f64 = nil
+    var lb i64 = 0
+    var hb i64 = 0
+    var t i64 = 0
+    go_init1(mut bx, mut v_by1, mut fx, mut fy)
+    lb = 0
+    hb = 10
+    v_by1 = bx[lb:hb]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[lb:10]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[lb:]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[:hb]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[0:hb]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[0:10]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[0:]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[:10]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[:]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    lb = 2
+    hb = 10
+    v_by1 = bx[lb:hb]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[lb:10]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[lb:]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[2:hb]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[2:10]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[2:]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    lb = 0
+    hb = 8
+    v_by1 = bx[lb:hb]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[lb:8]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[0:hb]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[0:8]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[:8]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[:hb]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    lb = 2
+    hb = 8
+    v_by1 = bx[lb:hb]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[lb:8]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[2:hb]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    v_by1 = bx[2:8]
+    tstb(bx, lb, hb, mut v_by1, mut t)
+    lb = 0
+    hb = 10
+    fy = fx[lb:hb]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[lb:10]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[lb:]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[:hb]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[0:hb]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[0:10]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[0:]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[:10]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[:]
+    tstf(fx, lb, hb, mut fy, mut t)
+    lb = 2
+    hb = 10
+    fy = fx[lb:hb]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[lb:10]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[lb:]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[2:hb]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[2:10]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[2:]
+    tstf(fx, lb, hb, mut fy, mut t)
+    lb = 0
+    hb = 8
+    fy = fx[lb:hb]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[lb:8]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[:hb]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[0:hb]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[0:8]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[:8]
+    tstf(fx, lb, hb, mut fy, mut t)
+    lb = 2
+    hb = 8
+    fy = fx[lb:hb]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[lb:8]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[2:hb]
+    tstf(fx, lb, hb, mut fy, mut t)
+    fy = fx[2:8]
+    tstf(fx, lb, hb, mut fy, mut t)
+}
+func tstb(bx []u8, lb i64, hb i64, mut v_by1 []u8, mut t i64) {
+    t = (t + 1)
+    if (len(v_by1) != (hb - lb)) {
+        print_str("t=" + " " + i64_to_str(t) + " " + "lb=" + " " + i64_to_str(lb) + " " + "hb=" + " " + i64_to_str(hb) + " " + "len=" + " " + i64_to_str(len(v_by1)) + " " + "hb-lb=" + " " + i64_to_str((hb - lb)) + "\n")
+        assert(false, "panic: fail")
+    }
+    if (cap(v_by1) != (len(bx) - lb)) {
+        print_str("t=" + " " + i64_to_str(t) + " " + "lb=" + " " + i64_to_str(lb) + " " + "hb=" + " " + i64_to_str(hb) + " " + "cap=" + " " + i64_to_str(cap(v_by1)) + " " + "len(bx)-lb=" + " " + i64_to_str((len(bx) - lb)) + "\n")
+        assert(false, "panic: fail")
+    }
+    var i i64 = lb
+    for (i < hb) {
+        if (bx[i] != v_by1[(i - lb)]) {
+            print_str("t=" + " " + i64_to_str(t) + " " + "lb=" + " " + i64_to_str(lb) + " " + "hb=" + " " + i64_to_str(hb) + " " + "bx[" + " " + i64_to_str(i) + " " + "]=" + " " + i64_to_str(bx[i]) + " " + "by[" + " " + i64_to_str((i - lb)) + " " + "]=" + " " + i64_to_str(v_by1[(i - lb)]) + "\n")
+            assert(false, "panic: fail")
+        }
+        i = (i + 1)
+    }
+    v_by1 = nil
+}
+func tstf(fx []f64, lb i64, hb i64, mut fy []f64, mut t i64) {
+    t = (t + 1)
+    if (len(fy) != (hb - lb)) {
+        print_str("t=" + " " + i64_to_str(t) + " " + "lb=" + " " + i64_to_str(lb) + " " + "hb=" + " " + i64_to_str(hb) + " " + "len=" + " " + i64_to_str(len(fy)) + " " + "hb-lb=" + " " + i64_to_str((hb - lb)) + "\n")
+        assert(false, "panic: fail")
+    }
+    if (cap(fy) != (len(fx) - lb)) {
+        print_str("t=" + " " + i64_to_str(t) + " " + "lb=" + " " + i64_to_str(lb) + " " + "hb=" + " " + i64_to_str(hb) + " " + "cap=" + " " + i64_to_str(cap(fy)) + " " + "len(fx)-lb=" + " " + i64_to_str((len(fx) - lb)) + "\n")
+        assert(false, "panic: fail")
+    }
+    var v_i1 i64 = lb
+    for (v_i1 < hb) {
+        if (fx[v_i1] != fy[(v_i1 - lb)]) {
+            _ = fx[v_i1]
+            _ = fy[(v_i1 - lb)]
+            print_str("t=" + " " + i64_to_str(t) + " " + "lb=" + " " + i64_to_str(lb) + " " + "hb=" + " " + i64_to_str(hb) + " " + "fx[" + " " + i64_to_str(v_i1) + " " + "]=" + " " + "<go2ao: a float or complex number>" + " " + "fy[" + " " + i64_to_str((v_i1 - lb)) + " " + "]=" + " " + "<go2ao: a float or complex number>" + "\n")
+            assert(false, "panic: fail")
+        }
+        v_i1 = (v_i1 + 1)
+    }
+    fy = nil
+}
+func go_init1(mut bx []u8, mut v_by1 []u8, mut fx []f64, mut fy []f64) {
+    bx = make([]u8, 10)
+    var v_i2 i64 = 0
+    for (v_i2 < len(bx)) {
+        bx[v_i2] = u8((v_i2 + 20))
+        v_i2 = (v_i2 + 1)
+    }
+    v_by1 = nil
+    fx = make([]f64, 10)
+    var v_i3 i64 = 0
+    for (v_i3 < len(fx)) {
+        fx[v_i3] = f64((v_i3 + 20))
+        v_i3 = (v_i3 + 1)
+    }
+    fy = nil
+}

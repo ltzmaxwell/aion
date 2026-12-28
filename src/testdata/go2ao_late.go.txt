@@ -1,0 +1,103 @@
+package main
+
+type num int
+
+func (n num) plus(m int) num     { return n + num(m) }
+func (n num) both() (int, int)   { return int(n), int(n) * 2 }
+func (_ num) quiet()             {}
+
+type set[T comparable] map[T]bool
+
+func (s set[T]) size() int  { return len(s) }
+func (s set[T]) size2() int { return set[T].size(s) }
+
+type box struct{ v int }
+
+func (b box) get() int { return b.v }
+
+type getter interface{ get() int }
+
+func two() (int, bool) { return 4, false }
+
+func a1() (a int, b bool) {
+	defer func() { a++ }()
+	a, b = two()
+	return
+}
+
+func a2() (a int, b bool) {
+	defer func() { a++; b = !b }()
+	return two()
+}
+
+func swap(x, y int) (a, b int) {
+	defer func() { println("in", a, b) }()
+	a, b = x, y
+	return b, a
+}
+
+func loop(n int) (r int) {
+	defer func() { r *= 10 }()
+	for i := 0; ; i++ {
+		r = 100
+		if i == n {
+			return i
+		}
+	}
+}
+
+func order() (s string) {
+	defer func() { s += "1" }()
+	defer func() { s += "2" }()
+	s = "x"
+	return s + "0"
+}
+
+func main() {
+	println(num.plus(3, 4), num.plus(num.plus(1, 1), 1))
+	p, q := num.both(5)
+	println(p, q)
+	num.quiet(2)
+	println(set[int]{1: true, 5: true}.size2(), box.get(box{7}), getter.get(box{8}))
+
+	x, y := a1()
+	println(x, y)
+	x, y = a2()
+	println(x, y)
+	c, d := swap(1, 2)
+	println(c, d)
+	println(loop(3), order())
+
+	m := map[int]int{1: 1, 2: 2, 3: 3}
+	n := 0
+	for k := range m {
+		clear(m)
+		n += k - k + 1
+	}
+	println(n, len(m))
+	m = map[int]int{1: 1, 2: 2, 3: 3}
+	for k, v := range m {
+		delete(m, k)
+		n += v
+	}
+	println(n, len(m))
+
+	m[8] = 8
+	for range m {
+		n++
+	}
+	println(n)
+
+	e := []int{5, 6, 7}
+	i := 0
+	i, e[i] = 1, 2
+	println(i, e[0], e[1])
+	i, e[i+1] = 2, 9
+	println(i, e[2])
+	t := map[int]int{0: 1}
+	i = 0
+	i, t[i] = two2()
+	println(i, t[0])
+}
+
+func two2() (int, int) { return 1, 2 }

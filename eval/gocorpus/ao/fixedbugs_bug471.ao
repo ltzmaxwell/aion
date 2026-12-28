@@ -1,0 +1,15 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug471.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type go_S1 struct {
+}
+func go_C_F(c Chan[go_S1]) {
+    switch chan_try_send(c, go_S1{}) {
+    case 1:
+    case 0:
+    default:
+        assert(false, "panic: send on closed channel")
+    }
+}
+func main() {
+}

@@ -1,0 +1,8 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue28601.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+const w i64 = 8
+func main() {
+    var a []u8 = make([]u8, 8)
+    _ = a
+}

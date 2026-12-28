@@ -1,0 +1,20 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue14553.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type go_S1 struct {
+    value f32
+    bits u32
+}
+func main() {
+    for _, go_t2 := range []go_S1{go_S1{value: 0.0, bits: 0}, go_S1{value: 0.0, bits: 0}, go_S1{value: 0.0, bits: 0}, go_S1{value: 1.401298464324817e-45, bits: 1}, go_S1{value: 1.401298464324817e-45, bits: 1}, go_S1{value: 1.401298464324817e-45, bits: 1}, go_S1{value: 2.802596928649634e-45, bits: 2}, go_S1{value: 4.203895392974451e-45, bits: 3}, go_S1{value: 5.605193857299268e-45, bits: 4}, go_S1{value: 5.605193857299268e-45, bits: 4}, go_S1{value: 7.006492321624085e-45, bits: 5}, go_S1{value: 8.407790785948902e-45, bits: 6}, go_S1{value: 8.407790785948902e-45, bits: 6}, go_S1{value: 9.80908925027372e-45, bits: 7}, go_S1{value: 1.1210387714598537e-44, bits: 8}, go_S1{value: 1.2611686178923354e-44, bits: 9}} {
+        var t go_S1 = go_t2
+        var got u32 = u32(f32_to_bits(t.value))
+        var want u32 = t.bits
+        if (got != want) {
+            _ = t.value
+            _ = got
+            _ = want
+            print_str(("bits(" + "<go2ao: verb g>" + ") = 0x" + "<go2ao: verb x>" + "; want 0x" + "<go2ao: verb x>"))
+            assert(false, "panic")
+        }
+    }
+}

@@ -1,0 +1,30 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue30566b.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var x []u8 = nil
+    var go_t1 bool = (false || g(1, mut x))
+    var go_t2 bool = g(2, mut x)
+    _ = go_t1
+    _ = go_t2
+    if !(go_bytes_equal(x, []u8{1, 2})) {
+        _ = x
+        print_str(("wanted [1,2], got " + "<go2ao: verb v>"))
+        assert(false, "panic")
+    }
+}
+func g(b u8, mut x []u8) bool {
+    x = append(x, b)
+    return false
+}
+
+func go_bytes_equal(a []u8, b []u8) bool {
+    if len(a) != len(b) {
+        return false
+    }
+    for i, x := range a {
+        if x != b[i] {
+            return false
+        }
+    }
+    return true
+}

@@ -1,0 +1,15 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue38359.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type go_S1 struct {
+    f f64
+    v_1 str
+    v_2 str
+}
+func f() {
+    var st go_S1 = go_S1{}
+    var v_f1 f64 = 1e+308
+    st.f = ((2.0 * v_f1) - (2.0 * v_f1))
+}
+func main() {
+}

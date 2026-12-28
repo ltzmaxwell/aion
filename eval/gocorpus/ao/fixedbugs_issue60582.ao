@@ -1,0 +1,25 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue60582.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var go_t1 i64 = 5
+    var go_t2 i64 = 7
+    var a i64 = go_t1
+    var b i64 = go_t2
+    print_str(i64_to_str(go_min[i64](a, b)) + "\n")
+    print_str(i64_to_str(go_max[i64](a, b)) + "\n")
+}
+
+func go_max[T any](a T, b T) T {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+func go_min[T any](a T, b T) T {
+    if a < b {
+        return a
+    }
+    return b
+}

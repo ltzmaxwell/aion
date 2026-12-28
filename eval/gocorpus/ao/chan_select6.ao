@@ -1,0 +1,38 @@
+// Translated by src/go2ao from Go's test/chan/select6.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var c1 Chan[bool] = make(Chan[bool])
+    var c2 Chan[bool] = make(Chan[bool])
+    var c3 Chan[bool] = make(Chan[bool])
+    _ = thread_spawn(func() i64 {
+        func() {
+            _ = chan_recv(c1)
+        }()
+        return 0
+    })
+    _ = thread_spawn(func() i64 {
+        func() {
+            let go_t1 Chan[bool] = c1
+            let go_t2 Chan[bool] = c2
+            switch chan_select(-1, go_t1, go_t2) {
+            case 0:
+                _ = chan_recv(go_t1)
+                assert(false, "panic: dummy")
+            case 1:
+                _ = chan_recv(go_t2)
+                assert(chan_send(c3, true) == 0, "panic: send on closed channel")
+            }
+            _ = chan_recv(c1)
+        }()
+        return 0
+    })
+    _ = thread_spawn(func() i64 {
+        func() {
+            assert(chan_send(c2, true) == 0, "panic: send on closed channel")
+        }()
+        return 0
+    })
+    _ = chan_recv(c3)
+    assert(chan_send(c1, true) == 0, "panic: send on closed channel")
+    assert(chan_send(c1, true) == 0, "panic: send on closed channel")
+}

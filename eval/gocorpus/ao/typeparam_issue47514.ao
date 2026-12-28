@@ -1,0 +1,10 @@
+// Translated by src/go2ao from Go's test/typeparam/issue47514.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func Do[T any]() {
+    _ = func() str {
+        return ""
+    }
+}
+func main() {
+    Do[i64]()
+}

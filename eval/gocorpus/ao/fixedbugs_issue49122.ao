@@ -1,0 +1,14 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue49122.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f(p bool, m Map[bool, bool], B []bool, N i64) bool {
+    var q bool = false
+    _ = (((p || ((N & N) < N)) || B[0]) || B[0])
+    return ((p && q) && map_get(m, q))
+}
+func main() {
+    var B []bool = nil
+    var N i64 = 0
+    _ = B
+    _ = N
+}

@@ -1,0 +1,83 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue75063.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type Element struct {
+    A str
+    B str
+    C str
+    D str
+    E str
+    Text []str
+    List []str
+    Child []Element
+    F str
+    G bool
+    H bool
+    I str
+}
+func DoesNotCompile(ve []Element) []Element {
+    var aa []Element = []Element{}
+    var bb []Element = []Element{}
+    var cc []Element = []Element{}
+    var dd []Element = []Element{}
+    var ee []Element = []Element{}
+    var ff []Element = []Element{}
+    var gg []Element = []Element{}
+    var hh []Element = []Element{}
+    var ii []Element = []Element{}
+    if (len(ve) != 1) {
+        return ve
+    }
+    for _, go_t2 := range ve[0].Child {
+        var e Element = go_t2
+        if ((len(e.Text) == 1) && ((e.Text[0] == "xx"))) {
+            ee = append(ee, e)
+        } else if ((len(e.Text) == 1) && (e.Text[0] == "yy")) {
+            for _, go_t4 := range e.Child {
+                var c Element = go_t4
+                if ((len(c.Text) == 1) && (c.Text[0] == "zz")) {
+                    ii = append(ii, c)
+                } else {
+                    hh = append(hh, c)
+                }
+            }
+            ii = go_append[Element](ii, hh)
+            e.Child = ii
+            gg = append(gg, e)
+        } else if ((len(e.Text) == 1) && (e.Text[0] == "tt")) {
+            for _, go_t6 := range e.Child {
+                var entry Element = go_t6
+                for _, go_t8 := range entry.Child {
+                    var v_c1 Element = go_t8
+                    if ((len(v_c1.Text) == 1) && (v_c1.Text[0] == "ee")) {
+                        cc = append(cc, v_c1)
+                    } else {
+                        dd = append(dd, v_c1)
+                    }
+                }
+                cc = go_append[Element](cc, dd)
+                entry.Child = cc
+                bb = append(bb, entry)
+                var go_t9 []Element = []Element{}
+                var go_t10 []Element = []Element{}
+                cc = go_t9
+                dd = go_t10
+            }
+            e.Child = bb
+            aa = append(aa, e)
+        } else {
+            ff = append(ff, e)
+        }
+    }
+    return ve
+}
+func main() {
+}
+
+func go_append[T any](a []T, b []T) []T {
+    var r []T = a
+    for _, x := range b {
+        push(mut r, x)
+    }
+    return r
+}

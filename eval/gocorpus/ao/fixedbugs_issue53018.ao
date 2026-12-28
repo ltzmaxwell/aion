@@ -1,0 +1,34 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue53018.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f(i i64, c Chan[i64], mut V []i64) i64 {
+    var arr []i64 = []i64{0, 1}
+    let go_t1 Chan[i64] = c
+    for true {
+        _, go_t2 := chan_recv(go_t1)
+        if !go_t2 {
+            break
+        }
+        for go_t3 := range arr {
+            var a2 i64 = go_t3
+            var a []i64 = nil
+            V = V[:(1 / a2)]
+            a[i] = 0
+        }
+        return func() i64 {
+            arr = []i64{}
+            return func() i64 {
+                return func() i64 {
+                    return func() i64 {
+                        return 4
+                    }()
+                }()
+            }()
+        }()
+    }
+    return 0
+}
+func main() {
+    var V []i64 = nil
+    _ = V
+}
