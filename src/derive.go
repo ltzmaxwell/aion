@@ -1268,7 +1268,8 @@ func (de *deriveExpander) jsonDecodeValueStmts(destVar string, ty TypeRef, owner
 		tmp := de.fresh("fv")
 		var sb strings.Builder
 		fmt.Fprintf(&sb, "%s%s := _aion_json_parse_f64(s, mut pos)?\n", indent, tmp)
-		fmt.Fprintf(&sb, "%sif %s > 3.4028234663852886e38 || %s < -3.4028234663852886e38 {\n%s    return %s.Err(\"json number out of f32 range\")\n%s}\n", indent, tmp, tmp, indent, retTy, indent)
+		// 2^128 - 2^103: from here on the nearest f32 is Inf. 3.4028235e38 is still the largest f32.
+		fmt.Fprintf(&sb, "%sif %s >= 3.4028235677973366e38 || %s <= -3.4028235677973366e38 {\n%s    return %s.Err(\"json number out of f32 range\")\n%s}\n", indent, tmp, tmp, indent, retTy, indent)
 		fmt.Fprintf(&sb, "%s%s := f32(%s)\n", indent, destVar, tmp)
 		return sb.String(), nil
 	case "bool":
@@ -1277,6 +1278,7 @@ func (de *deriveExpander) jsonDecodeValueStmts(destVar string, ty TypeRef, owner
 		return fmt.Sprintf("%s%s := _aion_json_parse_str(s, mut pos)?\n", indent, destVar), nil
 	case "Unit":
 		var sb strings.Builder
+		fmt.Fprintf(&sb, "%sif depth + 1 > %d {\n%s    return %s.Err(\"json nesting depth exceeds limit (%d)\")\n%s}\n", indent, deriveMaxJSONDepth, indent, retTy, deriveMaxJSONDepth, indent)
 		fmt.Fprintf(&sb, "%spos = _aion_json_skip_ws(s, pos)\n", indent)
 		fmt.Fprintf(&sb, "%sif pos >= len(s) || str_byte(s, pos) != 123 {\n%s    return %s.Err(\"expected '{' for Unit\")\n%s}\n", indent, indent, retTy, indent)
 		fmt.Fprintf(&sb, "%spos = _aion_json_skip_ws(s, pos + 1)\n", indent)

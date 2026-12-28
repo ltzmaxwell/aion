@@ -311,6 +311,7 @@ func vacuous_fn(x i64) i64
 }
 
 func TestViperRunnerIncrementalCacheAndIsolateProfile(t *testing.T) {
+	t.Setenv("AION_CACHE_DIR", t.TempDir()) // the made-up answers below must not reach the real cache
 	origExec := viperExecFn
 	defer func() { viperExecFn = origExec }()
 

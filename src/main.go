@@ -338,6 +338,10 @@ func main() {
 			}
 		}
 		store := &IncStore{Root: resolveCacheRoot(target)}
+		if store.Root == "" {
+			fmt.Fprintln(os.Stderr, "aionc store: nothing is remembered here, as AION_CACHE_DIR is a relative path or inside the project")
+			os.Exit(1)
+		}
 		if sub == "clean" {
 			_ = os.RemoveAll(filepath.Join(store.Root, "store"))
 			_ = os.RemoveAll(filepath.Join(store.Root, "pch"))

@@ -968,28 +968,16 @@ func viperSolverIdentity(cfg ViperConfig) string {
 	return fmt.Sprintf("%s:%d:%d", jar, st.Size(), st.ModTime().UnixNano())
 }
 
-// viperResolveCacheDir returns where results are remembered, or "" for nowhere. Results never live
-// inside the project, because anyone who can supply project files could then supply "verified".
+// viperResolveCacheDir returns where Viper's results are remembered, or "" for nowhere.
 func viperResolveCacheDir(filePath string, cfg ViperConfig) string {
 	if cfg.CacheDir != "" {
 		return cfg.CacheDir
 	}
-	root := os.Getenv("AION_CACHE_DIR")
+	root := resolveCacheRoot(filePath)
 	if root == "" {
-		uc, err := os.UserCacheDir()
-		if err != nil || uc == "" {
-			return ""
-		}
-		root = filepath.Join(uc, "aion")
-	}
-	if !filepath.IsAbs(root) {
-		return "" // it would follow the current directory, often the project itself
-	}
-	dir := filepath.Join(root, "viper")
-	if mod, ok := findAionMod(filePath); ok && pathInside(dir, mod.Root) {
 		return ""
 	}
-	return dir
+	return filepath.Join(root, "viper")
 }
 
 // pathInside reports whether dir is project or below it, following symbolic links where possible.

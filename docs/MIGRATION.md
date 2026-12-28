@@ -27,6 +27,7 @@ To compare old and new behaviour, keep the old compiler beside the new one and r
 | `make(Chan[T])`, `make(Chan[T], 0)` | had room for one value | no room: `chan_send` waits until the value is taken, as in Go; write `make(Chan[T], 1)` for the old behaviour |
 | waiting on a channel while no other thread runs | waited for ever | stops: `deadlock` |
 | your own function named like a built-in | the built-in could run instead | calling it is refused |
+| `aionc check`, `test`, `build` in a module | remembered results in `.aion/` of the module | in the user's cache folder or an absolute `AION_CACHE_DIR` outside the module; delete the old `.aion/store`, `.aion/build` and `.aion/pch` |
 | `emit-gno` runtime stops (recursion depth, loop invariants, aliased `Ref`, nil `Ref`/interface, struct-rule exact math) | skipped or 64-bit/Go panics | enforced with the same shared check table and 128-bit struct-rule math as C |
 
 A struct rule may be broken between two field writes. It is tested when the value is next used as a whole (SPEC §7.1).

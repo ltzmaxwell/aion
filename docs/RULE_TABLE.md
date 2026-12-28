@@ -59,6 +59,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | int-ranges | yes | yes | yes | yes | yes | yes | yes |
 | param-range-known | yes | yes | silent | yes | yes | yes | yes |
 | f32-precision | yes | - | silent | silent | yes | refused | refused |
+| str-cmp-sign | yes | - | silent | silent | yes | refused | refused |
 | bool-values | yes | yes | silent | yes | yes | yes | yes |
 | number-as-condition | yes | - | - | - | - | - | - |
 | number-as-loop-condition | yes | - | - | - | - | - | - |
@@ -134,11 +135,13 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | derive-debug | yes | - | - | - | - | - | - |
 | derive-to-json | yes | - | - | - | - | - | - |
 | derive-from-json | yes | - | - | - | - | - | - |
+| derive-json-largest-f32 | yes | - | - | - | - | - | - |
 | derive-json-depth | yes | - | - | - | - | - | - |
 | derive-invariant-too-hard | yes | - | - | - | - | - | - |
 | derive-secret-field | yes | - | - | - | - | - | - |
 | derive-field-without | yes | - | - | - | - | - | - |
 | derive-ref-field | yes | - | - | - | - | - | - |
+| derive-json-depth-unit | yes | - | - | - | - | - | - |
 | derive-json-option-option | yes | - | - | - | - | - | - |
 | derive-json-option-float | yes | - | - | - | - | - | - |
 | derive-json-inf | yes | - | - | - | - | - | - |

@@ -327,7 +327,9 @@ func main() i64 {
 		t.Fatalf("expected 2 cached dep certs (mathlib + consensus), got %d: %v", len(certs), certs)
 	}
 
-	// 2. Load & build (cold -> populates .aion/build cache; warm -> hits cache!)
+	cache := t.TempDir()
+	t.Setenv("AION_CACHE_DIR", cache)
+	// 2. Load & build (cold -> populates the build cache; warm -> hits cache!)
 	u, d, err := loadUnit(mainPath, certs)
 	if err != nil || d != nil {
 		t.Fatalf("loadUnit failed: err=%v diag=%#v", err, d)
@@ -339,9 +341,9 @@ func main() i64 {
 	if err := buildNative(u.File, out1, nil); err != nil {
 		t.Fatalf("cold buildNative failed: %v", err)
 	}
-	cacheEntries, _ := filepath.Glob(filepath.Join(ws, ".aion", "build", "*.bin"))
+	cacheEntries, _ := filepath.Glob(filepath.Join(cache, "*.bin"))
 	if len(cacheEntries) != 1 {
-		t.Fatalf("expected 1 cached build artifact in .aion/build, got %v", cacheEntries)
+		t.Fatalf("expected 1 cached build artifact, got %v", cacheEntries)
 	}
 	out2 := filepath.Join(ws, "node2")
 	if err := buildNative(u.File, out2, nil); err != nil {
