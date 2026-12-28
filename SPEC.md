@@ -66,7 +66,7 @@ Canonical syntax uses `func`, `:=` / `var`, `for`, `move`, and `pure func`. Olde
 | `u8`, `u16`, `u32`, `u64` | Unsigned integers (8/16/32/64-bit) | Checked trapping arithmetic by default |
 | `f32`, `f64` | IEEE-754 binary32 / binary64 | Compiled with `-ffp-contract=off` |
 | `bool` | Boolean (`true` / `false`) | Logical operators and conditions. Not a number: conditions, `!`, `&&`, `\|\|`, `==>` and `assert` take only a `bool`, and no number type converts to or from it (`E200_TYPE_ERROR`) |
-| `str` | Perceus-RC UTF-8 byte sequence (`AionStr`) | Immutable value; `len(s)` is byte length |
+| `str` | Perceus-RC UTF-8 byte sequence (`AionStr`) | Immutable value; `len(s)` is byte length; `str_cmp(a, b)` compares the bytes and gives `-1`, `0` or `1` |
 
 ### §2.2 Composite, Generic & Reference Types
 - **Slices (`[]T`):** Copy-on-Write Perceus-RC dynamic arrays created with `make([]T, n)`, or with the elements written out: `[]T{a, b, c}`, and `[]T{}` for none. Negative length or `cap * sizeof(T)` overflow traps at runtime. Indexing `s[i]` is bounds-checked (`0 <= i < len(s)`). Sub-slicing `s[lo:hi]` clamps bounds and produces a fresh slice. `cap(s)` is the number of elements the storage has room for, at least `len(s)` and equal to it for a mapped file (`mmap_bytes`). It needs no ticket and may be used in `@pure` functions, but not in `@kernel` ones. Two slices with equal elements may have different capacities.

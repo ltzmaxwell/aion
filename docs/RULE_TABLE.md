@@ -59,6 +59,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | int-ranges | yes | yes | yes | yes | yes | yes | yes |
 | param-range-known | yes | yes | silent | yes | yes | yes | yes |
 | f32-precision | yes | - | silent | silent | yes | refused | refused |
+| str-cmp-sign | yes | - | silent | silent | yes | refused | refused |
 | bool-values | yes | yes | silent | yes | yes | yes | yes |
 | number-as-condition | yes | - | - | - | - | - | - |
 | number-as-loop-condition | yes | - | - | - | - | - | - |
