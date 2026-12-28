@@ -13,6 +13,7 @@ This document is the **single authoritative specification** of the Aion core lan
 ### §1.1 Source Encoding & Comments
 - Source files use UTF-8 encoding with the `.ao` extension.
 - Whitespace (`' '`, `'\t'`, `'\r'`, `'\n'`) separates tokens. Statements are terminated by grammar boundaries and newlines (semicolons are not statement separators); there are no preprocessor macros.
+- As in Go, a value ends with its line. A line that starts with `[` does not index the value above: it is refused (`E001_PARSE_ERROR`), unless it starts a slice literal `[]T{...}`. A line that starts with `(` starts a new statement.
 - Line comments begin with `//` and extend to the end of the line.
 
 ### §1.2 Literals
@@ -25,6 +26,8 @@ This document is the **single authoritative specification** of the Aion core lan
 - **String literals:** Double-quoted (`"..."`), single-line, supporting escapes `\n`, `\r`, `\t`, `\"`, `\\`; any other escape is rejected (`E001_PARSE_ERROR`).
 - **Character / byte literals:** Single-quoted (`'A'`, `'\n'`, `'\''`, `'\0'`, `'\xHH'`, `'\uHHHH'`, or a single UTF-8 rune) evaluate to integer code-point values.
 - **Boolean literals:** `true`, `false`.
+- **After a literal:** an index, a cut or a field may follow a literal directly, as it follows a name: `"abc"[1:2]`, `[]i64{1, 2}[0]`, `P{X: 1}.X`, `Pair[i64]{A: 1, B: 2}.B`, `make([]i64, 3)[1]`, `new(P{X: 1}).X`. Parentheses around the literal change nothing.
+- **Struct literals before a body:** where a `{` starts a body (after `if`, `for`, `switch`, `match`, `with`, and in contracts), a struct literal needs parentheses, as in Go: `if (P{X: 1}).X == 1 { ... }`. Without them it is refused (`E001_PARSE_ERROR`). A slice literal needs none.
 
 ### §1.3 Operator Precedence & Associativity
 From **lowest** (`1`) to **highest** (`12`) precedence, matching `src/parser.go`:

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"go/format"
+	"go/parser"
+	"go/token"
 	"regexp"
 	"slices"
 	"sort"
@@ -1274,6 +1276,18 @@ func (g *gnogen) emitRuntimeEnsures(buf *bytes.Buffer, ind string) {
 	}
 }
 
+// gnoHeader puts parentheses around e where Go needs them after `if`, `for` or `switch`:
+// around a struct literal, whose `{` would start the body.
+func gnoHeader(e string) string {
+	if !strings.Contains(e, "{") {
+		return e
+	}
+	if _, err := parser.ParseFile(token.NewFileSet(), "", "package p\nfunc _() {\nif "+e+" {\n}\n}", 0); err != nil {
+		return "(" + e + ")"
+	}
+	return e
+}
+
 func (g *gnogen) emitLoopInvChecks(buf *bytes.Buffer, s *WhileStmt, which int, ind string) {
 	if g.opts.ForVerify {
 		return
@@ -1424,7 +1438,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				fmt.Fprintf(buf, "%s// @ decreases %s\n", ind, decStr)
 			}
 			g.markLine(buf, "fn", fnFile, s.Span, "stmt", fnName)
-			fmt.Fprintf(buf, "%sfor %s {\n", ind, g.cond(s.Cond))
+			fmt.Fprintf(buf, "%sfor %s {\n", ind, gnoHeader(g.cond(s.Cond)))
 			g.loopStack = append(g.loopStack, s)
 			g.block(buf, s.Body, ind+"\t")
 			g.emitLoopInvChecks(buf, s, 1, ind+"\t")
@@ -1651,7 +1665,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				fmt.Fprintf(buf, "%sreturn\n", ind)
 			}
 		case *IfStmt:
-			fmt.Fprintf(buf, "%sif %s {\n", ind, g.cond(s.Cond))
+			fmt.Fprintf(buf, "%sif %s {\n", ind, gnoHeader(g.cond(s.Cond)))
 			g.block(buf, s.Then, ind+"\t")
 			if len(s.Else) > 0 {
 				fmt.Fprintf(buf, "%s} else {\n", ind)
@@ -1702,7 +1716,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				}
 				fmt.Fprintf(buf, "%s}\n", ind)
 			} else if ed != nil {
-				fmt.Fprintf(buf, "%sswitch %s {\n", ind, scrut)
+				fmt.Fprintf(buf, "%sswitch %s {\n", ind, gnoHeader(scrut))
 				for _, arm := range s.Arms {
 					if arm.Wildcard {
 						fmt.Fprintf(buf, "%sdefault:\n", ind)
@@ -1742,7 +1756,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 					fmt.Fprintf(buf, "%sswitch %s := %s(%s); {\n", ind, tag.Name, g.gnoType(swTy, false), g.expr(s.Expr))
 					g.varTypes[tag.Name] = swTy
 				} else {
-					fmt.Fprintf(buf, "%sswitch %s {\n", ind, g.expr(s.Expr))
+					fmt.Fprintf(buf, "%sswitch %s {\n", ind, gnoHeader(g.expr(s.Expr)))
 				}
 			} else {
 				fmt.Fprintf(buf, "%sswitch {\n", ind)

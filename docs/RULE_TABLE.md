@@ -17,6 +17,9 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | :--- | --- | --- | --- | --- | --- | --- | --- |
 | comment-to-line-end | yes | yes | yes | yes | yes | yes | yes |
 | newline-ends-statement | yes | - | yes | yes | yes | yes | yes |
+| next-line-is-not-an-index | yes | - | - | - | - | - | - |
+| next-line-slice-literal | yes | - | silent | yes | yes | refused | refused |
+| next-line-paren | yes | - | yes | yes | yes | refused | refused |
 | hex | yes | yes | yes | yes | yes | yes | yes |
 | literal-limits | yes | yes | part | yes | yes | yes | yes |
 | literal-u64 | yes | yes | silent | yes | yes | yes | yes |
@@ -28,6 +31,12 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | string-escapes | yes | - | silent | yes | yes | refused | refused |
 | byte-literals | yes | - | yes | yes | yes | refused | refused |
 | booleans | yes | yes | part | yes | yes | yes | yes |
+| index-after-string | yes | - | part | part | yes | refused | refused |
+| index-after-slice-literal | yes | - | part | part | yes | refused | refused |
+| field-after-struct-literal | yes | - | yes | yes | yes | refused | yes |
+| index-after-make-and-new | yes | - | silent | yes | yes | refused | refused |
+| struct-literal-in-header | yes | - | part | yes | yes | refused | refused |
+| struct-literal-in-header-refused | yes | - | - | - | - | - | - |
 | implication-right | yes | yes | part | yes | yes | yes | yes |
 | or-looser-than-and | yes | yes | part | yes | yes | yes | yes |
 | implication-loosest | yes | yes | silent | yes | yes | yes | yes |
