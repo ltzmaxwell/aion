@@ -48,7 +48,7 @@ func TestLSPDiagnosticsAgreeWithCheck(t *testing.T) {
 		{"shadowed secret", `package main
 func p(n i64) i64 { return n }
 func main() i64 {
-  @secret var k i64 = 5
+  @secret var k i64 = 5 _ = k
   var t i64 = 1
   if t == 1 {
     k := 7

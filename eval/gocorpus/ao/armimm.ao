@@ -71,6 +71,9 @@ func test32() {
     want = go_t1
     got = go_t2
     if (got != want) {
+        _ = a
+        _ = got
+        _ = want
         print_str(("add32a(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
         assert(false, "panic")
     }
@@ -79,6 +82,9 @@ func test32() {
     want = go_t3
     got = go_t4
     if (got != want) {
+        _ = a
+        _ = got
+        _ = want
         print_str(("add32s(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
         assert(false, "panic")
     }
@@ -87,6 +93,9 @@ func test32() {
     want = go_t5
     got = go_t6
     if (got != want) {
+        _ = a
+        _ = got
+        _ = want
         print_str(("sub32a(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
         assert(false, "panic")
     }
@@ -95,6 +104,9 @@ func test32() {
     want = go_t7
     got = go_t8
     if (got != want) {
+        _ = a
+        _ = got
+        _ = want
         print_str(("sub32s(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
         assert(false, "panic")
     }
@@ -103,6 +115,9 @@ func test32() {
     want = go_t9
     got = go_t10
     if (got != want) {
+        _ = a
+        _ = got
+        _ = want
         print_str(("or32(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
         assert(false, "panic")
     }
@@ -111,6 +126,9 @@ func test32() {
     want = go_t11
     got = go_t12
     if (got != want) {
+        _ = a
+        _ = got
+        _ = want
         print_str(("xor32(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
         assert(false, "panic")
     }
@@ -119,6 +137,9 @@ func test32() {
     want = go_t13
     got = go_t14
     if (got != want) {
+        _ = a
+        _ = got
+        _ = want
         print_str(("subr32a(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
         assert(false, "panic")
     }
@@ -127,6 +148,9 @@ func test32() {
     want = go_t15
     got = go_t16
     if (got != want) {
+        _ = a
+        _ = got
+        _ = want
         print_str(("subr32s(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
         assert(false, "panic")
     }
@@ -135,6 +159,9 @@ func test32() {
     want = go_t17
     got = go_t18
     if (got != want) {
+        _ = a
+        _ = got
+        _ = want
         print_str(("bic32(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
         assert(false, "panic")
     }
@@ -148,6 +175,9 @@ func test64() {
     v_want1 = go_t19
     v_got1 = go_t20
     if (v_got1 != v_want1) {
+        _ = v_a1
+        _ = v_got1
+        _ = v_want1
         print_str(("add64a(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
         assert(false, "panic")
     }
@@ -156,6 +186,9 @@ func test64() {
     v_want1 = go_t21
     v_got1 = go_t22
     if (v_got1 != v_want1) {
+        _ = v_a1
+        _ = v_got1
+        _ = v_want1
         print_str(("add64s(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
         assert(false, "panic")
     }
@@ -164,6 +197,9 @@ func test64() {
     v_want1 = go_t23
     v_got1 = go_t24
     if (v_got1 != v_want1) {
+        _ = v_a1
+        _ = v_got1
+        _ = v_want1
         print_str(("sub64a(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
         assert(false, "panic")
     }
@@ -172,6 +208,9 @@ func test64() {
     v_want1 = go_t25
     v_got1 = go_t26
     if (v_got1 != v_want1) {
+        _ = v_a1
+        _ = v_got1
+        _ = v_want1
         print_str(("sub64s(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
         assert(false, "panic")
     }
@@ -180,6 +219,9 @@ func test64() {
     v_want1 = go_t27
     v_got1 = go_t28
     if (v_got1 != v_want1) {
+        _ = v_a1
+        _ = v_got1
+        _ = v_want1
         print_str(("or64(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
         assert(false, "panic")
     }
@@ -188,6 +230,9 @@ func test64() {
     v_want1 = go_t29
     v_got1 = go_t30
     if (v_got1 != v_want1) {
+        _ = v_a1
+        _ = v_got1
+        _ = v_want1
         print_str(("xor64(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
         assert(false, "panic")
     }
@@ -196,6 +241,9 @@ func test64() {
     v_want1 = go_t31
     v_got1 = go_t32
     if (v_got1 != v_want1) {
+        _ = v_a1
+        _ = v_got1
+        _ = v_want1
         print_str(("subr64a(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
         assert(false, "panic")
     }
@@ -204,6 +252,9 @@ func test64() {
     v_want1 = go_t33
     v_got1 = go_t34
     if (v_got1 != v_want1) {
+        _ = v_a1
+        _ = v_got1
+        _ = v_want1
         print_str(("subr64s(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
         assert(false, "panic")
     }
@@ -212,6 +263,9 @@ func test64() {
     v_want1 = go_t35
     v_got1 = go_t36
     if (v_got1 != v_want1) {
+        _ = v_a1
+        _ = v_got1
+        _ = v_want1
         print_str(("bic64(" + "<go2ao: verb x>" + ") = " + "<go2ao: verb x>" + ", want " + "<go2ao: verb x>"))
         assert(false, "panic")
     }

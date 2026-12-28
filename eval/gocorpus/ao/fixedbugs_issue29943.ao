@@ -5,6 +5,7 @@ func g(i u64) u64 {
 }
 func main() {
     var v_sink1 u64 = 0
+    _ = v_sink1
     var v_i1 u64 = 0
     for (v_i1 < 1) {
         var v_i321 i32 = i32((v_i1 - 1))

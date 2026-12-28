@@ -185,8 +185,8 @@ func TestR3CallsOnExpressions(t *testing.T) {
 		{"mut_on_immutable", a + "type B struct { a A; n i64 }\n" + r3Body("b := B{ a: A{ v: 4 }, n: 0 }\nb.a.bump(3)"), "E103"},
 	})
 	// A parenthesis on the next line starts a new statement.
-	if d := r3Diag("package main\ntype P struct { f i64 }\nfunc main() i64 {\np := P{ f: 1 }\nvar x i64 = p.f\n(x) + 1\nreturn 0\n}\n"); d != nil {
-		t.Fatalf("next-line parenthesis: %s", d.Message)
+	if d := r3Diag("package main\ntype P struct { f i64 }\nfunc main() i64 {\np := P{ f: 1 }\nvar x i64 = p.f\n(x) + 1\nreturn 0\n}\n"); d == nil || d.Message != "nothing uses this value" {
+		t.Fatalf("next-line parenthesis: %+v", d)
 	}
 }
 
@@ -380,9 +380,9 @@ func TestR3Types(t *testing.T) {
 		{"closure_contract", r3Body("f := func(x i64) i64 requires x == \"a\" { return x }\nprint_i64(f(1))"), "E200"},
 		{"contracts_fine", "func f(mut xs []i64, i i64) (i64, str) requires i >= 0 && i < len(xs) ensures r0 == old(xs[i]) && r1 == \"a\" ensures len(xs) == old(len(xs)) { return xs[i], \"a\" }", ""},
 
-		{"pass_on_results", "func two() (i64, str) { return 1, \"a\" }\nfunc p() (i64, str) { return two() }\n" + r3Body("a, b := p()\n_ = two()\np()\nprint_i64(a)\nprint_str(b)"), ""},
+		{"pass_on_results", "func two() (i64, str) { return 1, \"a\" }\nfunc p() (i64, str) { return two() }\n" + r3Body("a, b := p()\n_, _ = two()\np()\nprint_i64(a)\nprint_str(b)"), ""},
 		{"break_in_switch", r3Body("switch 1 { case 1: break }\nfor true { switch 2 { case 2: continue } }"), ""},
-		{"int_condition", r3Body("m := make(Map[str, i64])\nif map_has(m, \"a\") && !is_nil(m) { print_i64(1) }"), ""},
+		{"map_has_condition", r3Body("m := make(Map[str, i64])\nif map_has(m, \"a\") && !is_nil(m) { print_i64(1) }"), ""},
 		{"compare_handles", "type N struct { v i64 }\n" + r3Body("a := new(N{v: 1})\nb := a\nif a == b && a != nil { print_i64(1) }"), ""},
 		{"functions_in_slices", r3Body("var fs = make([]func(i64) i64, 0)\nfs = append(fs, func(x i64) i64 { return x })\nf := fs[0]\nprint_i64(f(2) + fs[0](3))"), ""},
 		{"void_function_value", r3Body("var g func(i64) = func(x i64) { print_i64(x) }\ng(4)"), ""},
@@ -851,7 +851,7 @@ func TestR3Narrowing(t *testing.T) {
 		{"cast", f("take(u8(n))\nvar x i64 = i64(u)\nvar y f64 = f64(n)\nvar z = n + i64(u)"), ""},
 		{"mask", f("take(n & 255)\ntake((n >> 8) & 0xff)\ntake(u & 127)\nvar x u64 = n & 1"), ""},
 		{"known_range", f("ab := \"abc\"\ntake(b / 2)\ntake(b % 10)\ntake(ab[1])\nvar x u64 = len(\"abc\")\ntake((b >> 4) | 1)\nvar y i8 = b >> 1"), ""},
-		{"truth_from_builtin", "func has(m Map[str, i64]) bool { return map_has(m, \"a\") }\nfunc one(x bool) i64 { return x }", ""},
+		{"truth_from_builtin", "func has(m Map[str, i64]) bool { return map_has(m, \"a\") }\nfunc one(x bool) i64 { if x { return 1 } return 0 }", ""},
 		{"wrapping", f("var x u64 = wrap_add(u, 1)\nvar y = wrap_mul(n, n)\nx = wrap_mul(x ^ (x >> 30), u64(7))"), ""},
 		{"mixed_exact", f("x := u + 1\ny := (u & 255) + n\nz := b + n\nw := u == n\nv := u << n\nq := u | b"), ""},
 	})

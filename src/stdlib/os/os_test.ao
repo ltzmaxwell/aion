@@ -17,8 +17,8 @@ func test_os_env_signals_and_atomic_write() {
     target := dir + "/genesis.json"
     payload := str_to_bytes("{\"chain_id\":\"aion-1\"}")
     assert(WriteAtomic(target, payload), "write_atomic ok")
-    assert(file_exists(target) == 1, "target exists")
-    assert(file_exists(target + ".tmp") == 0, "tmp cleaned by rename")
+    assert(file_exists(target), "target exists")
+    assert(!file_exists(target + ".tmp"), "tmp cleaned by rename")
     got := file_read_text(target)
     assert(got == "{\"chain_id\":\"aion-1\"}", "atomic write content matches")
 

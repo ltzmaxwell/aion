@@ -13,13 +13,13 @@ func test_persistent_merkle_avl() {
     v1_hash := TreeHash(root)
     v2 := AvlSet(root, "val:bob", "250")
     v2_hash := TreeHash(v2)
-    assert(str_eq(v1_hash, v2_hash) == 0)
+    assert(!str_eq(v1_hash, v2_hash))
 
     r1 := AvlGet(root, "val:bob")
-    assert(r1.Found && str_eq(r1.Val, "200") == 1)
+    assert(r1.Found && str_eq(r1.Val, "200"))
 
     r2 := AvlGet(v2, "val:bob")
-    assert(r2.Found && str_eq(r2.Val, "250") == 1)
+    assert(r2.Found && str_eq(r2.Val, "250"))
 
     miss := AvlGet(v2, "val:zoe")
     assert(!miss.Found)

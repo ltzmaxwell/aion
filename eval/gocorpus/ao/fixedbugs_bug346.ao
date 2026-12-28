@@ -5,9 +5,13 @@ func main() {
     var x i64 = 4
     go_t1, go_t2, go_t3, go_t4 := func(i i64) (i64, i64, i64, i64) {
         var p i64 = 0
+        _ = p
         var q i64 = 0
+        _ = q
         var r i64 = 0
+        _ = r
         var s i64 = 0
+        _ = s
         return 1, i, 3, x
     }(2)
     var a i64 = go_t1
@@ -21,9 +25,13 @@ func main() {
     var v_x1 i64 = 4
     gf = func(v_i1 i64) (i64, i64, i64, i64) {
         var v_p1 i64 = 0
+        _ = v_p1
         var v_q1 i64 = 0
+        _ = v_q1
         var v_r1 i64 = 0
+        _ = v_r1
         var v_s1 i64 = 0
+        _ = v_s1
         return 1, v_i1, 3, v_x1
     }
     go_t13, go_t14, go_t15, go_t16 := gf(2)

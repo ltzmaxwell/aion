@@ -271,7 +271,7 @@ func mk(a Ref[Node]) Sizer {
 func from_enum(e E, a Ref[Node]) i64 {
     match e {
         E.Has(m) => {
-            v, ok := idmap_get(m, a)
+            v, _ := idmap_get(m, a)
             return v
         }
         E.No => { return -1 }
@@ -285,21 +285,21 @@ func main(os OS) i64 {
     idmap_put(mut b.m, a, 1)
     var c Box = b
     idmap_put(mut c.m, a, 2)
-    v1, ok1 := idmap_get(b.m, a)
-    v2, ok2 := idmap_get(c.m, a)
+    v1, _ := idmap_get(b.m, a)
+    v2, _ := idmap_get(c.m, a)
     io.println("b " + i64_to_str(v1) + " len " + i64_to_str(idmap_len(b.m)) + " c " + i64_to_str(v2))
     var r Ref[Box] = new(Box{m: idmap_new(), n: 0})
     idmap_put(mut r.m, a, 7)
     var z Box = Box{}
     idmap_put(mut z.m, a, 8)
-    v3, ok3 := idmap_get(r.m, a)
-    v4, ok4 := idmap_get(z.m, a)
+    v3, _ := idmap_get(r.m, a)
+    v4, _ := idmap_get(z.m, a)
     var m IdMap = idmap_new()
     idmap_put(mut m, a, 5)
     e := E.Has(m)
     old := m
     f := func() i64 {
-        v, ok := idmap_get(old, a)
+        v, _ := idmap_get(old, a)
         return v
     }
     m = idmap_new()
@@ -433,7 +433,7 @@ func main() i64 {
 // emit-gno has no IdMap lowering and must refuse instead of emitting undefined names.
 func TestIdMapEmitGnoRefused(t *testing.T) {
 	f, pd := parseFile("g.ao", idmapNode+`func f(m IdMap, a Ref[Node]) i64 {
-    v, ok := idmap_get(m, a)
+    v, _ := idmap_get(m, a)
     return v
 }
 

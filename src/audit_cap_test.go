@@ -12,7 +12,7 @@ func main(os OS) i64 {
     b := d.mmap_bytes("a.ao")
     assert(len(b) > 0)
     assert(cap(b) == len(b))
-    var f f64 = 0.5 + f64(cap(b))
+    var f f64 = 0.5 + f64(cap(b)) _ = f
     u := u64(cap(b))
     assert(u > 0)
     assert(room(make([]i64, 2)) >= 0)

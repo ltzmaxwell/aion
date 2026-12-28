@@ -246,12 +246,12 @@ func main(os OS) i64 {
     mm := h.m
     push(mut geth(h).xs, 4)
     map_set(mut geth(h).m, "a", 4)
-    io.println("r " + i64_to_str(len(h.xs)) + " " + i64_to_str(len(ys)) + " " + i64_to_str(map_has(mm, "a")) + " " + i64_to_str(map_has(h.m, "a")))
+    io.println("r " + i64_to_str(len(h.xs)) + " " + i64_to_str(len(ys)) + " " + i64_to_str(map_get(mm, "a")) + " " + i64_to_str(map_get(h.m, "a")))
     return 0
 }
 `
 	out, rc := buildAndRunA2(t, "mut_through_ref", src)
-	if rc != 0 || !strings.Contains(out, "r 2 1 0 1") {
+	if rc != 0 || !strings.Contains(out, "r 2 1 0 4") {
 		t.Fatalf("rc=%d out=%q", rc, out)
 	}
 }

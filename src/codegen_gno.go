@@ -402,9 +402,9 @@ func emitGnoOnce(f *File, opts GnoEmitOptions, noMain string) (*GnoEmitResult, s
 		hName := gnoMapHasName(kind)
 		fmt.Fprintf(&buf, "// @ nopanic\n")
 		fmt.Fprintf(&buf, "// @ preserves reads(m)\n")
-		fmt.Fprintf(&buf, "// @ ensures result == ite(has(m, k), int64(1), int64(0))\n")
-		fmt.Fprintf(&buf, "func %s(m map[%s]%s, k %s) int64 {\n", hName, kTy, vTy, kTy)
-		fmt.Fprintf(&buf, "\t_, ok := m[k]\n\tif ok {\n\t\treturn 1\n\t}\n\treturn 0\n}\n\n")
+		fmt.Fprintf(&buf, "// @ ensures result == has(m, k)\n")
+		fmt.Fprintf(&buf, "func %s(m map[%s]%s, k %s) bool {\n", hName, kTy, vTy, kTy)
+		fmt.Fprintf(&buf, "\t_, ok := m[k]\n\treturn ok\n}\n\n")
 	}
 	g.emitRuntimeHelpers(&buf)
 	g.emitBuiltinHelpers(&buf)
@@ -1501,7 +1501,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				} else if (initTy.Name == "f32" || initTy.Name == "f64") && g.isGoConstExpr(s.Init) {
 					rhs = fmt.Sprintf("%s(%s)", g.gnoType(initTy, false), rhs) // Go would pick float64
 				}
-				fmt.Fprintf(buf, "%s%s := %s\n", ind, s.Name, rhs)
+				fmt.Fprintf(buf, "%s%s %s %s\n", ind, s.Name, goDeclares(s.Name), rhs)
 			}
 			g.keepUnread(buf, ind, &s.Name)
 		case *MultiVarDeclStmt:
@@ -1517,7 +1517,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 					}
 				}
 			}
-			fmt.Fprintf(buf, "%s%s := %s\n", ind, strings.Join(s.Names, ", "), g.expr(s.Init))
+			fmt.Fprintf(buf, "%s%s %s %s\n", ind, strings.Join(s.Names, ", "), goDeclares(s.Names...), g.expr(s.Init))
 			for i := range s.Names {
 				g.keepUnread(buf, ind, &s.Names[i])
 			}
@@ -1825,7 +1825,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				continue
 			}
 			tTy := g.exprType(s.Target)
-			fmt.Fprintf(buf, "%s{\n%s\t%s := %s\n", ind, ind, s.Name, g.coerceExpr(s.Target, tTy))
+			fmt.Fprintf(buf, "%s{\n%s\t%s %s %s\n", ind, ind, s.Name, goDeclares(s.Name), g.coerceExpr(s.Target, tTy))
 			withSaved := g.cloneVarTypes()
 			if tTy.Name != "" {
 				g.varTypes[s.Name] = tTy
@@ -2757,7 +2757,7 @@ func (g *gnogen) call(ex *CallExpr) string {
 				kStr = g.coerceExpr(ex.Args[1].Expr, kTy)
 			}
 			if g.inSpec {
-				return fmt.Sprintf("ite(has(%s, %s), int64(1), int64(0))", mStr, kStr)
+				return fmt.Sprintf("has(%s, %s)", mStr, kStr)
 			}
 			dt := ""
 			if mTy.Name == "Map" {
@@ -3203,9 +3203,9 @@ func (g *gnogen) exprType(e Expr) TypeRef {
 		switch ex.Callee {
 		case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64":
 			return TypeRef{Name: ex.Callee}
-		case "len", "cap", "map_has", "push", "str_find", "str_byte", "str_to_i64", "str_cmp", "str_eq", "assert":
+		case "len", "cap", "push", "str_find", "str_byte", "str_to_i64", "str_cmp", "assert":
 			return TypeRef{Name: "i64"}
-		case "is_nil":
+		case "is_nil", "map_has", "str_eq":
 			return TypeRef{Name: "bool"}
 		case "str_slice", "i64_to_str", "str_concat", "bytes_to_str":
 			return TypeRef{Name: "str"}
@@ -4091,4 +4091,14 @@ func sortedFnNames(m map[string]bool) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// goDeclares gives the sign for `names := v`: Go refuses `:=` when every name is `_`.
+func goDeclares(names ...string) string {
+	for _, n := range names {
+		if n != "_" {
+			return ":="
+		}
+	}
+	return "="
 }

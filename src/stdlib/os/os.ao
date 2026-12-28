@@ -8,7 +8,7 @@ func TrapShutdown() i64 {
 }
 
 func ShutdownRequested() bool {
-    return sig_shutdown_requested() == 1
+    return sig_shutdown_requested()
 }
 
 func Getenv(key str) str {

@@ -5,7 +5,7 @@ func main() {
     var b []u8 = str_to_bytes(s)
     var m Map[str, i64] = make(Map[str, i64])
     var go_t1 go_Runes = go_runes(s)
-    for go_t2, go_t3 := range go_t1.Rs {
+    for go_t2, _ := range go_t1.Rs {
         map_set(mut m, bytes_to_str(b), go_t1.At[go_t2])
     }
     b[0] = 98

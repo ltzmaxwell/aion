@@ -2,7 +2,9 @@
 // Copyright The Go Authors; BSD licence in ../LICENSE.
 func f(go_t1 i64, go_t2 f64) {
     var i i64 = go_t1
+    _ = i
     var v_f1 f64 = go_t2
+    _ = v_f1
     i = 8
     v_f1 = 8.0
     return

@@ -740,11 +740,11 @@ type Pkg struct {
     n i64
 }
 
-func has_pkg(m Map[str, Ref[Pkg]], k str) i64 {
+func has_pkg(m Map[str, Ref[Pkg]], k str) bool {
     return map_has(m, k)
 }
 
-func has_ids(m Map[str, []i64], k str) i64 {
+func has_ids(m Map[str, []i64], k str) bool {
     return map_has(m, k)
 }
 
@@ -764,7 +764,7 @@ func main() {
 	if err != nil {
 		t.Fatalf("emitted Go does not run: %v\n%s", err, out)
 	}
-	if want := "1 0\n1 0\n"; out != want {
+	if want := "true false\ntrue false\n"; out != want {
 		t.Fatalf("got %q, want %q", out, want)
 	}
 }

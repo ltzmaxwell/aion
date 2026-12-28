@@ -87,8 +87,8 @@ func main() {
     map_set(mut m1, "b", 2)
     var m2 Map[str, i64] = m1
     _ = mutate_map_param(mut m2)
-    assert(len(m1) == 2 && map_has(m1, "a") == 1 && map_has(m1, "z") == 0, "m1 unchanged after m2 CoW")
-    assert(len(m2) == 2 && map_has(m2, "a") == 0 && map_get(m2, "z") == 99, "m2 updated")
+    assert(len(m1) == 2 && map_has(m1, "a") && !map_has(m1, "z"), "m1 unchanged after m2 CoW")
+    assert(len(m2) == 2 && !map_has(m2, "a") && map_get(m2, "z") == 99, "m2 updated")
 
     // 4. Scoped projections: `with mut` and read-only `with` (zero-copy in-place + CoW-safe)
     var items []Item = make([]Item, 0)

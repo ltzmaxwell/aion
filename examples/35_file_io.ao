@@ -15,10 +15,18 @@ func count_lines(text str) i64 {
     return count
 }
 
+// yes_no is b as a word.
+func yes_no(b bool) str {
+    if b {
+        return "yes"
+    }
+    return "no"
+}
+
 func main() i64 {
     // Use a deterministic scratch log path; append two entries and inspect it.
     path := "/tmp/aion_example_35_log.txt"
-    if file_exists(path) == 0 {
+    if !file_exists(path) {
         file_append_line(path, "tx:1:mint:alice:500")
         file_append_line(path, "tx:2:send:alice:bob:125")
     }
@@ -29,7 +37,7 @@ func main() i64 {
     first_nl := str_find(content, "\n")
     first_line := content[0:first_nl]
 
-    print_str("exists=" + i64_to_str(exists) + " bytes=" + i64_to_str(nbytes) + " lines=" + i64_to_str(count_lines(content)) + "\n")
+    print_str("exists=" + yes_no(exists) + " bytes=" + i64_to_str(nbytes) + " lines=" + i64_to_str(count_lines(content)) + "\n")
     print_str("first=" + first_line + "\n")
     return 0
 }

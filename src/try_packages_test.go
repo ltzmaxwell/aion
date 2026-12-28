@@ -21,7 +21,7 @@ func F(n i64) i64
     var r i64 = 2
     match xs[0] {
         None => { r = 1 }
-        Some(v) => { r = 1 }
+        Some(_) => { r = 1 }
     }
     return r
 }
@@ -70,7 +70,7 @@ func F() i64 {
     xs := make([]Option[i64], 1)
     match xs[0] {
         None => { return 1 }
-        Some(v) => { return 100 }
+        Some(_) => { return 100 }
     }
     return 0
 }
@@ -174,7 +174,7 @@ import "lib"
 
 func main(os OS) {
     out := os.io()
-    p := lib.New()
+    p := lib.New() _ = p
     out.println("hi")
 }
 `,
@@ -460,7 +460,7 @@ func note(n i64, mut log i64) { log = log + n }
 
 func test_all() {
     match total(3) { Ok(v) => { assert(v == 6, "sum") } Err(_) => { assert(false, "err") } }
-    match total(0 - 3) { Ok(v) => { assert(false, "ok") } Err(e) => { match e { Low(n) => { assert(n == 0 - 3, "low") } High => { assert(false, "high") } } } }
+    match total(0 - 3) { Ok(_) => { assert(false, "ok") } Err(e) => { match e { Low(n) => { assert(n == 0 - 3, "low") } High => { assert(false, "high") } } } }
     var log i64 = 0
     assert((later(true, mut log) ?? 9) == 2, "later")
     assert((later(false, mut log) ?? 9) == 9, "later none")

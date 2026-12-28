@@ -6219,7 +6219,7 @@ func (g *vipergen) specCallExpr(ex *CallExpr) string {
 		}
 	case "map_has":
 		if len(ex.Args) == 2 {
-			return fmt.Sprintf("((%s in domain(%s)) ? 1 : 0)", g.specExpr(ex.Args[1].Expr), g.specExpr(ex.Args[0].Expr))
+			return fmt.Sprintf("(%s in domain(%s))", g.specExpr(ex.Args[1].Expr), g.specExpr(ex.Args[0].Expr))
 		}
 	case "map_get":
 		if len(ex.Args) == 2 {
@@ -6236,7 +6236,7 @@ func (g *vipergen) specCallExpr(ex *CallExpr) string {
 	case "str_eq":
 		if len(ex.Args) == 2 {
 			g.needStr = true
-			return fmt.Sprintf("(((%s) == (%s)) ? 1 : 0)", g.specExpr(ex.Args[0].Expr), g.specExpr(ex.Args[1].Expr))
+			return fmt.Sprintf("((%s) == (%s))", g.specExpr(ex.Args[0].Expr), g.specExpr(ex.Args[1].Expr))
 		}
 	case "str_cmp":
 		if len(ex.Args) == 2 {

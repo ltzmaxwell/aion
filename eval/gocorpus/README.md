@@ -31,7 +31,7 @@ smallest program in which Go still says the same about that line, and writes it 
 | :--- | :--- |
 | `refused E…` | Aion refuses it too, with that message |
 | `accepted, SPEC §…` | It is no mistake in Aion, as that section of SPEC.md decides |
-| `accepted, open: …` | Aion says nothing, and nobody has decided that. Listed in the page about differences |
+| `accepted, open: …` | Aion says nothing, and nobody has decided that. Listed in the page about differences. None today |
 | `nothing learned, …` | Aion refuses the program without the mistake too |
 | `not translated: …` | Why go2ao cannot write it |
 | `not tried, …` | A file with options, for example notes from Go's optimiser, or one with several packages |

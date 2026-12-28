@@ -111,7 +111,7 @@ func TestErrorsUsedOrDroppedOnPurpose(t *testing.T) {
 		"fault()",
 		"opts()",
 		"shared()",
-		"x := opts()",
+		"x := opts()\n_ = x",
 		"r := e()\nif r.IsErr() { out.println(r.Msg) }",
 		"r := res(1)\nif true {\n    match r { Ok(_) => {} Err(_) => {} }\n}",
 		"r := e()\nf := func() bool { return r.IsErr() }\nif f() { out.println(\"bad\") }",
@@ -140,7 +140,7 @@ func TestImportedGenericIsNotJudgedByItsUser(t *testing.T) {
 	const lib = `package lib
 
 type Box[T] struct { V T }
-func (b Box[T]) Skip() i64 { w := b.V
+func (b Box[T]) Skip() i64 { w := b.V _ = w
     return 1 }
 func Each[T, U](xs []T, f func(T) U) i64 {
     var i i64 = 0

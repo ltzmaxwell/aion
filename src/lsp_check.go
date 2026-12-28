@@ -39,6 +39,7 @@ func lowerUnit(f *File) *Diagnostic {
 	if d := checkMethodHomes(f); d != nil {
 		return d
 	}
+	f.unused = unusedVars(f)
 	if d := resolveConsts(f); d != nil {
 		return d
 	}

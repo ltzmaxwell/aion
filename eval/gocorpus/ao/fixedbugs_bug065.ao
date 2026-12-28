@@ -10,4 +10,7 @@ func main() {
     var go_t4 i64 = k
     var go_t5 i64 = l
     var go_t6 i64 = m
+    _ = go_t4
+    _ = go_t5
+    _ = go_t6
 }

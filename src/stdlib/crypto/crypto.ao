@@ -14,7 +14,7 @@ func SignMsg(@secret seed_hex str, msg str) str {
     return ed25519_sign(seed_hex, msg)
 }
 
-func VerifySig(pub_hex str, msg str, sig_hex str) i64 {
+func VerifySig(pub_hex str, msg str, sig_hex str) bool {
     return ed25519_verify(pub_hex, msg, sig_hex)
 }
 

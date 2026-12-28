@@ -667,7 +667,7 @@ func Hid() hid[i64] { return hid[i64]{A: 1} }
 func Read() i64 {
     match hid_from_json[i64]("{\"A\":8}") {
         Ok(v) => { return v.A }
-        Err(e) => { return 0 }
+        Err(_) => { return 0 }
     }
 }
 `)

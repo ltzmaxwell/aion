@@ -413,7 +413,7 @@ func TestSandboxLimitsNetAllowIPv6Match(t *testing.T) {
 func main(os OS) i64 {
     io := os.io()
     n := os.net()
-    fd := n.connect("::1", 9)
+    fd := n.connect("::1", 9) _ = fd
     io.println("connect done")
     return 0
 }

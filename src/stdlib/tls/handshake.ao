@@ -416,7 +416,7 @@ func verify_cert_verify_msg(hs_msg []u8, cert_pubkey []u8, transcript_hash []u8)
     }
     var sig []u8 = tls_slice(body, 4, 4 + slen)
     var to_verify []u8 = tls_cert_verify_input(transcript_hash)
-    return crypto.VerifySig(crypto.BytesToHex(cert_pubkey), bytes_to_str(to_verify), crypto.BytesToHex(sig)) == 1
+    return crypto.VerifySig(crypto.BytesToHex(cert_pubkey), bytes_to_str(to_verify), crypto.BytesToHex(sig))
 }
 
 func build_finished_msg(verify_data []u8) []u8 {

@@ -90,4 +90,5 @@ func test_mutex_box_rwlock_and_semaphore() {
     assert(sem.Available() == 1, "sem avail 1")
     assert(sem.Acquire(), "sem acq after release")
     assert(sem.Release() && sem.Release(), "sem restore")
+    assert(!sem.Release(), "sem full")
 }

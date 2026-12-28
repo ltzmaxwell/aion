@@ -99,24 +99,6 @@ The message says why. A stop ends the whole program: no `defer` runs, and there 
 | `x << n`, `n` 64 or more | gives 0 | stops: `shift count out of range` (§3.3) |
 | more than 2048 calls inside each other | goes on | stops: `stack overflow` (§4.4) |
 
-## A mistake in Go, but Aion says nothing yet
-
-Go refuses these. Aion compiles them, and nobody has decided that it should.
-Do not count on them: a later version may refuse them.
-
-| Mistake | Example | What Aion does |
-| :--- | :--- | :--- |
-| `func init()` | `func init() { load() }` | it is an ordinary function, so nothing calls it (Go does) |
-| a number and a bool stand for each other | `if n { … }`, `f(true)` for an `i64` | not 0 is true; true is 1 |
-| the same case twice | `case 1: … case 1: …` | the first one counts |
-| a value that nobody uses | `x == 1`, `append(a, 0)`, `defer 0` | it is thrown away |
-| a variable that nobody uses | `x := 1` | nothing |
-| _ = f(), where f does not give one value | `_ = f()` | it calls `f` |
-| a field and a method with the same name | `s.B`, `s.B()` | both work |
-| a method for a built-in type | `func (n i64) Twice() i64` | it works |
-| a method named _ | `type I interface { _() }` | nothing |
-| a nil without a type | `nil == nil` | true |
-
 ## Refused by the compiler
 
 You cannot miss these, so this is only a list of what to write.

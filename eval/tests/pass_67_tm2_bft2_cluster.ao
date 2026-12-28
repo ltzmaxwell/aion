@@ -87,7 +87,7 @@ func run_bft_round(
     for pvi < alive_cnt {
         vraw := chan_recv_str(pv_ch)
         v, ok := tm2.p2p_decode_vote(vraw)
-        if ok == 1 && v.vote_type == 1 && v.block_hash == prop.block_hash && map_has(pv_seen, v.val_id) == 0 {
+        if ok == 1 && v.vote_type == 1 && v.block_hash == prop.block_hash && !map_has(pv_seen, v.val_id) {
             if tm2.bft_verify_vote(vs, chain_id, v) == 1 {
                 map_set(mut pv_seen, v.val_id, 1)
                 pv_power = pv_power + tm2.valset_power_of(vs, v.val_id)

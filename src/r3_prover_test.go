@@ -219,7 +219,7 @@ func h() i64 {
     if c {
         x = 0
         var x i64 = 5
-        x = 6
+        x = 6 _ = x
     }
     return x
 }
@@ -229,7 +229,7 @@ func h() i64 {
     region r {
         x = a
         var x i64 = 5
-        x = 6
+        x = 6 _ = x
     }
     return 10 / x // #keep
 }
@@ -240,7 +240,7 @@ func h() i64 {
     for i < n {
         x = a
         var x i64 = 5
-        x = 6
+        x = 6 _ = x
         i = i + 1
     }
     return 10 / x // #keep
@@ -265,7 +265,7 @@ func f() i64 {
             d = v
             return 0 })
         var d i64 = 3
-        d = 4
+        d = 4 _ = d
     }
     return 10 / d // #keep
 }
@@ -277,7 +277,7 @@ func f() i64 {
     if true {
        x = a
        var x i64 = 2
-       x = 3
+       x = 3 _ = x
     }
     return x
 }
@@ -296,7 +296,7 @@ func f() i64 {
 	{"P5/after_block", `func f(x i64, c bool) i64 {
     if c {
         var x u8 = 3
-        x = 4
+        x = 4 _ = x
     }
     return x + 1 // #keep
 }

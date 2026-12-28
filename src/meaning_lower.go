@@ -17,6 +17,9 @@ func checkAndLowerEx(f *File, strictCaps bool) *Diagnostic {
 	if d := checkClosureCopies(f); d != nil {
 		return d
 	}
+	if len(f.unused) > 0 {
+		return f.unused[0]
+	}
 	if fileHasTryOrCoalesce(f) {
 		if d := lowerTry(f); d != nil {
 			return d
@@ -1561,7 +1564,8 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		"ed25519_pubkey", "ed25519_sign", "args_get", "file_read_text", "env_get",
 		"http_get", "tcp_peer_addr", "tcp_read", "chan_recv_str":
 		return "str"
-	case "is_nil", "f64_is_nan", "f64_is_inf", "env_has":
+	case "is_nil", "f64_is_nan", "f64_is_inf", "env_has", "map_has", "str_eq", "file_exists", "ed25519_verify",
+		"sig_shutdown_requested":
 		return "bool"
 	case "f32_from_bits":
 		return "f32"

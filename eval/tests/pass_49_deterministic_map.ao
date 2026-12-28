@@ -1,6 +1,14 @@
 package main
 
 // M21 Gate 73: Deterministic ordered Map[str, i64] & Map[str, str] + sha256_hex (0 leaks).
+// bit is the number that stands for b in the output.
+func bit(b bool) i64 {
+    if b {
+        return 1
+    }
+    return 0
+}
+
 func main() i64 {
     var m1 = make(Map[str, i64])
     map_set(mut m1, "charlie", 30)
@@ -63,8 +71,8 @@ func main() i64 {
     print_str(" len=")
     print_i64(len(m1))
     print_str(" has=")
-    print_i64(has_bob)
-    print_i64(has_tmp)
+    print_i64(bit(has_bob))
+    print_i64(bit(has_tmp))
     print_str(" host=")
     print_str(map_get(hdrs, "host"))
     print_str(" ct=")

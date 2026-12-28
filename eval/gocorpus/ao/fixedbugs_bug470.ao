@@ -5,6 +5,8 @@ const F64 f64 = 0.01
 func main() {
     var F f64 = 0.009999999776482582
     if (F != 0.009999999776482582) {
+        _ = F
+        _ = 0.009999999776482582
         print_str(("F=" + "<go2ao: verb g>" + ", want " + "<go2ao: verb g>"))
         assert(false, "panic")
     }

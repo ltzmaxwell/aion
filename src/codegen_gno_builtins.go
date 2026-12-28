@@ -44,11 +44,8 @@ var gnoBuiltinSrc = map[string]string{
 	return hex.EncodeToString(h[:])
 }
 `,
-	"str_eq": `func _aion_str_eq(a, b string) int64 {
-	if a == b {
-		return 1
-	}
-	return 0
+	"str_eq": `func _aion_str_eq(a, b string) bool {
+	return a == b
 }
 `,
 	"str_cmp": `func _aion_str_cmp(a, b string) int64 {

@@ -2,7 +2,9 @@
 // Copyright The Go Authors; BSD licence in ../LICENSE.
 func frexp() (i64, f64) {
     var a i64 = 0
+    _ = a
     var b f64 = 0.0
+    _ = b
     return 1, 2.0
 }
 func main() {
@@ -11,4 +13,6 @@ func main() {
     var v_b1 f64 = go_t4
     var go_t5 i64 = v_a1
     var go_t6 f64 = v_b1
+    _ = go_t5
+    _ = go_t6
 }

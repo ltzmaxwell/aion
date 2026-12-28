@@ -8,6 +8,7 @@ func boolInt32(b bool) i32 {
 }
 func f(left u16, right i32) u16 {
     var r u16 = 0
+    _ = r
     return u16(i64(left) >> i64(right))
 }
 func main() {

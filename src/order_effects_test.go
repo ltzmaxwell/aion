@@ -48,7 +48,7 @@ func wr(mut p i64, v i64) i64 {
 }
 
 func main() i64 {
-	var x i64 = 1
+	var x i64 = 1 _ = x
 	var y i64 = 1
 `+body+`
 	return x + y
@@ -163,7 +163,7 @@ func pick(mut x i64) i64 {
 }
 
 func main() i64 {
-	var x i64 = 1
+	var x i64 = 1 _ = x
 `
 	cases := []struct{ name, body, want string }{
 		{"defer", "show(late())", "1;22;10;"},

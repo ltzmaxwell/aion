@@ -282,7 +282,7 @@ func randomProgram(kind string, seed int64, i int, path string) (src, own string
 		if kind == "straight" && strings.Contains(body, " for ") {
 			return "", "" // Viper knows a loop only by its invariant, so it can say less there
 		}
-		if kept, why := settleCase(path, body); why == "" {
+		if kept, why := settleCase(path, useEverything(body)); why == "" {
 			return fuzzPreamble + kept + "func main() i64 { return 0 }\n", fmt.Sprintf("c%d", i)
 		}
 	case "rules":
@@ -292,6 +292,7 @@ func randomProgram(kind string, seed int64, i int, path string) (src, own string
 		g := &stopGen{r: rand.New(rand.NewSource(seed))}
 		for try := 0; try < 400; try++ {
 			text, _ := g.fn(i)
+			text = useEverything(text)
 			if _, body, _ := strings.Cut(text, "\n{\n"); regexp.MustCompile(`\b[rq]\b|defer`).MatchString(body) {
 				continue // Viper refuses reads through a second name for an object
 			}

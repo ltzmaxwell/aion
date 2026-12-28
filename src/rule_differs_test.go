@@ -439,13 +439,16 @@ func main() { fmt.Println(ok(1, 2, 10), ok(9, 2, 10)) }
 func TestEmitGnoMapHasRefValue(t *testing.T) {
 	src := `package main
 type Box struct { v i64 }
-func has_key(m Map[str, Ref[Box]], k str) i64 {
+func has_key(m Map[str, Ref[Box]], k str) bool {
     return map_has(m, k)
 }
 func main() i64 {
     var m Map[str, Ref[Box]] = make(Map[str, Ref[Box]])
     map_set(mut m, "a", new(Box{v: 7}))
-    return has_key(m, "a")
+    if has_key(m, "a") {
+        return 1
+    }
+    return 0
 }
 `
 	harness := `package main
@@ -459,8 +462,8 @@ func main() {
 	if err != nil {
 		t.Fatalf("emit-gno / go run: %v\n%s", err, out)
 	}
-	if strings.TrimSpace(out) != "1 0" {
-		t.Fatalf("got %q, want %q", out, "1 0")
+	if strings.TrimSpace(out) != "true false" {
+		t.Fatalf("got %q, want %q", out, "true false")
 	}
 }
 

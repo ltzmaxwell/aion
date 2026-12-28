@@ -288,7 +288,7 @@ func (s mut Set[K]) Remove(k K) {
 }
 
 func (s Set[K]) Has(k K) bool {
-    return map_has(s.m, k) != 0
+    return map_has(s.m, k)
 }
 
 func (s Set[K]) Count() i64 {
@@ -325,7 +325,7 @@ func SetIntersect[K](a Set[K], b Set[K]) Set[K] {
     var ka []K = map_keys(a.m)
     var i i64 = 0
     for i < len(ka) {
-        if map_has(b.m, ka[i]) != 0 {
+        if map_has(b.m, ka[i]) {
             map_set(mut out.m, ka[i], 1)
         }
         i++
@@ -338,7 +338,7 @@ func SetDiff[K](a Set[K], b Set[K]) Set[K] {
     var ka []K = map_keys(a.m)
     var i i64 = 0
     for i < len(ka) {
-        if map_has(b.m, ka[i]) == 0 {
+        if !map_has(b.m, ka[i]) {
             map_set(mut out.m, ka[i], 1)
         }
         i++
@@ -350,7 +350,7 @@ func SetIsSubset[K](a Set[K], b Set[K]) bool {
     var ka []K = map_keys(a.m)
     var i i64 = 0
     for i < len(ka) {
-        if map_has(b.m, ka[i]) == 0 {
+        if !map_has(b.m, ka[i]) {
             return false
         }
         i++

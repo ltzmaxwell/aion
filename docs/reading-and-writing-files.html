@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Aion by Example: Reading &amp; Writing Files</title>
+  <link rel="icon" type="image/png" href="assets/aion-favicon.png">
   <link rel="stylesheet" href="site.css">
 </head>
 <body>
@@ -36,10 +37,15 @@
         i++
     }
     <span class="kw">return</span> count
+}</pre></td></tr><tr><td class="docs"><p>yes_no is b as a word.</p></td><td class="code"><pre><span class="kw">func</span> yes_no(b <span class="ty">bool</span>) <span class="ty">str</span> {
+    <span class="kw">if</span> b {
+        <span class="kw">return</span> <span class="st">&quot;yes&quot;</span>
+    }
+    <span class="kw">return</span> <span class="st">&quot;no&quot;</span>
 }
 
 <span class="kw">func</span> main() <span class="ty">i64</span> {</pre></td></tr><tr><td class="docs"><p>Use a deterministic scratch log path; append two entries and inspect it.</p></td><td class="code"><pre>    path := <span class="st">&quot;/tmp/aion_example_35_log.txt&quot;</span>
-    <span class="kw">if</span> file_exists(path) == <span class="nm">0</span> {
+    <span class="kw">if</span> !file_exists(path) {
         file_append_line(path, <span class="st">&quot;tx:1:mint:alice:500&quot;</span>)
         file_append_line(path, <span class="st">&quot;tx:2:send:alice:bob:125&quot;</span>)
     }
@@ -50,7 +56,7 @@
     first_nl := str_find(content, <span class="st">&quot;\n&quot;</span>)
     first_line := content[<span class="nm">0</span>:first_nl]
 
-    print_str(<span class="st">&quot;exists=&quot;</span> + i64_to_str(exists) + <span class="st">&quot; bytes=&quot;</span> + i64_to_str(nbytes) + <span class="st">&quot; lines=&quot;</span> + i64_to_str(count_lines(content)) + <span class="st">&quot;\n&quot;</span>)
+    print_str(<span class="st">&quot;exists=&quot;</span> + yes_no(exists) + <span class="st">&quot; bytes=&quot;</span> + i64_to_str(nbytes) + <span class="st">&quot; lines=&quot;</span> + i64_to_str(count_lines(content)) + <span class="st">&quot;\n&quot;</span>)
     print_str(<span class="st">&quot;first=&quot;</span> + first_line + <span class="st">&quot;\n&quot;</span>)
     <span class="kw">return</span> <span class="nm">0</span>
 }</pre></td></tr>
@@ -58,7 +64,7 @@
   </table>
 
   <div class="terminal"><pre><span class="cmd">$ aionc build examples/35_file_io.ao -o app &amp;&amp; ./app</span>
-exists=1 bytes=44 lines=2
+exists=yes bytes=44 lines=2
 first=tx:1:mint:alice:500</pre></div>
 
   <div class="pager">
@@ -72,7 +78,7 @@ first=tx:1:mint:alice:500</pre></div>
   </footer>
 </div>
 <script>
-const RAW_CODE = "// Aion's zero-dependency file IO builtins support append-only\n// transaction logs (`file_append_line`), text reads (`file_read_text`),\n// existence checks (`file_exists`), and raw byte reads (`file_len`).\npackage main\n\nfunc count_lines(text str) i64 {\n    var count i64 = 0\n    var i i64 = 0\n    for i < len(text) {\n        if text[i] == 10 {\n            count++\n        }\n        i++\n    }\n    return count\n}\n\nfunc main() i64 {\n    // Use a deterministic scratch log path; append two entries and inspect it.\n    path := \"/tmp/aion_example_35_log.txt\"\n    if file_exists(path) == 0 {\n        file_append_line(path, \"tx:1:mint:alice:500\")\n        file_append_line(path, \"tx:2:send:alice:bob:125\")\n    }\n\n    exists := file_exists(path)\n    nbytes := file_len(path)\n    content := file_read_text(path)\n    first_nl := str_find(content, \"\\n\")\n    first_line := content[0:first_nl]\n\n    print_str(\"exists=\" + i64_to_str(exists) + \" bytes=\" + i64_to_str(nbytes) + \" lines=\" + i64_to_str(count_lines(content)) + \"\\n\")\n    print_str(\"first=\" + first_line + \"\\n\")\n    return 0\n}\n";
+const RAW_CODE = "// Aion's zero-dependency file IO builtins support append-only\n// transaction logs (`file_append_line`), text reads (`file_read_text`),\n// existence checks (`file_exists`), and raw byte reads (`file_len`).\npackage main\n\nfunc count_lines(text str) i64 {\n    var count i64 = 0\n    var i i64 = 0\n    for i < len(text) {\n        if text[i] == 10 {\n            count++\n        }\n        i++\n    }\n    return count\n}\n\n// yes_no is b as a word.\nfunc yes_no(b bool) str {\n    if b {\n        return \"yes\"\n    }\n    return \"no\"\n}\n\nfunc main() i64 {\n    // Use a deterministic scratch log path; append two entries and inspect it.\n    path := \"/tmp/aion_example_35_log.txt\"\n    if !file_exists(path) {\n        file_append_line(path, \"tx:1:mint:alice:500\")\n        file_append_line(path, \"tx:2:send:alice:bob:125\")\n    }\n\n    exists := file_exists(path)\n    nbytes := file_len(path)\n    content := file_read_text(path)\n    first_nl := str_find(content, \"\\n\")\n    first_line := content[0:first_nl]\n\n    print_str(\"exists=\" + yes_no(exists) + \" bytes=\" + i64_to_str(nbytes) + \" lines=\" + i64_to_str(count_lines(content)) + \"\\n\")\n    print_str(\"first=\" + first_line + \"\\n\")\n    return 0\n}\n";
 document.getElementById("copy-btn").addEventListener("click", function() {
   navigator.clipboard.writeText(RAW_CODE);
   this.textContent = "Copied!";

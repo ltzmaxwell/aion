@@ -71,11 +71,12 @@ func Translate(name string, src []byte) (out string, err error) {
 
 func newTranslator(fset *token.FileSet, info *types.Info) *translator {
 	return &translator{fset: fset, info: info, names: map[types.Object]string{}, used: map[string]bool{}, helpers: map[string]string{},
-		assigned: map[types.Object]bool{}, elems: map[types.Object]bool{}, open: map[types.Type]bool{}}
+		assigned: map[types.Object]bool{}, reads: map[types.Object]bool{}, elems: map[types.Object]bool{}, open: map[types.Type]bool{}}
 }
 
 type translator struct {
 	loose    bool // the program has a mistake, which must stay: see loose.go
+	unread   bool // loose: the mistake is a variable that nothing reads
 	fset     *token.FileSet
 	info     *types.Info
 	pkg      *types.Package
@@ -83,6 +84,7 @@ type translator struct {
 	used     map[string]bool
 	helpers  map[string]string     // helper functions the output needs, by name
 	assigned map[types.Object]bool // the variable itself gets a new value
+	reads    map[types.Object]bool // something in the translation reads it
 	elems    map[types.Object]bool // an element behind it does
 	types    strings.Builder       // types declared inside functions, moved to the top
 	out      strings.Builder
@@ -282,6 +284,7 @@ func (t *translator) file(f *ast.File) string {
 		delete(t.used, name)
 		t.name(obj)
 	}
+	t.findReads(f)
 	ast.Inspect(f, func(n ast.Node) bool {
 		mark := func(e ast.Expr) {
 			for {
@@ -404,6 +407,46 @@ func (t *translator) mainVars() {
 		} else {
 			t.multi(ids[0], ids, in.Rhs, true)
 		}
+	}
+}
+
+// findReads fills t.reads. `x = 1` does not read x, and a constant such as `len("a")` reads nothing.
+func (t *translator) findReads(f *ast.File) {
+	targets := map[*ast.Ident]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if e, ok := n.(ast.Expr); ok && t.info.Types[e].Value != nil && !t.loose {
+			return false
+		}
+		var lhs []ast.Expr
+		switch s := n.(type) {
+		case *ast.AssignStmt:
+			if s.Tok == token.ASSIGN {
+				lhs = s.Lhs
+			}
+		case *ast.RangeStmt:
+			lhs = []ast.Expr{s.Key, s.Value}
+		case *ast.Ident:
+			if o := t.info.Uses[s]; o != nil && !targets[s] {
+				t.reads[o] = true
+			}
+		}
+		for _, l := range lhs {
+			if l == nil {
+				continue
+			}
+			if id, ok := unparen(l).(*ast.Ident); ok {
+				targets[id] = true
+			}
+		}
+		return true
+	})
+}
+
+// keep writes `_ = x` for a variable that nothing reads: Go allows that for a package variable
+// and a named result, Aion for none.
+func (t *translator) keep(o types.Object) {
+	if !t.reads[o] && !t.unread {
+		t.line("_ = %s", t.name(o))
 	}
 }
 
@@ -660,6 +703,7 @@ func (t *translator) funcParts(n ast.Node, ft *ast.FuncType, sig *types.Signatur
 				}
 				in := t.temp()
 				t.line("var %s %s = %s", name, ty, in)
+				t.keep(o)
 				name = in
 			}
 			ps = append(ps, name+" "+ty)
@@ -678,6 +722,9 @@ func (t *translator) funcParts(n ast.Node, ft *ast.FuncType, sig *types.Signatur
 				ty := t.info.TypeOf(f.Type)
 				t.fn.named = append(t.fn.named, name)
 				t.line("var %s %s = %s", name, t.typ(f, ty), t.zero(f, ty))
+				if !bareReturn(body) && (id.Name == "_" || !t.reads[t.info.Defs[id]]) {
+					t.line("_ = %s", name)
+				}
 			}
 		}
 	}
@@ -693,6 +740,20 @@ func (t *translator) funcParts(n ast.Node, ft *ast.FuncType, sig *types.Signatur
 	text := t.out.String()
 	t.out, t.loops, t.fn, t.depth = saved, savedLoops, savedFn, savedDepth
 	return strings.Join(ps, ", "), text
+}
+
+// bareReturn reports whether body has a `return` that gives the named results.
+func bareReturn(body *ast.BlockStmt) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if _, lit := n.(*ast.FuncLit); lit {
+			return false
+		}
+		r, ok := n.(*ast.ReturnStmt)
+		found = found || ok && len(r.Results) == 0
+		return !found
+	})
+	return found
 }
 
 func isReturn(s ast.Stmt) bool { _, ok := s.(*ast.ReturnStmt); return ok }

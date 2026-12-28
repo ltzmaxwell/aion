@@ -4,6 +4,8 @@ func main() {
     var want i32 = 4119272
     var got i32 = foo(1)
     if (want != got) {
+        _ = want
+        _ = got
         print_str(("want " + "<go2ao: verb x>" + ", got " + "<go2ao: verb x>"))
         assert(false, "panic")
     }

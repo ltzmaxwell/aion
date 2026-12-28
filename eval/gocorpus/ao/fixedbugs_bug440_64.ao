@@ -11,7 +11,9 @@ func main() {
 }
 func splitContractIndex(ce u64) (u32, u64) {
     var v_index1 u32 = 0
+    _ = v_index1
     var v_offset1 u64 = 0
+    _ = v_offset1
     var h u32 = u32(ce)
     return u32(i64(h) >> i64(5)), (ce + 1)
 }

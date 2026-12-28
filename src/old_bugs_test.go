@@ -49,12 +49,12 @@ func (p Pair[A, B]) First() A { return p.a }
 func first[T any](o Option[T], d T) T { return o ?? d }
 func fa[A any, B any](p Pair[A, B]) A { return p.a }
 func fb[A any, B any](p Pair[A, B]) B { return p.b }
-func okOr[T any, E any](r Result[T, E], d T) T { match r { Ok(v) => { return v } Err(e) => { return d } } }
+func okOr[T any, E any](r Result[T, E], d T) T { match r { Ok(v) => { return v } Err(_) => { return d } } }
 func main() i64 {
 	p := Pair[Map[str, i64], []Ref[Node]]{a: make(Map[str, i64]), b: []Ref[Node]{new(Node{v: 6})}}
 	xs := fb(p)
 	print_i64(xs[0].v)
-	m := fa(p)
+	m := fa(p) _ = m
 	print_i64(len(xs))
 	q := Pair[Pair[i64, str], func(i64) i64]{a: Pair[i64, str]{a: 3, b: "x"}, b: func(x i64) i64 { return x + 1 }}
 	print_i64(fa(q).a)
@@ -397,7 +397,7 @@ func TestGnoproveAssumesNoNil(t *testing.T) {
 		{"func f(l Ref[L]) i64 ensures result == 1 { if is_nil(l) { return 2 } return 1 }", false},
 		{"func f(l Ref[L]) i64 ensures result == 1 { var z Ref[L] = nil if l == z { return 2 } return 1 }", false},
 		{"func f(xs []i64) []i64 ensures result != nil { return xs }", false},
-		{"func f(l Ref[L]) i64 ensures result == 1 { x := one(l) return 1 }", false},
+		{"func f(l Ref[L]) i64 ensures result == 1 { _ = one(l) return 1 }", false},
 		{"func f(l Ref[L], m Ref[L]) i64 requires !is_nil(l) ensures result == 1 { if true { l := m if l == nil { return 2 } } return 1 }", false},
 		{"func f(l Ref[L]) i64 ensures result >= 0 { if l == nil { return 0 } if l.n > 0 { return l.n } return 1 }", true},
 		{"func f(l Ref[L]) i64 requires !is_nil(l) ensures result == l.n { if is_nil(l) { return 0 } return one(l) }", true},
@@ -458,7 +458,7 @@ func none(mut q []i64, c bool) requires len(q) == 1 ensures len(q) == 1 && (!c |
     q[0] = 4
 }
 func loop(mut q []i64) requires len(q) == 1 ensures len(q) == 1 && q[0] == 3 {
-    for i := range []i64{4, 5, 6} { defer q[0] = q[0] + 1 }
+    for range []i64{4, 5, 6} { defer q[0] = q[0] + 1 }
     q[0] = 0
 }
 func prog(k i64) i64 {

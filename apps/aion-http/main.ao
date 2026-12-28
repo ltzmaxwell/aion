@@ -13,7 +13,7 @@ func main() i64 {
     var pipe_mode i64 = 0
     var port i64 = 8080
     if args_len() >= 2 {
-        if str_eq(args_get(1), "--pipe") == 1 {
+        if str_eq(args_get(1), "--pipe") {
             pipe_mode = 1
         } else {
             port = str_to_i64(args_get(1))

@@ -15,14 +15,14 @@ func TestStrictCapsImportedShadowedBuiltin(t *testing.T) {
 	t.Setenv("AION_B2_SECRET", "SUPER_SECRET_KEY")
 	bodies := map[string]string{
 		"dead block": `    if false {
-        var env_get = 0
-        var print_str = 0
+        var env_get = 0 _ = env_get
+        var print_str = 0 _ = print_str
     }
     print_str(env_get("AION_B2_SECRET"))
     return 0`,
 		"closure param": `    var f = func(env_get str, print_str str) str {
         return env_get
-    }
+    } _ = f
     print_str(env_get("AION_B2_SECRET"))
     return 0`,
 	}

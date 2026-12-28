@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"strconv"
 	"strings"
 )
 
@@ -73,6 +74,15 @@ func (c *Checker) typeErr(sp Span, format string, args ...any) *Diagnostic {
 		return nil
 	}
 	return diagAt(c.file, sp, "E200_TYPE_ERROR", fmt.Sprintf(format, args...))
+}
+
+// typeHint is typeErr with a suggestion.
+func (c *Checker) typeHint(hint string, sp Span, format string, args ...any) *Diagnostic {
+	d := c.typeErr(sp, format, args...)
+	if d != nil {
+		d.SuggestedEdit = hint
+	}
+	return d
 }
 
 // inFile makes diagnostics name the file a declaration came from.
@@ -192,15 +202,24 @@ func arithType(l, r Expr, lt, rt string) string {
 	return "i64"
 }
 
-func isCondType(name string) bool { return name == "bool" || isIntType(name) }
+// boolHint says how to make a condition of a value of type name.
+func boolHint(name string) string {
+	switch {
+	case isNumType(name):
+		return "compare it: `x != 0`"
+	case name == "str":
+		return "compare it: `s != \"\"`"
+	}
+	return ""
+}
 
-// checkCond accepts a bool, or an integer where non-zero means true.
+// checkCond accepts only a bool, as Go does.
 func (c *Checker) checkCond(e Expr, where string) *Diagnostic {
 	ty, err := c.checkExpr(e)
-	if err != nil || isCondType(ty.Name) {
+	if err != nil || ty.Name == "bool" {
 		return err
 	}
-	return c.typeErr(e.exprSpan(), "%s must be a bool, not %s", where, formatTypeRefShort(ty))
+	return c.typeHint(boolHint(ty.Name), e.exprSpan(), "%s must be a bool, not %s", where, formatTypeRefShort(ty))
 }
 
 // checkIndexValue accepts any integer as an index or slice bound.
@@ -269,16 +288,16 @@ func (c *Checker) nullable(t TypeRef) bool {
 }
 
 func (c *Checker) unaryType(ex *UnaryExpr, ty TypeRef) (TypeRef, *Diagnostic) {
-	ok := isNumType(ty.Name)
+	ok, hint := isNumType(ty.Name), ""
 	if ex.Op == "!" {
-		ok = isCondType(ty.Name)
+		ok, hint = ty.Name == "bool", strings.Replace(boolHint(ty.Name), "!=", "==", 1)
 		ty = TypeRef{Name: "bool", Span: ex.Span}
 	}
 	if !ok {
 		if c.exprTypes[ex.X].Name == "Ref" {
 			return ty, c.refAddrDiag(ex.Span, fmt.Sprintf("operator %s is not defined on Ref[T]", ex.Op))
 		}
-		return ty, c.typeErr(ex.Span, "operator %s does not apply to %s", ex.Op, formatTypeRefShort(c.exprTypes[ex.X]))
+		return ty, c.typeHint(hint, ex.Span, "operator %s does not apply to %s", ex.Op, formatTypeRefShort(c.exprTypes[ex.X]))
 	}
 	return ty, nil
 }
@@ -310,8 +329,12 @@ func (c *Checker) binaryType(ex *BinaryExpr, lt, rt TypeRef) (TypeRef, *Diagnost
 	}
 	switch ex.Op {
 	case "&&", "||", "==>":
-		if !isCondType(l) || !isCondType(r) {
-			return boolTy, bad("")
+		if l != "bool" || r != "bool" {
+			hint := boolHint(l)
+			if l == "bool" {
+				hint = boolHint(r)
+			}
+			return boolTy, bad(hint)
 		}
 		return boolTy, nil
 	case "<", "<=", ">", ">=":
@@ -326,11 +349,15 @@ func (c *Checker) binaryType(ex *BinaryExpr, lt, rt TypeRef) (TypeRef, *Diagnost
 	case "==", "!=":
 		switch {
 		case nums, l == "str" && r == "str", l == "bool" && r == "bool":
+		case l == "nil" && r == "nil":
+			return boolTy, bad("a `nil` needs a typed value on the other side")
 		case l == "nil" && c.nullable(rt), r == "nil" && c.nullable(lt):
 			c.noteNil(ex.Left, rt)
 			c.noteNil(ex.Right, lt)
 		case l == r && (l == "Ref" || l == "Chan" || l == "Mutex") && lt.DType == rt.DType:
 		case isCapType(l) && l == r:
+		case l == "bool" && isNumType(r), r == "bool" && isNumType(l):
+			return boolTy, bad("a bool is not a number: write `b` for `b == 1`, and `!b` for `b == 0`")
 		default:
 			return boolTy, bad("compare the parts (fields, elements, `match` arms) instead")
 		}
@@ -491,7 +518,7 @@ func (c *Checker) checkArgWords(name, words string, args []CallArg, types []Type
 				return c.typeErr(args[i].Span, "%s: the expression has no value", where)
 			}
 		case "num":
-			if !isNumType(types[i].Name) && types[i].Name != "bool" {
+			if !isNumType(types[i].Name) {
 				return c.typeErr(args[i].Span, "%s must be a number, not %s", where, formatTypeRefShort(types[i]))
 			}
 		default:
@@ -544,8 +571,8 @@ func (c *Checker) checkBuiltinArgs(ex *CallExpr, types []TypeRef) *Diagnostic {
 		if len(types) == 0 || len(types) > 2 {
 			return c.typeErr(ex.Span, "assert expects a condition and an optional message")
 		}
-		if !isCondType(types[0].Name) {
-			return c.typeErr(ex.Args[0].Span, "assert condition must be a bool, not %s", formatTypeRefShort(types[0]))
+		if types[0].Name != "bool" {
+			return c.typeHint(boolHint(types[0].Name), ex.Args[0].Span, "assert condition must be a bool, not %s", formatTypeRefShort(types[0]))
 		}
 		if len(types) == 2 && types[1].Name != "str" {
 			return c.typeErr(ex.Args[1].Span, "assert message must be a str, not %s", formatTypeRefShort(types[1]))
@@ -2707,12 +2734,15 @@ func (c *Checker) checkAssignType(got, want TypeRef, sp Span, where string) *Dia
 			return mismatch("")
 		}
 	case "bool":
-		if got.Name != "bool" && !isIntType(got.Name) {
-			return mismatch("")
+		if got.Name != "bool" {
+			return mismatch(boolHint(got.Name))
 		}
 	default:
 		if isIntType(want.Name) || want.Name == "f32" || want.Name == "f64" {
-			if !isIntType(got.Name) && got.Name != "f32" && got.Name != "f64" && got.Name != "bool" {
+			if got.Name == "bool" {
+				return mismatch("choose the number with an `if`")
+			}
+			if !isNumType(got.Name) {
 				return mismatch("")
 			}
 			return nil
@@ -2949,9 +2979,14 @@ func (c *Checker) checkBuiltinSlots(callee string, args []CallArg, argTypes []Ty
 	switch callee {
 	case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64":
 		for i, at := range argTypes {
-			if at.Name != "" && !isIntType(at.Name) && at.Name != "f32" && at.Name != "f64" && at.Name != "bool" {
+			if at.Name == "bool" {
 				return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: args[i].Span,
-					Message: fmt.Sprintf("cannot convert %s to %s: only numbers and bool convert (a heap value's address differs per run)", formatTypeRefShort(at), callee)}
+					Message:       fmt.Sprintf("cannot convert bool to %s: a bool is not a number", callee),
+					SuggestedEdit: "choose the number with an `if`"}
+			}
+			if at.Name != "" && !isNumType(at.Name) {
+				return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: args[i].Span,
+					Message: fmt.Sprintf("cannot convert %s to %s: only numbers convert (a heap value's address differs per run)", formatTypeRefShort(at), callee)}
 			}
 		}
 	case "chan_send", "chan_try_send", "mutex_set":
@@ -3754,8 +3789,13 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 
 	case *AssignStmt:
 		if s.Name == "_" {
-			c.wholeCall, _ = s.Value.(*CallExpr)
-			_, err := c.checkExpr(s.Value)
+			ty, err := c.checkExpr(s.Value)
+			if err == nil && isVoid(ty) {
+				err = c.typeHint("write the call alone, without `_ =`", s.Span, "assignment to _: the expression has no value")
+			}
+			if err == nil && ty.Name == "nil" {
+				err = c.typeErr(s.Span, "assignment to _: `nil` has no type here")
+			}
 			return err
 		}
 		vi, ok := c.vars[s.Name]
@@ -4262,6 +4302,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		}
 		c.breakable++
 		defer func() { c.breakable-- }()
+		seen := map[string]Span{}
 		for _, sc := range s.Cases {
 			for _, v := range sc.Values {
 				if err := c.checkNoGhostInExpr(v, "non-ghost switch case"); err != nil {
@@ -4278,6 +4319,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 					return err
 				}
 				if _, err := c.binaryType(&BinaryExpr{Op: "==", Left: s.Expr, Right: v, Span: v.exprSpan()}, scrut, vty); err != nil {
+					return err
+				}
+				if err := c.checkCaseOnce(v, seen); err != nil {
 					return err
 				}
 			}
@@ -4515,9 +4559,58 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if err != nil {
 			return err
 		}
-		return c.checkErrorDropped(s, ty)
+		if err := c.checkErrorDropped(s, ty); err != nil {
+			return err
+		}
+		return c.checkValueUsed(s)
 	}
 	return nil
+}
+
+// checkCaseOnce refuses a constant that an earlier case of the same switch has too.
+func (c *Checker) checkCaseOnce(v Expr, seen map[string]Span) *Diagnostic {
+	val, isConst, _ := evalConstExpr(v, nil, 0, false)
+	if !isConst {
+		return nil
+	}
+	var key string
+	switch val.kind {
+	case ckInt:
+		key = val.num.String()
+	case ckFloat:
+		key = floatText(val.fval)
+		if val.fval == math.Trunc(val.fval) {
+			key = new(big.Float).SetFloat64(val.fval).Text('f', 0)
+		}
+	case ckStr:
+		key = strconv.Quote(val.sval)
+	case ckBool:
+		key = strconv.FormatBool(val.bval)
+	}
+	if prev, dup := seen[key]; dup {
+		return c.typeErr(v.exprSpan(), "duplicate case %s (first at line %d), which can never run", key, prev.Line)
+	}
+	seen[key] = v.exprSpan()
+	return nil
+}
+
+// checkValueUsed refuses a statement that only computes a value. Which calls count is Go's list.
+func (c *Checker) checkValueUsed(s *ExprStmt) *Diagnostic {
+	switch e := s.Expr.(type) {
+	case *TryExpr, *CoalesceExpr:
+		return nil
+	case *CallExpr:
+		switch name := e.Callee; {
+		case c.funcs[name] != nil || c.vars[name] != nil:
+			return nil
+		case isNumType(name), name == "len", name == "cap", name == "append", name == "new", name == sliceLit, strings.HasPrefix(name, "make_"):
+		case name == "map_get", name == "map_has", name == "str_eq", name == "str_cmp", name == "str_concat", name == "str_slice",
+			name == "str_byte", name == "bytes_to_str", name == "str_to_bytes": // operators and conversions in Go
+		default:
+			return nil
+		}
+	}
+	return c.typeHint("use it, remove it, or write `_ = ...` to drop it on purpose", s.Span, "nothing uses this value")
 }
 
 // blockExits reports whether control can never reach the end of stmts.
@@ -6176,7 +6269,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{Name: weakCell, Span: ex.Span}, nil
 		case weakGet:
 			return argTypes[1], nil
-		case "is_nil":
+		case "is_nil", "map_has", "str_eq", "file_exists", "ed25519_verify", "sig_shutdown_requested":
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
 		case "str_cmp":
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
@@ -6184,7 +6277,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{Name: "str", Span: ex.Span}, nil
 		case "env_has":
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
-		case "sig_trap_shutdown", "sig_shutdown_requested", "file_rename", "file_remove", "dir_mkdir_all":
+		case "sig_trap_shutdown", "file_rename", "file_remove", "dir_mkdir_all":
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "thread_spawn":
 			if len(argTypes) >= 1 {
@@ -6311,7 +6404,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				return TypeRef{}, err
 			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
-		case "ed25519_verify", "proof_assert", "unfold", "fold":
+		case "proof_assert", "unfold", "fold":
 			if ex.Callee == "proof_assert" {
 				for _, a := range ex.Args {
 					if err := c.checkContractExprPurity(a.Expr, "proof_assert", nil); err != nil {
@@ -6365,8 +6458,6 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				key, _, _ = strings.Cut(argTypes[0].DType, ":")
 			}
 			return TypeRef{Name: "Slice", DType: key, Span: ex.Span}, nil
-		case "map_has":
-			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "make_slice_u8", "slice_u8", "str_to_bytes", "file_pread", "csprng_bytes":
 			return TypeRef{Name: "Slice", DType: "u8", Span: ex.Span}, nil
 		case "make_slice_i64", "slice_i64":
@@ -6890,7 +6981,7 @@ func (c *Checker) checkRecursiveValueTypes(f *File) *Diagnostic {
 type builtinSig struct{ args, ret string }
 
 var builtinSigs = map[string]builtinSig{
-	"str_cmp": {"str str", "i64"}, "str_eq": {"str str", "i64"}, "str_concat": {"str str", "str"},
+	"str_cmp": {"str str", "i64"}, "str_eq": {"str str", "bool"}, "str_concat": {"str str", "str"},
 	"str_slice": {"str i64 i64", "str"}, "str_find": {"str str", "i64"}, "str_byte": {"str i64", "i64"},
 	"i64_to_str": {"i64", "str"}, "str_to_i64": {"str", "i64"},
 	"str_to_bytes": {"str", "bytes"}, "bytes_to_str": {"bytes", "str"},
@@ -6902,9 +6993,9 @@ var builtinSigs = map[string]builtinSig{
 	"wrap_add": {"i64 i64", "i64"}, "wrap_sub": {"i64 i64", "i64"}, "wrap_mul": {"i64 i64", "i64"},
 	"args_len": {"", "i64"}, "args_get": {"i64", "str"}, "env_get": {"str", "str"}, "env_has": {"str", "bool"},
 	"sha256_hex": {"str", "str"}, "ed25519_pubkey": {"str", "str"}, "ed25519_sign": {"str str", "str"},
-	"ed25519_verify": {"str str str", "i64"}, "csprng_bytes": {"i64", "bytes"},
+	"ed25519_verify": {"str str str", "bool"}, "csprng_bytes": {"i64", "bytes"},
 	"time_ms": {"", "i64"}, "sleep_ms": {"i64", "i64"},
-	"sig_trap_shutdown": {"", "i64"}, "sig_shutdown_requested": {"", "i64"},
+	"sig_trap_shutdown": {"", "i64"}, "sig_shutdown_requested": {"", "bool"},
 	"tcp_listen": {"i64", "i64"}, "tcp_port": {"i64", "i64"}, "tcp_accept": {"i64", "i64"},
 	"tcp_read": {"i64 i64", "str"}, "tcp_write": {"i64 str", "i64"}, "tcp_close": {"i64", "i64"},
 	"tcp_connect": {"str i64", "i64"}, "tcp_set_timeout": {"i64 i64", "i64"}, "tcp_accept_timeout": {"i64 i64", "i64"},
@@ -6912,13 +7003,13 @@ var builtinSigs = map[string]builtinSig{
 	"chan_new": {"i64", "i64"}, "chan_send_str": {"i64 str", "i64"}, "chan_recv_str": {"i64", "str"}, "chan_free": {"i64", "i64"},
 	"thread_spawn": {"any", "i64"}, "thread_join": {"i64", "i64"},
 	"file_open": {"str i64", "i64"}, "file_pread": {"i64 i64 i64", "bytes"}, "file_pwrite": {"i64 i64 bytes", "i64"},
-	"file_fsync": {"i64", "i64"}, "file_size": {"i64", "i64"}, "file_close": {"i64", "i64"}, "file_exists": {"str", "i64"},
+	"file_fsync": {"i64", "i64"}, "file_size": {"i64", "i64"}, "file_close": {"i64", "i64"}, "file_exists": {"str", "bool"},
 	"file_rename": {"str str", "i64"}, "file_remove": {"str", "i64"}, "file_len": {"str", "i64"},
 	"file_read_text": {"str", "str"}, "file_append_line": {"str str", "i64"},
 	"file_read_bytes": {"str i64 i64", "Slice:i64"}, "dir_mkdir_all": {"str", "i64"}, "dir_list": {"str", "Slice:str"},
 	"make_slice_u8": {"i64", "bytes"}, "make_slice_i64": {"i64", "Slice:i64"}, "make_slice_f32": {"i64", "Slice:f32"}, "make_slice_str": {"i64", "Slice:str"},
 	"make_map_str_i64": {"", "Map:str:i64"}, "make_map_str_str": {"", "Map:str:str"},
-	"is_nil": {"any", "bool"}, "len": {"any", "i64"}, "map_has": {"any any", "i64"}, "map_set": {"any any any", "i64"}, "map_del": {"any any", "i64"},
+	"is_nil": {"any", "bool"}, "len": {"any", "i64"}, "map_has": {"any any", "bool"}, "map_set": {"any any any", "i64"}, "map_del": {"any any", "i64"},
 	"map_get": {"any any", ""}, "map_keys": {"any", ""}, "push": {"any any", "i64"}, "append": {"any any", ""}, "new": {"any", ""},
 	weakNew: {"any", weakCell}, weakGet: {"any any", ""},
 	"idmap_new": {"", "IdMap"}, "idmap_put": {"any any i64", "i64"}, "idmap_get": {"any any", ""}, "idmap_len": {"any", "i64"},
@@ -6963,17 +7054,8 @@ func (c *Checker) numberLoss(e Expr, got, want string) string {
 			return fmt.Sprintf("%s is too large for f32", floatText(v))
 		}
 	}
-	if got == want || !isNumType(want) && want != "bool" || !isNumType(got) && got != "bool" {
+	if got == want || !isNumType(want) || !isNumType(got) {
 		return ""
-	}
-	if got == "bool" {
-		return ""
-	}
-	if want == "bool" {
-		if isIntType(got) && c.valueRange(e, got).within(span{new(big.Int), big.NewInt(1)}) {
-			return ""
-		}
-		return fmt.Sprintf("%s can be neither true nor false", got)
 	}
 	if want == "f64" || want == "f32" {
 		if isFloatLit(e) || got == "f32" {
@@ -7097,8 +7179,6 @@ func (c *Checker) valueRange(e Expr, ty string) span {
 		switch x.Callee {
 		case "len", "cap", "chan_len":
 			return span{new(big.Int), all.hi}
-		case "map_has", "str_eq", "file_exists", "ed25519_verify", "chan_send", "chan_try_send":
-			return span{new(big.Int), big.NewInt(1)}
 		}
 		if isIntType(x.Callee) && len(x.Args) == 1 && isIntType(c.exprTypes[x.Args[0].Expr].Name) {
 			if r := of(x.Args[0].Expr); r.within(typeRange(x.Callee)) {

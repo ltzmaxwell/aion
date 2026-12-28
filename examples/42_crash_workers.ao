@@ -49,7 +49,7 @@ func main(os OS) i64 {
     c.Arg("worker")
     c.Arg("3")
     match c.KeepAlive(ex, os.clock(), 5) {
-        Ok(r) => { out.println("the parent is still here") }
+        Ok(_) => { out.println("the parent is still here") }
         Err(e) => { out.println("gave up: " + e.Msg) }
     }
     return 0

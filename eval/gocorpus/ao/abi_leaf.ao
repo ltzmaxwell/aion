@@ -20,6 +20,8 @@ func main() {
     var y i5f5 = v_x1
     var z i5f5 = F(v_x1)
     if !go_eq_i5f5(y, z) {
+        _ = y
+        _ = z
         print_str(("y=" + "<go2ao: verb v>" + ", z=" + "<go2ao: verb v>" + "\n"))
     }
 }

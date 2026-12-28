@@ -167,7 +167,7 @@ func main() i64 { var m Map[str, i64] = make(Map[str, i64])
     var k str = "key-" + i64_to_str(1)
     map_set(mut m, k, resets(mut k))
     print_i64(map_get(m, "key-1")) print_str(k)
-    print_i64(map_has(m, k) + resets(mut k)) return 0 }`, want: "2new-52"},
+    if map_has(m, k) { print_i64(1) } print_i64(map_get(m, k) + resets(mut k)) return 0 }`, want: "2new-52"},
 		{name: "index_base_then_index", src: r3Lib + `
 func main() i64 { var xs []str = mks(1)
     print_str(xs[reset(mut xs)]) print_str(xs[1]) return 0 }`, want: "elem-71elem-71"},
@@ -241,7 +241,7 @@ func main() i64 { var q Q = Q{p: P{a: 1}}
     print_i64(q.p.a) return 0 }`, want: "946"},
 		{name: "ghost_name_reused_as_real", src: `
 func main() i64 { var t i64 = 0
-    if true { ghost var x i64 = 5 }
+    if true { ghost var x i64 = 5 ghost { _ = x } }
     if true { var x i64 = 1 x = x + 1 t = x }
     print_i64(t) return 0 }`, want: "2"},
 	})
@@ -370,7 +370,7 @@ func TestR3S15DiscardedMultiReturn(t *testing.T) {
 	runR3Cases(t, []r3RunCase{
 		{name: "released", src: `
 func two() (str, []str) { var r []str = make([]str, 0) push(mut r, "c" + "d") return "a" + "b", r }
-func main() i64 { two() _ = two() f := func() i64 { two() return 1 } print_i64(f()) return 0 }`, want: "1"},
+func main() i64 { two() _, _ = two() f := func() i64 { two() return 1 } print_i64(f()) return 0 }`, want: "1"},
 	})
 }
 
@@ -384,8 +384,8 @@ func main() i64 { var xs []i64 = make([]i64, 10) xs[1] = 5 print_i64(g(xs, 0)) p
 func main() i64 { var m Map[u64, i64] = make(Map[u64, i64]) var b Map[bool, str] = make(Map[bool, str]) var s Map[i8, i64] = make(Map[i8, i64])
     var big u64 = 18446744073709551615 var one u64 = 1 var neg i8 = -5 var pos i8 = 5
     map_set(mut m, big, 1) map_set(mut m, one, 2) map_set(mut b, true, "t" + "r") map_set(mut s, pos, 3) map_set(mut s, neg, 4)
-    print_i64(map_get(m, big)) print_i64(map_has(m, one)) print_str(map_get(b, true)) print_i64(map_has(b, false))
-    print_i64(map_get(s, neg)) print_i64(map_del(mut s, pos)) print_i64(len(s)) return 0 }`, want: "11tr0411"},
+    print_i64(map_get(m, big)) assert(map_has(m, one)) print_str(map_get(b, true)) assert(!map_has(b, false))
+    print_i64(map_get(s, neg)) print_i64(map_del(mut s, pos)) print_i64(len(s)) return 0 }`, want: "1tr411"},
 	})
 }
 
@@ -454,7 +454,7 @@ func main() i64 {
     var fs []func() i64 = make([]func() i64, 0) push(mut fs, g) push(mut fs, f)
     k := func(q []func() i64, x i64) i64 { return sum(q, x) + x } print_i64(k(fs, 10)) return 0 }`, want: "12333"},
 		{name: "double_negation", src: `
-func main() i64 { y := 2.5 print_f64(-(-y)) print_i64(i64(-(-5.0) == 5.0)) print_f64(-(-(-y))) return 0 }`, want: "2.51-2.5"},
+func main() i64 { y := 2.5 print_f64(-(-y)) assert(-(-5.0) == 5.0) print_f64(-(-(-y))) return 0 }`, want: "2.5-2.5"},
 		{name: "underscore_names", src: `
 type A struct { x i64 }
 func (a A) m() i64 { return a.x }
@@ -565,7 +565,7 @@ func TestR3W2RunningThreadIsNotALeak(t *testing.T) {
 	runR3Cases(t, []r3RunCase{
 		{name: "still_running_at_exit", src: `
 func main(os OS) i64 { sp := os.spawn() io := os.io() ck := os.clock() s := "x" + i64_to_str(1)
-    id := sp.run(func() i64 { _ = ck.sleep_ms(400) return len(s) }) _ = io.print("bye") return 0 }`, want: "bye"},
+    id := sp.run(func() i64 { _ = ck.sleep_ms(400) return len(s) }) _ = id _ = io.print("bye") return 0 }`, want: "bye"},
 	})
 }
 
@@ -678,7 +678,7 @@ func TestR3CapPrintKeepsZeroBytes(t *testing.T) {
 func TestR3CapBuilds(t *testing.T) {
 	runR3Cases(t, []r3RunCase{{name: "cap", src: `
 func main() i64 { var xs []i64 = make([]i64, 3) var e []str = make([]str, 0) push(mut xs, 4)
-    print_i64(i64(cap(xs) >= len(xs))) print_i64(i64(cap(e) >= 0)) return 0 }`, want: "11"}})
+    assert(cap(xs) >= len(xs)) assert(cap(e) >= 0) print_i64(len(xs)) return 0 }`, want: "4"}})
 }
 
 func TestR3FunctionUsedOnlyInContractBuilds(t *testing.T) {

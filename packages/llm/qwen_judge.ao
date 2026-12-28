@@ -224,12 +224,7 @@ func RunQwen3VerifiableJudge(
 	tamper_layer i64,
 	bond_amt i64,
 ) JudgeRunResult {
-	toks, tag, prompt_hash, inj := build_qwen3_judge_tokens(p2id, market_id, question, rubric, evidence)
-	n_toks := len(toks)
 	n_layers := m.Cfg.NLayers
-
-	worker_a_seed := "1111111111111111111111111111111111111111111111111111111111111111"
-	worker_b_seed := "2222222222222222222222222222222222222222222222222222222222222222"
 
 	// Allocate PagedKVCache large enough for prompt length (up to 512 tokens = 16 pages * 32)
 	var nl_kv i64 = n_layers
@@ -277,7 +272,6 @@ func RunQwen3VerifiableJudgeCached(
 	if nl_kv <= 0 { nl_kv = 1 }
 
 	worker_a_seed := "1111111111111111111111111111111111111111111111111111111111111111"
-	worker_b_seed := "2222222222222222222222222222222222222222222222222222222222222222"
 
 	// Ensure enough free KV pages (evict LRU unpinned leaves if needed)
 	var ps i64 = kv.page_size

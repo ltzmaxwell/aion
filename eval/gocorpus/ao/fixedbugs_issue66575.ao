@@ -14,5 +14,7 @@ func initv1() str {
 }
 func main() {
     var v0 str = initv0()
+    _ = v0
     var v1 str = initv1()
+    _ = v1
 }

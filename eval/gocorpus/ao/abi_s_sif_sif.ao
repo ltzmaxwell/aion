@@ -14,6 +14,7 @@ func G(t T) f64 {
 func main() {
     var v_x1 f64 = G(T{d: P{a: 10, x: 20.0}, e: P{a: 30, x: 40.0}})
     if (v_x1 != 100.0) {
+        _ = v_x1
         print_str(("FAIL, Expected 100, got " + "<go2ao: verb f>" + "\n"))
     }
 }

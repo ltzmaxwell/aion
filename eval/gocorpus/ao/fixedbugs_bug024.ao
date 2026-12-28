@@ -8,4 +8,6 @@ func main() {
     s = "\""
     var go_t1 i64 = i
     var go_t2 str = s
+    _ = go_t1
+    _ = go_t2
 }

@@ -683,7 +683,7 @@ func runFuzzBatch(t *testing.T, cc string, seed int64, n int, only string) fuzzR
 	all := make([]settled, n)
 	sideBySide(n, func(i int) {
 		body, used := genFuzzCase(seed*100003+int64(i), i, only)
-		kept, why := settleCase(filepath.Join(dir, fmt.Sprintf("case%d.ao", i)), body)
+		kept, why := settleCase(filepath.Join(dir, fmt.Sprintf("case%d.ao", i)), useEverything(body))
 		all[i] = settled{kept, why, used}
 	})
 	for i, s := range all {

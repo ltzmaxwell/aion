@@ -19,4 +19,6 @@ func main() {
     }(3)
     var go_t1 i64 = j
     var go_t2 i64 = k
+    _ = go_t1
+    _ = go_t2
 }

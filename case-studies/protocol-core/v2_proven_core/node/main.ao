@@ -94,7 +94,7 @@ func main(os OS) i64 {
     tamper_rejected := !merkle.AvlVerifyProof(root2, "dex/shares", "9999999", proof)
 
     var persistent_ok i64 = 0
-    if snap1.Found && snap2.Found && str_eq(snap1.Val, "1") == 1 && str_eq(snap2.Val, "2") == 1 && str_eq(root1, root2) == 0 {
+    if snap1.Found && snap2.Found && str_eq(snap1.Val, "1") && str_eq(snap2.Val, "2") && !str_eq(root1, root2) {
         persistent_ok = 1
     }
     var bft_ok i64 = 0

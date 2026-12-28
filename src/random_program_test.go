@@ -152,7 +152,7 @@ func (p *mprog) answer(seed int64, n int) *randomCase {
 	}
 	p.dropPromises(func(c *mexpr) bool { return m.broken[c] && c.n == nil })
 	c := &randomCase{seed: seed, n: n, p: p, worked: map[*mexpr]bool{}}
-	c.rule = langRule{at: "random", name: fmt.Sprint("seed-", seed), known: map[string]string{}, code: p.text()}
+	c.rule = langRule{at: "random", name: fmt.Sprint("seed-", seed), known: map[string]string{}, code: useEverything(p.text())}
 	stops, seen := 0, map[string]bool{}
 	for _, in := range inputs {
 		m := &machine{}

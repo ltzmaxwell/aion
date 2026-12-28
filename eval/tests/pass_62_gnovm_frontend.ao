@@ -64,7 +64,7 @@ func main() i64 {
     // 4. Parse real upstream gnolang/gno files if .upstream_gno is present (always 1 when valid or absent)
     var up_ok i64 = 1
     up_path := ".upstream_gno/gnovm/tests/files/zrealm_ctw_boundsetter.gno"
-    if file_exists(up_path) == 1 {
+    if file_exists(up_path) {
         usrc := file_read_text(up_path)
         uf, uerrs := gnovm.parse_gno_file(usrc)
         if len(uerrs) != 0 || uf.pkgpath != "gno.land/r/cbatk" || len(uf.funcs) == 0 {
@@ -72,7 +72,7 @@ func main() i64 {
         }
     }
     up_v3 := ".upstream_gno/gnovm/tests/files/v3_conv_defined_mut_refused.gno"
-    if file_exists(up_v3) == 1 {
+    if file_exists(up_v3) {
         usrc2 := file_read_text(up_v3)
         uf2, uerrs2 := gnovm.parse_gno_file(usrc2)
         if len(uerrs2) != 0 || uf2.gno_version != "0.10" || len(uf2.structs) == 0 {
