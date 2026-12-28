@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -63,11 +65,17 @@ const stopQuickly = `
     _ = net.close(lfd)
 `
 
+// serveCase runs its own aionc: the strict mode is one setting for the whole test program.
 func serveCase(t *testing.T, serve, body, want string) {
 	t.Helper()
-	out, d := runM84Program(t, strings.NewReplacer("SERVE", serve, "BODY", body).Replace(serveProgram), true)
-	if d != nil || strings.Contains(out, "BAD") || strings.Count(out, ": ok") != strings.Count(body, "say(") {
-		t.Errorf("%s: %v\n%s", want, d, out)
+	dir := t.TempDir()
+	src := strings.NewReplacer("SERVE", serve, "BODY", body).Replace(serveProgram)
+	if err := os.WriteFile(filepath.Join(dir, "main.ao"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, errs, code := runAionc(t, dir, "run", "--strict-caps", "main.ao")
+	if code != 0 || strings.Contains(out, "BAD") || strings.Count(out, ": ok") != strings.Count(body, "say(") {
+		t.Errorf("%s: exit %d\n%s%s", want, code, out, errs)
 	}
 }
 
