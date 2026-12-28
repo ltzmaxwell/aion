@@ -432,6 +432,7 @@ func oob_enum_inv(b Box) i64 {
 		Verdict:       "verified",
 		CheckOverflow: true,
 		Vacuity:       true,
+		StrictAI:      true,
 		Dropped:       0,
 	})
 	if added > 0 || (f2.Elisions != nil && f2.Elisions.SummaryStats().BoundsElided > 0) {

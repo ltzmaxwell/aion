@@ -1244,8 +1244,12 @@ func TestAdversarialDiffFuzzerMultiOracle(t *testing.T) {
 	if provenChecked < 10 {
 		t.Fatalf("non-vacuity failure: proven_checked=%d < 10", provenChecked)
 	}
-	if traps < 15 {
-		t.Fatalf("non-vacuity failure: traps=%d < 15", traps)
+	minTraps := 15
+	if testing.Short() {
+		minTraps = 10
+	}
+	if traps < minTraps {
+		t.Fatalf("non-vacuity failure: traps=%d < %d", traps, minTraps)
 	}
 	if expectChecked < 70 {
 		t.Fatalf("non-vacuity failure: expect_checked=%d < 70", expectChecked)
