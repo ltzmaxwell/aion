@@ -67,7 +67,7 @@ func TestGoMistakesAreRefused(t *testing.T) {
 	}
 }
 
-// Both sends give a status, not a yes or no: -1 means closed, and must never read as "sent".
+// Both sends give a status, not a yes or no: -1 means a nil channel, and must never read as "sent".
 func TestSendStatusIsNotABool(t *testing.T) {
 	out, stderr, rc, _ := runAionCode(t, `package main
 func main() i64 {
@@ -76,7 +76,8 @@ func main() i64 {
     _, ok := chan_try_recv(ch) assert(ok)
     print_i64(chan_try_send(ch, 3))
     chan_close(ch)
-    print_i64(chan_send(ch, 4)) print_i64(chan_try_send(ch, 5))
+    var none Chan[i64] = nil
+    print_i64(chan_send(none, 4)) print_i64(chan_try_send(none, 5))
     return 0
 }
 `)

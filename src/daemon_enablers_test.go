@@ -120,7 +120,6 @@ func main() i64 {
 
 	// Close channel and verify recv returns ok=false
 	_ = chan_close(ch_msgs)
-	assert(chan_send(ch_msgs, PeerMsg{peer: "late", height: 1, payload: str_to_bytes("x")}) == -1)
 	_, ok_closed := chan_recv(ch_msgs)
 	assert(!ok_closed)
 

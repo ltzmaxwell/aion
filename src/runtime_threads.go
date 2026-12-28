@@ -87,6 +87,11 @@ static inline void aion_wait_wake(pthread_cond_t* cv, pthread_mutex_t* mu) {
 #endif
 }
 
+static void aion_chan_misuse(pthread_mutex_t* mu, const char* msg) {
+    pthread_mutex_unlock(mu);
+    aion_fail(msg);
+}
+
 static inline void aion_chan_wait(AionChanHeader* h, pthread_cond_t* cv) { aion_wait_wake(cv, &h->mu); }
 
 static inline int aion_chan_has_value(AionChanHeader* h) {
@@ -471,11 +476,7 @@ static int64_t aion_chan_send_str(int64_t id, AionStr msg) {
     while (ch->count == ch->cap && !ch->closed) {
         aion_wait_wake(&ch->not_full, &ch->mu);
     }
-    if (ch->closed) {
-        pthread_mutex_unlock(&ch->mu);
-        aion_ht_release(&aion_ht_chan, id, aion_chan_destroy_ptr);
-        return -1;
-    }
+    if (ch->closed) aion_chan_misuse(&ch->mu, AION_MSG_SEND_CLOSED);
     aion_str_inc(msg);
     ch->buf[ch->tail] = msg;
     ch->tail = (ch->tail + 1) % ch->cap;
@@ -509,6 +510,7 @@ static AionStr aion_chan_recv_str(int64_t id) {
 static int64_t aion_chan_close(int64_t id) {
     AionChanStr* ch = (AionChanStr*)aion_ht_acquire(&aion_ht_chan, AION_HTAG_CHAN, id, "invalid or freed channel handle");
     pthread_mutex_lock(&ch->mu);
+    if (ch->closed) aion_chan_misuse(&ch->mu, AION_MSG_CLOSE_CLOSED);
     ch->closed = 1;
     pthread_cond_broadcast(&ch->not_empty);
     pthread_cond_broadcast(&ch->not_full);

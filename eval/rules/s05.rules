@@ -25,6 +25,24 @@ func main() i64 {
 }
 > refused E103_IMMUTABLE_MUT
 
+== mut-for-a-value-refused
+: for a parameter that is not `mut` fails with
+func get(a i64) i64 { return a + 1 }
+func main() i64 {
+    var x i64 = 1
+    return get(mut x)
+}
+> refused E200_TYPE_ERROR "takes parameter \"a\" by value"
+
+== mut-for-a-function-value-refused
+: for a parameter that is not `mut` fails with
+func main() i64 {
+    get := func(a i64) i64 { return a + 1 }
+    var x i64 = 1
+    return get(mut x)
+}
+> refused E200_TYPE_ERROR "`mut` is wrong here"
+
 == mut-builtin-temp-refused
 : Builtins that mutate their first argument in place
 func same(m Map[str, i64]) Map[str, i64] { return m }

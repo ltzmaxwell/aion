@@ -128,8 +128,7 @@ You cannot miss these, so this is only a list of what to write.
 | variables of a package | pass a value, or keep them in a struct |
 | arrays, `struct` embedding, `goto`, labels, `fallthrough`, `recover`, variadic functions | none |
 
-Three channel calls also do something else than in Go: sending on a closed channel gives -1 and closing it again does
-nothing (Go panics), and a `nil` channel acts as a closed one (in Go it waits for ever).
+A `nil` channel does not wait for ever: sending gives -1, receiving ends at once, and closing it does nothing.
 
 ## How we look for more
 

@@ -4622,6 +4622,9 @@ func (g *vipergen) flowInto(buf *bytes.Buffer, ind string, sp Span, src Expr, v 
 		g.checkFuncFlow(buf, ind, sp, src, dstTy, "value")
 	}
 	if _, isIface := g.ifaces[dstTy.Name]; isIface && srcTy.Name != "" && srcTy.Name != dstTy.Name {
+		if srcTy.Name == "nil" {
+			return g.viperDefaultVal(dstTy)
+		}
 		return g.boxInterfaceVal(v, srcTy, dstTy.Name)
 	}
 	return g.coerceNarrowInt(src, v, srcTy.Name, dstTy.Name)
@@ -4825,11 +4828,15 @@ func (g *vipergen) nilTest(buf *bytes.Buffer, ind string, ex *BinaryExpr, v stri
 	if not == "=" {
 		not = ""
 	}
-	switch g.file.ExprTypes[lit].Name {
+	name := g.file.ExprTypes[lit].Name
+	if g.ifaces[name] != nil {
+		name = "interface"
+	}
+	switch name {
 	case "Func":
 		g.someFunc()
 		return fmt.Sprintf("(%saionFuncIsNil(%s))", not, v)
-	case "Slice", "Map", "Chan", "Mutex":
+	case "Slice", "Map", "Chan", "Mutex", "interface":
 		if buf == nil {
 			return g.opaqueSpec()
 		}

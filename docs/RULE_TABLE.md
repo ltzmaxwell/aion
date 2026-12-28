@@ -103,6 +103,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | channel-element-send | yes | - | - | - | - | - | - |
 | channel-fifo | yes | - | silent | silent | refused | refused | refused |
 | chan-send-status | yes | - | - | - | - | - | - |
+| chan-closed-stops | yes | - | yes | part | refused | refused | refused |
 | mutex-holds | yes | - | silent | silent | refused | refused | refused |
 | function-value | yes | - | silent | silent | refused | refused | refused |
 | generic-types | yes | - | silent | silent | yes | refused | refused |
@@ -124,6 +125,9 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | string-index-negative | yes | - | part | yes | yes | refused | refused |
 | ref-mut-method-nil | yes | - | part | part | yes | refused | refused |
 | nil-interface-call | yes | - | part | refused | yes | refused | refused |
+| interface-is-nil | yes | - | silent | silent | yes | refused | refused |
+| interface-of-a-nil-ref-is-not-nil | yes | - | part | part | yes | refused | refused |
+| interfaces-not-compared | yes | - | - | - | - | - | - |
 | nil-ref-behind-interface | yes | - | part | part | differs | refused | refused |
 | nil-func-call | yes | - | part | part | refused | refused | refused |
 | channel-without-room | yes | - | silent | silent | refused | refused | refused |
@@ -161,6 +165,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | derive-generic-own-function | yes | - | - | - | - | - | - |
 | derive-generic-expression | yes | - | - | - | - | - | - |
 
+- nil-ref-behind-interface, gno: f(2) stops with Gno's own message, and only because get reads a field
 
 ## §3
 
@@ -337,6 +342,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | :--- | --- | --- | --- | --- | --- | --- | --- |
 | deep-drop | yes | - | - | - | - | - | - |
 | borrow-read-only | yes | - | - | - | - | - | - |
+| mut-for-a-value-refused | yes | - | - | - | - | - | - |
+| mut-for-a-function-value-refused | yes | - | - | - | - | - | - |
 | mut-builtin-temp-refused | yes | - | - | - | - | - | - |
 | mut-number | yes | - | yes | yes | refused | refused | refused |
 | mut-struct | yes | - | yes | yes | yes | refused | refused |
@@ -487,4 +494,3 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | rule-invariant-too-large | yes | - | yes | part | yes | refused | part |
 | rule-invariant-narrow | yes | - | yes | yes | yes | refused | yes |
 
-- nil-ref-behind-interface, gno: f(2) stops with Gno's own message, and only because get reads a field
