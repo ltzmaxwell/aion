@@ -90,6 +90,14 @@ Write the type: `var x f64 = 0.1`.
 
 Go picks a new order each time, so a correct Go program does not notice.
 
+### `std/regexp` takes the longest match, and works on bytes
+
+| Pattern and text | Go | Aion |
+| :--- | :--- | :--- |
+| `a\|ab` finds in `"abc"` | `"a"`: the first choice that fits | `"ab"`: the longest |
+| `^.$` on `"é"` | matches: `.` is one character | no match: `.` is one byte, and `é` has two |
+| `ReplaceAll("ab", "$2$1")` with `(a)(b)` | `"ba"`: `$1` is the text of the first group | `"$2$1"`: `$` means nothing, groups only group |
+
 ## Same spelling, but the program stops
 
 The message says why. A stop ends the whole program: no `defer` runs, and there is no `recover` (SPEC §4.4).
@@ -126,7 +134,9 @@ You cannot miss these, so this is only a list of what to write.
 | `go f(x)` | `_ = thread_spawn(func() i64 { … })` with `f(x)` and `return 0` in it; the closure may not use a variable that changes |
 | `select` with receives; with one send and `default` | `switch chan_select(-1, a, b) { case 0: … }`, 0 instead of -1 with `default`; `chan_try_send(c, v)` |
 | variables of a package | pass a value, or keep them in a struct |
-| arrays, `struct` embedding, `goto`, labels, `fallthrough`, `recover`, variadic functions | none |
+| arrays, `struct` embedding, `goto`, labels, `fallthrough`, variadic functions | none |
+| `any` and `interface{}` as the type of a value | none, on purpose: use a type parameter, an `enum` or an interface with methods |
+| `recover` | none, on purpose: a stop means a bug, and what was proven no longer holds. For an error that may happen return a `Result`; for work that may stop start a child program (`std/exec`) |
 
 A `nil` channel does not wait for ever: sending gives -1, receiving ends at once, and closing it does nothing.
 
