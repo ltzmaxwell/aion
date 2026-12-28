@@ -714,9 +714,7 @@ func runFuzzBatch(t *testing.T, cc string, seed int64, n int, only string) fuzzR
 		t.Fatal(err)
 	}
 	rep.elided = u.File.Elisions.Stats.TotalElided()
-	plain := *u.File
-	plain.Elisions = nil
-	noOpt, err := genC(&plain)
+	noOpt, err := genCAllChecks(u.File, opt)
 	if err != nil {
 		t.Fatal(err)
 	}

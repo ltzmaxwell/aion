@@ -40,7 +40,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | implication-right | yes | yes | part | yes | yes | yes | yes |
 | or-looser-than-and | yes | yes | part | yes | yes | yes | yes |
 | implication-loosest | yes | yes | silent | yes | yes | yes | yes |
-| compare-looser-than-bits | yes | yes | silent | part | yes | refused | refused |
+| compare-looser-than-bits | yes | yes | silent | silent | yes | refused | refused |
 | or-xor-and-levels | yes | yes | silent | silent | yes | refused | refused |
 | shift-level | yes | yes | silent | silent | yes | refused | refused |
 | and-looser-than-shift | yes | yes | silent | silent | yes | refused | refused |
@@ -95,6 +95,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | interface-calls-own-method | yes | - | silent | silent | yes | refused | refused |
 | interface-several-results | yes | - | silent | silent | yes | refused | refused |
 | interface-wrong-signature | yes | - | - | - | - | - | - |
+| interface-from-another-interface | yes | - | - | - | - | - | - |
 | ref-shares | yes | - | silent | yes | yes | refused | refused |
 | ref-nil | yes | - | part | yes | yes | refused | refused |
 | ref-write-nil | yes | - | yes | yes | yes | refused | refused |
@@ -112,12 +113,22 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | type-args-enum | yes | - | - | - | - | - | - |
 | type-args-variant | yes | - | - | - | - | - | - |
 | type-args-constant | yes | - | - | - | - | - | - |
+| blank-parameters | yes | - | silent | yes | yes | refused | refused |
+| blank-is-no-value | yes | - | - | - | - | - | - |
+| generic-method-own-names | yes | - | silent | silent | yes | refused | refused |
+| generic-method-type-in-receiver | yes | - | - | - | - | - | - |
+| generic-method-too-few-names | yes | - | - | - | - | - | - |
+| generic-method-own-parameters | yes | - | - | - | - | - | - |
 | recursive-value-refused | yes | - | - | - | - | - | - |
 | recursive-by-slice | yes | - | silent | yes | yes | refused | refused |
 | string-index-negative | yes | - | part | yes | yes | refused | refused |
 | ref-mut-method-nil | yes | - | part | part | yes | refused | refused |
 | nil-interface-call | yes | - | part | refused | yes | refused | refused |
+| nil-ref-behind-interface | yes | - | part | part | differs | refused | refused |
 | nil-func-call | yes | - | part | part | refused | refused | refused |
+| channel-without-room | yes | - | silent | silent | refused | refused | refused |
+| channel-waits-alone | yes | - | part | refused | refused | refused | refused |
+| channel-negative-room | yes | - | part | part | refused | refused | refused |
 | mutex-nil | yes | - | part | part | refused | refused | refused |
 | simd-load-bounds | yes | - | part | part | refused | refused | refused |
 | simd-load-str-bounds | yes | - | part | part | refused | refused | refused |
@@ -179,7 +190,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | cast-sign | yes | yes | part | yes | yes | yes | yes |
 | cast-float-to-int | yes | yes | silent | silent | yes | refused | refused |
 | cast-float-narrow | yes | yes | silent | silent | yes | refused | refused |
-| cast-nan | yes | - | silent | yes | yes | refused | refused |
+| cast-nan | yes | - | silent | silent | yes | refused | refused |
 | mixed-needs-cast | yes | - | - | - | - | - | - |
 | mixed-small | yes | yes | silent | silent | yes | refused | refused |
 | compare-exact | yes | yes | silent | silent | yes | refused | refused |
@@ -351,9 +362,13 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | with-locks-owner | yes | - | - | - | - | - | - |
 | with-ref-lock | yes | - | part | part | refused | refused | refused |
 | with-ref-read-lock | yes | - | yes | part | refused | refused | refused |
+| ref-argument-held-for-reading | yes | - | part | part | differs | refused | refused |
+| ref-argument-of-a-function-value | yes | - | silent | silent | refused | refused | refused |
+| ref-argument-held-exclusively | yes | - | part | part | differs | refused | refused |
 | region-escape | yes | - | silent | silent | yes | refused | refused |
 | region-return | yes | - | yes | yes | yes | refused | refused |
 | closure-captures-value | yes | - | silent | silent | refused | refused | refused |
+| closure-result-leaves-the-block | yes | - | part | silent | refused | refused | refused |
 | closure-copies-before-later-change | yes | - | - | - | - | - | - |
 | closure-sees-the-last-change-before-it | yes | - | silent | silent | refused | refused | refused |
 | closure-copy-may-not-change | yes | - | - | - | - | - | - |
@@ -388,6 +403,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | call-aliased-ref | yes | - | part | part | yes | refused | refused |
 | call-aliased-ref-field | yes | - | part | part | refused | refused | refused |
 
+- ref-argument-held-for-reading, gno: Gno output keeps no borrow state (SPEC §5.5), so f(true) gives 9 there
+- ref-argument-held-exclusively, gno: Gno output keeps no borrow state (SPEC §5.5), so f(true) gives 1 there
 
 ## §6
 
@@ -438,6 +455,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | rule-with-mut | yes | - | part | yes | refused | refused | refused |
 | rule-mut-field | yes | - | part | part | refused | refused | refused |
 | rule-ref-field | yes | - | yes | yes | yes | refused | refused |
+| rule-ref-defer | yes | - | yes | yes | yes | refused | refused |
 | rule-assumed-for-parameters | yes | - | yes | yes | yes | refused | refused |
 | rule-exact-arithmetic | yes | - | yes | yes | yes | refused | yes |
 | proof-assert-false | yes | - | - | - | - | - | - |
@@ -466,3 +484,4 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | rule-invariant-too-large | yes | - | yes | part | yes | refused | part |
 | rule-invariant-narrow | yes | - | yes | yes | yes | refused | yes |
 
+- nil-ref-behind-interface, gno: f(2) stops with Gno's own message, and only because get reads a field

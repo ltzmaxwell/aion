@@ -22,6 +22,11 @@ typedef struct {
     int64_t tail;
     int64_t count;
     int closed;
+    int sync;        // made without room: a send waits until its value is taken
+    int promised;    // the value there was sent to a receiver that waits, so closing does not drop it
+    int64_t sent;    // values put in and taken out, counted only when sync
+    int64_t taken;
+    int64_t receivers; // how many wait for a value
     AionSelectWaiter* waiters;
 } AionChanHeader;
 
@@ -30,6 +35,11 @@ static inline void aion_chan_hdr_init(AionChanHeader* h, int64_t cap) {
     pthread_cond_init(&h->not_empty, NULL);
     pthread_cond_init(&h->not_full, NULL);
     h->cap = cap > 0 ? cap : 1;
+    h->sync = cap == 0;
+    h->promised = 0;
+    h->sent = 0;
+    h->taken = 0;
+    h->receivers = 0;
     h->head = 0;
     h->tail = 0;
     h->count = 0;
@@ -65,6 +75,52 @@ static inline struct timespec aion_deadline_from_ms(int64_t timeout_ms) {
     return ts;
 }
 
+// aion_wait_wake waits for another thread to signal cv. When every other thread has ended nobody can,
+// so it looks again every 200 ms. The caller holds mu and tests its condition after each return.
+static inline void aion_wait_wake(pthread_cond_t* cv, pthread_mutex_t* mu) {
+#ifdef AION_SIM_MODE
+    pthread_cond_wait(cv, mu);
+#else
+    if (__atomic_load_n(&aion_threads_running, __ATOMIC_ACQUIRE) == 0) aion_fail(AION_MSG_DEADLOCK);
+    struct timespec again = aion_deadline_from_ms(200);
+    pthread_cond_timedwait(cv, mu, &again);
+#endif
+}
+
+static inline void aion_chan_wait(AionChanHeader* h, pthread_cond_t* cv) { aion_wait_wake(cv, &h->mu); }
+
+static inline int aion_chan_has_value(AionChanHeader* h) {
+    return h->count > 0 && !(h->sync && h->closed && !h->promised);
+}
+
+static inline void aion_chan_took_locked(AionChanHeader* h) {
+    h->head = (h->head + 1) % h->cap;
+    h->count--;
+    if (h->sync) {
+        h->taken++;
+        h->promised = 0;
+        pthread_cond_broadcast(&h->not_full);
+    } else {
+        pthread_cond_signal(&h->not_full);
+    }
+}
+
+// aion_chan_handover waits until the value just put in is taken; 0 when the channel closed first.
+static inline int aion_chan_handover(AionChanHeader* h) {
+    if (!h->sync) return 1;
+    int64_t mine = ++h->sent;
+    while (h->taken < mine) {
+        if (h->closed && !h->promised) {
+            h->sent--;
+            h->count = 0;
+            h->tail = h->head;
+            return 0;
+        }
+        aion_chan_wait(h, &h->not_full);
+    }
+    return 1;
+}
+
 static int64_t aion_chan_select_hdrs(int64_t timeout_ms, int64_t n, AionChanHeader** chs) {
     if (n <= 0) return -1;
     static _Thread_local int64_t rr_cursor = 0;
@@ -77,7 +133,7 @@ static int64_t aion_chan_select_hdrs(int64_t timeout_ms, int64_t n, AionChanHead
         AionChanHeader* h = chs[idx];
         if (!h) continue;
         pthread_mutex_lock(&h->mu);
-        int ready = (h->count > 0 || h->closed);
+        int ready = (aion_chan_has_value(h) || h->closed);
         pthread_mutex_unlock(&h->mu);
         if (ready) return idx;
     }
@@ -105,7 +161,7 @@ static int64_t aion_chan_select_hdrs(int64_t timeout_ms, int64_t n, AionChanHead
             AionChanHeader* h = chs[idx];
             if (!h) continue;
             pthread_mutex_lock(&h->mu);
-            if (h->count > 0 || h->closed) {
+            if (aion_chan_has_value(h) || h->closed) {
                 ready_idx = idx;
                 pthread_mutex_unlock(&h->mu);
                 break;
@@ -130,7 +186,7 @@ static int64_t aion_chan_select_hdrs(int64_t timeout_ms, int64_t n, AionChanHead
                         break;
                     }
                 } else {
-                    pthread_cond_wait(&sel_cv, &sel_mu);
+                    aion_wait_wake(&sel_cv, &sel_mu);
                 }
             }
             pthread_mutex_unlock(&sel_mu);
@@ -169,7 +225,7 @@ static int64_t aion_chan_select_hdrs(int64_t timeout_ms, int64_t n, AionChanHead
             AionChanHeader* h = chs[idx];
             if (!h) continue;
             pthread_mutex_lock(&h->mu);
-            int ready = (h->count > 0 || h->closed);
+            int ready = (aion_chan_has_value(h) || h->closed);
             pthread_mutex_unlock(&h->mu);
             if (ready) {
                 if (nodes != stack_nodes) aion_scratch_free(nodes, n, (int64_t)sizeof(AionSelectWaiter));
@@ -413,7 +469,7 @@ static int64_t aion_chan_send_str(int64_t id, AionStr msg) {
     AionChanStr* ch = (AionChanStr*)aion_ht_acquire(&aion_ht_chan, AION_HTAG_CHAN, id, "invalid or freed channel handle");
     pthread_mutex_lock(&ch->mu);
     while (ch->count == ch->cap && !ch->closed) {
-        pthread_cond_wait(&ch->not_full, &ch->mu);
+        aion_wait_wake(&ch->not_full, &ch->mu);
     }
     if (ch->closed) {
         pthread_mutex_unlock(&ch->mu);
@@ -434,7 +490,7 @@ static AionStr aion_chan_recv_str(int64_t id) {
     AionChanStr* ch = (AionChanStr*)aion_ht_acquire(&aion_ht_chan, AION_HTAG_CHAN, id, "invalid or freed channel handle");
     pthread_mutex_lock(&ch->mu);
     while (ch->count == 0 && !ch->closed) {
-        pthread_cond_wait(&ch->not_empty, &ch->mu);
+        aion_wait_wake(&ch->not_empty, &ch->mu);
     }
     if (ch->count == 0) {
         pthread_mutex_unlock(&ch->mu);

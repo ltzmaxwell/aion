@@ -357,6 +357,21 @@ func (g *vipergen) structImplementsIface(sn string, id *InterfaceDecl) bool {
 	return true
 }
 
+// ifaceReadsStruct reports whether a method that id asks for has the struct sn as its receiver, not a
+// Ref to it: called through id, such a method stops when the Ref is nil.
+func (g *vipergen) ifaceReadsStruct(sn string, id *InterfaceDecl) bool {
+	for _, m := range id.Methods {
+		mfn := g.funcs["Ref_"+sn+"."+m.Name]
+		if mfn == nil {
+			mfn = g.funcs[sn+"."+m.Name]
+		}
+		if mfn == nil || mfn.Params[0].Type.Name != "Ref" {
+			return true
+		}
+	}
+	return false
+}
+
 // emitIfaceRefinementChecks emits Liskov behavioral-subtyping verification methods
 // `__iface_refines_<I>_<S>_<m>` for every concrete struct S implementing a contracted interface I.
 // Calling concrete `fn_<S>_<m>` under `I.m.requires` and asserting `I.m.ensures` automatically proves

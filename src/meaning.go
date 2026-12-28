@@ -135,6 +135,8 @@ const (
 	CheckThreadSpawnFailed
 	CheckSandboxThreadLimit
 	CheckHandleInvalid
+	CheckChanCapacity
+	CheckDeadlock
 	CheckArgsGetOOB
 	CheckFileIOFail
 	CheckSandboxSignalDenied
@@ -233,6 +235,8 @@ var checkKindTable = []CheckKindInfo{
 	{Kind: CheckThreadSpawnFailed, Name: "thread_spawn_failed", Message: "thread_spawn failed", Spec: "runtime", Category: CheckCatRuntime},
 	{Kind: CheckSandboxThreadLimit, Name: "sandbox_thread_limit", Message: "sandbox violation: more than %d threads at once", Spec: "sandbox", Category: CheckCatRuntime},
 	{Kind: CheckHandleInvalid, Name: "handle_invalid", Message: "invalid concurrency handle", Spec: "§5", Category: CheckCatRuntime, Summary: true},
+	{Kind: CheckChanCapacity, Name: "chan_capacity", CMacro: "AION_MSG_CHAN_CAPACITY", Message: "negative channel capacity", Spec: "§2.2", Category: CheckCatRuntime},
+	{Kind: CheckDeadlock, Name: "deadlock", CMacro: "AION_MSG_DEADLOCK", Message: "deadlock: a channel waits and no other thread runs", Spec: "§2.2", Category: CheckCatRuntime, ViperLeftOut: true},
 	{Kind: CheckArgsGetOOB, Name: "args_get_oob", Message: "args_get: index out of bounds", Spec: "runtime", Category: CheckCatRuntime},
 	{Kind: CheckFileIOFail, Name: "file_io_fail", Message: "file_len: open failed", Spec: "runtime", Category: CheckCatRuntime, Summary: true},
 	{Kind: CheckSandboxSignalDenied, Name: "sandbox_signal_denied", Message: "sandbox violation: signal trapping denied", Spec: "sandbox", Category: CheckCatRuntime},
