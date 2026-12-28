@@ -161,7 +161,7 @@ Supported assignment targets (binding MUST be mutable `var` or `mut` param, othe
 - `switch [expr] { case v1, v2: ... default: ... }` (value switch or tagless boolean switch; **no implicit fallthrough**). `break` leaves the innermost loop or switch; a `match` does not count.
 - `match expr { Variant(b) => ..., _ => ... }` (exhaustive over all variants of the scrutinee `enum`; missing variants fail with `E208_NON_EXHAUSTIVE_MATCH`).
 - `defer <stmt>`: schedules `<stmt>` for execution in **LIFO** order when the enclosing function returns (including early `return`), cleaning up RC locals safely. The whole statement, arguments included, is evaluated at that point and reads variables as they are then. Inside a loop it registers once per pass; `--viper` refuses `defer` in a loop.
-- **Recursion depth guard:** Every function entry checks a thread-local call depth counter bounded by `AION_MAX_CALL_DEPTH = 2048`; exceeding it traps cleanly with `"stack overflow: recursion depth limit exceeded"`. The guard is part of the compiled C program: `emit-gno` output has none (a counter would be stored state in Gno), so there only gas ends a deep recursion.
+- **Recursion depth guard:** Every potentially recursive function entry checks a thread-local call depth counter bounded by `AION_MAX_CALL_DEPTH = 2048` in the C backend; exceeding it traps cleanly with `"stack overflow: recursion depth limit exceeded"`. Standalone `emit-gno` (`!ForVerify`) guards recursive functions with `_aionCallDepth >= 4096` (omitted under `--for-verify` / Gno realm verification, where Go stack / gas bounds recursion).
 
 ---
 
