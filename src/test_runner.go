@@ -569,8 +569,13 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 	testKeys := map[string]string{}
 	if incStore != nil && !noCacheFlag && harnessMain != nil && len(harnessMain.Body) == len(tests) {
 		dg := buildDefGraph(u.File)
-		cfgSalt := fmt.Sprintf("atomic=%t|strict=%t|noproof=%t|rel=%t|dbg=%t|cc=%s",
-			forceAtomicRC, strict, noProofOptFlag, testReleaseFlag, debugInfoFlag, os.Getenv("CC"))
+		cc := os.Getenv("CC")
+		if cc == "" {
+			cc = "cc"
+		}
+		cfgSalt := fmt.Sprintf("atomic=%t|strict=%t|noproof=%t|rel=%t|dev=%t|dbg=%t|leaks=%s|cflags=%s|cc=%s",
+			forceAtomicRC, strict, noProofOptFlag, testReleaseFlag, devBuildFlag, debugInfoFlag,
+			os.Getenv("AION_CHECK_LEAKS"), os.Getenv("CFLAGS"), fileFingerprint(cc))
 		for _, cs := range cSources {
 			cfgSalt += "|c:" + filepath.Base(cs)
 			if raw, rerr := os.ReadFile(cs); rerr == nil {

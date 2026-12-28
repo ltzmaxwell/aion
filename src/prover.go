@@ -1314,7 +1314,10 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 				if rebasedObs, lineDelta, okHit := rebaseCachedProveHit(fn, hit); okHit {
 					stats.Hits++
 					p.obs = append(p.obs, rebasedObs...)
-					p.hidden = append(p.hidden, hit.HiddenPromises...)
+					for _, hp := range hit.HiddenPromises {
+						hp.Line += lineDelta
+						p.hidden = append(p.hidden, hp)
+					}
 					if len(hit.FieldSummary) > 0 {
 						fs := make(map[string]lin, len(hit.FieldSummary))
 						for fld, cl := range hit.FieldSummary {
@@ -1326,7 +1329,7 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 						}
 						p.fieldSummaries[fn.Name] = fs
 					}
-					if hit.EndSummary != nil && hit.EndSummary.Valid {
+					if hit.EndSummary != nil && hit.EndSummary.Valid && !hit.EndSummary.Recursive {
 						gaps := make([]endGap, len(hit.EndSummary.Gaps))
 						copy(gaps, hit.EndSummary.Gaps)
 						for i := range gaps {
@@ -1455,9 +1458,11 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 				f.Ends = append(f.Ends, fnEnd{fn: fn, gaps: []endGap{{Span: fn.Span, Why: "it is generic and is not used here, so it is not judged"}}})
 			}
 		} else {
-			if ce, ok := cachedEnds[fn.Name]; ok {
-				f.Ends = append(f.Ends, ce)
-				continue
+			if !rec.self[fn] {
+				if ce, ok := cachedEnds[fn.Name]; ok {
+					f.Ends = append(f.Ends, ce)
+					continue
+				}
 			}
 			e, d := p.judgeEnds(fn, rec)
 			if d != nil {
@@ -1465,7 +1470,7 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 			}
 			f.Ends = append(f.Ends, e)
 			if ent, ok := pendingEntries[fn.Name]; ok {
-				canCacheEnd := true
+				canCacheEnd := !rec.self[fn]
 				for _, g := range e.gaps {
 					if len(g.clauses) > 0 {
 						canCacheEnd = false
@@ -1473,7 +1478,7 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 					}
 				}
 				if canCacheEnd {
-					cfe := &cachedFnEnd{Valid: true, Gaps: e.gaps}
+					cfe := &cachedFnEnd{Valid: true, Recursive: rec.self[fn], Gaps: e.gaps}
 					for _, ec := range e.calls {
 						if ec.fn != nil {
 							cfe.Calls = append(cfe.Calls, cachedEndCall{FnName: ec.fn.Name, Span: ec.sp})
