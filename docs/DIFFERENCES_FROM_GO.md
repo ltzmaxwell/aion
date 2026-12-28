@@ -115,7 +115,6 @@ You cannot miss these, so this is only a list of what to write.
 | `if x := f(); x > 0 { … }` | `x := f()` on the line before |
 | `m[k]`, `v, ok := m[k]`, `m[k] = v`, `delete(m, k)` | `map_get(m, k)`, `map_has(m, k)`, `map_set(mut m, k, v)`, `map_del(mut m, k)` |
 | `[]byte(s)`, `string(b)`, `s < t` | `str_to_bytes(s)`, `bytes_to_str(b)`, `str_cmp(s, t) < 0` |
-| `a \| b` of two `uint8` | `u8(a \| b)`: `&`, `\|`, `^`, `<<` and `>>` of small integers give an `i64` |
 | `x &^ y`, `^x` | `x & (-1 - y)`, `-1 - x` for signed integers |
 | `func f() (n int, err error)` | `func f() Result[i64, str]`: results have no names |
 | a function type with several results | return a struct |

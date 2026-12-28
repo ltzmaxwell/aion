@@ -975,7 +975,7 @@ func (p *prover) evalArith(x *BinaryExpr) symVal {
 	l, r := vals[0], vals[1]
 	am := p.meaning.Arith[x]
 	ty := p.binType(x, l.ty, r.ty)
-	if am != nil && am.IntType != "" && am.Mode == ArithChecked {
+	if am != nil && am.IntType != "" && am.Mode == ArithChecked && x.Op != "<<" && x.Op != ">>" {
 		ty = TypeRef{Name: am.IntType}
 	}
 	isInt := isIntType(ty.Name)

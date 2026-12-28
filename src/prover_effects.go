@@ -278,11 +278,8 @@ func (p *prover) binType(x *BinaryExpr, lt, rt TypeRef) TypeRef {
 		}
 		return TypeRef{Name: unifyBinIntType(lt.Name, rt.Name, x.Left, x.Right)}
 	case "&", "|", "^", "<<", ">>":
-		if lt.Name == "u64" {
-			return lt
-		}
 		if isIntType(lt.Name) {
-			return TypeRef{Name: "i64"}
+			return TypeRef{Name: bitType(x.Op, x.Left, x.Right, lt.Name, rt.Name)}
 		}
 	}
 	return TypeRef{}

@@ -139,6 +139,50 @@ func f(a i64, b i64) i64 {
 > f(-1, 63) = -1
 > f(1, 64) stops "shift count out of range"
 
+== shift-keeps-type
+: The result has the type of `a`, as in Go
+func f(a u8, b i64) i64 {
+    x := a // not a constant
+    return x << b
+}
+> f(200, 1) = 144
+> f(200, 0) = 200
+> f(1, 8) = 0
+> f(1, 64) stops "shift count out of range"
+
+== shift-of-constants-loses-no-bits
+: Between constants of a type smaller than 64 bits it is a compile error
+func main() {
+    print_i64(u8(200) << 1)
+}
+> refused E200_TYPE_ERROR "constant 400 overflows u8"
+
+== shift-keeps-signed-type
+func f(a i32, b i64) i64 {
+    x := a
+    return (x << b) >> 1
+}
+> f(-5, 1) = -5
+> f(1, 31) = -1073741824
+> f(7, 40) = 0
+
+== bit-operators-keep-type
+: of two values of one integer type have that type
+func f(a u8, b u8) i64 {
+    return (a & b) + ((a ^ 255) | b)
+}
+> f(1, 2) = 254
+> f(255, 1) = 2
+> f(255, 128) stops "integer overflow"
+
+== bit-operators-two-types
+: Two different types meet in `i64`
+func f(a u8, b i32) i64 {
+    return (a | b) + 1000000000000
+}
+> f(1, -2) = 999999999999
+> f(200, 2147483647) = 1002147483647
+
 == bit-operators
 func f(a i64, b i64) i64 {
     return ((a & b) * 10000 + (a | b) * 100) + (a ^ b)
@@ -247,7 +291,7 @@ func f(n i64) bool {
 > f(0) = true
 
 == constant-types
-: Two integer types meet in `i64`
+: Two different integer types meet in `i64`, or in
 const U u64 = 5
 const N i64 = -3
 func f(a i64) i64 {

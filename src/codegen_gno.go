@@ -2467,21 +2467,19 @@ func (g *gnogen) emitBinary(ex *BinaryExpr) string {
 				return fmt.Sprintf("_aion_%s_u64_s(%s, %s)", fnOp, g.coerceNumeric(ex.Left, "u64"), g.coerceNumeric(ex.Right, "i64"))
 			}
 			g.needHelpers[fnOp+"_i64"] = true
-			return fmt.Sprintf("_aion_%s_i64(%s, %s)", fnOp, g.coerceNumeric(ex.Left, "i64"), g.coerceNumeric(ex.Right, "i64"))
+			res := fmt.Sprintf("_aion_%s_i64(%s, %s)", fnOp, g.coerceNumeric(ex.Left, "i64"), g.coerceNumeric(ex.Right, "i64"))
+			if ty := bitType(ex.Op, ex.Left, ex.Right, lt, rt); ty != "i64" {
+				return fmt.Sprintf("%s(%s)", g.gnoType(TypeRef{Name: ty}, false), res)
+			}
+			return res
 		}
-		target := "i64"
-		if lt == "u64" {
-			target = "u64"
-		}
+		target := bitType(ex.Op, ex.Left, ex.Right, lt, rt)
 		return fmt.Sprintf("%s %s %s", g.coerceBinOperand(ex.Left, lt, target, ex.Op, false), ex.Op, g.exprParenRight(ex.Right, ex.Op))
 	}
 
 	// Bitwise `&`, `|`, `^`.
 	if ex.Op == "&" || ex.Op == "|" || ex.Op == "^" {
-		target := "i64"
-		if lt == "u64" {
-			target = "u64"
-		}
+		target := bitType(ex.Op, ex.Left, ex.Right, lt, rt)
 		return fmt.Sprintf("%s %s %s", g.coerceBinOperand(ex.Left, lt, target, ex.Op, false), ex.Op, g.coerceBinOperand(ex.Right, rt, target, ex.Op, true))
 	}
 
@@ -3159,11 +3157,7 @@ func (g *gnogen) exprType(e Expr) TypeRef {
 		case "==", "!=", "<", "<=", ">", ">=", "&&", "||", "==>":
 			return TypeRef{Name: "bool"}
 		case "<<", ">>", "&", "|", "^":
-			lt := g.exprValKind(ex.Left)
-			if lt == "u64" {
-				return TypeRef{Name: "u64"}
-			}
-			return TypeRef{Name: "i64"}
+			return TypeRef{Name: bitType(ex.Op, ex.Left, ex.Right, g.exprValKind(ex.Left), g.exprValKind(ex.Right))}
 		default:
 			lt := g.exprValKind(ex.Left)
 			rt := g.exprValKind(ex.Right)
