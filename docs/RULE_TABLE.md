@@ -443,6 +443,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | rule-with-mut | yes | - | part | yes | refused | refused | refused |
 | rule-mut-field | yes | - | part | part | refused | refused | refused |
 | rule-ref-field | yes | - | yes | yes | yes | refused | refused |
+| rule-ref-defer | yes | - | yes | yes | yes | refused | refused |
 | rule-assumed-for-parameters | yes | - | yes | yes | yes | refused | refused |
 | rule-exact-arithmetic | yes | - | yes | yes | yes | refused | yes |
 | proof-assert-false | yes | - | - | - | - | - | - |
