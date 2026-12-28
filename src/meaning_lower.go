@@ -676,6 +676,7 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 		return
 	case *DeferStmt:
 		l.lowerStmt(s.Stmt)
+		l.lowerRefAfterRules(s.Stmt)
 	case *ExprStmt:
 		l.lowerExpr(s.Expr)
 	case *MatchStmt:
