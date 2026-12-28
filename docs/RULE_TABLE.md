@@ -40,7 +40,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | implication-right | yes | yes | part | yes | yes | yes | yes |
 | or-looser-than-and | yes | yes | part | yes | yes | yes | yes |
 | implication-loosest | yes | yes | silent | yes | yes | yes | yes |
-| compare-looser-than-bits | yes | yes | silent | part | yes | refused | refused |
+| compare-looser-than-bits | yes | yes | silent | silent | yes | refused | refused |
 | or-xor-and-levels | yes | yes | silent | silent | yes | refused | refused |
 | shift-level | yes | yes | silent | silent | yes | refused | refused |
 | and-looser-than-shift | yes | yes | silent | silent | yes | refused | refused |
@@ -179,7 +179,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | cast-sign | yes | yes | part | yes | yes | yes | yes |
 | cast-float-to-int | yes | yes | silent | silent | yes | refused | refused |
 | cast-float-narrow | yes | yes | silent | silent | yes | refused | refused |
-| cast-nan | yes | - | silent | yes | yes | refused | refused |
+| cast-nan | yes | - | silent | silent | yes | refused | refused |
 | mixed-needs-cast | yes | - | - | - | - | - | - |
 | mixed-small | yes | yes | silent | silent | yes | refused | refused |
 | compare-exact | yes | yes | silent | silent | yes | refused | refused |

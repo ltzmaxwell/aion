@@ -840,7 +840,7 @@ func (h *ruleHall) askViper() {
 			for _, x := range info.Diagnostics {
 				at, line := "", 0
 				for _, fn := range f.Funcs {
-					if fn.Span.Line <= x.Line && fn.Span.Line > line {
+					if fn.File == x.File && fn.Span.Line <= x.Line && fn.Span.Line > line { // the prelude has lines too
 						at, line = fn.Name, fn.Span.Line
 					}
 				}
