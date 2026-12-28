@@ -117,6 +117,9 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | ref-mut-method-nil | yes | - | part | part | yes | refused | refused |
 | nil-interface-call | yes | - | part | refused | yes | refused | refused |
 | nil-func-call | yes | - | part | part | refused | refused | refused |
+| channel-without-room | yes | - | silent | silent | refused | refused | refused |
+| channel-waits-alone | yes | - | part | refused | refused | refused | refused |
+| channel-negative-room | yes | - | part | part | refused | refused | refused |
 | mutex-nil | yes | - | part | part | refused | refused | refused |
 | simd-load-bounds | yes | - | part | part | refused | refused | refused |
 | simd-load-str-bounds | yes | - | part | part | refused | refused | refused |
