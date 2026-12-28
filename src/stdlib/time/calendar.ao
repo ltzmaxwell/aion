@@ -75,31 +75,69 @@ func floor_mod(a i64, b i64) i64
     return r
 }
 
+func time_sat_add(a i64, b i64) i64 {
+    if b > 0 && a > 9223372036854775807 - b {
+        return 9223372036854775807
+    }
+    if b < 0 && a < (-9223372036854775807 - 1) - b {
+        return -9223372036854775807 - 1
+    }
+    return a + b
+}
+
 // days_from_civil converts (y, m, d) to days since 1970-01-01 (Howard Hinnant algorithm).
-func days_from_civil(y i64, m i64, d i64) i64 {
+func days_from_civil(y i64, m i64, d i64) i64
+    ensures result >= -40000000000 && result <= 40000000000
+{
     var yr i64 = y
-    if m <= 2 {
+    if yr < -100000000 { yr = -100000000 }
+    if yr > 100000000 { yr = 100000000 }
+    var mo i64 = m
+    if mo < 1 { mo = 1 }
+    if mo > 12 { mo = 12 }
+    var dy i64 = d
+    if dy < 1 { dy = 1 }
+    if dy > 31 { dy = 31 }
+    if mo <= 2 {
         yr = yr - 1
     }
     var era i64 = floor_div(yr, 400)
+    if era < -260000 { era = -260000 }
+    if era > 260000 { era = 260000 }
     var yoe i64 = yr - era * 400
-    var mp i64 = m - 3
-    if m <= 2 {
-        mp = m + 9
+    if yoe < 0 { yoe = 0 }
+    if yoe > 399 { yoe = 399 }
+    var mp i64 = mo - 3
+    if mo <= 2 {
+        mp = mo + 9
     }
-    var doy i64 = (153 * mp + 2) / 5 + d - 1
+    var doy i64 = (153 * mp + 2) / 5 + dy - 1
     var doe i64 = yoe * 365 + yoe / 4 - yoe / 100 + doy
-    return era * 146097 + doe - 719468
+    var res i64 = era * 146097 + doe - 719468
+    if res < -40000000000 { return -40000000000 }
+    if res > 40000000000 { return 40000000000 }
+    return res
 }
 
 // civil_from_days converts days since 1970-01-01 to (year, month, day).
 func civil_from_days(z i64) (i64, i64, i64) {
-    var zz i64 = z + 719468
+    var zc i64 = z
+    if zc < -40000000000 { zc = -40000000000 }
+    if zc > 40000000000 { zc = 40000000000 }
+    var zz i64 = zc + 719468
     var era i64 = floor_div(zz, 146097)
+    if era < -300000 { era = -300000 }
+    if era > 300000 { era = 300000 }
     var doe i64 = zz - era * 146097
+    if doe < 0 { doe = 0 }
+    if doe > 146096 { doe = 146096 }
     var yoe i64 = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    if yoe < 0 { yoe = 0 }
+    if yoe > 399 { yoe = 399 }
     var y i64 = yoe + era * 400
     var doy i64 = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    if doy < 0 { doy = 0 }
+    if doy > 365 { doy = 365 }
     var mp i64 = (5 * doy + 2) / 153
     var d i64 = doy - (153 * mp + 2) / 5 + 1
     var m i64 = mp + 3
@@ -125,11 +163,23 @@ func from_unix(sec i64, nsec i64) DateTime {
 
 func (dt DateTime) unix() i64 {
     var days i64 = days_from_civil(dt.year, dt.month, dt.day)
-    return days * SECONDS_PER_DAY + dt.hour * SECONDS_PER_HOUR + dt.minute * SECONDS_PER_MINUTE + dt.second
+    var h i64 = dt.hour
+    if h < -100000 { h = -100000 }
+    if h > 100000 { h = 100000 }
+    var mi i64 = dt.minute
+    if mi < -100000 { mi = -100000 }
+    if mi > 100000 { mi = 100000 }
+    var sc i64 = dt.second
+    if sc < -100000000 { sc = -100000000 }
+    if sc > 100000000 { sc = 100000000 }
+    return days * SECONDS_PER_DAY + h * SECONDS_PER_HOUR + mi * SECONDS_PER_MINUTE + sc
 }
 
 func (dt DateTime) unix_millis() i64 {
-    return dt.unix() * 1000 + dt.nanosec / 1000000
+    var u i64 = dt.unix()
+    if u < -9000000000000000 { u = -9000000000000000 }
+    if u > 9000000000000000 { u = 9000000000000000 }
+    return time_sat_add(u * 1000, dt.nanosec / 1000000)
 }
 
 // weekday returns 0=Sunday, 1=Monday, ..., 6=Saturday (1970-01-01 was Thursday = 4).
@@ -149,7 +199,7 @@ func (dt DateTime) weekday() i64
 }
 
 func (dt DateTime) add_seconds(delta i64) DateTime {
-    return from_unix(dt.unix() + delta, dt.nanosec)
+    return from_unix(time_sat_add(dt.unix(), delta), dt.nanosec)
 }
 
 func pad2(v i64) str {
@@ -174,14 +224,19 @@ func (dt DateTime) format_rfc3339() str {
 }
 
 func parse_digits(s str, off i64, width i64) (i64, bool) {
-    if off < 0 || width <= 0 || off + width > len(s) {
+    if off < 0 || width <= 0 || width > 18 || off > len(s) - width {
         return 0, false
     }
     var acc i64 = 0
     var i i64 = 0
-    for i < width {
+    for i < width
+        invariant i >= 0 && i <= width && acc >= 0
+    {
         var b i64 = str_byte(s, off + i)
         if b < 48 || b > 57 {
+            return 0, false
+        }
+        if acc > 900000000000000000 {
             return 0, false
         }
         acc = acc * 10 + (b - 48)
@@ -225,9 +280,20 @@ func parse_rfc3339(s str) (DateTime, bool) {
         pos++
         var scale i64 = 100000000
         var fdigs i64 = 0
-        for pos < n && str_byte(s, pos) >= 48 && str_byte(s, pos) <= 57 {
+        for pos < n && str_byte(s, pos) >= 48 && str_byte(s, pos) <= 57
+            invariant pos >= 20 && pos <= n
+            invariant scale >= 0 && scale <= 100000000
+            invariant nsec >= 0 && nsec <= 2000000000
+            invariant fdigs >= 0 && fdigs <= pos
+        {
             if scale > 0 {
-                nsec = nsec + (str_byte(s, pos) - 48) * scale
+                var dig i64 = str_byte(s, pos) - 48
+                if dig >= 0 && dig <= 9 && nsec <= 1000000000 {
+                    var add i64 = dig * scale
+                    if add >= 0 && add <= 900000000 {
+                        nsec = nsec + add
+                    }
+                }
                 scale = scale / 10
             }
             fdigs++
@@ -247,12 +313,12 @@ func parse_rfc3339(s str) (DateTime, bool) {
             return DateTime{}, false
         }
     } else if tz == 43 || tz == 45 { // '+' or '-'
-        if pos + 6 != n || str_byte(s, pos + 3) != 58 {
+        if n - pos != 6 || str_byte(s, pos + 3) != 58 {
             return DateTime{}, false
         }
         oh, okh := parse_digits(s, pos + 1, 2)
         om, okm := parse_digits(s, pos + 4, 2)
-        if !okh || !okm || oh > 23 || om > 59 {
+        if !okh || !okm || oh < 0 || oh > 23 || om < 0 || om > 59 {
             return DateTime{}, false
         }
         tz_off = oh * SECONDS_PER_HOUR + om * SECONDS_PER_MINUTE
@@ -264,7 +330,7 @@ func parse_rfc3339(s str) (DateTime, bool) {
     }
     var base DateTime = DateTime{year: y, month: m, day: d, hour: h, minute: min, second: sec, nanosec: nsec}
     if tz_off != 0 {
-        return from_unix(base.unix() - tz_off, nsec), true
+        return from_unix(time_sat_add(base.unix(), 0 - tz_off), nsec), true
     }
     return base, true
 }
@@ -286,6 +352,9 @@ func since_ms(clk Clock, start_ms i64) i64 {
     var now i64 = clk.now_ms()
     if now < start_ms {
         return 0
+    }
+    if now >= 0 && start_ms < 0 && now > 9223372036854775807 + start_ms {
+        return 9223372036854775807
     }
     return now - start_ms
 }

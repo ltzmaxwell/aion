@@ -11,4 +11,27 @@ func test_json_map_text() {
     map_set(mut n, "j", 0)
     assert(json_map_i64(n) == "{\"j\":0,\"k\":-5}", json_map_i64(n))
     assert(json_escape("") == "", "empty text")
+    assert(json_escape("a\"b\\c\nd\re\tf") == "a\\\"b\\\\c\\nd\\re\\tf", "escape all specials")
+}
+
+func test_state_root_determinism_and_extremes() {
+    var m1 = make(Map[str, i64])
+    map_set(mut m1, "z", 9223372036854775807)
+    map_set(mut m1, "a", -9223372036854775807 - 1)
+    var m2 = make(Map[str, i64])
+    map_set(mut m2, "a", -9223372036854775807 - 1)
+    map_set(mut m2, "z", 9223372036854775807)
+    assert(json_map_i64(m1) == json_map_i64(m2), "order-independent i64 map")
+    assert(state_root_i64(m1) == state_root_i64(m2), "order-independent state_root_i64")
+    assert(len(state_root_i64(m1)) == 64, "sha256 hex length")
+
+    var s1 = make(Map[str, str])
+    map_set(mut s1, "k2", "v2")
+    map_set(mut s1, "k1", "v1")
+    var s2 = make(Map[str, str])
+    map_set(mut s2, "k1", "v1")
+    map_set(mut s2, "k2", "v2")
+    assert(state_root_str(s1) == state_root_str(s2), "order-independent state_root_str")
+    map_set(mut s2, "k2", "v3")
+    assert(state_root_str(s1) != state_root_str(s2), "distinct maps yield distinct roots")
 }

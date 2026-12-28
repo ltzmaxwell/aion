@@ -961,27 +961,18 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 		}
 		var certBytes []byte
 		if vpCfg != nil && vpCfg.Enabled {
-			needsTier2 := false
-			for _, ob := range obs {
-				if ob.Status != "proven" {
-					needsTier2 = true
-					break
-				}
+			depCfg := *vpCfg
+			depCfg.OnlyFns = nil
+			depCfg.Mutate = false
+			depCfg.SarifOut = ""
+			vpObs, vpInfo, emitted, vpDiag := runViperVerify(du.File, depCfg)
+			if vpDiag != nil {
+				return vpDiag, nil
 			}
-			if needsTier2 {
-				depCfg := *vpCfg
-				depCfg.OnlyFns = nil
-				depCfg.Mutate = false
-				depCfg.SarifOut = ""
-				vpObs, vpInfo, emitted, vpDiag := runViperVerify(du.File, depCfg)
-				if vpDiag != nil {
-					return vpDiag, nil
-				}
-				if vpInfo != nil && vpInfo.Verdict == "verified" && vpInfo.Dropped == 0 {
-					merged := applyTier2Discharge(obs, vpInfo.VerifiedFns, "viper-"+vpInfo.Backend, vpObs)
-					dischargeNopanic(du.File, merged, emitted, vpInfo)
-					certBytes = makeCertWithTier2(du, merged, nil, vpInfo)
-				}
+			if vpInfo != nil && vpInfo.Verdict == "verified" && vpInfo.Dropped == 0 {
+				merged := applyTier2Discharge(obs, vpInfo.VerifiedFns, "viper-"+vpInfo.Backend, vpObs)
+				dischargeNopanic(du.File, merged, emitted, vpInfo)
+				certBytes = makeCertWithTier2(du, merged, nil, vpInfo)
 			}
 			if nd := refuseNopanic(du.File); nd != nil {
 				return nd, nil

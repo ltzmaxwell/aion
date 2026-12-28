@@ -16,3 +16,28 @@ func test_hex_roundtrip() {
     _, bad2 := decode("zz")
     assert(!bad2, "invalid char fails")
 }
+
+func test_hex_edge_cases() {
+    var empty []u8 = make([]u8, 0)
+    assert(encode(empty) == "", "empty encode")
+    assert(encoded_len(0) == 0 && decoded_len(0) == 0, "zero lens")
+    d0, ok0 := decode("")
+    assert(ok0 && len(d0) == 0, "empty decode")
+
+    var bounds []u8 = make([]u8, 3)
+    bounds[0] = u8(0)
+    bounds[1] = u8(127)
+    bounds[2] = u8(255)
+    assert(encode(bounds) == "007fff", "0x00/0x7f/0xff encode")
+    db, okb := decode("007FfF")
+    assert(okb && len(db) == 3 && db[0] == u8(0) && db[1] == u8(127) && db[2] == u8(255), "mixed case decode")
+
+    _, b1 := decode("0/")
+    assert(!b1, "below '0' rejected")
+    _, b2 := decode("0:")
+    assert(!b2, "above '9' rejected")
+    _, b3 := decode("0G")
+    assert(!b3, "above 'F' rejected")
+    _, b4 := decode("0g")
+    assert(!b4, "above 'f' rejected")
+}

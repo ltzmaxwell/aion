@@ -21,6 +21,9 @@ func instant_duration_since(later Instant, earlier Instant) i64
     if later.ms <= earlier.ms {
         return 0
     }
+    if later.ms >= 0 && earlier.ms < 0 && later.ms > 9223372036854775807 + earlier.ms {
+        return 9223372036854775807
+    }
     return later.ms - earlier.ms
 }
 
@@ -32,6 +35,12 @@ func instant_elapsed_ms(start Instant, clk Clock) i64
 }
 
 func instant_add_ms(inst Instant, delta_ms i64) Instant {
+    if delta_ms > 0 && inst.ms > 9223372036854775807 - delta_ms {
+        return Instant{ms: 9223372036854775807}
+    }
+    if delta_ms < 0 && inst.ms < (-9223372036854775807 - 1) - delta_ms {
+        return Instant{ms: -9223372036854775807 - 1}
+    }
     return Instant{ms: inst.ms + delta_ms}
 }
 

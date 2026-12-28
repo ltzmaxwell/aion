@@ -55,29 +55,35 @@ func ws_frame_fits(header_len i64, payload_len i64, buf_len i64) bool
 
 // --- Pure-Aion RFC 3174 SHA-1 (for RFC 6455 Sec-WebSocket-Accept) ---
 
-func sha1_rotl32(x u64, n u64) u64 {
+func sha1_rotl32(x u64, n u64) u64
+    requires n >= u64(1) && n <= u64(31)
+{
     v := x & u64(0xffffffff)
     return ((v << n) | (v >> (u64(32) - n))) & u64(0xffffffff)
 }
 
 func sha1_add32(a u64, b u64) u64 {
-    return (a + b) & u64(0xffffffff)
+    return ((a & u64(0xffffffff)) + (b & u64(0xffffffff))) & u64(0xffffffff)
 }
 
 func sha1_sum(data []u8) []u8 {
     var msg []u8 = make([]u8, 0)
     var i i64 = 0
-    for i < len(data) {
+    for i < len(data)
+        invariant i >= 0 && i <= len(data)
+    {
         push(mut msg, data[i])
         i++
     }
-    bit_len := u64(len(data)) * u64(8)
+    bit_len := u64(wrap_mul(u64(len(data)), u64(8)))
     push(mut msg, u8(0x80))
     for (len(msg) % 64) != 56 {
         push(mut msg, u8(0))
     }
     var sh i64 = 56
-    for sh >= 0 {
+    for sh >= 0
+        invariant sh <= 56
+    {
         push(mut msg, u8(i64((bit_len >> u64(sh)) & u64(0xff))))
         sh = sh - 8
     }
@@ -89,16 +95,22 @@ func sha1_sum(data []u8) []u8 {
     var h4 u64 = u64(0xc3d2e1f0)
 
     var off i64 = 0
-    for off < len(msg) {
+    for off <= len(msg) - 64
+        invariant off >= 0 && off <= len(msg)
+    {
         var w []i64 = make([]i64, 80)
         var j i64 = 0
-        for j < 16 {
+        for j < 16
+            invariant j >= 0 && j <= 16
+        {
             p := off + j * 4
             w[j] = (i64(msg[p]) << 24) | (i64(msg[p + 1]) << 16) | (i64(msg[p + 2]) << 8) | i64(msg[p + 3])
             j++
         }
         j = 16
-        for j < 80 {
+        for j < 80
+            invariant j >= 16 && j <= 80
+        {
             xv := u64(w[j - 3] ^ w[j - 8] ^ w[j - 14] ^ w[j - 16])
             w[j] = i64(sha1_rotl32(xv, u64(1)))
             j++
@@ -110,7 +122,9 @@ func sha1_sum(data []u8) []u8 {
         var e u64 = h4
 
         j = 0
-        for j < 80 {
+        for j < 80
+            invariant j >= 0 && j <= 80
+        {
             var f u64 = u64(0)
             var k u64 = u64(0)
             if j < 20 {
@@ -166,7 +180,9 @@ func ws_b64_encode(data []u8) str {
     var out []u8 = make([]u8, 0)
     n := len(data)
     var i i64 = 0
-    for i < n {
+    for i < n
+        invariant i >= 0 && i <= n
+    {
         b0 := i64(data[i])
         var b1 i64 = 0
         var b2 i64 = 0
@@ -183,10 +199,11 @@ func ws_b64_encode(data []u8) str {
         }
         if rem >= 3 {
             push(mut out, u8(str_byte(alpha, v & 63)))
+            i = i + 3
         } else {
             push(mut out, u8(61))
+            i = n
         }
-        i = i + 3
     }
     return bytes_to_str(out)
 }
@@ -229,7 +246,9 @@ func ws_encode_frame(opcode i64, payload []u8, masked bool, mask_key []u8) []u8 
     } else {
         push(mut out, u8(mbit | 127))
         var sh i64 = 56
-        for sh >= 0 {
+        for sh >= 0
+            invariant sh <= 56
+        {
             push(mut out, u8((plen >> sh) & 0xff))
             sh = sh - 8
         }

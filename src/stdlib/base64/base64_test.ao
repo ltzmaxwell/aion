@@ -20,3 +20,27 @@ func test_base64_rfc4648_vectors() {
     _, bad := decode("abc")
     assert(!bad, "bad len")
 }
+
+func test_base64_edge_and_invalid_cases() {
+    d0, ok0 := decode("")
+    assert(ok0 && len(d0) == 0, "empty decode")
+
+    var b []u8 = make([]u8, 3)
+    b[0] = u8(0)
+    b[1] = u8(255)
+    b[2] = u8(128)
+    enc := encode(b)
+    assert(enc == "AP+A", "binary bytes encode")
+    dec, ok := decode(enc)
+    assert(ok && len(dec) == 3 && dec[0] == u8(0) && dec[1] == u8(255) && dec[2] == u8(128), "binary roundtrip")
+
+    _, e1 := decode("Zg=a")
+    assert(!e1, "non-pad after '=' rejected")
+    _, e2 := decode("====")
+    assert(!e2, "all padding rejected")
+    _, e3 := decode("Zm9!")
+    assert(!e3, "invalid char rejected")
+    _, e4 := decode("Zg==Zg==")
+    assert(!e4, "interior padding rejected")
+    assert(encoded_len(0) == 0 && encoded_len(-5) == 0, "non-positive encoded_len")
+}

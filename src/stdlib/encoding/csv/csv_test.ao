@@ -20,3 +20,14 @@ func test_rfc4180_csv_roundtrip() {
     _, bad := parse_all("\"unclosed,quote")
     assert(errors.is_code(bad, errors.ERR_INVALID), "unclosed quote rejected")
 }
+
+func test_csv_edge_cases() {
+    r0, e0 := parse_all("")
+    assert(errors.is_ok(e0) && len(r0) == 0, "empty input -> 0 rows")
+
+    r1, e1 := parse_all("single")
+    assert(errors.is_ok(e1) && len(r1) == 1 && len(r1[0].fields) == 1 && r1[0].fields[0] == "single", "single field no trailing newline")
+
+    r2, e2 := parse_all("a,b\nc,d")
+    assert(errors.is_ok(e2) && len(r2) == 2 && r2[1].fields[1] == "d", "LF line endings")
+}

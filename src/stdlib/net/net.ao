@@ -37,7 +37,7 @@ func split_host_port(addr str) (str, i64, Error) {
     var port_str str = ""
     if str_byte(addr, 0) == 91 { // '[' IPv6
         var close i64 = str_find(addr, "]")
-        if close <= 0 || close + 2 > n || str_byte(addr, close + 1) != 58 {
+        if close <= 0 || close > n - 2 || str_byte(addr, close + 1) != 58 {
             return "", 0, errors.invalid("invalid IPv6 host:port")
         }
         host = str_slice(addr, 1, close)
@@ -55,7 +55,9 @@ func split_host_port(addr str) (str, i64, Error) {
     }
     var port i64 = 0
     var i i64 = 0
-    for i < len(port_str) {
+    for i < len(port_str)
+        invariant i >= 0 && i <= len(port_str) && port >= 0 && port <= MAX_PORT
+    {
         var b i64 = str_byte(port_str, i)
         if b < 48 || b > 57 {
             return "", 0, errors.invalid("non-numeric port")

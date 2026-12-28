@@ -146,7 +146,9 @@ func slice_range(b []u8, lo i64, hi i64) []u8 {
     var e i64 = clamp_index(hi, n)
     var out []u8 = make([]u8, 0)
     var i i64 = s
-    for i < e {
+    for i < e
+        invariant i >= 0 && i <= n
+    {
         push(mut out, b[i])
         i++
     }
@@ -226,10 +228,14 @@ func index_from(s []u8, sep []u8, start i64) i64 {
     }
     var limit i64 = ns - nsep
     var i i64 = pos
-    for i <= limit {
+    for i <= limit
+        invariant i >= 0
+    {
         var j i64 = 0
         var matched bool = true
-        for j < nsep {
+        for j < nsep
+            invariant j >= 0 && j <= nsep
+        {
             if s[i + j] != sep[j] {
                 matched = false
                 break
@@ -238,6 +244,9 @@ func index_from(s []u8, sep []u8, start i64) i64 {
         }
         if matched {
             return i
+        }
+        if i == limit {
+            break
         }
         i++
     }
@@ -256,16 +265,23 @@ func count(s []u8, sep []u8) i64 {
     var ns i64 = len(s)
     var nsep i64 = len(sep)
     if nsep == 0 {
+        if ns == 9223372036854775807 {
+            return ns
+        }
         return ns + 1
     }
     var total i64 = 0
     var pos i64 = 0
-    for pos <= ns {
+    for pos <= ns
+        invariant pos >= 0 && total >= 0
+    {
         var idx i64 = index_from(s, sep, pos)
-        if idx < 0 {
+        if idx < 0 || idx > ns - nsep {
             break
         }
-        total++
+        if total < 9223372036854775807 {
+            total++
+        }
         pos = idx + nsep
     }
     return total
@@ -349,9 +365,11 @@ func split(s []u8, sep []u8) []ByteChunk {
         return out
     }
     var pos i64 = 0
-    for true {
+    for true
+        invariant pos >= 0
+    {
         var idx i64 = index_from(s, sep, pos)
-        if idx < 0 {
+        if idx < 0 || idx > ns - nsep {
             push(mut out, ByteChunk{data: slice_range(s, pos, ns)})
             break
         }
@@ -364,18 +382,24 @@ func split(s []u8, sep []u8) []ByteChunk {
 func join(parts []ByteChunk, sep []u8) []u8 {
     var out []u8 = make([]u8, 0)
     var i i64 = 0
-    for i < len(parts) {
+    for i < len(parts)
+        invariant i >= 0 && i <= len(parts)
+    {
         if i > 0 {
             var k i64 = 0
-            for k < len(sep) {
+            for k < len(sep)
+                invariant k >= 0 && k <= len(sep)
+            {
                 push(mut out, sep[k])
                 k++
             }
         }
-        part := parts[i].data
+        var plen i64 = len(parts[i].data)
         var j i64 = 0
-        for j < len(part) {
-            push(mut out, part[j])
+        for j < plen
+            invariant j >= 0 && j <= plen
+        {
+            push(mut out, u8(i64(parts[i].data[j]) & 255))
             j++
         }
         i++
@@ -406,11 +430,10 @@ func new_buffer_string(s str) Ref[Buffer] {
 }
 
 func (b Buffer) unread_len() i64 {
-    var rem i64 = len(b.data) - b.off
-    if rem < 0 {
+    if b.off < 0 || b.off >= len(b.data) {
         return 0
     }
-    return rem
+    return len(b.data) - b.off
 }
 
 func (b Buffer) bytes() []u8 {
@@ -447,7 +470,7 @@ func (b mut Buffer) write_string(s str) WriteResult {
 
 func (b mut Buffer) read(max_bytes i64) ReadResult {
     var total i64 = len(b.data)
-    if b.off >= total {
+    if b.off < 0 || b.off >= total {
         return ReadResult{data: make([]u8, 0), err: errors.eof()}
     }
     if max_bytes <= 0 {
@@ -468,7 +491,7 @@ func (b mut Buffer) read(max_bytes i64) ReadResult {
 }
 
 func (b mut Buffer) read_byte() (u8, Error) {
-    if b.off >= len(b.data) {
+    if b.off < 0 || b.off >= len(b.data) {
         return u8(0), errors.eof()
     }
     var c u8 = b.data[b.off]

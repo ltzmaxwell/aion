@@ -93,13 +93,13 @@ func (c mut Crc32) reset() i64 {
 }
 
 func crc32_ieee(data []u8) u32 {
-    var h = new_crc32_ieee()
+    var h Crc32 = Crc32{poly: u64(CRC32_IEEE), state: u64(0xFFFFFFFF)}
     _ = h.write(data)
     return h.sum32()
 }
 
 func crc32_castagnoli(data []u8) u32 {
-    var h = new_crc32_castagnoli()
+    var h Crc32 = Crc32{poly: u64(CRC32_CASTAGNOLI), state: u64(0xFFFFFFFF)}
     _ = h.write(data)
     return h.sum32()
 }
@@ -117,16 +117,12 @@ func new_adler32() Ref[Adler32] {
 
 func (a mut Adler32) write(data []u8) i64 {
     var n i64 = len(data)
-    var s1 i64 = a.s1
-    var s2 i64 = a.s2
-    if s1 < 0 {
-        s1 = 0
-    }
-    if s2 < 0 {
-        s2 = 0
-    }
+    var s1 i64 = adler_mod(a.s1)
+    var s2 i64 = adler_mod(a.s2)
     var i i64 = 0
-    for i < n {
+    for i < n
+        invariant i >= 0 && i <= n && s1 >= 0 && s1 < ADLER32_MOD && s2 >= 0 && s2 < ADLER32_MOD
+    {
         var b i64 = i64(data[i])
         s1 = adler_mod(s1 + b)
         s2 = adler_mod(s2 + s1)
@@ -148,7 +144,7 @@ func (a mut Adler32) reset() i64 {
 }
 
 func adler32(data []u8) u32 {
-    var h = new_adler32()
+    var h Adler32 = Adler32{s1: 1, s2: 0}
     _ = h.write(data)
     return h.sum32()
 }
@@ -186,7 +182,7 @@ func (f mut Fnv32a) reset() i64 {
 }
 
 func fnv1a_32(data []u8) u32 {
-    var h = new_fnv32a()
+    var h Fnv32a = Fnv32a{h: u64(FNV32_OFFSET)}
     _ = h.write(data)
     return h.sum32()
 }
@@ -233,7 +229,7 @@ func (f mut Fnv64a) reset() i64 {
 }
 
 func fnv1a_64(data []u8) u64 {
-    var h = new_fnv64a()
+    var h Fnv64a = Fnv64a{h: fnv64_offset_basis()}
     _ = h.write(data)
     return h.sum64()
 }

@@ -28,3 +28,24 @@ func test_generic_maps_ops() {
     var sc = clone(s)
     assert(equal_by(s, sc, func(a str, b str) bool { return a == b }), "Map[str, str] clone+equal")
 }
+
+func test_maps_edge_cases() {
+    var empty = make(Map[str, i64])
+    assert(len(keys(empty)) == 0 && len(values(empty)) == 0, "empty keys/values")
+    var ec = clone(empty)
+    assert(len(ec) == 0, "empty clone")
+    assert(delete_func(mut ec, func(k str, v i64) bool { return true }) == 0, "delete_func on empty")
+
+    var a = make(Map[str, i64])
+    map_set(mut a, "x", 1)
+    map_set(mut a, "y", 2)
+    var b = make(Map[str, i64])
+    map_set(mut b, "x", 1)
+    assert(!equal_by(a, b, func(u i64, v i64) bool { return u == v }), "different length unequal")
+    map_set(mut b, "y", 99)
+    assert(!equal_by(a, b, func(u i64, v i64) bool { return u == v }), "different value unequal")
+
+    copy_into(mut b, a)
+    assert(map_get(b, "y") == 2, "copy_into overwrites existing key")
+    assert(equal_by(a, b, func(u i64, v i64) bool { return u == v }), "equal after copy_into")
+}

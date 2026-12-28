@@ -64,13 +64,17 @@ func parse_ipv4(s str) (IpAddr, Error) {
     var n i64 = len(s)
     var pos i64 = 0
     var part i64 = 0
-    for part < 4 {
+    for part < 4
+        invariant part >= 0 && part <= 4 && pos >= 0 && pos <= n
+    {
         if pos >= n {
             return IpAddr{}, errors.invalid("short ipv4: " + s)
         }
         var start i64 = pos
         var val i64 = 0
-        for pos < n && str_byte(s, pos) != 46 {
+        for pos < n && str_byte(s, pos) != 46
+            invariant pos >= start && pos <= n && val >= 0 && val <= 255
+        {
             var b i64 = str_byte(s, pos)
             if b < 48 || b > 57 {
                 return IpAddr{}, errors.invalid("invalid ipv4 digit: " + s)
@@ -101,15 +105,23 @@ func parse_ipv4(s str) (IpAddr, Error) {
 }
 
 func parse_hextet(s str, start i64, end i64) (i64, bool) {
+    if start < 0 || end < start || end > len(s) {
+        return 0, false
+    }
     var dlen i64 = end - start
     if dlen <= 0 || dlen > 4 {
         return 0, false
     }
     var val i64 = 0
     var i i64 = start
-    for i < end {
+    for i < end
+        invariant i >= start && i <= end && val >= 0 && val <= 65535
+    {
         var hv i64 = ip_hex_val(str_byte(s, i))
         if hv < 0 {
+            return 0, false
+        }
+        if val > 4095 {
             return 0, false
         }
         val = val * 16 + hv
@@ -146,7 +158,7 @@ func parse_ipv6(s str) (IpAddr, Error) {
         // The last 32 bits may be written as an IPv4 address: ::ffff:1.2.3.4.
         if dotted {
             v4, verr := parse_ipv4(str_slice(s, start, pos))
-            if errors.is_err(verr) || pos != n {
+            if errors.is_err(verr) || pos != n || len(v4.octs) < 4 {
                 return IpAddr{}, errors.invalid("invalid ipv4 part in ipv6: " + s)
             }
             hi := i64(v4.octs[0]) * 256 + i64(v4.octs[1])
@@ -169,11 +181,11 @@ func parse_ipv6(s str) (IpAddr, Error) {
         } else {
             push(mut left, hv)
         }
-        if pos == n {
+        if pos >= n {
             break
         }
         // str_byte(s, pos) == ':'
-        if pos + 1 < n && str_byte(s, pos + 1) == 58 {
+        if pos < n - 1 && str_byte(s, pos + 1) == 58 {
             if saw_dbl {
                 return IpAddr{}, errors.invalid("multiple '::' in ipv6: " + s)
             }
@@ -185,6 +197,9 @@ func parse_ipv6(s str) (IpAddr, Error) {
                 return IpAddr{}, errors.invalid("trailing single colon in ipv6: " + s)
             }
         }
+    }
+    if len(left) > 8 || len(right) > 8 {
+        return IpAddr{}, errors.invalid("too many ipv6 groups: " + s)
     }
     var total i64 = len(left) + len(right)
     if saw_dbl {
@@ -238,7 +253,9 @@ func fmt_u16_hex(v i64) str {
     }
     var out []u8 = make([]u8, 0)
     var i i64 = len(rev) - 1
-    for i >= 0 {
+    for i >= 0
+        invariant i >= -1 && i < len(rev)
+    {
         push(mut out, rev[i])
         i = i - 1
     }
@@ -270,12 +287,14 @@ func format_ip(ip IpAddr) str {
     var cur_start i64 = -1
     var cur_len i64 = 0
     var i i64 = 0
-    for i < 8 {
+    for i < 8
+        invariant i >= 0 && i <= 8 && best_len >= 0 && best_len <= 8 && cur_len >= 0 && cur_len <= 8
+    {
         if groups[i] == 0 {
             if cur_start < 0 {
                 cur_start = i
                 cur_len = 1
-            } else {
+            } else if cur_len < 8 {
                 cur_len++
             }
             if cur_len > best_len && cur_len >= 2 {
@@ -290,7 +309,9 @@ func format_ip(ip IpAddr) str {
     }
     var out str = ""
     i = 0
-    for i < 8 {
+    for i < 8
+        invariant i >= 0 && i <= 8 + best_len
+    {
         if i == best_start {
             out = out + "::"
             i = i + best_len
@@ -349,7 +370,7 @@ func ip_is_private(ip IpAddr) bool {
 
 func parse_cidr(s str) (Cidr, Error) {
     var slash i64 = str_find(s, "/")
-    if slash <= 0 || slash + 1 >= len(s) {
+    if slash <= 0 || slash >= len(s) - 1 {
         return Cidr{}, errors.invalid("invalid cidr: " + s)
     }
     ip_str := str_slice(s, 0, slash)
@@ -360,7 +381,9 @@ func parse_cidr(s str) (Cidr, Error) {
     }
     var plen i64 = 0
     var i i64 = 0
-    for i < len(p_str) {
+    for i < len(p_str)
+        invariant i >= 0 && i <= len(p_str) && plen >= 0 && plen <= 128
+    {
         var b i64 = str_byte(p_str, i)
         if b < 48 || b > 57 {
             return Cidr{}, errors.invalid("invalid cidr prefix: " + s)

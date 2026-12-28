@@ -18,3 +18,20 @@ func test_rfc4648_base32_vectors() {
     _, bad := decode("INVALID!9")
     assert(!bad, "invalid base32 rejected")
 }
+
+func test_base32_edge_cases() {
+    d0, ok0 := decode("")
+    assert(ok0 && len(d0) == 0, "empty decode")
+
+    var b []u8 = make([]u8, 2)
+    b[0] = u8(0)
+    b[1] = u8(255)
+    enc := encode(b)
+    dec, ok := decode(enc)
+    assert(ok && len(dec) == 2 && dec[0] == u8(0) && dec[1] == u8(255), "binary roundtrip")
+
+    _, e1 := decode("0189====")
+    assert(!e1, "digits 0/1/8/9 rejected")
+    _, e2 := decode("MY======MY======")
+    assert(!e2, "interior padding rejected")
+}
