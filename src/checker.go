@@ -3276,7 +3276,7 @@ func (c *Checker) collectClosureCaptures(fl *FnLitExpr, outer map[string]*varInf
 				}
 			case *AssignStmt:
 				scanExpr(s.Value)
-				if !local[s.Name] {
+				if s.Name != "_" && !local[s.Name] {
 					if _, ok := outer[s.Name]; ok {
 						used[s.Name] = true
 						mutated[s.Name] = true
