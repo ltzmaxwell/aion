@@ -7,6 +7,8 @@ import (
 	"testing"
 )
 
+var insideIndex = regexp.MustCompile(`^\s*[\w.]+\[`)
+
 // useEverything makes a random program use each of its variables, on the lines it already has:
 // `_ = x` goes before the statement after the one that declares x, and a name that has no such
 // place becomes `_`.
@@ -38,7 +40,11 @@ func useEverything(src string) string {
 			if ghost {
 				put = "ghost { " + put + "} "
 			}
-			edits = append(edits, edit{next[0].stmtSpan(), 0, put, len(edits)})
+			to := next[0].stmtSpan()
+			if before := lines[to.Line-1][:to.Col-1]; insideIndex.MatchString(before) { // `a[f()]++` works out the index first
+				to.Col = len(before) - len(strings.TrimLeft(before, " \t")) + 1
+			}
+			edits = append(edits, edit{to, 0, put, len(edits)})
 			delete(unused, at)
 		}
 	}
@@ -110,21 +116,29 @@ func eachBlock(f *File, do func([]Stmt)) {
 
 func TestUseEverything(t *testing.T) {
 	src := `func f() (i64, i64) { return 1, 2 }
+func g() i64 { return 0 }
 func main() i64 {
     x := 1
     a, b := f() var c = 2
     c = b
     if c == 1 { d := 1 }
+    e := []i64{1}
+    u := 1
+    e[g()] += b
     for i, y := range []i64{1} { print_i64(1) }
     return 0
 }
 `
 	want := `func f() (i64, i64) { return 1, 2 }
+func g() i64 { return 0 }
 func main() i64 {
     x := 1
     _ = x a, b := f() _ = a var c = 2
     c = b
     if c == 1 { _ := 1 }
+    e := []i64{1}
+    u := 1
+    _ = u e[g()] += b
     for _, _ := range []i64{1} { print_i64(1) }
     return 0
 }
