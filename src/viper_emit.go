@@ -4930,7 +4930,8 @@ func (g *vipergen) evalBinaryExpr(buf *bytes.Buffer, ind string, ex *BinaryExpr)
 	// Checked trapping integer arithmetic & shifts (SPEC.md §3.1 & §3.3), read from f.Meaning.
 	am := g.meaning.Arith[ex]
 	intTy := g.resolvedIntType(ex, lty, rty)
-	if am != nil && isViperIntType(am.IntType) {
+	shift := ex.Op == "<<" || ex.Op == ">>"
+	if am != nil && isViperIntType(am.IntType) && !shift {
 		intTy = am.IntType
 	}
 	wPred := viperIntWidthPred(intTy)
@@ -4974,12 +4975,7 @@ func (g *vipergen) evalBinaryExpr(buf *bytes.Buffer, ind string, ex *BinaryExpr)
 		}
 		return fmt.Sprintf("aionRem(%s, %s)", lv, rv), TypeRef{Name: intTy}
 	case "<<":
-		shiftTy := "i64"
-		if am != nil && am.LeftType != "" {
-			shiftTy = am.LeftType
-		} else if lty.Name == "u64" {
-			shiftTy = "u64"
-		}
+		shiftTy := intTy
 		g.needBitwise = true
 		if g.opts.CheckOverflow && (am == nil || am.ShiftCheck != nil) {
 			g.markVprLine(buf, "fn", ex.Span, "shift", shiftTy, ex)
@@ -4988,12 +4984,7 @@ func (g *vipergen) evalBinaryExpr(buf *bytes.Buffer, ind string, ex *BinaryExpr)
 		g.needWrap = true
 		return fmt.Sprintf("%s(aionShl(%s, %s))", viperIntWrapFn(shiftTy), lv, rv), TypeRef{Name: shiftTy}
 	case ">>":
-		shiftTy := "i64"
-		if am != nil && am.LeftType != "" {
-			shiftTy = am.LeftType
-		} else if lty.Name == "u64" {
-			shiftTy = "u64"
-		}
+		shiftTy := intTy
 		g.needBitwise = true
 		if g.opts.CheckOverflow && (am == nil || am.ShiftCheck != nil) {
 			g.markVprLine(buf, "fn", ex.Span, "shift", shiftTy, ex)
@@ -5656,10 +5647,7 @@ func (g *vipergen) specExpr(e Expr) string {
 		case "<<":
 			g.needBitwise = true
 			g.needWrap = true
-			shiftTy := "i64"
-			if g.inferSpecExprType(ex.Left).Name == "u64" {
-				shiftTy = "u64"
-			}
+			shiftTy := bitType(ex.Op, ex.Left, ex.Right, g.inferSpecExprType(ex.Left).Name, "i64")
 			return fmt.Sprintf("%s(aionShl(%s, %s))", viperIntWrapFn(shiftTy), l, r)
 		case ">>":
 			g.needBitwise = true

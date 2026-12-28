@@ -187,6 +187,11 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | wrap-constants | yes | refused | silent | yes | yes | refused | refused |
 | shift-left | yes | yes | part | part | yes | refused | refused |
 | shift-right | yes | yes | part | part | yes | refused | refused |
+| shift-keeps-type | yes | - | part | part | yes | refused | refused |
+| shift-of-constants-loses-no-bits | yes | - | - | - | - | - | - |
+| shift-keeps-signed-type | yes | - | silent | silent | yes | refused | refused |
+| bit-operators-keep-type | yes | yes | part | part | yes | refused | refused |
+| bit-operators-two-types | yes | yes | silent | silent | yes | refused | refused |
 | bit-operators | yes | yes | silent | silent | yes | refused | refused |
 | bit-operators-negative | yes | yes | silent | silent | yes | refused | refused |
 | cast-needed | yes | - | - | - | - | - | - |

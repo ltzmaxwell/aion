@@ -650,23 +650,23 @@ func (g *mgen) deeper(t *mtype, depth int) *mexpr {
 			y = g.expr(t, depth)
 		}
 		switch op {
-		case "&", "|", "^": // the result of two narrow numbers is i64
+		case "&", "|", "^":
 			if t == tI64 && g.one(3) {
 				n := g.pickType(tInts)
 				if v := g.live(n, depth); v != nil && n != tU64 {
-					x, y = v, g.expr(n, depth)
+					return &mexpr{op: "cast", t: t, a: []*mexpr{bin(op, n, v, g.expr(n, depth))}}
 				}
-			} else if t != tI64 && t != tU64 {
-				op = "+"
 			}
 		case "/", "%":
 			if g.one(2) {
 				y = lit(t, int64(1+g.r.Intn(9)))
 			}
 		case "<<", ">>":
-			if t != tI64 {
-				op = "+"
-				break
+			if t != tI64 { // the count has a type of its own
+				if y = lit(tI64, int64(g.r.Intn(9))); g.one(3) {
+					y = g.expr(tI64, depth)
+				}
+				return bin(op, t, x, y)
 			}
 			if !g.one(3) {
 				y = lit(t, int64(g.r.Intn(9)))

@@ -202,6 +202,18 @@ func arithType(l, r Expr, lt, rt string) string {
 	return "i64"
 }
 
+// bitType is the type of `l op r` for `&`, `|`, `^`, `<<` and `>>`, as in Go: that of both sides,
+// or of the left side of a shift.
+func bitType(op string, l, r Expr, lt, rt string) string {
+	switch {
+	case isIntType(lt) && (lt == "u64" || op == "<<" || op == ">>"):
+		return lt
+	case !isIntType(lt) || !isIntType(rt):
+		return "i64"
+	}
+	return arithType(l, r, lt, rt)
+}
+
 // boolHint says how to make a condition of a value of type name.
 func boolHint(name string) string {
 	switch {
@@ -382,10 +394,13 @@ func (c *Checker) binaryType(ex *BinaryExpr, lt, rt TypeRef) (TypeRef, *Diagnost
 		if !ints {
 			return TypeRef{Name: "i64", Span: ex.Span}, bad("")
 		}
-		if l == "u64" {
-			return TypeRef{Name: "u64", Span: ex.Span}, mixed()
+		ty := bitType(ex.Op, ex.Left, ex.Right, l, r)
+		if ex.Op == "<<" && intBits(ty) < 64 && !c.lenient {
+			if _, msg := evalConst(ex, nil, 0, nil); strings.HasPrefix(msg, "constant ") {
+				return lt, c.typeErr(ex.Span, "%s", msg)
+			}
 		}
-		return TypeRef{Name: "i64", Span: ex.Span}, mixed()
+		return TypeRef{Name: ty, Span: ex.Span}, mixed()
 	}
 	return lt, nil
 }
@@ -7163,9 +7178,7 @@ func (c *Checker) mixLoss(ex *BinaryExpr, l, r string) string {
 	case "<<", ">>":
 		return ""
 	case "&", "|", "^":
-		if at = "i64"; l == "u64" {
-			at = "u64"
-		}
+		at = bitType(ex.Op, ex.Left, ex.Right, l, r)
 	}
 	switch ex.Op {
 	case "==", "!=", "<", "<=", ">", ">=": // exact, but a float literal takes the other float's type

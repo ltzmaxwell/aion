@@ -126,6 +126,8 @@ When modular two's-complement arithmetic is desired (e.g., hashing or sequence c
 ### §3.3 Checked Bit Shifts
 - For `<<` and `>>`, the shift count `b` MUST satisfy `0 <= b < 64`; otherwise execution traps with `"shift count out of range"`.
 - Signed right shift `>>` is arithmetic (sign-extending) and free of C undefined behavior.
+- The result has the type of `a`, as in Go: for a `u8` `a` of 200, `a << 1` is 144, because the bits that do not fit are dropped. Write `i64(a) << 1` to keep them. Between constants of a type smaller than 64 bits it is a compile error: `u8(200) << 1`.
+- `a & b`, `a | b` and `a ^ b` of two values of one integer type have that type, too. An integer literal takes the type of the other side when it fits. Two different types meet in `i64`, or in `u64` with a `u64` on the left.
 
 ### §3.4 Numeric Conversions (Casts)
 Explicit cast builtins `i8(x)`, `i16(x)`, `i32(x)`, `i64(x)`, `u8(x)`, `u16(x)`, `u32(x)`, `u64(x)`, `f32(x)`, `f64(x)`:
@@ -140,7 +142,7 @@ Explicit cast builtins `i8(x)`, `i16(x)`, `i32(x)`, `i64(x)`, `u8(x)`, `u16(x)`,
 - A float literal takes the type of the float beside it, so `g == 0.1` is true for an `f32` holding `0.1`. A literal too large for `f32` is refused where an `f32` is needed; write `f32(1e300)` to get `+Inf`.
 
 **Constants** follow the same rules, computed exactly at compile time:
-- Two integer types meet in `i64`, or in `u64` for `&`, `|`, `^` with a `u64` on the left. Both operands and the result must fit: with `u64` `U = 5` and `i64` `N = -3`, `U + N` is `2` and `U & N` is refused.
+- Two different integer types meet in `i64`, or in `u64` for `&`, `|`, `^` with a `u64` on the left. Both operands and the result must fit: with `u64` `U = 5` and `i64` `N = -3`, `U + N` is `2` and `U & N` is refused.
 - `const F f64 = 9007199254740993` is refused because `f64` cannot hold that number; `f64(9007199254740993)` rounds it.
 - A constant is never `Inf` or `NaN`.
 

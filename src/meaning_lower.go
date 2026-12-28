@@ -949,10 +949,7 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 			}
 			return "bool"
 		case "&", "|", "^":
-			if lt == "u64" {
-				return "u64"
-			}
-			return "i64"
+			return bitType(ex.Op, ex.Left, ex.Right, lt, rt)
 		case "<<", ">>":
 			lty, rty := "i64", "i64"
 			if lt == "u64" {
@@ -980,7 +977,7 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 				Checks:     []*CheckNode{chk},
 				ShiftCheck: chk,
 			}
-			return lty
+			return bitType(ex.Op, ex.Left, ex.Right, lt, rt)
 		case "+", "-", "*", "/", "%":
 			if l.exactMode && isWideOrInt(lt) && isWideOrInt(rt) {
 				am := &ArithMeaning{

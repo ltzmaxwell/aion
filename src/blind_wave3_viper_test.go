@@ -234,7 +234,7 @@ func main() i64 { return cap_bug() }
 			src: `package main
 func shl_u8(a u8) i64
     requires a == 200
-    ensures result == 144
+    ensures result == 400
 {
     return i64(a << 1)
 }
