@@ -24,6 +24,7 @@ type mgen struct {
 	vars    [][]mvar
 	ban     map[string]bool // names that the rest of this call may not use (SPEC §5.2)
 	seq     int
+	short   bool   // functions of one or two statements
 	nest    int    // calls around this expression
 	hot     string // a variable that this part of the program prefers, so that its uses meet
 	loops   int    // loops around this statement
@@ -32,6 +33,7 @@ type mgen struct {
 	pure    bool
 	inLent  bool // inside a closure for a `scoped func` parameter
 	digests map[string]*mfunc
+	maybes  map[string]*mfunc
 	structs []*mtype
 	enums   []*mtype
 	node    *mtype // a struct used behind Ref
@@ -130,6 +132,13 @@ func (g *mgen) types() {
 		}
 		g.enums = append(g.enums, t)
 		g.p.types = append(g.p.types, t)
+	}
+	if !g.small && !g.one(3) {
+		t := g.scalar()
+		if g.one(3) {
+			t = g.anyType()
+		}
+		g.enums = append(g.enums, sumOf(t, g.pickType([]*mtype{nil, nil, tStr, tI64})))
 	}
 	if !g.small && g.one(3) {
 		t := &mtype{kind: "struct", name: g.fresh("N")}
@@ -302,6 +311,9 @@ func (g *mgen) value(t *mtype) *mexpr {
 	case "float":
 		return &mexpr{op: "lit", t: t, v: []float64{0, 1, 0.5, 2.5, 1.25, 100, 0.1}[g.r.Intn(7)]}
 	case "slice":
+		if g.one(2) {
+			return g.listLit(t, g.r.Intn(4))
+		}
 		return &mexpr{op: "make", t: t, a: []*mexpr{lit(tI64, int64(g.r.Intn(4)))}}
 	case "map":
 		return &mexpr{op: "makemap", t: t}
@@ -334,6 +346,38 @@ func (g *mgen) value(t *mtype) *mexpr {
 		return &mexpr{op: "box", t: t, a: []*mexpr{g.expr(b, 1)}}
 	}
 	panic("value of " + t.name)
+}
+
+func (g *mgen) listLit(t *mtype, n int) *mexpr {
+	e := &mexpr{op: "list", t: t}
+	for ; n > 0; n-- {
+		e.a = append(e.a, g.expr(t.elem, 0))
+	}
+	return e
+}
+
+// ofLiteral is an element or a field of a literal, taken where the literal stands.
+func (g *mgen) ofLiteral(t *mtype) *mexpr {
+	if g.one(2) {
+		n := 1 + g.r.Intn(3)
+		at := lit(tI64, int64(g.r.Intn(n)))
+		if e := g.live(tI64, 0); e != nil && g.one(6) {
+			at = e
+		}
+		return &mexpr{op: "index", t: t, a: []*mexpr{g.listLit(listOf(t), n), at}}
+	}
+	for _, i := range g.r.Perm(len(g.p.types)) {
+		st := g.p.types[i]
+		if st.kind != "struct" {
+			continue
+		}
+		for _, k := range g.r.Perm(len(st.fields)) {
+			if st.fields[k].t == t {
+				return &mexpr{op: "field", t: t, s: st.fields[k].name, n: []int{k}, a: []*mexpr{g.literal(st, 0)}}
+			}
+		}
+	}
+	return nil
 }
 
 func (g *mgen) literal(t *mtype, depth int) *mexpr {
@@ -421,7 +465,152 @@ func (g *mgen) live(t *mtype, depth int) *mexpr {
 	return nil
 }
 
+// sumOf is Option[t], or Result[t, bad].
+func sumOf(t, bad *mtype) *mtype {
+	s := &mtype{kind: "enum", name: "Option[" + t.name + "]", fields: []mfield{{"Some", t}, {name: "None"}}}
+	if bad != nil {
+		s = &mtype{kind: "enum", name: "Result[" + t.name + ", " + bad.name + "]", fields: []mfield{{"Ok", t}, {"Err", bad}}}
+	}
+	return s
+}
+
+func isSum(t *mtype) bool {
+	return t.kind == "enum" && (t.fields[0].name == "Some" || t.fields[0].name == "Ok")
+}
+
+// maybe is a function that gives x back in a sum type, or None or an error.
+func (g *mgen) maybe(sum *mtype) *mfunc {
+	if f := g.maybes[sum.name]; f != nil {
+		return f
+	}
+	x, ok := mparam{name: g.fresh("q"), t: sum.fields[0].t}, mparam{name: g.fresh("q"), t: tBool}
+	bad := &mexpr{op: "variant", t: sum, n: []int{1}}
+	if t := sum.fields[1].t; t != nil {
+		bad.a = []*mexpr{plainValue(t)}
+	}
+	good := &mexpr{op: "variant", t: sum, n: []int{0}, a: []*mexpr{{op: "var", t: x.t, s: x.name}}}
+	f := &mfunc{name: g.fresh("t"), ps: []mparam{x, ok}, res: []*mtype{sum}, body: []*mstmt{
+		{op: "if", e: []*mexpr{{op: "var", t: tBool, s: ok.name}}, b: [][]*mstmt{{{op: "return", e: []*mexpr{good}}}}},
+		{op: "return", e: []*mexpr{bad}}}}
+	g.maybes[sum.name] = f
+	g.p.fns = append(g.p.fns, f)
+	return f
+}
+
+// allowOnly takes `?` and `??` out of the places where SPEC §4.5 refuses them.
+func (p *mprog) allowOnly() {
+	var expr func(e **mexpr, no bool)
+	var stmts func(b []*mstmt, no bool)
+	expr = func(e **mexpr, no bool) {
+		x := *e
+		if x == nil {
+			return
+		}
+		if no && x.op == "try" {
+			*e = x.a[0].a[0]
+			expr(e, no)
+			return
+		}
+		if no && x.op == "bin" && x.s == "??" {
+			*e = x.a[1]
+			expr(e, no)
+			return
+		}
+		for i := range x.a {
+			expr(&x.a[i], no || x.op == "bin" && i == 1 && (x.s == "&&" || x.s == "||" || x.s == "==>"))
+		}
+		stmts(x.body, false)
+	}
+	stmts = func(b []*mstmt, no bool) {
+		for _, s := range b {
+			for i := range s.e {
+				expr(&s.e[i], no || s.op == "for" || s.op == "with" || (s.op == "range" || s.op == "switch") && i > 0)
+			}
+			for _, in := range s.b {
+				stmts(in, no || s.op == "defer")
+			}
+		}
+	}
+	for _, f := range p.fns {
+		stmts(f.body, false)
+		for _, cs := range [][]*mexpr{f.requires, f.ensures} {
+			for i := range cs {
+				expr(&cs[i], true)
+			}
+		}
+	}
+}
+
+// tries puts `?` behind some parts of a statement, where SPEC §4.5 allows it.
+func (g *mgen) tries(s *mstmt) {
+	if len(g.fn.res) != 1 || !isSum(g.fn.res[0]) || g.one(2) {
+		return
+	}
+	var places []**mexpr
+	ban := map[string]bool{}
+	for k := range g.ban {
+		ban[k] = true
+	}
+	var look func(e **mexpr, take bool)
+	look = func(e **mexpr, take bool) {
+		x := *e
+		if x == nil || x.t == nil && x.op != "builtin" && x.op != "call" {
+			return
+		}
+		if x.mut {
+			take = false
+			ban[root(x)] = true
+		}
+		if take && x.t != nil && x.t.kind != "func" && x.t.kind != "iface" && x.t.kind != "enum" {
+			places = append(places, e)
+		}
+		if x.op == "const" || x.op == "func" {
+			return
+		}
+		for i := range x.a {
+			if x.op == "bin" && i == 1 && (x.s == "&&" || x.s == "||" || x.s == "??") {
+				continue
+			}
+			look(&x.a[i], !(i == 0 && (x.op == "method" || x.op == "slice" || x.op == "new" || x.op == "box" || x.op == "callnow" || (x.op == "field" || x.op == "index") && !take)))
+		}
+	}
+	eachStmt([]*mstmt{s}, func(s *mstmt) {
+		if s.op == "set" {
+			ban[root(s.e[0])] = true
+		}
+	})
+	switch s.op {
+	case "set":
+		look(&s.e[0], false)
+		if len(s.e) > 1 {
+			look(&s.e[1], true)
+		}
+	case "var", "let", "do", "return", "multi":
+		for i := range s.e {
+			look(&s.e[i], s.op != "multi")
+		}
+	case "if", "switch", "range", "match":
+		look(&s.e[0], s.op != "range")
+	}
+	if len(places) == 0 {
+		return
+	}
+	at := places[g.r.Intn(len(places))]
+	x := *at
+	sum := sumOf(x.t, g.fn.res[0].fields[1].t)
+	old := g.ban
+	g.ban = ban
+	defer func() { g.ban = old }()
+	*at = &mexpr{op: "try", t: x.t, a: []*mexpr{{op: "call", t: sum, fn: g.maybe(sum), a: []*mexpr{x, g.cond(1)}}}}
+}
+
 func (g *mgen) deeper(t *mtype, depth int) *mexpr {
+	if !g.small && !g.pure && t.kind != "ref" && t.kind != "iface" && g.one(14) {
+		return bin("??", t, g.expr(sumOf(t, nil), depth), g.expr(t, 0))
+	}
+	if (t.kind == "int" || t.kind == "str" || t.kind == "bool" || t.kind == "float") && g.one(12) {
+		return g.ofLiteral(t)
+	}
 	switch t.kind {
 	case "int":
 		x := g.live(t, depth)
@@ -461,23 +650,23 @@ func (g *mgen) deeper(t *mtype, depth int) *mexpr {
 			y = g.expr(t, depth)
 		}
 		switch op {
-		case "&", "|", "^": // the result of two narrow numbers is i64
+		case "&", "|", "^":
 			if t == tI64 && g.one(3) {
 				n := g.pickType(tInts)
 				if v := g.live(n, depth); v != nil && n != tU64 {
-					x, y = v, g.expr(n, depth)
+					return &mexpr{op: "cast", t: t, a: []*mexpr{bin(op, n, v, g.expr(n, depth))}}
 				}
-			} else if t != tI64 && t != tU64 {
-				op = "+"
 			}
 		case "/", "%":
 			if g.one(2) {
 				y = lit(t, int64(1+g.r.Intn(9)))
 			}
 		case "<<", ">>":
-			if t != tI64 {
-				op = "+"
-				break
+			if t != tI64 { // the count has a type of its own
+				if y = lit(tI64, int64(g.r.Intn(9))); g.one(3) {
+					y = g.expr(tI64, depth)
+				}
+				return bin(op, t, x, y)
 			}
 			if !g.one(3) {
 				y = lit(t, int64(g.r.Intn(9)))
@@ -505,7 +694,11 @@ func (g *mgen) deeper(t *mtype, depth int) *mexpr {
 			return bin([]string{"+", "-", "*", "/"}[g.r.Intn(4)], t, x, g.expr(t, depth))
 		}
 	case "str":
-		switch g.r.Intn(5) {
+		switch g.r.Intn(6) {
+		case 2:
+			if x := g.live(listOf(tU8), 0); x != nil {
+				return builtin("bytes_to_str", t, x)
+			}
 		case 0:
 			return builtin("i64_to_str", t, g.expr(tI64, depth))
 		case 1:
@@ -519,6 +712,12 @@ func (g *mgen) deeper(t *mtype, depth int) *mexpr {
 	case "slice":
 		if v, ok := g.pick(func(v mvar) bool { return v.t.name == t.name }); ok && g.one(2) {
 			return &mexpr{op: "slice", t: t, a: []*mexpr{ref(v), g.expr(tI64, 0), g.expr(tI64, depth)}}
+		}
+		if x := g.live(t, 0); x != nil && g.one(3) {
+			return builtin("append", t, x, g.expr(t.elem, 0))
+		}
+		if x := g.live(tStr, 0); x != nil && t.elem == tU8 && g.one(2) {
+			return builtin("str_to_bytes", t, x)
 		}
 		if t.elem.kind == "str" || t.elem == tI64 {
 			if m := g.path(mapOf(t.elem, tI64), false); m != nil {
@@ -569,7 +768,15 @@ func (g *mgen) clash(depth int) *mexpr {
 
 // measure asks a container or a string for a number.
 func (g *mgen) measure(depth int) *mexpr {
-	switch g.r.Intn(6) {
+	switch g.r.Intn(8) {
+	case 4:
+		if s := g.live(tStr, 0); s != nil {
+			return builtin("str_to_i64", tI64, s)
+		}
+	case 5:
+		if s := g.live(tStr, 0); s != nil {
+			return builtin("str_cmp", tI64, s, g.expr(tStr, depth))
+		}
 	case 0:
 		if m := g.path(mapOf(tI64, tI64), false); m != nil {
 			return builtin("map_get", tI64, m, g.expr(tI64, depth))

@@ -4185,11 +4185,16 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			}
 		}
 		if (lt == "nil" || rt == "nil") && (ex.Op == "==" || ex.Op == "!=") {
-			if strings.HasPrefix(lt, "fn:") {
-				lc = "(" + lc + ").fn"
-			} else if strings.HasPrefix(rt, "fn:") {
-				rc = "(" + rc + ").fn"
+			part := func(c, t string) string {
+				switch {
+				case strings.HasPrefix(t, "fn:"):
+					return "(" + c + ").fn"
+				case strings.HasPrefix(t, "iface:"):
+					return "(" + c + ").vt"
+				}
+				return c
 			}
+			lc, rc = part(lc, lt), part(rc, rt)
 			return fmt.Sprintf("((%s) %s (%s))", lc, ex.Op, rc), "bool"
 		}
 		if strings.HasPrefix(lt, "struct:") && lt == rt && (ex.Op == "==" || ex.Op == "!=") {
@@ -4247,10 +4252,8 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			}
 			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, ty), ex.Op, g.val(rc, rt, ty)), ty
 		case "&", "|", "^":
-			if lt == "u64" {
-				return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, "u64"), ex.Op, g.val(rc, rt, "u64")), "u64"
-			}
-			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, "i64"), ex.Op, g.val(rc, rt, "i64")), "i64"
+			ty := bitType(ex.Op, ex.Left, ex.Right, lt, rt)
+			return fmt.Sprintf("((%s)(%s %s %s))", cType(ty), g.val(lc, lt, ty), ex.Op, g.val(rc, rt, ty)), ty
 		case "<<", ">>":
 			am := g.meaning.Arith[ex]
 			if am == nil {
@@ -4270,7 +4273,8 @@ func (g *cgen) exprText(e Expr) (string, string) {
 				}
 				return fmt.Sprintf("aion_%s_u64_s(%s, %s)", fnOp, g.val(lc, lt, "u64"), g.val(rc, rt, "i64")), "u64"
 			}
-			return fmt.Sprintf("aion_%s_i64(%s, %s)", fnOp, g.val(lc, lt, "i64"), g.val(rc, rt, "i64")), "i64"
+			ty := bitType(ex.Op, ex.Left, ex.Right, lt, rt)
+			return fmt.Sprintf("((%s)aion_%s_i64(%s, %s))", cType(ty), fnOp, g.val(lc, lt, "i64"), g.val(rc, rt, "i64")), ty
 		case "&&", "||":
 			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, lt), ex.Op, g.val(rc, rt, rt)), "bool"
 		default:

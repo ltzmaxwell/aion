@@ -26,7 +26,10 @@ To compare old and new behaviour, keep the old compiler beside the new one and r
 | `0 + 1 + b`, `b` an `i32` | the literals first became an `i64`, so `b` was never too large | stops at the `i32` limit, as `1 + b` does; write `i64(b) + 1` |
 | `make(Chan[T])`, `make(Chan[T], 0)` | had room for one value | no room: `chan_send` waits until the value is taken, as in Go; write `make(Chan[T], 1)` for the old behaviour |
 | waiting on a channel while no other thread runs | waited for ever | stops: `deadlock` |
+| `chan_send` and `chan_try_send` on a closed channel | gave -1 | stops: `send on closed channel`, as in Go |
+| a second `chan_close` | did nothing | stops: `close of closed channel`, as in Go |
 | your own function named like a built-in | the built-in could run instead | calling it is refused |
+| `x := a << 8`, `a \| b`, `a` and `b` of a small type such as `u8` | an `i64` with all bits | the type of `a`, as in Go; bits that do not fit are dropped: write `i64(a) << 8` |
 | `aionc check`, `test`, `build` in a module | remembered results in `.aion/` of the module | in the user's cache folder or an absolute `AION_CACHE_DIR` outside the module; delete the old `.aion/store`, `.aion/build` and `.aion/pch` |
 | `emit-gno` runtime stops (recursion depth, loop invariants, aliased `Ref`, nil `Ref`/interface, struct-rule exact math) | skipped or 64-bit/Go panics | enforced with the same shared check table and 128-bit struct-rule math as C |
 
@@ -65,6 +68,7 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | `E200_TYPE_ERROR`: `"f" is not generic` | types in brackets after a name that takes none, as in `f[str](3)`, `P[str]{A: 1}` or `Some[i64](n) =>`: they were ignored. Remove the brackets |
 | `E306`: "cannot leave a `ghost` block", "through its reference", "cannot mutate non-ghost variable" | `ghost` code does not run, so it must not end the function or a loop, or change real values. Such code gave proofs that the program broke: move it out of `ghost`, or change a `ghost var` copy |
 | `must be a bool, not i64`, `operator ! does not apply to i64` | a number is no longer a condition: `if n != 0` |
+| `f takes parameter "x" by value and cannot change the variable` | the call could not change `x`: remove `mut`, or make the parameter `mut` |
 | `cannot assign bool to i64`, `cannot convert bool to i64` | a `bool` is no longer 0 or 1: choose the number with an `if` |
 | `operator == does not apply to bool and i64` | `map_has`, `str_eq`, `file_exists`, `ed25519_verify`, `sig_shutdown_requested` and `crypto.VerifySig` give a `bool` now, not 1 or 0: `map_has(m, k)` for `map_has(m, k) == 1`, `!map_has(m, k)` for `== 0` |
 | `nothing uses this value` | a statement such as `x == 1` or `append(a, 0)` did nothing: use the value, remove it, or write `_ = ...` |

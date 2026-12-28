@@ -9,6 +9,8 @@ import (
 
 var insideIndex = regexp.MustCompile(`^\s*[\w.]+\[`)
 
+var rangeHead = regexp.MustCompile(`^\s*for (.* := )?range `)
+
 // useEverything makes a random program use each of its variables, on the lines it already has:
 // `_ = x` goes before the statement after the one that declares x, and a name that has no such
 // place becomes `_`.
@@ -41,7 +43,12 @@ func useEverything(src string) string {
 				put = "ghost { " + put + "} "
 			}
 			to := next[0].stmtSpan()
-			if before := lines[to.Line-1][:to.Col-1]; insideIndex.MatchString(before) { // `a[f()]++` works out the index first
+			visitExprs(next[:1], func(e Expr) { // the span of `a[…]--` may be on its last line
+				if sp := e.exprSpan(); sp.Line > at.Line && sp.Line < to.Line {
+					to = Span{Line: sp.Line, Col: 1 + len(lines[sp.Line-1]) - len(strings.TrimLeft(lines[sp.Line-1], " \t"))}
+				}
+			})
+			if before := lines[to.Line-1][:to.Col-1]; insideIndex.MatchString(before) || rangeHead.MatchString(before) { // `a[f()]++` works out the index first
 				to.Col = len(before) - len(strings.TrimLeft(before, " \t")) + 1
 			}
 			edits = append(edits, edit{to, 0, put, len(edits)})

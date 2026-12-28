@@ -31,6 +31,8 @@ func TestCheckKindTableIntegrity(t *testing.T) {
 		"nil interface method call",
 		"nil function value call",
 		"number too large in a struct invariant",
+		"send on closed channel",
+		"close of closed channel",
 		"deadlock: a channel waits and no other thread runs",
 	}
 	if !slices.Equal(viperLeavesOut, wantViper) {

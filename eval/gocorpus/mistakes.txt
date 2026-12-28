@@ -2325,7 +2325,7 @@ func main() {
 
 == const1.go:56
 Go: byte(1) << 10 (constant 1024 of type byte) overflows byte
-Aion: refused E200_TYPE_ERROR: declaration of "b11": i64 may not fit in u8
+Aion: refused E200_TYPE_ERROR: constant 1024 overflows u8
 func main() {
     var b11 u8 = (((u8(1) << 10)) >> 8)
     _ = b11

@@ -140,7 +140,6 @@ You cannot miss these, so this is only a list of what to write.
 | `if x := f(); x > 0 { … }` | `x := f()` on the line before |
 | `m[k]`, `v, ok := m[k]`, `m[k] = v`, `delete(m, k)` | `map_get(m, k)`, `map_has(m, k)`, `map_set(mut m, k, v)`, `map_del(mut m, k)` |
 | `[]byte(s)`, `string(b)` | `str_to_bytes(s)`, `bytes_to_str(b)` |
-| `a \| b` of two `uint8` | `u8(a \| b)`: `&`, `\|`, `^`, `<<` and `>>` of small integers give an `i64` |
 | `x &^ y`, `^x` | `x & (-1 - y)`, `-1 - x` for signed integers |
 | `func f() (n int, err error)` | `func f() Result[i64, str]`: results have no names |
 | `f := x.m`, where `m` changes `x` | `f := func(n i64) i64 { return x.m(n) }` |
@@ -153,8 +152,7 @@ You cannot miss these, so this is only a list of what to write.
 | `any` and `interface{}` as the type of a value | none, on purpose: use a type parameter, an `enum` or an interface with methods |
 | `recover` | none, on purpose: a stop means a bug, and what was proven no longer holds. For an error that may happen return a `Result`; for work that may stop start a child program (`std/exec`) |
 
-Three channel calls also do something else than in Go: sending on a closed channel gives -1 and closing it again does
-nothing (Go panics), and a `nil` channel acts as a closed one (in Go it waits for ever).
+A `nil` channel does not wait for ever: sending gives -1, receiving ends at once, and closing it does nothing.
 
 ## How we look for more
 

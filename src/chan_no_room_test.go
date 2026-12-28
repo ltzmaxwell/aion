@@ -85,14 +85,6 @@ func main() {
     _ = thread_join(t)
     print_str(chan_recv(got) + chan_recv(got))
 }`, "00abcd"},
-		{"closing_gives_the_value_back", `func main() {
-    c := make(Chan[str])
-    t := thread_spawn(func() i64 { return chan_send(c, "lost" + "!") })
-    sleep_ms(100)
-    _ = chan_close(c)
-    print_i64(thread_join(t))
-    print_str("[" + chan_recv(c) + "]")
-}`, "-1[]"},
 	} {
 		t.Run(c.name, func(t *testing.T) { runsWith(t, c.src, c.want) })
 	}
@@ -101,11 +93,12 @@ func main() {
 // Nobody can ever wake the only thread, so the program stops, as in Go. Go refuses a room below 0 too.
 func TestChannelStops(t *testing.T) {
 	for name, c := range map[string][2]string{
-		"send":             {"c := make(Chan[i64])\n    _ = chan_send(c, 1)", "deadlock: a channel waits and no other thread runs"},
-		"receive":          {"c := make(Chan[i64], 3)\n    _ = chan_recv(c)", "deadlock: a channel waits and no other thread runs"},
-		"select":           {"c := make(Chan[i64])\n    _ = chan_select(-1, c)", "deadlock: a channel waits and no other thread runs"},
-		"last thread ends": {"c := make(Chan[i64])\n    _ = thread_spawn(func() i64 {\n        sleep_ms(300)\n        return chan_try_send(c, 1) * 0\n    })\n    _ = chan_recv(c) + chan_recv(c)", "deadlock: a channel waits and no other thread runs"},
-		"negative":         {"c := make(Chan[i64], -1)\n    _ = c", "negative channel capacity"},
+		"send":                       {"c := make(Chan[i64])\n    _ = chan_send(c, 1)", "deadlock: a channel waits and no other thread runs"},
+		"close under a waiting send": {"c := make(Chan[str])\n    t := thread_spawn(func() i64 { return chan_send(c, \"lost\" + \"!\") })\n    sleep_ms(100)\n    _ = chan_close(c)\n    _ = thread_join(t)", "send on closed channel"},
+		"receive":                    {"c := make(Chan[i64], 3)\n    _ = chan_recv(c)", "deadlock: a channel waits and no other thread runs"},
+		"select":                     {"c := make(Chan[i64])\n    _ = chan_select(-1, c)", "deadlock: a channel waits and no other thread runs"},
+		"last thread ends":           {"c := make(Chan[i64])\n    _ = thread_spawn(func() i64 {\n        sleep_ms(300)\n        return chan_try_send(c, 1) * 0\n    })\n    _ = chan_recv(c) + chan_recv(c)", "deadlock: a channel waits and no other thread runs"},
+		"negative":                   {"c := make(Chan[i64], -1)\n    _ = c", "negative channel capacity"},
 	} {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "p.ao"), []byte("func main() {\n    "+c[0]+"\n}\n"), 0o644); err != nil {

@@ -529,7 +529,7 @@ func f(a i64) i64 {
 > f(3) = 34
 
 == chan-send-status
-: `chan_send(ch, v)` gives 0, or -1 when the channel is closed
+: `chan_send(ch, v)` waits for room and gives 0
 func main() i64 {
     ch := make(Chan[i64], 1)
     print_i64(chan_send(ch, 5))
@@ -539,11 +539,31 @@ func main() i64 {
         print_i64(chan_try_send(ch, 7))
     }
     chan_close(ch)
-    print_i64(chan_send(ch, 8))
-    print_i64(chan_try_send(ch, 9))
+    var none Chan[i64] = nil
+    print_i64(chan_send(none, 8))
+    print_i64(chan_try_send(none, 9))
     return 0
 }
 > prints "001-1-1"
+
+== chan-closed-stops
+: Sending on a closed channel stops the program
+func f(n i64) i64 {
+    ch := make(Chan[i64], 2)
+    if n == 1 { chan_close(ch) }
+    if n < 3 { _ = chan_send(ch, n) }
+    if n == 3 {
+        chan_close(ch)
+        _ = chan_try_send(ch, n)
+    }
+    chan_close(ch)
+    if n == 4 { chan_close(ch) }
+    return n
+}
+> f(0) = 0
+> f(1) stops "send on closed channel"
+> f(3) stops "send on closed channel"
+> f(4) stops "close of closed channel"
 
 == mutex-holds
 func f(a i64) i64 {
@@ -712,6 +732,46 @@ func f(a i64) i64 {
 }
 > f(7) = 7
 > f(0) stops "nil interface method call"
+
+== interface-is-nil
+: An interface value may be compared with `nil`
+type I interface { get() i64 }
+type C struct { v i64 }
+func (c C) get() i64 { return c.v }
+type B struct { x I }
+func pick(a i64) I {
+    if a > 5 { return nil }
+    return C{v: a}
+}
+func f(a i64) i64 {
+    var b B = B{}
+    if b.x != nil { return 1 }
+    b.x = pick(a)
+    if nil == b.x { return 2 }
+    return b.x.get()
+}
+> f(4) = 4
+> f(7) = 2
+
+== interface-of-a-nil-ref-is-not-nil
+: One that holds a `nil` `Ref` is not `nil`
+type I interface { get() i64 }
+type C struct { v i64 }
+func (c Ref[C]) get() i64 { return 5 }
+func f(a i64) bool {
+    var r Ref[C] = nil
+    var x I = r
+    return x == nil || a > 5
+}
+> f(4) = false
+> f(7) = true
+
+== interfaces-not-compared
+: with another interface value
+type I interface { get() i64 }
+func same(x I, y I) bool { return x == y }
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "operator == does not apply to I and I"
 
 == nil-ref-behind-interface
 : A `Ref` that is `nil` may stand behind an interface, as in Go

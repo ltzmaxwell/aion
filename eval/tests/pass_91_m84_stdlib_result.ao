@@ -59,7 +59,7 @@ func run_m84_pipeline(o OS) Result[str, errors.Error] {
 
     var rf = fs.Open(sub, "stream.txt")?
     defer _ = rf.Close()
-    all_bytes := io.ReadAll(mut rf)?
+    all_bytes := io.ReadAll(rf)?
     assert(bytes_to_str(all_bytes) == "alpha\nbeta", "io.ReadAll")
 
     // 3. std/bufio (including partial-data-before-EOF preservation!) + std/bytes

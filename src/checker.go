@@ -204,6 +204,18 @@ func arithType(l, r Expr, lt, rt string) string {
 	return "i64"
 }
 
+// bitType is the type of `l op r` for `&`, `|`, `^`, `<<` and `>>`, as in Go: that of both sides,
+// or of the left side of a shift.
+func bitType(op string, l, r Expr, lt, rt string) string {
+	switch {
+	case isIntType(lt) && (lt == "u64" || op == "<<" || op == ">>"):
+		return lt
+	case !isIntType(lt) || !isIntType(rt):
+		return "i64"
+	}
+	return arithType(l, r, lt, rt)
+}
+
 // boolHint says how to make a condition of a value of type name.
 func boolHint(name string) string {
 	switch {
@@ -389,7 +401,7 @@ func (c *Checker) binaryType(ex *BinaryExpr, lt, rt TypeRef) (TypeRef, *Diagnost
 		case nums, l == "str" && r == "str", l == "bool" && r == "bool":
 		case l == "nil" && r == "nil":
 			return boolTy, bad("a `nil` needs a typed value on the other side")
-		case l == "nil" && c.nullable(rt), r == "nil" && c.nullable(lt):
+		case l == "nil" && (c.nullable(rt) || c.ifaces[r] != nil), r == "nil" && (c.nullable(lt) || c.ifaces[l] != nil):
 			c.noteNil(ex.Left, rt)
 			c.noteNil(ex.Right, lt)
 		case l == r && (l == "Ref" || l == "Chan" || l == "Mutex") && lt.DType == rt.DType:
@@ -424,10 +436,13 @@ func (c *Checker) binaryType(ex *BinaryExpr, lt, rt TypeRef) (TypeRef, *Diagnost
 		if !ints {
 			return TypeRef{Name: "i64", Span: ex.Span}, bad("")
 		}
-		if l == "u64" {
-			return TypeRef{Name: "u64", Span: ex.Span}, mixed()
+		ty := bitType(ex.Op, ex.Left, ex.Right, l, r)
+		if ex.Op == "<<" && intBits(ty) < 64 && !c.lenient {
+			if _, msg := evalConst(ex, nil, 0, nil); strings.HasPrefix(msg, "constant ") {
+				return lt, c.typeErr(ex.Span, "%s", msg)
+			}
 		}
-		return TypeRef{Name: "i64", Span: ex.Span}, mixed()
+		return TypeRef{Name: ty, Span: ex.Span}, mixed()
 	}
 	return lt, nil
 }
@@ -5849,6 +5864,11 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 
 		for i, arg := range args {
 			effMode := arg.Mode
+			if arg.Mode == ModeMut {
+				if err := c.checkMutWanted(ex.Callee, arg, i, params, ifaceCall != nil || calleeFn != nil); err != nil {
+					return TypeRef{}, err
+				}
+			}
 			if i < len(params) {
 				if params[i].Mode == ModeMut {
 					effMode = ModeMut
@@ -6758,6 +6778,27 @@ func (c *Checker) checkMutArg(arg CallArg, got TypeRef, p Param, isRecv bool) *D
 	return d
 }
 
+// checkMutWanted refuses `mut x` for a parameter that is not `mut`: the call could not change x.
+func (c *Checker) checkMutWanted(callee string, arg CallArg, i int, params []Param, declared bool) *Diagnostic {
+	name := ""
+	vi := c.vars[callee]
+	switch {
+	case c.lenient:
+		return nil
+	case vi != nil && vi.ty.Name == "Func":
+	case declared:
+		if i >= len(params) || params[i].Mode == ModeMut {
+			return nil
+		}
+		name = fmt.Sprintf(" %q", params[i].Name)
+	case !isBuiltinName(callee) || i == 0 && (callee == "idmap_put" || builtinEffect(callee) == builtinMutates):
+		return nil
+	}
+	d := c.typeErr(arg.Span, "%s takes parameter%s by value and cannot change the variable, so `mut` is wrong here", callee, name)
+	d.SuggestedEdit = "leave out `mut`, or make the parameter `mut`"
+	return d
+}
+
 // mutBoundary: a `mut` param of another package's fn needs an explicit
 // `mut v` arg, and v must be mutable here (a `var` or our own `mut` param).
 func (c *Checker) mutBoundary(fn *FnDecl, args []CallArg) *Diagnostic {
@@ -7217,9 +7258,7 @@ func (c *Checker) mixLoss(ex *BinaryExpr, l, r string) string {
 	case "<<", ">>":
 		return ""
 	case "&", "|", "^":
-		if at = "i64"; l == "u64" {
-			at = "u64"
-		}
+		at = bitType(ex.Op, ex.Left, ex.Right, l, r)
 	}
 	switch ex.Op {
 	case "==", "!=", "<", "<=", ">", ">=": // exact, but a float literal takes the other float's type

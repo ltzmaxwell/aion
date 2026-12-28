@@ -346,14 +346,14 @@ func (l *kLower) binary(x *BinaryExpr) *kExpr {
 		if isFloatTy(a.Ty) || isFloatTy(b.Ty) {
 			l.refuse(sp, "%s needs integers", x.Op)
 		}
-		ty := "i64"
+		in, ty := "i64", bitType(x.Op, x.Left, x.Right, a.Ty, b.Ty)
 		if a.Ty == "u64" {
-			ty = "u64"
+			in = "u64"
 		}
 		if lit, ok := x.Right.(*IntLitExpr); ok && (x.Op == "<<" || x.Op == ">>") && (lit.Unsigned || lit.Val < 0 || lit.Val > 63) {
 			l.refuse(sp, "the shift count is out of range")
 		}
-		return mk(x.Op, ty, l.convert(a, ty, sp), l.convert(b, ty, sp))
+		return l.convert(mk(x.Op, in, l.convert(a, in, sp), l.convert(b, in, sp)), ty, sp)
 	case "==", "!=", "<", "<=", ">", ">=":
 		if a.Ty == "bool" && b.Ty == "bool" {
 			return mk(x.Op, "bool", a, b)

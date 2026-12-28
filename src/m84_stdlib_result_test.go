@@ -227,7 +227,7 @@ func roundtrip(d Dir) Result[str, errors.Error] {
 
     var rf = fs.Open(sub, "defer_m84.txt")?
     defer _ = rf.Close()
-    raw := io.ReadAll(mut rf)?
+    raw := io.ReadAll(rf)?
     return Result[str, errors.Error].Ok(bytes_to_str(raw))
 }
 

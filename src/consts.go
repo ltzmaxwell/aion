@@ -370,12 +370,17 @@ func evalConstInts(op string, l, r constVal, compare func(int) (constVal, string
 	case r.typ != l.typ && !(r.typ == "" && l.typ != "" && intFits(r.num, l.typ)):
 		typ = "i64"
 	}
+	bits := typ // of `&`, `|`, `^`, `<<` and `>>`, see bitType
+	if l.typ == "u64" || op == "<<" || op == ">>" {
+		bits = l.typ
+	}
+	if bits == "" {
+		bits = "i64"
+	}
 	at := typ
 	switch op {
 	case "&", "|", "^":
-		if at = "i64"; l.typ == "u64" {
-			at = "u64"
-		}
+		at = bits
 	case "+", "-", "*", "/", "%":
 	default:
 		at = ""
@@ -402,10 +407,6 @@ func evalConstInts(op string, l, r constVal, compare func(int) (constVal, string
 		}
 		return constInt(z.Rem(l.num, r.num), typ)
 	case "<<", ">>", "&", "|", "^":
-		bits := "i64"
-		if l.typ == "u64" {
-			bits = "u64"
-		}
 		a, b := wrapInt(l.num, bits), wrapInt(r.num, bits)
 		switch op {
 		case "&":
@@ -419,7 +420,11 @@ func evalConstInts(op string, l, r constVal, compare func(int) (constVal, string
 			return constStop(ckInt, bits), fmt.Sprintf("shift count %s is outside 0..63", r.num)
 		}
 		if op == "<<" {
-			return constInt(wrapInt(z.Lsh(a, uint(r.num.Int64())), bits), bits)
+			z.Lsh(a, uint(r.num.Int64()))
+			if intBits(bits) == 64 {
+				z = wrapInt(z, bits)
+			}
+			return constInt(z, bits)
 		}
 		return constInt(z.Rsh(a, uint(r.num.Int64())), bits)
 	}

@@ -621,28 +621,21 @@ static int64_t %s_send(%s c, %s val) {
     while (c->hdr.count == c->hdr.cap && !c->hdr.closed) {
         aion_chan_wait(&c->hdr, &c->hdr.not_full);
     }
-    if (c->hdr.closed) {
-        pthread_mutex_unlock(&c->hdr.mu);
-        return -1;
-    }
+    if (c->hdr.closed) aion_chan_misuse(&c->hdr.mu, AION_MSG_SEND_CLOSED);
     %s _v = val; (void)_v; %s;
     c->buf[c->hdr.tail] = val;
     c->hdr.tail = (c->hdr.tail + 1) %% c->hdr.cap;
     c->hdr.count++;
     pthread_cond_signal(&c->hdr.not_empty);
     aion_chan_notify_waiters_locked(&c->hdr);
-    int _ok = aion_chan_handover(&c->hdr);
-    if (!_ok) { %s; }
+    if (!aion_chan_handover(&c->hdr)) aion_chan_misuse(&c->hdr.mu, AION_MSG_SEND_CLOSED);
     pthread_mutex_unlock(&c->hdr.mu);
-    return _ok ? 0 : -1;
+    return 0;
 }
 static int64_t %s_try_send(%s c, %s val) {
     if (!c) return -1;
     pthread_mutex_lock(&c->hdr.mu);
-    if (c->hdr.closed) {
-        pthread_mutex_unlock(&c->hdr.mu);
-        return -1;
-    }
+    if (c->hdr.closed) aion_chan_misuse(&c->hdr.mu, AION_MSG_SEND_CLOSED);
     if (c->hdr.count == c->hdr.cap || (c->hdr.sync && c->hdr.receivers == 0)) {
         pthread_mutex_unlock(&c->hdr.mu);
         return 0;
@@ -711,6 +704,7 @@ static %s_RecvRes %s_recv_timeout(%s c, int64_t timeout_ms) {
 static int64_t %s_close(%s c) {
     if (!c) return 0;
     pthread_mutex_lock(&c->hdr.mu);
+    if (c->hdr.closed) aion_chan_misuse(&c->hdr.mu, AION_MSG_CLOSE_CLOSED);
     c->hdr.closed = 1;
     pthread_cond_broadcast(&c->hdr.not_empty);
     pthread_cond_broadcast(&c->hdr.not_full);
@@ -738,7 +732,7 @@ static int64_t %s_len(%s c) {
 		ct, dec, ct,
 		cname, cname, cname,
 		cname, cname, ct,
-		ct, inc, dec,
+		ct, inc,
 		cname, cname, ct,
 		ct, inc,
 		cname, cname, cname,

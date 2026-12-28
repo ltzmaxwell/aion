@@ -797,8 +797,8 @@ func (h *tryHoister) hoistSub(e Expr, pre *[]Stmt) Expr {
 		x.Left = h.hoistSub(x.Left, pre)
 		if exprHasTryOrCoalesce(x.Right) {
 			x.Left = h.forceTempIfComplex(x.Left, pre)
-			x.Right = h.hoistSub(x.Right, pre)
 		}
+		x.Right = h.hoistSub(x.Right, pre)
 		return x
 	case *FieldExpr:
 		x.X = h.hoistSub(x.X, pre)
@@ -835,8 +835,8 @@ func (h *tryHoister) hoistSub(e Expr, pre *[]Stmt) Expr {
 		x.Lo = h.hoistSub(x.Lo, pre)
 		if exprHasTryOrCoalesce(x.Hi) {
 			x.Lo = h.forceTempIfComplex(x.Lo, pre)
-			x.Hi = h.hoistSub(x.Hi, pre)
 		}
+		x.Hi = h.hoistSub(x.Hi, pre)
 		return x
 	case *StructLitExpr:
 		lastTry := -1

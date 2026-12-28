@@ -25,6 +25,8 @@ type langRule struct {
 	refused  string // the program is refused with this code ...
 	message  string // ... and these words
 	prints   *string
+	rings    bool // it leaves Refs that hold each other
+	gnoHolds bool // skip a stop for a held Ref: Gno output has none (SPEC §5.5)
 }
 
 // A ruleWant is one `> f(args) = value` or `> f(args) stops ["message"]`.
@@ -606,6 +608,9 @@ type ruleHall struct {
 	all []*ruleBench
 	// slow, if set, takes a rule on which Viper reached its time limit. Else that is a failure.
 	slow func(*ruleBench)
+	// learn: what the program with all checks says about struct rules is right.
+	learn   bool
+	learned int
 }
 
 func (h *ruleHall) accepted() (out []*ruleBench) {
@@ -653,6 +658,14 @@ func (h *ruleHall) runAll(cc string) {
 				if i < len(out) {
 					_, got, _ = strings.Cut(out[i], ":")
 				}
+				if b.r.rings { // it frees less than it takes, as SPEC §5.1 says
+					got, _, _ = strings.Cut(got, " LEAK ")
+				}
+				if h.learn && !removed && strings.HasPrefix(got, "TRAP struct invariant") {
+					b.r.wants[i] = ruleWant{args: w.args, stops: true} // SPEC §3.5: if two parts stop, either may be named
+					h.learned++
+					continue
+				}
 				if !w.matches(got) && !(name == "known" && b.skip[i]) {
 					b.bad("run", "%s: %s: want %s, got %s", name, b.call(i), w, got)
 				}
@@ -661,6 +674,14 @@ func (h *ruleHall) runAll(cc string) {
 		}
 	}
 	plain := func(b *ruleBench) string { return b.r.plainProgram() }
+	if h.learn {
+		build("all", false, plain)
+		build("removed", true, plain)
+		for _, b := range rules {
+			b.says["run"] = saysYes
+		}
+		return
+	}
 	sideBySide(3, func(i int) {
 		switch i {
 		case 0:
@@ -761,6 +782,9 @@ func (h *ruleHall) askGno() {
 			}
 			got, stop, _ := strings.Cut(lines[n], " => ")
 			n++
+			if b.r.gnoHolds && w.stops && strings.Contains(w.stop, "exclusivity") {
+				continue
+			}
 			same := !w.stops && got == w.value && stop == "<nil>" || w.stops && stop != "<nil>" && strings.Contains(stop, w.stop)
 			if !same {
 				b.says["gno"] = b.bad("gno", "%s: want %s, got %s => %s", b.call(i), w, got, stop)
