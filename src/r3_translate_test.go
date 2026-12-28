@@ -1382,3 +1382,27 @@ func TestSMTExportStopsAtTooLargeFormula(t *testing.T) {
 		})
 	}
 }
+
+// `_ = y` in a closure writes no variable, also where a pattern outside has a `_`.
+func TestClosureDropsAValueUnderAPattern(t *testing.T) {
+	runsWith(t, `
+func mk() func(i64) i64 {
+    var _ i64 = 5
+    return func(x i64) i64 { y := x
+        _ = y
+        return y + 1 }
+}
+func main() {
+    match Option[i64].Some(3) {
+        Some(_) => {
+            f := func(x i64) i64 { y := x
+                _ = y
+                return y }
+            print_i64(f(2))
+        }
+        None => {}
+    }
+    f := mk()
+    print_i64(f(2))
+}`, "23")
+}
