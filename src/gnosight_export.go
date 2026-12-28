@@ -371,12 +371,14 @@ func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) 
 	invariants := toSorted(invSet)
 
 	// 4. Radical Honesty Verdict (mirrors GnoSight's on-chain registry rule).
+	// Only a certificate verified against an explicit caller-trusted --pubkey may export as PROVED;
+	// both unsigned (--allow-unsigned) and self-signed (no --pubkey) certs cap at PARTIAL.
 	untrustedSigner := !sigVerified && !unsigned
 	verdict := "PROVED"
 	if len(refused) > 0 || viperFailed {
 		verdict = "REFUSED"
 	} else if scope != "package" || c.Status != "proven" || !c.FullyProven || c.TrustSummary == nil ||
-		len(notCovered) > 0 || len(assumed) > 0 || len(proved) == 0 || viperDropped > 0 || untrustedSigner {
+		len(notCovered) > 0 || len(assumed) > 0 || len(proved) == 0 || viperDropped > 0 || !sigVerified {
 		verdict = "PARTIAL"
 	} else if c.ProverInfo != nil && (c.ProverInfo.ObligationsUnknown > 0 || c.ProverInfo.ObligationsTier2Pending > 0) {
 		verdict = "PARTIAL"

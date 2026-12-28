@@ -73,7 +73,7 @@ static inline void aion_mem_track_add(int64_t bytes) {
     }
 #endif
 #ifdef AION_SINGLE_THREADED
-    if (AION_UNLIKELY(bytes > INT64_MAX - aion_live_bytes)) aion_fail("allocation size overflow");
+    if (AION_UNLIKELY(aion_live_bytes < 0 || bytes > INT64_MAX - aion_live_bytes)) aion_fail("allocation size overflow");
     int64_t cur = (aion_live_bytes += bytes);
 #else
     int64_t prev = __atomic_load_n(&aion_live_bytes, __ATOMIC_RELAXED);

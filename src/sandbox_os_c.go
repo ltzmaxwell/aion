@@ -385,6 +385,14 @@ static void aion_seccomp_denylist(void) {
         __NR_fchmod, __NR_fchmodat, __NR_fchownat, __NR_fchown,
 #ifdef __NR_fchmodat2
         __NR_fchmodat2,
+#else
+        452, /* __NR_fchmodat2 on both x86_64 and aarch64 (Linux 6.6+) */
+#endif
+#ifdef __NR_setxattrat
+        __NR_setxattrat,
+#endif
+#ifdef __NR_removexattrat
+        __NR_removexattrat,
 #endif
         __NR_setxattr, __NR_lsetxattr, __NR_fsetxattr, __NR_removexattr, __NR_lremovexattr,
         __NR_fremovexattr, __NR_utimensat,

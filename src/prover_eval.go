@@ -720,10 +720,31 @@ func (p *prover) evalStructLit(x *StructLitExpr) symVal {
 	return out
 }
 
-// freshBaseVal re-reads a place's current length from p.env after evaluating index/value
-// subexpressions, because C evaluates index/value arguments before loading or CoW-ing the base.
+// freshBaseVal checks whether evaluating index/value arguments could have mutated `base`.
+// If any later argument can write `base` (or unknown memory), drop length knowledge so we
+// never elide bounds checks based on either a stale pre-mutation length OR a post-mutation
+// length that might differ from a pinned base snapshot.
 func (p *prover) freshBaseVal(base Expr, orig symVal, otherArgs ...Expr) symVal {
+	if !orig.hasLen || len(otherArgs) == 0 {
+		return orig
+	}
+	fx := p.effectsOf(func(s *effScan) {
+		for _, a := range otherArgs {
+			s.expr(a)
+		}
+	})
+	if fx.all {
+		orig.ln = lin{}
+		orig.hasLen = false
+		return orig
+	}
 	if place, _, ok := p.placeOf(base); ok {
+		root, field := splitPlace(place)
+		if fx.places[place] || fx.places[root] || (field != "" && fx.fields[field]) {
+			orig.ln = lin{}
+			orig.hasLen = false
+			return orig
+		}
 		if l, has := p.env["len("+place+")"]; has {
 			orig.ln = l
 			orig.hasLen = true
@@ -733,16 +754,9 @@ func (p *prover) freshBaseVal(base Expr, orig symVal, otherArgs ...Expr) symVal 
 		}
 		return orig
 	}
-	if orig.hasLen && len(otherArgs) > 0 {
-		fx := p.effectsOf(func(s *effScan) {
-			for _, a := range otherArgs {
-				s.expr(a)
-			}
-		})
-		if fx.all || len(fx.places) > 0 || len(fx.fields) > 0 {
-			orig.ln = lin{}
-			orig.hasLen = false
-		}
+	if len(fx.places) > 0 || len(fx.fields) > 0 {
+		orig.ln = lin{}
+		orig.hasLen = false
 	}
 	return orig
 }

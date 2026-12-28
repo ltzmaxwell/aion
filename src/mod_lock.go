@@ -726,18 +726,41 @@ func pinnedModuleDir(dir string) bool {
 	return false
 }
 
+func resolveCanonicalPath(p string) string {
+	clean := filepath.Clean(p)
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = abs
+	}
+	if real, err := filepath.EvalSymlinks(clean); err == nil {
+		return real
+	}
+	// Resolve the deepest existing ancestor so missing tails still match canonical symlinks (e.g. /var -> /private/var on macOS).
+	cur := clean
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, real)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Join(parts...)
+		}
+	}
+}
+
 func pathWithinDir(dir, root string) bool {
 	if samePath(dir, root) {
 		return true
 	}
-	rd, err1 := filepath.EvalSymlinks(dir)
-	rr, err2 := filepath.EvalSymlinks(root)
-	if err1 != nil {
-		rd = filepath.Clean(dir)
-	}
-	if err2 != nil {
-		rr = filepath.Clean(root)
-	}
+	rd := resolveCanonicalPath(dir)
+	rr := resolveCanonicalPath(root)
 	rel, err := filepath.Rel(rr, rd)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
