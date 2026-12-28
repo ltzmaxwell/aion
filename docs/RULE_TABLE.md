@@ -117,6 +117,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | string-index-negative | yes | - | part | yes | yes | refused | refused |
 | ref-mut-method-nil | yes | - | part | part | yes | refused | refused |
 | nil-interface-call | yes | - | part | refused | yes | refused | refused |
+| nil-ref-behind-interface | yes | - | part | part | differs | refused | refused |
 | nil-func-call | yes | - | part | part | refused | refused | refused |
 | mutex-nil | yes | - | part | part | refused | refused | refused |
 | simd-load-bounds | yes | - | part | part | refused | refused | refused |
@@ -466,3 +467,4 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | rule-invariant-too-large | yes | - | yes | part | yes | refused | part |
 | rule-invariant-narrow | yes | - | yes | yes | yes | refused | yes |
 
+- nil-ref-behind-interface, gno: f(2) stops with Gno's own message, and only because get reads a field

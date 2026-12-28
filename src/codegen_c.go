@@ -2093,8 +2093,12 @@ func (g *cgen) emitIfaceImpl(out *bytes.Buffer, id *InterfaceDecl, sd *StructDec
 		if mfn.Params[0].Mode == ModeMut {
 			lock = "mut"
 		}
-		fmt.Fprintf(out, "static %s %s(%s) { if (_p == NULL) aion_fail(AION_MSG_NIL_REF); aion_ref_borrow_%s(_p); %s _r = %s(%s); aion_ref_release_%s(_p); return %s; }\n",
-			retCT, tname, strings.Join(ps, ", "), lock, gotCT, cFuncName(mfn.Name), strings.Join(callArgs, ", "), lock, result)
+		nilStop := "if (_p == NULL) aion_fail(AION_MSG_NIL_REF); "
+		if strings.HasPrefix(recvTy, "ref:") { // the method takes the Ref itself, which may be nil
+			nilStop = ""
+		}
+		fmt.Fprintf(out, "static %s %s(%s) { %saion_ref_borrow_%s(_p); %s _r = %s(%s); aion_ref_release_%s(_p); return %s; }\n",
+			retCT, tname, strings.Join(ps, ", "), nilStop, lock, gotCT, cFuncName(mfn.Name), strings.Join(callArgs, ", "), lock, result)
 		entries = append(entries, tname)
 	}
 	fmt.Fprintf(out, "static const AionVTable_%s aion_vt_%s_%s = { %s };\n", id.Name, id.Name, sd.Name, strings.Join(entries, ", "))
