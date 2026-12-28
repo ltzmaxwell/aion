@@ -186,9 +186,23 @@ func depTier2Gap(c Cert, need *ViperConfig) string {
 		}
 		return ""
 	}
+	if need != nil && need.Enabled {
+		if vp == nil {
+			return "dependency certificate lacks a verified Tier-2 Viper run required by --viper"
+		}
+		if need.BackendExplicit && !tier2BackendIs(need.Backend, vp.Backend) {
+			return fmt.Sprintf("--viper-backend %s requested but dependency certificate records %q", need.Backend, vp.Backend)
+		}
+	}
 	if vp != nil {
 		if w := weak("Viper", vp.Available, vp.Verdict, vp.Dropped, vp.CheckOverflow, vp.Vacuity, vp.StrictAI); w != "" {
 			return w
+		}
+		if len(vp.NotChecked) > 0 {
+			return fmt.Sprintf("its Viper run left functions unchecked: %s", strings.Join(vp.NotChecked, ", "))
+		}
+		if vp.Lean != nil && vp.Lean.PremiseCount > 0 && !vp.Lean.CheckedByLean {
+			return fmt.Sprintf("its Viper run records %d Lean premises not checked by Lean", vp.Lean.PremiseCount)
 		}
 	}
 	if gp != nil {
@@ -969,27 +983,18 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 		}
 		var certBytes []byte
 		if vpCfg != nil && vpCfg.Enabled {
-			needsTier2 := false
-			for _, ob := range obs {
-				if ob.Status != "proven" {
-					needsTier2 = true
-					break
-				}
+			depCfg := *vpCfg
+			depCfg.OnlyFns = nil
+			depCfg.Mutate = false
+			depCfg.SarifOut = ""
+			vpObs, vpInfo, emitted, vpDiag := runViperVerify(du.File, depCfg)
+			if vpDiag != nil {
+				return vpDiag, nil
 			}
-			if needsTier2 {
-				depCfg := *vpCfg
-				depCfg.OnlyFns = nil
-				depCfg.Mutate = false
-				depCfg.SarifOut = ""
-				vpObs, vpInfo, emitted, vpDiag := runViperVerify(du.File, depCfg)
-				if vpDiag != nil {
-					return vpDiag, nil
-				}
-				if vpInfo != nil && vpInfo.Verdict == "verified" && vpInfo.Dropped == 0 {
-					merged := applyTier2Discharge(obs, vpInfo.VerifiedFns, "viper-"+vpInfo.Backend, vpObs)
-					dischargeNopanic(du.File, merged, emitted, vpInfo)
-					certBytes = makeCertWithTier2(du, merged, nil, vpInfo)
-				}
+			if vpInfo != nil && vpInfo.Verdict == "verified" && vpInfo.Dropped == 0 {
+				merged := applyTier2Discharge(obs, vpInfo.VerifiedFns, "viper-"+vpInfo.Backend, vpObs)
+				dischargeNopanic(du.File, merged, emitted, vpInfo)
+				certBytes = makeCertWithTier2(du, merged, nil, vpInfo)
 			}
 			if nd := refuseNopanic(du.File); nd != nil {
 				return nd, nil
@@ -1227,10 +1232,9 @@ func resolveImportDirChecked(base, impPath string) (string, error) {
 		if env := os.Getenv("AION_STDLIB"); env != "" {
 			candidates = append(candidates, filepath.Join(env, rel))
 		}
-		candidates = append(candidates,
-			filepath.Join("src", "stdlib", rel),
-			filepath.Join("stdlib", rel),
-		)
+		// Prefer stdlib shipped beside the running aionc executable so an untrusted
+		// repo's `./stdlib/` cannot shadow the standard library; fall back to CWD
+		// paths for `go test` / in-tree development binaries.
 		if exe, err := os.Executable(); err == nil {
 			if realExe, rerr := filepath.EvalSymlinks(exe); rerr == nil {
 				exe = realExe
@@ -1243,6 +1247,10 @@ func resolveImportDirChecked(base, impPath string) (string, error) {
 				filepath.Join(exeDir, "stdlib", rel),
 			)
 		}
+		candidates = append(candidates,
+			filepath.Join("src", "stdlib", rel),
+			filepath.Join("stdlib", rel),
+		)
 		for _, c := range candidates {
 			if st, err := os.Stat(c); err == nil && st.IsDir() {
 				return c, nil
@@ -1505,7 +1513,13 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 				return rc
 			}
 			// All transitive dependencies of depDir were already verified in post-order above.
-			u, d3, err := loadUnitTrusted(depDir, verifiedCerts, nil, DepTrust{PubKey: verifyOpts.PubKey})
+			depTrust := DepTrust{PubKey: verifyOpts.PubKey}
+			if opts.UseViper {
+				vpNeed := opts.ViperCfg
+				vpNeed.Enabled = true
+				depTrust.Viper = &vpNeed
+			}
+			u, d3, err := loadUnitTrusted(depDir, verifiedCerts, nil, depTrust)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				return 2
@@ -1531,14 +1545,13 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 					if opts.UseViper {
 						vpCfg.Enabled = true
 					}
-					if verr := verifyCertWithOptions(u, obs, cp, GnoproveConfig{}, vpCfg, verifyOpts); verr != nil {
+					verifiedSnap, verr := verifyCertSnapshot(u, obs, cp, GnoproveConfig{}, vpCfg, verifyOpts)
+					if verr != nil {
 						fmt.Fprintf(os.Stderr, "mod verify FAILED for %s (%s): %v\n", imp.Path, cp, verr)
 						return 1
 					}
-					if !opts.Offline { // proved again just now
-						if vc, lerr := loadCerts([]string{cp}); lerr == nil {
-							markProvedHere(vc[imp.Name])
-						}
+					if !opts.Offline && verifiedSnap != nil { // proved again just now (verified snapshot, no TOCTOU)
+						markProvedHere(*verifiedSnap)
 					}
 					mode := "cached cert verified"
 					if opts.Offline {

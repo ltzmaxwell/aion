@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -42,10 +43,10 @@ func TestCertMutEmbeddedSignerChecked(t *testing.T) {
 }
 
 func TestCertMutGnoSightVerdict(t *testing.T) {
-	_, priv, _ := ed25519.GenerateKey(nil)
+	pub, priv, _ := ed25519.GenerateKey(nil)
 	verdict := func(c Cert, scope string) string {
 		t.Helper()
-		gs, err := exportGnoSightCert(c, GnoSightExportOpts{PkgPath: "gno.land/r/x/clearing", Scope: scope})
+		gs, err := exportGnoSightCert(c, GnoSightExportOpts{PkgPath: "gno.land/r/x/clearing", Scope: scope, PubKeyPath: hex.EncodeToString(pub)})
 		if err != nil {
 			t.Fatalf("export: %v", err)
 		}

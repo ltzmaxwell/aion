@@ -86,10 +86,23 @@ static _Noreturn void aion_mem_over(int64_t cur) {
 static inline void aion_mem_track_add(int64_t bytes) {
     if (AION_UNLIKELY(bytes < 0)) aion_fail("negative allocation size");
     if (bytes == 0) return;
+#ifdef AION_MAX_MEM_BYTES
+    if (AION_UNLIKELY(bytes > AION_MAX_MEM_BYTES)) {
+        fprintf(stderr, "sandbox violation: memory limit exceeded (%lld > %lld bytes)\n", (long long)bytes, (long long)AION_MAX_MEM_BYTES);
+        exit(98);
+    }
+#endif
 #ifdef AION_SINGLE_THREADED
+    if (AION_UNLIKELY(aion_live_bytes < 0 || bytes > INT64_MAX - aion_live_bytes)) aion_fail("allocation size overflow");
     int64_t cur = (aion_live_bytes += bytes);
 #else
+    int64_t prev = __atomic_load_n(&aion_live_bytes, __ATOMIC_RELAXED);
+    if (AION_UNLIKELY(prev < 0 || bytes > INT64_MAX - prev)) aion_fail("allocation size overflow");
     int64_t cur = __atomic_add_fetch(&aion_live_bytes, bytes, __ATOMIC_RELAXED);
+    if (AION_UNLIKELY(cur < 0)) {
+        fprintf(stderr, "sandbox violation: memory limit exceeded (overflow)\n");
+        exit(98);
+    }
 #endif
 #ifdef AION_MAX_MEM_BYTES
     if (cur > AION_MAX_MEM_BYTES) {
@@ -114,7 +127,19 @@ static inline void aion_mem_track_sub(int64_t bytes) {
 static inline void* aion_scratch_alloc(int64_t count, int64_t elem, int zero) {
     if (count < 0 || elem <= 0 || count > INT64_MAX / elem) aion_fail("allocation size overflow");
     int64_t bytes = count * elem;
+#ifdef AION_MAX_MEM_BYTES
+    if (AION_UNLIKELY(bytes > AION_MAX_MEM_BYTES)) {
+        fprintf(stderr, "sandbox violation: memory limit exceeded (%lld > %lld bytes)\n", (long long)bytes, (long long)AION_MAX_MEM_BYTES);
+        exit(98);
+    }
+#endif
+    int64_t prev = __atomic_load_n(&aion_live_bytes, __ATOMIC_RELAXED);
+    if (AION_UNLIKELY(prev < 0 || bytes > INT64_MAX - prev)) aion_fail("allocation size overflow");
     int64_t cur = __atomic_add_fetch(&aion_live_bytes, bytes, __ATOMIC_RELAXED);
+    if (AION_UNLIKELY(cur < 0)) {
+        fprintf(stderr, "sandbox violation: memory limit exceeded (overflow)\n");
+        exit(98);
+    }
 #ifdef AION_MAX_MEM_BYTES
     if (cur > AION_MAX_MEM_BYTES) {
         aion_mem_over(cur);
@@ -317,6 +342,16 @@ static inline void aion_ref_borrow_read(void* ptr) {
         if (cur < 0) aion_fail(AION_MSG_BORROW_READ);
         if (__atomic_compare_exchange_n(&h->borrow_state, &cur, cur + 1, 1, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) break;
     }
+#endif
+}
+
+static inline void aion_ref_check_readable(void* ptr) {
+    if (ptr == NULL) return;
+    AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
+#ifdef AION_SINGLE_THREADED
+    if (h->borrow_state < 0) aion_fail(AION_MSG_BORROW_READ);
+#else
+    if (__atomic_load_n(&h->borrow_state, __ATOMIC_ACQUIRE) < 0) aion_fail(AION_MSG_BORROW_READ);
 #endif
 }
 
@@ -829,9 +864,12 @@ type cgen struct {
 	cnames         map[string]int   // times each name was declared in the C function being emitted
 	paramVars      map[string]*cvar // parameters of the function being emitted
 	alwaysGhost    map[string]bool
-	refCaptured    map[string]bool // variables a closure of this function holds by reference
-	localNames     map[string]bool // every parameter and local of the function
-	pins           map[Expr]cval   // operands already evaluated in source order
+	refCaptured     map[string]bool // variables a closure of this function holds by reference
+	localNames      map[string]bool // every parameter and local of the function
+	pins            map[Expr]cval   // operands already evaluated in source order
+	usesConcurrency bool            // true if unit uses Spawn/Chan/Mutex/threads
+	cowKnownUnique  map[string]bool // slice vars provably unique (rc==1, non-null, non-mmap) at current point
+	pureRefReaders  map[string]bool // free functions provably read-only over Ref[T] (Phase 4b)
 	fxMemo         map[Expr]cfx    // per function
 	ioFns          map[string]bool // functions that do I/O, locking or an unknown call
 	wrFns          map[string]bool // functions that may change memory reached through a Ref
@@ -1131,9 +1169,11 @@ func genCSplit(f *File) (string, string, error) {
 		funcs:    make(map[string]*FnDecl),
 		elisions: f.Elisions,
 		meaning:  m,
-		mainPath: f.Path,
-		rules:    rulesOf(f),
-		sandbox:  f.Sandbox,
+		mainPath:        f.Path,
+		rules:           rulesOf(f),
+		sandbox:         f.Sandbox,
+		usesConcurrency: unitUsesConcurrency(f),
+		pureRefReaders:  computePureRefReaders(f),
 	}
 	var concreteStructs []*StructDecl
 	for _, sd := range f.Structs {
@@ -2691,6 +2731,9 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	g.preSnapshotRCs = nil
 	g.cnames, g.paramVars, g.alwaysGhost = nil, nil, alwaysGhostVars(fn)
 	g.resetOrder(fn.Params, fn.Body)
+	if !noProofOptFlag {
+		g.cowKnownUnique = computeUniqueLocalSlices(fn)
+	}
 	g.fnRules = g.rules.of(fn)
 	g.scanDefers(fn.Body)
 	fm := g.meaning.Fns[fn]
@@ -2810,6 +2853,8 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 		buf.WriteString("    return NULL;\n")
 	} else if strings.HasPrefix(rt, "struct:") || strings.HasPrefix(rt, "enum:") || strings.HasPrefix(rt, "iface:") || strings.HasPrefix(rt, "fn:") || strings.HasPrefix(rt, "cap:") || rt == "str" {
 		fmt.Fprintf(&buf, "    return (%s){0};\n", cType(rt))
+	} else if rt == "u8x16" || rt == "u8x32" || rt == "f32x4" || rt == "i32x4" {
+		fmt.Fprintf(&buf, "    return %s;\n", g.zeroExprFor(rt))
 	} else {
 		buf.WriteString("    return 0;\n")
 	}
@@ -3054,14 +3099,23 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				}
 				// Sequence index and value evaluation strictly BEFORE CoW on the target slice
 				// so mutating `s.Base` inside `s.Index` or `s.Value` cannot UAF the CoW handle.
+				cowExpr := fmt.Sprintf("%s_cow(%s)", cType(bt), addr)
+				if !noProofOptFlag && g.cowKnownUnique[s.Base] {
+					cowExpr = g.find(s.Base).ref()
+					if g.elisions != nil {
+						g.elisions.Stats.CowElided++
+					}
+				} else if g.elisions != nil {
+					g.elisions.Stats.CowKept++
+				}
 				if bt == "slice:u8" {
 					g.flushPre(indent)
-					fmt.Fprintf(buf, "%s{ int64_t _ix = %s; uint8_t _iv = (uint8_t)%s; AionSliceU8%s(AionSliceU8_cow(%s), _ix, _iv); }\n", indent, idx, g.val(vc, vt, "i64"), setFn, addr)
+					fmt.Fprintf(buf, "%s{ int64_t _ix = %s; uint8_t _iv = (uint8_t)%s; AionSliceU8%s(%s, _ix, _iv); }\n", indent, idx, g.val(vc, vt, "i64"), setFn, cowExpr)
 				} else {
 					et := g.sliceElemValTy(bt)
 					vcv := g.coerce(vc, vt, et)
 					g.flushPre(indent)
-					fmt.Fprintf(buf, "%s{ int64_t _ix = %s; %s _iv = %s; %s%s(%s_cow(%s), _ix, _iv); }\n", indent, idx, cType(et), vcv, cType(bt), setFn, cType(bt), addr)
+					fmt.Fprintf(buf, "%s{ int64_t _ix = %s; %s _iv = %s; %s%s(%s, _ix, _iv); }\n", indent, idx, cType(et), vcv, cType(bt), setFn, cowExpr)
 				}
 				g.flushTemps(indent)
 				break
@@ -3116,17 +3170,33 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				fmt.Fprintf(buf, "%sif (!(%s)) %s;\n", indent, g.val(ic, it, it), formatCheckFailC(pair[0].Kind, pair[0].Span.Line))
 				g.flushTemps(indent)
 			}
+			hoistedCows := g.loopCowHoistTargets(s)
 			c, t := g.expr(s.Cond)
-			if len(g.stmtTemps) > 0 || g.stmtPre.Len() > 0 {
+			condC := g.val(c, t, t)
+			doWhileHoist := len(hoistedCows) > 0 && len(g.stmtTemps) == 0 && g.stmtPre.Len() == 0 && g.exprIsNonTrappingForLICM(s.Cond)
+			loopIndent := indent
+			if doWhileHoist {
+				fmt.Fprintf(buf, "%sif (%s) {\n", indent, condC)
+				for _, nm := range hoistedCows {
+					v := g.find(nm)
+					fmt.Fprintf(buf, "%s    (void)%s_cow(%s);\n", indent, cType(v.ty), v.addr())
+					if g.cowKnownUnique == nil {
+						g.cowKnownUnique = map[string]bool{}
+					}
+					g.cowKnownUnique[nm] = true
+				}
+				fmt.Fprintf(buf, "%s    do {\n", indent)
+				loopIndent = indent + "    "
+			} else if len(g.stmtTemps) > 0 || g.stmtPre.Len() > 0 {
 				fmt.Fprintf(buf, "%swhile (1) {\n", indent)
 				g.flushPre(indent + "    ")
 				g.tempSeq++
 				cv := fmt.Sprintf("_wcond_%d", g.tempSeq)
-				fmt.Fprintf(buf, "%s    int %s = (%s) ? 1 : 0;\n", indent, cv, g.val(c, t, t))
+				fmt.Fprintf(buf, "%s    int %s = (%s) ? 1 : 0;\n", indent, cv, condC)
 				g.flushTemps(indent + "    ")
 				fmt.Fprintf(buf, "%s    if (!%s) break;\n", indent, cv)
 			} else {
-				fmt.Fprintf(buf, "%swhile (%s) {\n", indent, g.val(c, t, t))
+				fmt.Fprintf(buf, "%swhile (%s) {\n", indent, condC)
 			}
 			g.openLoopDefers(s)
 			g.tempSeq++
@@ -3135,11 +3205,11 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			contTarget := &ctrlTarget{scopeIdx: len(g.scopes), label: fmt.Sprintf("__aion_cont_%d", loopID)}
 			g.breakTargets = append(g.breakTargets, breakTarget)
 			g.contTargets = append(g.contTargets, contTarget)
-			g.block(s.Body, indent+"    ", arena, true)
+			g.block(s.Body, loopIndent+"    ", arena, true)
 			g.breakTargets = g.breakTargets[:len(g.breakTargets)-1]
 			g.contTargets = g.contTargets[:len(g.contTargets)-1]
 			if contTarget.used {
-				fmt.Fprintf(buf, "%s    %s: ;\n", indent, contTarget.label)
+				fmt.Fprintf(buf, "%s    %s: ;\n", loopIndent, contTarget.label)
 			}
 			for invIdx, inv := range s.Invariants {
 				k := invKey{stmt: s, idx: invIdx}
@@ -3161,14 +3231,22 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 					g.elisions.Stats.InvariantsKept++
 				}
 				ic, it := g.expr(inv.Expr)
-				g.flushPre(indent + "    ")
-				fmt.Fprintf(buf, "%s    if (!(%s)) %s;\n", indent, g.val(ic, it, it), formatCheckFailC(pair[1].Kind, pair[1].Span.Line))
-				g.flushTemps(indent + "    ")
+				g.flushPre(loopIndent + "    ")
+				fmt.Fprintf(buf, "%s    if (!(%s)) %s;\n", loopIndent, g.val(ic, it, it), formatCheckFailC(pair[1].Kind, pair[1].Span.Line))
+				g.flushTemps(loopIndent + "    ")
 			}
 			if bl, ok := s.Cond.(*BoolLitExpr); ok && bl.Val && !g.stmtsNeedTrace(s.Body) {
-				fmt.Fprintf(buf, "#if defined(__GNUC__) || defined(__clang__)\n%s    __asm__ volatile(\"\");\n#endif\n", indent)
+				fmt.Fprintf(buf, "#if defined(__GNUC__) || defined(__clang__)\n%s    __asm__ volatile(\"\");\n#endif\n", loopIndent)
 			}
-			fmt.Fprintf(buf, "%s}\n", indent)
+			if doWhileHoist {
+				fmt.Fprintf(buf, "%s} while (%s);\n", loopIndent, condC)
+				fmt.Fprintf(buf, "%s}\n", indent)
+				for _, nm := range hoistedCows {
+					delete(g.cowKnownUnique, nm)
+				}
+			} else {
+				fmt.Fprintf(buf, "%s}\n", indent)
+			}
 			if breakTarget.used {
 				fmt.Fprintf(buf, "%s%s: ;\n", indent, breakTarget.label)
 			}
@@ -3916,6 +3994,7 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			g.tempSeq++
 			envVar := fmt.Sprintf("_senv_%d", g.tempSeq)
 			var inits []string
+			var rcFields []rcTemp
 			for _, capInfo := range ex.Captures {
 				v := g.find(capInfo.Name)
 				if v == nil {
@@ -3927,10 +4006,21 @@ func (g *cgen) exprText(e Expr) (string, string) {
 					src = v.addr()
 				} else {
 					g.captureRule(ex, v)
+					cty := g.valTy(capInfo.Ty)
+					if g.isManagedRC(cty) {
+						rcFields = append(rcFields, rcTemp{name: envVar + "." + cIdent(capInfo.Name), ty: cty})
+					}
 				}
 				inits = append(inits, fmt.Sprintf(".%s = %s", cIdent(capInfo.Name), src))
 			}
 			fmt.Fprintf(&g.stmtPre, "AionClosEnv_%d %s = { %s };\n", cid, envVar, strings.Join(inits, ", "))
+			for _, rf := range rcFields {
+				fmt.Fprintf(&g.stmtPre, "%s;\n", g.rcInc(rf.name, rf.ty))
+				if len(g.scopes) > 0 {
+					sc := g.scopes[len(g.scopes)-1]
+					sc.ownedRC = append(sc.ownedRC, rf)
+				}
+			}
 			return fmt.Sprintf("((%s){ aion_clos_fn_%d, (void*)&%s, NULL, NULL })", cname, cid, envVar), fnTy
 		}
 		var cargs []string
@@ -4001,8 +4091,8 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		if strings.HasPrefix(xt, "ref:") {
 			sn := strings.TrimPrefix(xt, "ref:")
 			rm := g.meaning.Refs[ex]
-			if rm != nil && rm.IsMutRef {
-				if rm.NilCheck.IsProven() {
+			if (rm != nil && rm.IsMutRef) || g.canElideBorrowCheckOnRefParam(ex) {
+				if rm != nil && rm.NilCheck != nil && rm.NilCheck.IsProven() {
 					if g.elisions != nil {
 						g.elisions.Stats.NonNullElided++
 					}
@@ -4758,13 +4848,15 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		g.tempSeq++
 		vtmp := fmt.Sprintf("_mv_%d", g.tempSeq)
 		fmt.Fprintf(&g.stmtPre, "int64_t %s = %s;\n", vtmp, g.val(vc, vct, "i64"))
-		var mc string
-		if addr, ty, ok := g.lvalueAddr(ex.Args[0].Expr); ok && ty == "idmap" {
+		var mc, addr, ty string
+		var ok bool
+		near := g.collectAround(func() { addr, ty, ok = g.lvalueAddr(ex.Args[0].Expr) })
+		if ok && ty == "idmap" {
 			mc = fmt.Sprintf("AionIdMap_cow(%s)", addr)
 		} else {
 			mc, _ = argv(0)
 		}
-		return fmt.Sprintf("AionIdMap_put(%s, %s, aion_ref_%s_dec_void, %s)", mc, ktmp, strings.TrimPrefix(kct, "ref:"), vtmp), "i64"
+		return g.afterBuiltin(ex, fmt.Sprintf("AionIdMap_put(%s, %s, aion_ref_%s_dec_void, %s)", mc, ktmp, strings.TrimPrefix(kct, "ref:"), vtmp), near), "i64"
 	case "make_map_str_i64":
 		return g.hoistTemp("AionMapStrI64_new()", "map:str:i64"), "map:str:i64"
 	case "make_map_str_str":
@@ -5488,12 +5580,23 @@ func (g *cgen) needsProtectedCall(fn *FnDecl, args []CallArg) bool {
 // self, when set, is an extra leading C argument (the receiver of an interface method).
 func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallArg, retCType string, isVoid bool) string {
 	type refArgInfo struct {
-		tmpVar     string
-		isMut      bool
-		isReborrow bool
-		downgraded string
-		argIdx     int
-		lockGuard  string
+		tmpVar        string
+		isMut         bool
+		isReborrow    bool
+		downgraded    string
+		argIdx        int
+		lockGuard     string
+		readCheckOnly bool
+	}
+	isPureReader := !noProofOptFlag && !g.usesConcurrency && self == "" && fn != nil && g.pureRefReaders[fn.Name]
+	allArgsPure := isPureReader
+	if allArgsPure {
+		for _, a := range args {
+			if a.Mode == ModeMut || !g.exprHasNoRefMutation(a.Expr) {
+				allArgsPure = false
+				break
+			}
+		}
 	}
 	var body bytes.Buffer
 	body.WriteString("({ ")
@@ -5615,14 +5718,16 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallA
 			tv := fmt.Sprintf("_rb%d", g.tempSeq)
 			g.tempSeq++
 			val := g.coerce(c, t, pt)
-			fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(pt), tv, val, g.rcInc(tv, pt))
-			kept = append(kept, rcTemp{name: tv, ty: pt})
 			isMut := fn.Params[i].Mode == ModeMut
-			isReb := false
-			if g.isMutRef(a.Expr) {
-				isReb = true
+			isReb := g.isMutRef(a.Expr)
+			skipRC := allArgsPure && !isMut && !isReb && g.isStableBorrowedRefExpr(a.Expr)
+			if skipRC {
+				fmt.Fprintf(&body, "%s %s = %s; ", cType(pt), tv, val)
+			} else {
+				fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(pt), tv, val, g.rcInc(tv, pt))
+				kept = append(kept, rcTemp{name: tv, ty: pt})
 			}
-			refs = append(refs, refArgInfo{tmpVar: tv, isMut: isMut, isReborrow: isReb, argIdx: i})
+			refs = append(refs, refArgInfo{tmpVar: tv, isMut: isMut, isReborrow: isReb, argIdx: i, readCheckOnly: isPureReader && !isMut && !isReb})
 			cargs = append(cargs, tv)
 		} else if g.isManagedRC(pt) {
 			ka := fmt.Sprintf("_ka_%d", g.tempSeq)
@@ -5680,6 +5785,8 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallA
 			g.tempSeq++
 			r.downgraded = dw
 			fmt.Fprintf(&body, "int %s = aion_ref_downgrade_or_read(%s); ", dw, r.tmpVar)
+		} else if r.readCheckOnly {
+			fmt.Fprintf(&body, "aion_ref_check_readable(%s); ", r.tmpVar)
 		} else {
 			fmt.Fprintf(&body, "aion_ref_borrow_read(%s); ", r.tmpVar)
 		}
@@ -5710,7 +5817,7 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallA
 			}
 		} else if r.isReborrow {
 			fmt.Fprintf(&body, "aion_ref_undowngrade_or_release(%s, %s); ", r.tmpVar, r.downgraded)
-		} else {
+		} else if !r.readCheckOnly {
 			fmt.Fprintf(&body, "aion_ref_release_read(%s); ", r.tmpVar)
 		}
 	}

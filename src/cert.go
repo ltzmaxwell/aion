@@ -153,6 +153,13 @@ func loadEd25519PrivateKey(pathOrHex string) (ed25519.PrivateKey, error) {
 
 func loadEd25519PublicKey(pathOrHex string) (ed25519.PublicKey, error) {
 	s := strings.TrimSpace(pathOrHex)
+	// Always prefer a direct 64-hex Ed25519 public key before checking the filesystem,
+	// so an untrusted repo file named `<trusted-hex>` can never shadow `--pubkey <hex>`.
+	if len(s) == ed25519.PublicKeySize*2 {
+		if b, err := hex.DecodeString(s); err == nil && len(b) == ed25519.PublicKeySize {
+			return ed25519.PublicKey(b), nil
+		}
+	}
 	if raw, err := os.ReadFile(s); err == nil {
 		s = strings.TrimSpace(string(raw))
 	}
@@ -320,9 +327,19 @@ func computeTrustSummary(f *File, obs []Obligation) *TrustSummary {
 	}
 	ts.AlwaysEnds, ts.NotShownToEnd = endsOf(f)
 	ts.AssumedFns = importedUses(f)
+	usedImp := map[string]bool{}
+	for _, nm := range ts.AssumedFns {
+		usedImp[nm] = true
+	}
 	used := usedTemplates(f)
 	for _, fn := range f.Funcs {
-		if fn.Imported || used[fn] {
+		if fn.Imported {
+			if fn.ExternABI != "" && usedImp[fn.Name] {
+				ts.UnsafeFns = append(ts.UnsafeFns, fn.Name)
+			}
+			continue
+		}
+		if used[fn] {
 			continue
 		}
 		if fn.ExternABI == "" && len(fn.TypeParams) == 0 && provenByFn[fn.Name]+nonProvenByFn[fn.Name] == 0 {
@@ -754,6 +771,9 @@ func checkOfflineTier2(u *Unit, got Cert, gpCfg GnoproveConfig, vpCfg ViperConfi
 		}
 		if err := offlineTier2Coverage("viper", emitted.EmittedFns, gv.VerifiedFns); err != nil {
 			return err
+		}
+		if gv.Lean != nil && gv.Lean.PremiseCount > 0 && !gv.Lean.CheckedByLean {
+			return fmt.Errorf("E305_CERT_UNPROVEN: certificate records %d Lean premises that were not checked by Lean", gv.Lean.PremiseCount)
 		}
 	}
 	if gpCfg.Enabled || gg != nil {

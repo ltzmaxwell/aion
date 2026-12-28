@@ -70,6 +70,9 @@ func (p *SandboxPolicy) validate() error {
 	if !p.AllowDirRO && !p.AllowDirRW {
 		p.DirRoot = ""
 	}
+	if p.AllowExec && p.AllowNet {
+		return fmt.Errorf("sandbox policy cannot combine exec and net: spawned host binaries bypass the --allow-net host allowlist")
+	}
 	if (p.AllowDirRO || p.AllowDirRW) && p.DirRoot == "" {
 		return fmt.Errorf("sandbox policy grants Dir capability without --dir <root>")
 	}
@@ -532,8 +535,8 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 	// caller-supplied --dep-cert to bypass sandbox policy or contract verification).
 	// The policy is passed down, never set globally: MCP calls may overlap.
 	autoCerts, cleanDeps, d, err := autoProveDepsSandbox(buildCtx, aoPath, policy)
+	defer cleanDeps()
 	if buildTimedOut() {
-		cleanDeps()
 		return res
 	}
 	if err != nil {

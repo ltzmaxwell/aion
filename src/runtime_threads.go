@@ -550,10 +550,6 @@ static void* aion_thread_trampoline(void* raw) {
     if (a->env != NULL && a->dec != NULL) {
         a->dec(a->env);
     }
-#ifdef AION_SANDBOX_MODE
-    aion_mem_track_sub((int64_t)AION_THREAD_STACK);
-#endif
-    __atomic_fetch_sub(&aion_threads_running, 1, __ATOMIC_RELEASE);
     return NULL;
 }
 
@@ -573,6 +569,16 @@ static int aion_thread_create(pthread_t* tid, void* (*fn)(void*), void* arg) {
 }
 
 static int64_t aion_thread_spawn(int64_t (*fn)(void*), void* env, void (*inc)(void*), void (*dec)(void*)) {
+#ifdef AION_SANDBOX_MODE
+    if (__atomic_add_fetch(&aion_threads_running, 1, __ATOMIC_RELAXED) > AION_SANDBOX_MAX_THREADS) {
+        __atomic_fetch_sub(&aion_threads_running, 1, __ATOMIC_RELAXED);
+        fprintf(stderr, "sandbox violation: more than %d threads at once\n", AION_SANDBOX_MAX_THREADS);
+        exit(98);
+    }
+    aion_mem_track_add((int64_t)AION_THREAD_STACK + (int64_t)sizeof(AionThreadArg));
+#else
+    __atomic_fetch_add(&aion_threads_running, 1, __ATOMIC_RELAXED);
+#endif
     AionThreadArg* a = (AionThreadArg*)aion_xmalloc(sizeof(AionThreadArg));
     a->fn = fn;
     a->env = env;
@@ -581,18 +587,13 @@ static int64_t aion_thread_spawn(int64_t (*fn)(void*), void* env, void (*inc)(vo
     if (env != NULL && inc != NULL) {
         inc(env);
     }
-#ifdef AION_SANDBOX_MODE
-    if (__atomic_add_fetch(&aion_threads_running, 1, __ATOMIC_RELAXED) > AION_SANDBOX_MAX_THREADS) {
-        fprintf(stderr, "sandbox violation: more than %d threads at once\n", AION_SANDBOX_MAX_THREADS);
-        exit(98);
-    }
-    aion_mem_track_add((int64_t)AION_THREAD_STACK);
-#else
-    __atomic_fetch_add(&aion_threads_running, 1, __ATOMIC_RELAXED);
-#endif
     if (aion_thread_create(&a->tid, aion_thread_trampoline, a) != 0) {
         if (env != NULL && dec != NULL) dec(env);
         free(a);
+#ifdef AION_SANDBOX_MODE
+        aion_mem_track_sub((int64_t)AION_THREAD_STACK + (int64_t)sizeof(AionThreadArg));
+#endif
+        __atomic_fetch_sub(&aion_threads_running, 1, __ATOMIC_RELEASE);
         aion_fail("thread_spawn failed");
     }
     return aion_ht_insert(&aion_ht_thread, AION_HTAG_THREAD, a);
@@ -605,6 +606,10 @@ static int64_t aion_thread_join(int64_t handle) {
     pthread_join(a->tid, NULL);
     int64_t r = a->result;
     free(a);
+#ifdef AION_SANDBOX_MODE
+    aion_mem_track_sub((int64_t)AION_THREAD_STACK + (int64_t)sizeof(AionThreadArg));
+#endif
+    __atomic_fetch_sub(&aion_threads_running, 1, __ATOMIC_RELEASE);
     return r;
 }
 #endif // !AION_SIM_MODE

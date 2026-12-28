@@ -532,9 +532,10 @@ type SwitchStmt struct {
 func (s *SwitchStmt) stmtSpan() Span { return s.Span }
 
 type CaptureInfo struct {
-	Name  string
-	Ty    TypeRef
-	ByRef bool // true for mutating capture in `scoped func` (stack address, zero heap alloc)
+	Name   string
+	Ty     TypeRef
+	ByRef  bool // true for mutating capture in `scoped func` (stack address, zero heap alloc)
+	MutRef bool // true when capturing an already-exclusively-borrowed `mut Ref[T]` binding
 }
 
 type FnLitExpr struct {

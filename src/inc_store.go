@@ -29,6 +29,25 @@ func nextIncSuffix() string {
 	return fmt.Sprintf("%d_%d", os.Getpid(), seq)
 }
 
+// fileFingerprint returns a stable path+size+mtime fingerprint for an external tool binary
+// (e.g. z3, clang, viperserver.jar) so upgrading a binary in-place invalidates caches.
+func fileFingerprint(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "none"
+	}
+	if resolved, err := exec.LookPath(path); err == nil && resolved != "" {
+		path = resolved
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil && real != "" {
+		path = real
+	}
+	if st, err := os.Stat(path); err == nil {
+		return fmt.Sprintf("%s:%d:%d", path, st.Size(), st.ModTime().UnixNano())
+	}
+	return path
+}
+
 // aionCompilerFingerprint returns a short SHA-256 fingerprint of the running aionc binary
 // plus proverID so any compiler rebuild automatically invalidates cached store entries.
 func aionCompilerFingerprint() string {
@@ -107,10 +126,11 @@ type cachedKeptClause struct {
 }
 
 type cachedFnEnd struct {
-	Valid bool               `json:"valid"`
-	Gaps  []endGap           `json:"gaps,omitempty"`
-	Calls []cachedEndCall    `json:"calls,omitempty"`
-	Kept  []cachedKeptClause `json:"kept,omitempty"`
+	Valid     bool               `json:"valid"`
+	Recursive bool               `json:"recursive,omitempty"`
+	Gaps      []endGap           `json:"gaps,omitempty"`
+	Calls     []cachedEndCall    `json:"calls,omitempty"`
+	Kept      []cachedKeptClause `json:"kept,omitempty"`
 }
 
 // CachedProveEntry holds cached Tier-1 per-function proof obligations, optional
@@ -406,9 +426,18 @@ type DefGraph struct {
 	FnIsGhost  map[string]bool
 
 	// Direct references from each function.
-	FnCallees    map[string]map[string]bool
-	FnMutCallees map[string]map[string]bool // callees receiving a ModeMut arg (may affect fieldSummary)
-	FnTypes      map[string]map[string]bool
+	FnCallees         map[string]map[string]bool
+	FnContractCallees map[string]map[string]bool // callees referenced in fn's own contracts
+	FnMutCallees      map[string]map[string]bool // callees receiving a ModeMut arg (may affect fieldSummary)
+	FnTypes           map[string]map[string]bool
+	FnConsts          map[string]map[string]bool
+
+	// Transitive dependency edges for types and constants (struct fields/invariants, enum variants, iface methods, const inits).
+	TypeDepTypes   map[string]map[string]bool
+	TypeDepConsts  map[string]map[string]bool
+	TypeDepCallees map[string]map[string]bool
+	ConstDepConsts map[string]map[string]bool
+	ConstDepTypes  map[string]map[string]bool
 
 	// Interface -> implementing struct methods (for sound dynamic dispatch invalidation).
 	IfaceImplMethods map[string][]string
@@ -416,25 +445,34 @@ type DefGraph struct {
 
 func buildDefGraph(f *File) *DefGraph {
 	dg := &DefGraph{
-		ConstHash:        map[string]string{},
-		StructHash:       map[string]string{},
-		EnumHash:         map[string]string{},
-		IfaceHash:        map[string]string{},
-		FnSigHash:        map[string]string{},
-		FnBodyHash:       map[string]string{},
-		FnIsGhost:        map[string]bool{},
-		FnCallees:        map[string]map[string]bool{},
-		FnMutCallees:     map[string]map[string]bool{},
-		FnTypes:          map[string]map[string]bool{},
-		IfaceImplMethods: map[string][]string{},
+		ConstHash:         map[string]string{},
+		StructHash:        map[string]string{},
+		EnumHash:          map[string]string{},
+		IfaceHash:         map[string]string{},
+		FnSigHash:         map[string]string{},
+		FnBodyHash:        map[string]string{},
+		FnIsGhost:         map[string]bool{},
+		FnCallees:         map[string]map[string]bool{},
+		FnContractCallees: map[string]map[string]bool{},
+		FnMutCallees:      map[string]map[string]bool{},
+		FnTypes:           map[string]map[string]bool{},
+		FnConsts:          map[string]map[string]bool{},
+		TypeDepTypes:      map[string]map[string]bool{},
+		TypeDepConsts:     map[string]map[string]bool{},
+		TypeDepCallees:    map[string]map[string]bool{},
+		ConstDepConsts:    map[string]map[string]bool{},
+		ConstDepTypes:     map[string]map[string]bool{},
+		IfaceImplMethods:  map[string][]string{},
 	}
 
 	knownFns := map[string]*FnDecl{}
+	knownConsts := map[string]*ConstDecl{}
 	knownStructs := map[string]*StructDecl{}
 	knownEnums := map[string]*EnumDecl{}
 	knownIfaces := map[string]*InterfaceDecl{}
 
 	for _, cd := range f.Consts {
+		knownConsts[cd.Name] = cd
 		dg.ConstHash[cd.Name] = hashConstDecl(cd)
 	}
 	for _, sd := range f.Structs {
@@ -465,104 +503,67 @@ func buildDefGraph(f *File) *DefGraph {
 		dg.FnIsGhost[fn.Name] = fn.Ghost
 	}
 
-	// Map each interface to all concrete struct methods matching its method names
-	// so any edit to an interface implementor invalidates tests touching that interface.
-	for _, id := range f.Interfaces {
-		var methods []string
-		for _, sd := range f.Structs {
-			if len(sd.TypeParams) > 0 {
-				continue
-			}
-			allMatch := true
-			var impls []string
-			for _, m := range id.Methods {
-				cand := sd.Name + "." + m.Name
-				if _, ok := knownFns[cand]; ok {
-					impls = append(impls, cand)
-				} else {
-					allMatch = false
-					break
-				}
-			}
-			if allMatch && len(impls) > 0 {
-				methods = append(methods, impls...)
-			}
-		}
-		sort.Strings(methods)
-		dg.IfaceImplMethods[id.Name] = methods
-	}
-
-	for _, fn := range f.Funcs {
-		if len(fn.TypeParams) > 0 {
-			continue
-		}
-		callees := map[string]bool{}
-		mutCallees := map[string]bool{}
-		types := map[string]bool{}
-
-		recordType := func(t TypeRef) {
-			var walkT func(TypeRef)
-			walkT = func(tr TypeRef) {
-				if tr.Name != "" {
-					if _, ok := knownStructs[tr.Name]; ok {
-						types[tr.Name] = true
-					}
-					if _, ok := knownEnums[tr.Name]; ok {
-						types[tr.Name] = true
-					}
-					if _, ok := knownIfaces[tr.Name]; ok {
-						types[tr.Name] = true
-					}
-				}
-				if tr.DType != "" {
-					if _, ok := knownStructs[tr.DType]; ok {
-						types[tr.DType] = true
-					}
-					if _, ok := knownEnums[tr.DType]; ok {
-						types[tr.DType] = true
-					}
-					if _, ok := knownIfaces[tr.DType]; ok {
-						types[tr.DType] = true
-					}
-				}
-				for _, p := range tr.FnParams {
-					walkT(p)
-				}
-				if tr.FnRet != nil {
-					walkT(*tr.FnRet)
-				}
-				for _, ta := range tr.TypeArgs {
-					walkT(ta)
-				}
-				for _, in := range tr.Inner {
-					if in != nil {
-						walkT(*in)
-					}
-				}
-			}
-			walkT(t)
-		}
-
-		if fn.Recv != nil {
-			recordType(fn.Recv.Type)
-		}
-		for _, p := range fn.Params {
-			recordType(p.Type)
-		}
-		recordType(fn.RetType)
-		for _, rt := range fn.RetTypes {
-			recordType(rt)
-		}
-
+	// Shared AST reference collectors used for functions, types, invariants, and const initializers.
+	collectRefs := func(callees, mutCallees, types, consts map[string]bool) (func(TypeRef), func(Expr), func([]Stmt)) {
+		var walkType func(TypeRef)
 		var walkExpr func(Expr)
 		var walkStmts func([]Stmt)
+
+		walkType = func(tr TypeRef) {
+			if tr.Name != "" {
+				if _, ok := knownStructs[tr.Name]; ok {
+					types[tr.Name] = true
+				}
+				if _, ok := knownEnums[tr.Name]; ok {
+					types[tr.Name] = true
+				}
+				if _, ok := knownIfaces[tr.Name]; ok {
+					types[tr.Name] = true
+				}
+			}
+			if tr.DType != "" {
+				if _, ok := knownStructs[tr.DType]; ok {
+					types[tr.DType] = true
+				}
+				if _, ok := knownEnums[tr.DType]; ok {
+					types[tr.DType] = true
+				}
+				if _, ok := knownIfaces[tr.DType]; ok {
+					types[tr.DType] = true
+				}
+			}
+			for _, p := range tr.FnParams {
+				walkType(p)
+			}
+			if tr.FnRet != nil {
+				walkType(*tr.FnRet)
+			}
+			for _, ct := range tr.FnContracts {
+				walkExpr(ct.Expr)
+			}
+			if tr.ResourceInv != nil {
+				walkExpr(tr.ResourceInv.Expr)
+			}
+			for _, ta := range tr.TypeArgs {
+				walkType(ta)
+			}
+			for _, in := range tr.Inner {
+				if in != nil {
+					walkType(*in)
+				}
+			}
+		}
+
 		walkExpr = func(e Expr) {
 			if e == nil {
 				return
 			}
 			switch x := e.(type) {
 			case *IdentExpr:
-				if _, ok := knownFns[x.Name]; ok {
+				if _, ok := knownConsts[x.Name]; ok {
+					consts[x.Name] = true
+				}
+				if _, ok := knownFns[x.Name]; ok && callees != nil {
 					callees[x.Name] = true
 				}
 				if _, ok := knownStructs[x.Name]; ok {
@@ -570,6 +571,9 @@ func buildDefGraph(f *File) *DefGraph {
 				}
 				if _, ok := knownEnums[x.Name]; ok {
 					types[x.Name] = true
+				}
+				for _, ta := range x.TypeArgs {
+					walkType(ta)
 				}
 			case *BinaryExpr:
 				walkExpr(x.Left)
@@ -596,44 +600,54 @@ func buildDefGraph(f *File) *DefGraph {
 				if _, ok := knownStructs[x.TypeName]; ok {
 					types[x.TypeName] = true
 				}
+				for _, ta := range x.TypeArgs {
+					walkType(ta)
+				}
 				for _, fld := range x.Fields {
 					walkExpr(fld.Value)
 				}
 			case *FnLitExpr:
 				for _, p := range x.Params {
-					recordType(p.Type)
+					walkType(p.Type)
 				}
-				recordType(x.RetType)
+				walkType(x.RetType)
 				for _, ct := range x.Contracts {
 					walkExpr(ct.Expr)
 				}
 				walkStmts(x.Body)
 			case *QuantExpr:
 				if x.VarType != nil {
-					recordType(*x.VarType)
+					walkType(*x.VarType)
 				}
 				walkExpr(x.Collection)
 				walkExpr(x.Where)
 				walkExpr(x.Body)
 			case *CallExpr:
 				if x.MakeType != nil {
-					recordType(*x.MakeType)
+					walkType(*x.MakeType)
+				}
+				for _, ta := range x.TypeArgs {
+					walkType(ta)
 				}
 				if resolved := f.ResolvedCalls[x]; resolved != nil {
-					if _, ok := knownFns[resolved.Name]; ok {
+					if _, ok := knownFns[resolved.Name]; ok && callees != nil {
 						callees[resolved.Name] = true
-						for _, a := range x.Args {
-							if a.Mode == ModeMut {
-								mutCallees[resolved.Name] = true
+						if mutCallees != nil {
+							for _, a := range x.Args {
+								if a.Mode == ModeMut {
+									mutCallees[resolved.Name] = true
+								}
 							}
 						}
 					}
 				}
-				if _, ok := knownFns[x.Callee]; ok {
+				if _, ok := knownFns[x.Callee]; ok && callees != nil {
 					callees[x.Callee] = true
-					for _, a := range x.Args {
-						if a.Mode == ModeMut {
-							mutCallees[x.Callee] = true
+					if mutCallees != nil {
+						for _, a := range x.Args {
+							if a.Mode == ModeMut {
+								mutCallees[x.Callee] = true
+							}
 						}
 					}
 				} else if idx := strings.LastIndex(x.Callee, "."); idx > 0 {
@@ -648,12 +662,14 @@ func buildDefGraph(f *File) *DefGraph {
 						types[prefix] = true
 					}
 					// Imported methods may not be desugared; match suffix conservatively.
-					suffix := x.Callee[idx:]
-					for fname, cand := range knownFns {
-						if cand.Recv != nil && strings.HasSuffix(fname, suffix) {
-							callees[fname] = true
-							if cand.Recv.Mode == ModeMut {
-								mutCallees[fname] = true
+					if callees != nil {
+						suffix := x.Callee[idx:]
+						for fname, cand := range knownFns {
+							if cand.Recv != nil && strings.HasSuffix(fname, suffix) {
+								callees[fname] = true
+								if mutCallees != nil && cand.Recv.Mode == ModeMut {
+									mutCallees[fname] = true
+								}
 							}
 						}
 					}
@@ -669,13 +685,13 @@ func buildDefGraph(f *File) *DefGraph {
 				switch s := st.(type) {
 				case *VarDeclStmt:
 					if s.Type != nil {
-						recordType(*s.Type)
+						walkType(*s.Type)
 					}
 					walkExpr(s.Init)
 				case *ConstDeclStmt:
 					for _, cd := range s.Decls {
 						if cd.Type != nil {
-							recordType(*cd.Type)
+							walkType(*cd.Type)
 						}
 						walkExpr(cd.Init)
 					}
@@ -728,6 +744,9 @@ func buildDefGraph(f *File) *DefGraph {
 								types[arm.EnumName] = true
 							}
 						}
+						for _, ta := range arm.EnumTypeArgs {
+							walkType(ta)
+						}
 						walkStmts(arm.Body)
 					}
 				case *SwitchStmt:
@@ -744,14 +763,143 @@ func buildDefGraph(f *File) *DefGraph {
 			}
 		}
 
+		return walkType, walkExpr, walkStmts
+	}
+
+	// Collect transitive dependency edges for constants, structs, enums, and interfaces.
+	for _, cd := range f.Consts {
+		cTypes := map[string]bool{}
+		cConsts := map[string]bool{}
+		walkType, walkExpr, _ := collectRefs(nil, nil, cTypes, cConsts)
+		if cd.Type != nil {
+			walkType(*cd.Type)
+		}
+		walkExpr(cd.Init)
+		delete(cConsts, cd.Name)
+		dg.ConstDepConsts[cd.Name] = cConsts
+		dg.ConstDepTypes[cd.Name] = cTypes
+	}
+	for _, sd := range f.Structs {
+		if len(sd.TypeParams) > 0 {
+			continue
+		}
+		tTypes := map[string]bool{}
+		tConsts := map[string]bool{}
+		tCallees := map[string]bool{}
+		walkType, walkExpr, _ := collectRefs(tCallees, nil, tTypes, tConsts)
+		for _, fld := range sd.Fields {
+			walkType(fld.Type)
+		}
+		for _, inv := range sd.Invariants {
+			walkExpr(inv.Expr)
+		}
+		delete(tTypes, sd.Name)
+		dg.TypeDepTypes[sd.Name] = tTypes
+		dg.TypeDepConsts[sd.Name] = tConsts
+		dg.TypeDepCallees[sd.Name] = tCallees
+	}
+	for _, ed := range f.Enums {
+		if len(ed.TypeParams) > 0 {
+			continue
+		}
+		tTypes := map[string]bool{}
+		tConsts := map[string]bool{}
+		tCallees := map[string]bool{}
+		walkType, _, _ := collectRefs(tCallees, nil, tTypes, tConsts)
+		for _, v := range ed.Variants {
+			if v.HasType {
+				walkType(v.Type)
+			}
+		}
+		delete(tTypes, ed.Name)
+		dg.TypeDepTypes[ed.Name] = tTypes
+		dg.TypeDepConsts[ed.Name] = tConsts
+		dg.TypeDepCallees[ed.Name] = tCallees
+	}
+	for _, id := range f.Interfaces {
+		tTypes := map[string]bool{}
+		tConsts := map[string]bool{}
+		tCallees := map[string]bool{}
+		walkType, walkExpr, _ := collectRefs(tCallees, nil, tTypes, tConsts)
+		for _, m := range id.Methods {
+			for _, p := range m.Params {
+				walkType(p.Type)
+			}
+			walkType(m.RetType)
+			for _, rt := range m.RetTypes {
+				walkType(rt)
+			}
+			for _, ct := range m.Contracts {
+				walkExpr(ct.Expr)
+			}
+		}
+		delete(tTypes, id.Name)
+		dg.TypeDepTypes[id.Name] = tTypes
+		dg.TypeDepConsts[id.Name] = tConsts
+		dg.TypeDepCallees[id.Name] = tCallees
+	}
+
+	// Map each interface to all concrete struct methods matching its method names
+	// so any edit to an interface implementor invalidates tests touching that interface.
+	for _, id := range f.Interfaces {
+		var methods []string
+		for _, sd := range f.Structs {
+			if len(sd.TypeParams) > 0 {
+				continue
+			}
+			allMatch := true
+			var impls []string
+			for _, m := range id.Methods {
+				cand := sd.Name + "." + m.Name
+				if _, ok := knownFns[cand]; ok {
+					impls = append(impls, cand)
+				} else {
+					allMatch = false
+					break
+				}
+			}
+			if allMatch && len(impls) > 0 {
+				methods = append(methods, impls...)
+			}
+		}
+		sort.Strings(methods)
+		dg.IfaceImplMethods[id.Name] = methods
+	}
+
+	for _, fn := range f.Funcs {
+		if len(fn.TypeParams) > 0 {
+			continue
+		}
+		callees := map[string]bool{}
+		contractCallees := map[string]bool{}
+		mutCallees := map[string]bool{}
+		types := map[string]bool{}
+		consts := map[string]bool{}
+
+		walkType, walkExpr, walkStmts := collectRefs(callees, mutCallees, types, consts)
+		_, walkContractExpr, _ := collectRefs(contractCallees, nil, types, consts)
+
+		if fn.Recv != nil {
+			walkType(fn.Recv.Type)
+		}
+		for _, p := range fn.Params {
+			walkType(p.Type)
+		}
+		walkType(fn.RetType)
+		for _, rt := range fn.RetTypes {
+			walkType(rt)
+		}
 		for _, ct := range fn.Contracts {
 			walkExpr(ct.Expr)
+			walkContractExpr(ct.Expr)
 		}
 		walkStmts(fn.Body)
 
 		dg.FnCallees[fn.Name] = callees
+		dg.FnContractCallees[fn.Name] = contractCallees
 		dg.FnMutCallees[fn.Name] = mutCallees
 		dg.FnTypes[fn.Name] = types
+		dg.FnConsts[fn.Name] = consts
 	}
 
 	return dg
@@ -773,39 +921,134 @@ func (dg *DefGraph) writeDecls(h io.Writer) {
 	}
 }
 
+// expandTypeAndConstDeps closes seed type/const sets over nested struct fields,
+// struct invariants, enum variants, interface contracts, and chained constants.
+func (dg *DefGraph) expandTypeAndConstDeps(types, consts, extraCallees map[string]bool) {
+	typeQ := sortedBoolKeys(types)
+	constQ := sortedBoolKeys(consts)
+	for len(typeQ) > 0 || len(constQ) > 0 {
+		for len(typeQ) > 0 {
+			t := typeQ[0]
+			typeQ = typeQ[1:]
+			for nt := range dg.TypeDepTypes[t] {
+				if !types[nt] {
+					types[nt] = true
+					typeQ = append(typeQ, nt)
+				}
+			}
+			for nc := range dg.TypeDepConsts[t] {
+				if !consts[nc] {
+					consts[nc] = true
+					constQ = append(constQ, nc)
+				}
+			}
+			if extraCallees != nil {
+				for nf := range dg.TypeDepCallees[t] {
+					extraCallees[nf] = true
+				}
+			}
+		}
+		for len(constQ) > 0 {
+			c := constQ[0]
+			constQ = constQ[1:]
+			for nc := range dg.ConstDepConsts[c] {
+				if !consts[nc] {
+					consts[nc] = true
+					constQ = append(constQ, nc)
+				}
+			}
+			for nt := range dg.ConstDepTypes[c] {
+				if !types[nt] {
+					types[nt] = true
+					typeQ = append(typeQ, nt)
+				}
+			}
+		}
+	}
+}
+
 // ProveKey returns the content-addressed Tier-1 proof key for fnName.
 func (dg *DefGraph) ProveKey(fnName string) string {
 	h := sha256.New()
-	h.Write([]byte("prove-v2\x00" + aionCompilerFingerprint() + "\x00"))
-	if z3 := findZ3Binary(); z3 != "" {
-		h.Write([]byte("z3:" + z3 + "\x00"))
-	} else {
-		h.Write([]byte("z3:none\x00"))
-	}
+	h.Write([]byte("prove-v3\x00" + aionCompilerFingerprint() + "\x00"))
+	h.Write([]byte("z3:" + fileFingerprint(findZ3Binary()) + "\x00"))
 	h.Write([]byte("fn:" + fnName + ":" + dg.FnBodyHash[fnName] + "\x00"))
 
-	callees := sortedBoolKeys(dg.FnCallees[fnName])
-	mutCallees := dg.FnMutCallees[fnName]
-	for _, c := range callees {
-		if c == fnName {
+	seenTypes := map[string]bool{}
+	seenConsts := map[string]bool{}
+	for t := range dg.FnTypes[fnName] {
+		seenTypes[t] = true
+	}
+	for c := range dg.FnConsts[fnName] {
+		seenConsts[c] = true
+	}
+
+	// Transitively follow mut callees because fieldSummaries propagate through nested mut calls.
+	seenMut := map[string]bool{}
+	mutQ := sortedBoolKeys(dg.FnMutCallees[fnName])
+	for _, mc := range mutQ {
+		if mc != fnName {
+			seenMut[mc] = true
+		}
+	}
+	for len(mutQ) > 0 {
+		cur := mutQ[0]
+		mutQ = mutQ[1:]
+		if cur == fnName {
 			continue
 		}
-		if !mutCallees[c] {
-			h.Write([]byte("call:" + c + ":" + dg.FnSigHash[c] + "\x00"))
+		for t := range dg.FnTypes[cur] {
+			seenTypes[t] = true
+		}
+		for c := range dg.FnConsts[cur] {
+			seenConsts[c] = true
+		}
+		for next := range dg.FnMutCallees[cur] {
+			if next != fnName && !seenMut[next] {
+				seenMut[next] = true
+				mutQ = append(mutQ, next)
+			}
 		}
 	}
-	// What a callee does to a `mut` argument is read from its body, and so on down.
-	seen, queue := map[string]bool{}, sortedBoolKeys(mutCallees)
-	for len(queue) > 0 {
-		c := queue[0]
-		queue = queue[1:]
-		if !seen[c] {
-			seen[c] = true
-			queue = append(queue, sortedBoolKeys(dg.FnMutCallees[c])...)
+
+	sigCallees := map[string]bool{}
+	for c := range dg.FnCallees[fnName] {
+		if c != fnName && !seenMut[c] {
+			sigCallees[c] = true
 		}
 	}
-	for _, c := range sortedBoolKeys(seen) {
-		h.Write([]byte("mutcall:" + c + ":" + dg.FnBodyHash[c] + "\x00"))
+	for mc := range seenMut {
+		for c := range dg.FnCallees[mc] {
+			if c != fnName && !seenMut[c] {
+				sigCallees[c] = true
+			}
+		}
+	}
+
+	dg.expandTypeAndConstDeps(seenTypes, seenConsts, sigCallees)
+
+	for _, mc := range sortedBoolKeys(seenMut) {
+		h.Write([]byte("mutcall:" + mc + ":" + dg.FnBodyHash[mc] + "\x00"))
+	}
+	for _, c := range sortedBoolKeys(sigCallees) {
+		if c == fnName || seenMut[c] {
+			continue
+		}
+		h.Write([]byte("call:" + c + ":" + dg.FnSigHash[c] + "\x00"))
+	}
+	for _, t := range sortedBoolKeys(seenTypes) {
+		if sh, ok := dg.StructHash[t]; ok {
+			h.Write([]byte("struct:" + t + ":" + sh + "\x00"))
+		}
+		if eh, ok := dg.EnumHash[t]; ok {
+			h.Write([]byte("enum:" + t + ":" + eh + "\x00"))
+		}
+		if ih, ok := dg.IfaceHash[t]; ok {
+			h.Write([]byte("iface:" + t + ":" + ih + "\x00"))
+		}
+	}
+	for _, c := range sortedBoolKeys(seenConsts) {
+		h.Write([]byte("const:" + c + ":" + dg.ConstHash[c] + "\x00"))
 	}
 	dg.writeDecls(h)
 	return hex.EncodeToString(h.Sum(nil))[:32]
@@ -813,39 +1056,91 @@ func (dg *DefGraph) ProveKey(fnName string) string {
 
 // ViperKey returns the content-addressed Tier-2 per-function Viper verification key.
 // Unlike Tier-1, Viper unfolds ghost/pure helper functions in specs, so transitive
-// ghost callees contribute their BodyHash while ordinary imperative callees contribute
-// their SigHash (signature + contracts).
+// ghost callees (including ghost helpers referenced by callee contracts or struct invariants)
+// contribute their BodyHash while ordinary imperative callees contribute their SigHash.
 func (dg *DefGraph) ViperKey(fnName, viperSalt string) string {
 	h := sha256.New()
-	h.Write([]byte("viper-fn-v1\x00" + aionCompilerFingerprint() + "\x00" + viperSalt + "\x00"))
+	h.Write([]byte("viper-fn-v2\x00" + aionCompilerFingerprint() + "\x00" + viperSalt + "\x00"))
 	h.Write([]byte("fn:" + fnName + ":" + dg.FnBodyHash[fnName] + "\x00"))
 
-	// Walk direct callees; expand transitive closure for ghost functions/lemmas.
+	// Walk direct callees; expand transitive closure for ghost functions/lemmas,
+	// types/invariants, constants, and ghost functions mentioned inside callee contracts.
 	seenGhost := map[string]bool{}
+	seenTypes := map[string]bool{}
+	seenConsts := map[string]bool{}
+	sigCallees := map[string]bool{}
+	for t := range dg.FnTypes[fnName] {
+		seenTypes[t] = true
+	}
+	for c := range dg.FnConsts[fnName] {
+		seenConsts[c] = true
+	}
 
 	var ghostQ []string
+	enqueueGhost := func(c string) {
+		if dg.FnIsGhost[c] && !seenGhost[c] {
+			seenGhost[c] = true
+			ghostQ = append(ghostQ, c)
+		}
+	}
+
 	for _, c := range sortedBoolKeys(dg.FnCallees[fnName]) {
 		if c == fnName {
 			continue
 		}
 		if dg.FnIsGhost[c] {
-			if !seenGhost[c] {
-				seenGhost[c] = true
-				ghostQ = append(ghostQ, c)
-			}
+			enqueueGhost(c)
 		} else {
-			h.Write([]byte("call:" + c + ":" + dg.FnSigHash[c] + "\x00"))
+			sigCallees[c] = true
+			// A non-ghost callee's contract (requires/ensures/preserves) may invoke ghost helpers.
+			for gc := range dg.FnContractCallees[c] {
+				enqueueGhost(gc)
+			}
 		}
 	}
-	for len(ghostQ) > 0 {
-		g := ghostQ[0]
-		ghostQ = ghostQ[1:]
-		for c := range dg.FnCallees[g] {
-			if dg.FnIsGhost[c] && !seenGhost[c] {
-				seenGhost[c] = true
-				ghostQ = append(ghostQ, c)
+
+	// Iteratively close ghost functions, reachable types/invariants, and constants.
+	for {
+		beforeG, beforeT, beforeC := len(seenGhost), len(seenTypes), len(seenConsts)
+		for len(ghostQ) > 0 {
+			g := ghostQ[0]
+			ghostQ = ghostQ[1:]
+			for c := range dg.FnCallees[g] {
+				if dg.FnIsGhost[c] {
+					enqueueGhost(c)
+				} else if c != fnName {
+					sigCallees[c] = true
+					for gc := range dg.FnContractCallees[c] {
+						enqueueGhost(gc)
+					}
+				}
+			}
+			for t := range dg.FnTypes[g] {
+				seenTypes[t] = true
+			}
+			for c := range dg.FnConsts[g] {
+				seenConsts[c] = true
 			}
 		}
+		typeCallees := map[string]bool{}
+		dg.expandTypeAndConstDeps(seenTypes, seenConsts, typeCallees)
+		for tc := range typeCallees {
+			if dg.FnIsGhost[tc] {
+				enqueueGhost(tc)
+			} else if tc != fnName {
+				sigCallees[tc] = true
+			}
+		}
+		if len(seenGhost) == beforeG && len(seenTypes) == beforeT && len(seenConsts) == beforeC && len(ghostQ) == 0 {
+			break
+		}
+	}
+
+	for _, c := range sortedBoolKeys(sigCallees) {
+		if c == fnName || seenGhost[c] {
+			continue
+		}
+		h.Write([]byte("call:" + c + ":" + dg.FnSigHash[c] + "\x00"))
 	}
 	for _, g := range sortedBoolKeys(seenGhost) {
 		h.Write([]byte("ghost:" + g + ":" + dg.FnBodyHash[g] + "\x00"))
@@ -858,36 +1153,47 @@ func (dg *DefGraph) ViperKey(fnName, viperSalt string) string {
 func (dg *DefGraph) TestKey(testFn, cfgSalt string) string {
 	visitedFns := map[string]bool{}
 	visitedTypes := map[string]bool{}
+	visitedConsts := map[string]bool{}
 
 	queue := []string{testFn}
 	visitedFns[testFn] = true
 
 	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		for c := range dg.FnCallees[cur] {
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			for c := range dg.FnCallees[cur] {
+				if !visitedFns[c] {
+					visitedFns[c] = true
+					queue = append(queue, c)
+				}
+			}
+			for t := range dg.FnTypes[cur] {
+				visitedTypes[t] = true
+			}
+			for c := range dg.FnConsts[cur] {
+				visitedConsts[c] = true
+			}
+		}
+		extraCallees := map[string]bool{}
+		dg.expandTypeAndConstDeps(visitedTypes, visitedConsts, extraCallees)
+		for t := range visitedTypes {
+			if impls, ok := dg.IfaceImplMethods[t]; ok {
+				for _, m := range impls {
+					extraCallees[m] = true
+				}
+			}
+		}
+		for c := range extraCallees {
 			if !visitedFns[c] {
 				visitedFns[c] = true
 				queue = append(queue, c)
 			}
 		}
-		for t := range dg.FnTypes[cur] {
-			if !visitedTypes[t] {
-				visitedTypes[t] = true
-				if impls, ok := dg.IfaceImplMethods[t]; ok {
-					for _, m := range impls {
-						if !visitedFns[m] {
-							visitedFns[m] = true
-							queue = append(queue, m)
-						}
-					}
-				}
-			}
-		}
 	}
 
 	h := sha256.New()
-	h.Write([]byte("test-v2\x00" + aionCompilerFingerprint() + "\x00" + cfgSalt + "\x00"))
+	h.Write([]byte("test-v3\x00" + aionCompilerFingerprint() + "\x00" + cfgSalt + "\x00"))
 	for _, fn := range sortedBoolKeys(visitedFns) {
 		h.Write([]byte("fn:" + fn + ":" + dg.FnBodyHash[fn] + "\x00"))
 	}
@@ -1026,6 +1332,12 @@ func writeCanonFnSig(buf *bytes.Buffer, fn *FnDecl) {
 	if fn.IsLemma {
 		buf.WriteString(":lemma")
 	}
+	if fn.Imported {
+		buf.WriteString(":imported")
+	}
+	if fn.Ends {
+		buf.WriteString(":ends")
+	}
 	buf.WriteByte(':')
 	buf.WriteString(fn.ExternABI)
 	buf.WriteByte(':')
@@ -1127,6 +1439,20 @@ func writeCanonType(buf *bytes.Buffer, t TypeRef) {
 			writeCanonType(buf, *in)
 			buf.WriteByte(';')
 		}
+	}
+	if len(t.Inner) > 0 {
+		buf.WriteString("in[")
+		for i, in := range t.Inner {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			if in != nil {
+				writeCanonType(buf, *in)
+			} else {
+				buf.WriteString("<nil>")
+			}
+		}
+		buf.WriteByte(']')
 	}
 	if len(t.FnParams) > 0 || t.FnRet != nil || len(t.FnContracts) > 0 {
 		buf.WriteByte('(')

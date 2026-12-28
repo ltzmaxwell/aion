@@ -71,7 +71,7 @@ Every stop below is part of the core Aion language semantics (SPEC.md §2–§7)
 
 | Stop / C message | SPEC | C (`file:line`) | Constant | Prover / ProofOpt / `nopanic` | Viper | Gno | SMT / Lean | Rule-table row(s) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `"stack overflow: recursion depth limit exceeded"` | §4 | `codegen_c.go:465` (guard at `2312`) | — | `ends.go` (recursion depth not bounded by `nopanic`) | **left out** (`viperLeavesOut`, `viper_runner.go:176`) | Go stack limit (no Aion depth cap) | refused | `recursion-limit` |
+| `"stack overflow: recursion depth limit exceeded"` | §4 | `codegen_c.go:468` (depth cap `2048`) | — | `ends.go` (recursion depth not bounded by `nopanic`) | **left out** (`viperLeavesOut`, `viper_runner.go:176`) | `_aionCallDepth >= 4096` (standalone `emit-gno`; Go stack / gas in `--for-verify`) | refused | `recursion-limit` |
 | `"stack overflow: thread stack exhausted"` | §4 | `codegen_c.go:460` | — | — | **left out** (`viperLeavesOut`, `viper_runner.go:177`) | Go stack limit | refused | *(OS stack-size dependent; covered with `recursion-limit` and `TestViperSaysWhatItLeavesOut`)* |
 
 ### 1.7 Contracts, Loop Invariants, Struct Rules & Assertions
