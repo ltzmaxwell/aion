@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -354,10 +355,10 @@ func b3GSSigned(t *testing.T, priv ed25519.PrivateKey, obs []Obligation, ts *Tru
 }
 
 func TestB3GnoSightHonestyFieldsDowngrade(t *testing.T) {
-	_, priv, _ := ed25519.GenerateKey(nil)
+	pub, priv, _ := ed25519.GenerateKey(nil)
 	export := func(c Cert) *GnoSightCert {
 		t.Helper()
-		gs, err := exportGnoSightCert(c, GnoSightExportOpts{PkgPath: "gno.land/r/x/clearing"})
+		gs, err := exportGnoSightCert(c, GnoSightExportOpts{PkgPath: "gno.land/r/x/clearing", PubKeyPath: hex.EncodeToString(pub)})
 		if err != nil {
 			t.Fatalf("export: %v", err)
 		}

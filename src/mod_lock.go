@@ -726,9 +726,25 @@ func pinnedModuleDir(dir string) bool {
 	return false
 }
 
+func pathWithinDir(dir, root string) bool {
+	if samePath(dir, root) {
+		return true
+	}
+	rd, err1 := filepath.EvalSymlinks(dir)
+	rr, err2 := filepath.EvalSymlinks(root)
+	if err1 != nil {
+		rd = filepath.Clean(dir)
+	}
+	if err2 != nil {
+		rr = filepath.Clean(root)
+	}
+	rel, err := filepath.Rel(rr, rd)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 func (al activeLock) pins(dir string) bool {
 	for _, dep := range al.lk.Dependencies {
-		if cd, err := modCacheDir(al.cacheRoot, dep.Module, dep.Commit); err == nil && samePath(cd, dir) {
+		if cd, err := modCacheDir(al.cacheRoot, dep.Module, dep.Commit); err == nil && pathWithinDir(dir, cd) {
 			return true
 		}
 	}
@@ -1422,8 +1438,10 @@ func runModTidyScoped(dir string, upgradeAll bool, upgradeOnlyMod string, allow 
 		var commit, treeHash, cachedDir string
 		var err error
 		reused := false
+		var pinnedPrev *LockedDep
 		if !upgradeAll && name != upgradeOnlyMod {
 			if prev, okP := prevByMod[name]; okP && prev.RequestedRef == want.ref && prev.URL == want.url {
+				pinnedPrev = &prev
 				if cdir, cerr := modCacheDir(cacheRoot, prev.Module, prev.Commit); cerr == nil {
 					if gotTree, herr := hashModuleTree(cdir); herr == nil && gotTree == prev.TreeHash {
 						commit, treeHash, cachedDir = prev.Commit, prev.TreeHash, cdir
@@ -1433,9 +1451,19 @@ func runModTidyScoped(dir string, upgradeAll bool, upgradeOnlyMod string, allow 
 			}
 		}
 		if !reused {
-			commit, treeHash, cachedDir, err = fetchGitModule(cacheRoot, name, want.url, want.ref, allow)
+			fetchRef := want.ref
+			if pinnedPrev != nil && pinnedPrev.Commit != "" {
+				// Cold cache without --upgrade: re-fetch the exact locked commit, never silently move a floating tag.
+				fetchRef = pinnedPrev.Commit
+			}
+			commit, treeHash, cachedDir, err = fetchGitModule(cacheRoot, name, want.url, fetchRef, allow)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "aionc mod tidy: failed to fetch %s@%s: %v\n", name, want.ref, err)
+				fmt.Fprintf(os.Stderr, "aionc mod tidy: failed to fetch %s@%s: %v\n", name, fetchRef, err)
+				return 1
+			}
+			if pinnedPrev != nil && (commit != pinnedPrev.Commit || treeHash != pinnedPrev.TreeHash) {
+				fmt.Fprintf(os.Stderr, "aionc mod tidy: E309_LOCK_MISMATCH: %s@%s fetched commit/tree (%s/%s) does not match existing aion.lock (%s/%s); pass --upgrade to change pins\n",
+					name, want.ref, commit, treeHash, pinnedPrev.Commit, pinnedPrev.TreeHash)
 				return 1
 			}
 		}
