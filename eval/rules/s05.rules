@@ -424,6 +424,18 @@ func f(a i64) i64 {
 }
 > f(2) = 23
 
+== closure-result-leaves-the-block
+: The result of a call to a closure may leave the block
+func f(a i64) i64 {
+    var t i64 = a
+    if a > 0 {
+        t = func() i64 { return t + 1 }()
+    }
+    return t
+}
+> f(4) = 5
+> f(-1) = -1
+
 == closure-copies-before-later-change
 : copied when the closure is created
 func ap(q scoped func(i64) i64, n i64) i64 { return q(0) + n }

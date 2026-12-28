@@ -450,6 +450,17 @@ func withElems(t TypeRef, written *TypeRef) TypeRef {
 	return t
 }
 
+// dropCaptures forgets what a closure in the expression captured, when its value, of type ty, cannot
+// hold the closure: `func() i64 { return k }()` leaves only a number.
+func (c *Checker) dropCaptures(ty TypeRef) {
+	if c.lastMaxCaptureDepth == 0 && len(c.lastFnCaptures) == 0 {
+		return
+	}
+	if cc := (&closureCopies{c: c, holds: map[string]bool{}}); !cc.mayHold(ty) {
+		c.lastFnCaptures, c.lastMaxCaptureDepth = nil, 0
+	}
+}
+
 // holdsFunc reports whether t is a container with functions at any depth.
 func holdsFunc(t TypeRef) bool {
 	for _, in := range t.Inner {
@@ -2768,6 +2779,15 @@ func (c *Checker) checkIfaceSatisfied(concrete TypeRef, ifaceName string, sp Spa
 	if concrete.Name == "Ref" {
 		sn = concrete.DType
 	}
+	if c.ifaces[sn] != nil && len(id.Methods) > 0 {
+		return &Diagnostic{
+			ErrorCode:     "E209_MISSING_METHOD",
+			File:          c.file,
+			Span:          sp,
+			Message:       fmt.Sprintf("a value of interface %q cannot become a value of interface %q", sn, ifaceName),
+			SuggestedEdit: fmt.Sprintf("make the %s from the value of its own type, or take a %s here", ifaceName, sn),
+		}
+	}
 	for _, m := range id.Methods {
 		mfn := c.findMethod(sn, m.Name)
 		// A private method counts only for an interface of the same package.
@@ -3166,7 +3186,7 @@ func (c *Checker) methodOf(ty TypeRef, meth string) (string, *FnDecl) {
 }
 
 func (c *Checker) collectClosureCaptures(fl *FnLitExpr, outer map[string]*varInfo) []CaptureInfo {
-	local := map[string]bool{}
+	local := map[string]bool{"_": true} // no variable: an outer `_` is a parameter or a match binding
 	for _, p := range fl.Params {
 		local[p.Name] = true
 	}
@@ -3583,6 +3603,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if err != nil {
 			return err
 		}
+		c.dropCaptures(ty)
 		caps := c.lastFnCaptures
 		capsCap := ty.CapCapture
 		if s.Type != nil {
@@ -3868,6 +3889,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if err != nil {
 			return err
 		}
+		c.dropCaptures(vty)
 		if vty.Scoped && !vi.ty.Scoped {
 			return c.checkNotScopedEscape(vty, s.Span, fmt.Sprintf("assignment to non-scoped variable %q", s.Name))
 		}
@@ -5426,6 +5448,10 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		return c.elemType(vi.ty, ex.Span), nil
 
 	case *IdentExpr:
+		if ex.Name == "_" {
+			return TypeRef{}, &Diagnostic{ErrorCode: "E100_UNBOUND_VAR", File: c.file, Span: ex.Span,
+				Message: "cannot use _ as a value: it names nothing"}
+		}
 		vi, ok := c.vars[ex.Name]
 		if !ok {
 			if fn, ok2 := c.funcs[ex.Name]; ok2 {
