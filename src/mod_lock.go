@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 // ModRequire represents a `require <module> <ref> [url]` directive in `aion.mod`.
@@ -571,6 +572,12 @@ func writeFileAtomic(dst string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(dst)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
+	}
+	if perm&0o111 != 0 {
+		// A program started meanwhile would hold the file open for a moment, and Linux
+		// then refuses to run it ("text file busy").
+		syscall.ForkLock.RLock()
+		defer syscall.ForkLock.RUnlock()
 	}
 	tf, err := os.CreateTemp(dir, ".aion_tmp_*")
 	if err != nil {

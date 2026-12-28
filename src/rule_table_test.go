@@ -583,17 +583,9 @@ func (b *ruleBench) whole() string {
 		if undo(); err != nil {
 			return b.bad("run", "%v", err)
 		}
-		run := func() ([]byte, error) {
-			cmd := exec.Command(bin)
-			cmd.Dir = b.dir
-			return cmd.CombinedOutput()
-		}
-		out, err := run()
-		// Linux refuses a file that a process another rule just started still holds open.
-		for i := 0; i < 50 && err != nil && strings.Contains(err.Error(), "text file busy"); i++ {
-			time.Sleep(20 * time.Millisecond)
-			out, err = run()
-		}
+		cmd := exec.Command(bin)
+		cmd.Dir = b.dir
+		out, err := cmd.CombinedOutput()
 		if !strings.HasPrefix(string(out), *b.r.prints) {
 			return b.bad("run", "checks removed: %v: want %q, got %q (%v)", removed, *b.r.prints, out, err)
 		}

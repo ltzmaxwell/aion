@@ -2,7 +2,8 @@
 // Copyright The Go Authors; BSD licence in ../LICENSE.
 func main() {
     var x []u64 = []u64{0}
-    x[0] = (x[0] & (18446744073709551615 - f()))
+    var go_t1 u64 = f()
+    x[0] = (x[0] & (18446744073709551615 - go_t1))
 }
 func f() u64 {
     return u64((1 << 31))

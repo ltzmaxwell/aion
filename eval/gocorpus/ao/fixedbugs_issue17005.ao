@@ -20,11 +20,11 @@ func Drotmg(d1 f64, d2 f64, x1 f64, y1 f64) (DrotmParams, f64, f64, f64) {
     }
     for ((rd1 <= 5e-08) || (rd1 >= 16.0)) {
         if (rd1 <= 5e-08) {
-            rd1 = (rd1 * 16.0)
-            rx1 = (rx1 / 4.0)
+            rd1 *= 16.0
+            rx1 /= 4.0
         } else {
-            rd1 = (rd1 / 16.0)
-            rx1 = (rx1 * 4.0)
+            rd1 /= 16.0
+            rx1 *= 4.0
         }
     }
     return p, rd1, rd2, rx1

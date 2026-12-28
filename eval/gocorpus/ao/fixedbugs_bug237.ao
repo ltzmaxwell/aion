@@ -7,10 +7,10 @@ func main() {
     var i u64 = (2 * indent)
     var s str = ""
     for (i > n) {
-        s = (s + dots)
-        i = (i - n)
+        s += dots
+        i -= n
     }
-    s = (s + (dots)[0:i])
+    s += (dots)[0:i]
     if (s != ". . . . . . . . . . ") {
         print_str(s)
         assert(false, "panic")

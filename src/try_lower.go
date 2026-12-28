@@ -794,11 +794,12 @@ func (h *tryHoister) hoistSub(e Expr, pre *[]Stmt) Expr {
 		x.X = h.hoistSub(x.X, pre)
 		return x
 	case *BinaryExpr:
-		x.Left = h.hoistSub(x.Left, pre)
-		if exprHasTryOrCoalesce(x.Right) {
-			x.Left = h.forceTempIfComplex(x.Left, pre)
+		first, second := x.inOrder()
+		*first = h.hoistSub(*first, pre)
+		if exprHasTryOrCoalesce(*second) {
+			*first = h.forceTempIfComplex(*first, pre)
 		}
-		x.Right = h.hoistSub(x.Right, pre)
+		*second = h.hoistSub(*second, pre)
 		return x
 	case *FieldExpr:
 		x.X = h.hoistSub(x.X, pre)

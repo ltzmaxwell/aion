@@ -187,6 +187,17 @@ type mstmt struct {
 	line int // set by the printer
 }
 
+// targets are the places that s stores into.
+func (s *mstmt) targets() []*mexpr {
+	switch s.op {
+	case "set":
+		return s.e[:1]
+	case "setall":
+		return s.e[:s.n]
+	}
+	return nil
+}
+
 type mparam struct {
 	name string
 	t    *mtype
@@ -391,6 +402,8 @@ func (p *mprinter) simple(s *mstmt, depth int) string {
 			return x(0) + s.s
 		}
 		return x(0) + " " + s.s + " " + x(1)
+	case "setall":
+		return p.list(s.e[:s.n], depth) + " = " + p.list(s.e[s.n:], depth)
 	case "do":
 		return x(0)
 	case "drop":
@@ -627,10 +640,10 @@ func captured(lit *mexpr, env *menv) *menv {
 		}
 	}
 	eachStmt(lit.body, func(s *mstmt) {
-		switch s.op {
-		case "set":
-			change(s.e[0])
-		case "multiset":
+		for _, e := range s.targets() {
+			change(e)
+		}
+		if s.op == "multiset" {
 			for _, nm := range s.ss {
 				writes[nm] = true
 			}
@@ -1374,21 +1387,29 @@ func (m *machine) stmt(s *mstmt, env *menv, fr *mframe) int {
 			return mnext
 		}
 		p := m.place(s.e[0], env, fr)
-		var early mval
-		if s.s != "=" {
-			early = mcopy(*p())
-		}
 		v := m.eval(s.e[1], env, fr)
-		if s.s != "=" {
-			if t, ok := early.(string); ok {
-				v = t + v.(string)
-			} else {
-				v = marith(s.s[:1], s.e[0].t, early, v)
-			}
-		}
 		q := p()
+		if t, ok := (*q).(string); ok && s.s != "=" {
+			v = t + v.(string)
+		} else if s.s != "=" {
+			v = marith(strings.TrimSuffix(s.s, "="), s.e[0].t, *q, v)
+		}
 		m.free(s.e[0], env, fr)
 		*q = v
+	case "setall":
+		var ps []func() *mval
+		var vs []mval
+		for _, e := range s.targets() {
+			ps = append(ps, m.place(e, env, fr))
+		}
+		for _, e := range s.e[s.n:] {
+			vs = append(vs, mcopy(m.eval(e, env, fr)))
+		}
+		for i, p := range ps {
+			q := p()
+			m.free(s.e[i], env, fr)
+			*q = vs[i]
+		}
 	case "multiset":
 		vs := m.call(s.e[0].fn, s.e[0].a, env, fr)
 		for i, n := range s.ss {

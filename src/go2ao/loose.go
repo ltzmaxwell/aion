@@ -668,16 +668,11 @@ func (t *translator) looseAssign(s *ast.AssignStmt) bool {
 	t.values(s.Rhs...)
 	define := s.Tok == token.DEFINE
 	switch {
-	case s.Tok == token.ADD_ASSIGN || s.Tok == token.SUB_ASSIGN:
-		t.looseTarget(s.Lhs[0])
-		t.line("%s %s %s", t.lhs(s.Lhs[0]), s.Tok, t.expr(s.Rhs[0]))
+	case s.Tok == token.AND_NOT_ASSIGN:
+		t.no(s, "operator &^")
 	case s.Tok != token.ASSIGN && !define:
 		t.looseTarget(s.Lhs[0])
-		op := opOf[s.Tok]
-		if op == token.AND_NOT {
-			t.no(s, "operator &^")
-		}
-		t.line("%s = %s %s %s", t.lhs(s.Lhs[0]), t.expr(s.Lhs[0]), op, t.expr(s.Rhs[0]))
+		t.line("%s %s %s", t.lhs(s.Lhs[0]), s.Tok, t.expr(s.Rhs[0]))
 	case len(s.Lhs) == 1 && len(s.Rhs) == 1:
 		id, name := s.Lhs[0].(*ast.Ident)
 		switch {
@@ -715,6 +710,21 @@ func (t *translator) looseAssign(s *ast.AssignStmt) bool {
 			ids = append(ids, id)
 		}
 		t.looseSeveral(s, ids, s.Rhs[0])
+	case !define:
+		var ls, rs []string
+		for _, l := range s.Lhs {
+			if ix, ok := unparen(l).(*ast.IndexExpr); ok {
+				if _, m := typeUnder(t.info.TypeOf(ix.X)).(*types.Map); m {
+					t.no(s, "assignment of several values to a map")
+				}
+			}
+			t.looseTarget(l)
+			ls = append(ls, t.lhs(l))
+		}
+		for _, r := range s.Rhs {
+			rs = append(rs, t.expr(r))
+		}
+		t.line("%s = %s", strings.Join(ls, ", "), strings.Join(rs, ", "))
 	default:
 		t.no(s, "assignment of several values")
 	}

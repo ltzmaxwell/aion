@@ -15,7 +15,7 @@ import (
 // Fields that cannot change an answer: places in the source, what the checker works out itself,
 // what another field already says (a float's text, the list that a loop's promise is in), and what
 // only words an error (WithStmt.Assign).
-var canonSkips = []string{"File", "Pkg", "Imported", "Ends", "TypeParams", "OrderTemp", "MoveTemp", "TryContinuation", "Captures", "Template", "Derived",
+var canonSkips = []string{"File", "Pkg", "Imported", "Ends", "TypeParams", "OrderTemp", "MoveTemp", "OneUse", "TryContinuation", "Captures", "Template", "Derived",
 	"FloatLitExpr.Val", "WithStmt.Assign", "WhileStmt.Invariants.Kind", "WhileStmt.Decreases.Kind"}
 
 func canonSkip(owner, name string) bool {

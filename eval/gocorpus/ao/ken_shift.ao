@@ -61,11 +61,11 @@ func main() {
                 }
                 switch v_t33 {
                 case 0:
-                    v_i1 = i64(i64(v_i1) << i64(c))
-                    v_u1 = u64(u64(v_u1) << u64(c))
+                    v_i1 <<= i64(c)
+                    v_u1 <<= u64(c)
                 case 1:
-                    v_i1 = i64(i64(v_i1) >> i64(c))
-                    v_u1 = u64(u64(v_u1) >> u64(c))
+                    v_i1 >>= i64(c)
+                    v_u1 >>= u64(c)
                 }
                 switch v_t13 {
                 case 0:

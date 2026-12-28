@@ -23,10 +23,7 @@ func TestTranslate(t *testing.T) {
     var go_t2 i64 = 2
     var a i64 = go_t1
     var b i64 = go_t2
-    var go_t3 i64 = b
-    var go_t4 i64 = a
-    a = go_t3
-    b = go_t4`},
+    a, b = b, a`},
 		{"a name used twice", `x := 1; { x := x + 1; _ = x }; _ = x`, `
     var x i64 = 1
     var v_x1 i64 = (x + 1)
@@ -190,7 +187,7 @@ func add(d int) { seen += d * n }
 func init() { seen = 1 }
 func main() { add(3); println(seen) }`, `
 func add(d i64, n i64, mut seen i64) {
-    seen = (seen + (d * n))
+    seen += (d * n)
 }
 func go_init1(mut seen i64) {
     seen = 1

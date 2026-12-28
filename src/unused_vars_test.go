@@ -7,7 +7,8 @@ import (
 	"testing"
 )
 
-var insideIndex = regexp.MustCompile(`^\s*[\w.]+\[`)
+// The first part of `a[i] = v`, or of `a, b[i] = v, w`, whose indexes and values come first.
+var insideIndex = regexp.MustCompile(`^\s*[\w.]+(\[|, )`)
 
 var rangeHead = regexp.MustCompile(`^\s*for (.* := )?range `)
 
@@ -48,7 +49,7 @@ func useEverything(src string) string {
 					to = Span{Line: sp.Line, Col: 1 + len(lines[sp.Line-1]) - len(strings.TrimLeft(lines[sp.Line-1], " \t"))}
 				}
 			})
-			if before := lines[to.Line-1][:to.Col-1]; insideIndex.MatchString(before) || rangeHead.MatchString(before) { // `a[f()]++` works out the index first
+			if before := lines[to.Line-1][:to.Col-1]; insideIndex.MatchString(before) || rangeHead.MatchString(before) {
 				to.Col = len(before) - len(strings.TrimLeft(before, " \t")) + 1
 			}
 			edits = append(edits, edit{to, 0, put, len(edits)})

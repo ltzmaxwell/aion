@@ -151,6 +151,7 @@ Explicit cast builtins `i8(x)`, `i16(x)`, `i32(x)`, `i64(x)`, `u8(x)`, `u16(x)`,
 ### §3.5 Evaluation Order, Determinism & Short-Circuit Evaluation
 - The parts of an expression are evaluated strictly left to right in source order: operands, call arguments, struct literal fields (as written, not as declared), an index before the value stored there, and multiple return values. Each part sees the changes made by the parts before it, and none made by the parts after it.
 - A value read by an earlier part is kept: in `f(x, inc(mut x))`, `f` receives the old `x`. An indexed variable, a `mut` argument and an assignment target are located last, after their index and all sibling values are known: `xs[f(mut xs)]` reads the new `xs`.
+- `x op= v` computes `v` first and reads `x` after it: `n += f()` keeps what `f` did to `n`. An index in `x` is computed before `v`, once.
 - `&&`, `||`, and `==>` evaluate left-to-right and short-circuit; the right-hand operand (including any runtime checks or calls inside it) is not evaluated when the left-hand operand determines the result.
 - If two parts of one statement would both trap, which trap is reported is unspecified.
 - C11 code is compiled with `-ffp-contract=off` (no silent FMA contraction, no `-ffast-math`).
@@ -180,7 +181,7 @@ A `.ao` file contains:
   - `x := expr` (immutable; cannot be reassigned or passed as `mut` -> `E103_IMMUTABLE_MUT`).
   - `var x [Type] = expr` (mutable).
   - Multi-return destructuring `a, b := call(...)` and reassignment `a, b = call(...)` (exact arity checked -> `E200_TYPE_ERROR`); `_` discards a result and immediately releases any RC value.
-  - `a, b := x, y` declares one name for each value (another count: `E200_TYPE_ERROR`). The values are computed from left to right before a name is declared, so `y` may mention an outer `a`. `a, b = b, a` is not accepted.
+  - `a, b := x, y` declares one name for each value (another count: `E200_TYPE_ERROR`). The values are computed from left to right before a name is declared, so `y` may mention an outer `a`. To give values to variables that exist, write `a, b = b, a` (§4.3).
 - **Errors are not dropped silently (`E319_ERROR_DROPPED`):** An error is a built-in `Result`, or a value of a type with the method `Error() str`, such as `errors.Error`. A `Ref` to such a type is an error too, for it has the methods of its type.
   - A statement, `defer` included, may not ignore a value that is an error or has one inside: in a field, an enum case, a slice, a map or one of several results.
   - A variable that holds such a value, declared with `:=` or `var`, must be read somewhere. Parameters need not be, and for names from a `match` case or `with` the next rule holds. Giving it a new value is not reading it; a second value that is never read is not reported.
@@ -201,10 +202,12 @@ Every value flowing into a typed slot MUST be assignable to the slot's type (`E2
 - **A statement must do something:** an expression alone is a statement only when it is a call, `defer` included. Conversions, `len`, `cap`, `append`, `make`, `new`, `[]T{…}`, and the built-ins that read a map or work on a `str` (`map_get`, `map_has`, `str_eq`, `str_cmp`, `str_concat`, `str_slice`, `str_byte`, `bytes_to_str`, `str_to_bytes`) do not count (`E200_TYPE_ERROR`): use the value, or write `_ = v`.
 
 Supported assignment targets (binding MUST be mutable `var` or `mut` param, otherwise `E103_IMMUTABLE_MUT`):
-- Identifier: `x = v`, `x += v`, `x -= v`, `x++`, `x--`.
+- Identifier: `x = v`, `x op= v`, `x++`, `x--`. `op=` is one of `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, and the operator follows its own rules (§3).
 - Struct / `Ref[T]` field: `s.f = v`, `s.f += v`, `s.f++`, `s.f--`.
 - Slice element: `xs[i] = v`, `xs[i] += v`, `xs[i]++`, `xs[i]--` (triggers CoW detachment on shared slices).
 - A field or element at any depth, starting at a variable: `a.b.c = v`, `xs[i].f += v`, `a.xs[i]++`. It means `with mut p := a.b { p.c = v }` with indices and `v` computed first, each once and from left to right. A value inside a map cannot be changed in place: store the whole value again. `emit-gno` refuses the deeper forms.
+- Several at once: `a, b = b, a`, `xs[i], xs[j] = xs[j], xs[i]`, `x.f, n = g()`. There are as many values as targets, or one call with that many results (`E200_TYPE_ERROR`). First all indexes and values are computed, from left to right; then they are stored, from left to right.
+  - A target may not go through a place that an earlier target changes (`E200_TYPE_ERROR`): `p, p.next = p.next, nil` is refused, because Go would use the old `p`. `p.next, p = nil, p.next` is fine. Places are compared by name: a variable, `.field`, or the elements of one of these.
 
 ### §4.4 Control Flow, `defer` & Recursion Guard
 - `if cond { ... } else if cond2 { ... } else { ... }`

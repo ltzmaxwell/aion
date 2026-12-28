@@ -25,6 +25,7 @@ type Parser struct {
 	inLoop                 int          // loops and closures of the current function around this point
 	litRet                 TypeRef      // what the closure around this point returns
 	pending                []Stmt       // temporaries the current statement needs declared before it
+	targetCalls            bool         // the target of an assignment calls a function
 }
 
 // bind puts a local name in scope; reset `locals` to its old length to end the scope.
@@ -1355,7 +1356,7 @@ func (p *Parser) declareEach(names []string, spans []Span, val Expr, from int) (
 		}
 		p.bind(nm)
 		if later(i) {
-			waiting = append(waiting, &VarDeclStmt{Name: nm, Init: p.hoist(vals[i]), Span: sp, NameSpan: sp})
+			waiting = append(waiting, &VarDeclStmt{Name: nm, Init: p.hoistOnce(vals[i]), Span: sp, NameSpan: sp})
 			continue
 		}
 		p.pending = append(p.pending, &VarDeclStmt{Name: nm, Init: vals[i], Span: sp, NameSpan: sp})
@@ -1394,6 +1395,13 @@ func (p *Parser) hoist(e Expr) Expr {
 	return &IdentExpr{Name: name, Span: sp}
 }
 
+// hoistOnce is hoist for a value that one assignment stores and nothing else reads.
+func (p *Parser) hoistOnce(e Expr) Expr {
+	x := p.hoist(e)
+	p.pending[len(p.pending)-1].(*VarDeclStmt).OneUse = true
+	return x
+}
+
 // exprCalls reports whether evaluating e runs user code (casts and len do not).
 func exprCalls(e Expr) bool {
 	found := false
@@ -1423,9 +1431,8 @@ func exprMentions(e Expr, name string) bool {
 	return found
 }
 
-// onceTarget hoists the indexes of an assignment target that must run once and in source
-// order: each one that calls, and those before it. later says a call follows the target.
-func (p *Parser) onceTarget(lhs Expr, later bool) {
+// targetIndexes lists the indexes in an assignment target, from left to right.
+func targetIndexes(lhs Expr) []*Expr {
 	var idx []*Expr
 	var find func(e Expr)
 	find = func(e Expr) {
@@ -1441,10 +1448,18 @@ func (p *Parser) onceTarget(lhs Expr, later bool) {
 		}
 	}
 	find(lhs)
+	return idx
+}
+
+// onceTarget hoists the indexes of an assignment target that must run once and in source
+// order: each one that calls, and those before it. later says a call follows the target.
+func (p *Parser) onceTarget(lhs Expr, later bool) {
+	idx := targetIndexes(lhs)
 	last := len(idx) - 1
 	for !later && last >= 0 && !exprCalls(*idx[last]) {
 		last--
 	}
+	p.targetCalls = p.targetCalls || last >= 0 && slices.ContainsFunc(idx, func(e *Expr) bool { return exprCalls(*e) })
 	for i := 0; i <= last; i++ {
 		if _, lit := (*idx[i]).(*IntLitExpr); !lit {
 			*idx[i] = p.hoist(*idx[i])
@@ -1464,7 +1479,7 @@ func (p *Parser) assignInner(target, base Expr, idx *Expr, val Expr, sp Span, st
 		*idx = p.hoist(*idx)
 	}
 	if exprCalls(val) || exprMentions(val, root.Name) || exprReadsInside(val) {
-		val = p.hoist(val) // while base is held, a Ref to the same object cannot be read
+		val = p.hoistOnce(val) // while base is held, a Ref to the same object cannot be read
 	}
 	name := p.tempName(claimOf(base), sp, 99)
 	at := target.exprSpan()
@@ -1938,11 +1953,13 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 
 		case "defer":
 			p.next()
+			p.targetCalls = false
 			sub, err := p.appendStmt(nil)
 			if err != nil {
 				return nil, err
 			}
-			if _, loop := sub[len(sub)-1].(*WhileStmt); loop && len(sub) > 1 { // a `range` loop
+			// A `range` loop and an assignment may need helper variables; those belong to the deferred code.
+			if _, decl := sub[len(sub)-1].(*VarDeclStmt); len(sub) > 1 && !decl && !p.targetCalls {
 				sub = []Stmt{&IfStmt{Cond: &BoolLitExpr{Val: true, Span: t.Span}, Then: sub, Span: t.Span}}
 			}
 			if len(sub) != 1 {
@@ -2045,7 +2062,18 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 			if op.Kind == TokColonAssign {
 				return &MultiVarDeclStmt{Mutable: false, Names: names, NameSpans: nameSpans, Init: val, Span: t.Span}, nil
 			}
-			return &MultiAssignStmt{Names: names, NameSpans: nameSpans, Init: val, Span: t.Span}, nil
+			targets := make([]Expr, len(names))
+			for i, nm := range names {
+				targets[i] = &IdentExpr{Name: nm, Span: nameSpans[i]}
+			}
+			vals, err := p.moreValues(val, len(targets))
+			if err != nil {
+				return nil, err
+			}
+			if len(vals) == 1 {
+				return &MultiAssignStmt{Names: names, NameSpans: nameSpans, Init: val, Span: t.Span}, nil
+			}
+			return p.assignEach(targets, vals)
 		}
 	}
 
@@ -2065,6 +2093,30 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 		return nil, err
 	}
 	switch p.peek().Kind {
+	case TokComma:
+		if !isTarget(e) {
+			break
+		}
+		targets := []Expr{e}
+		for p.peek().Kind == TokComma {
+			p.next()
+			if e, err = p.parseExpr(); err != nil {
+				return nil, err
+			}
+			targets = append(targets, e)
+		}
+		if _, err := p.expectKind(TokAssign, "="); err != nil {
+			return nil, err
+		}
+		val, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		vals, err := p.moreValues(val, len(targets))
+		if err != nil {
+			return nil, err
+		}
+		return p.assignEach(targets, vals)
 	case TokAssign:
 		op := p.next()
 		val, err := p.parseExpr()
@@ -2072,18 +2124,14 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 			return nil, err
 		}
 		return p.makeAssign(e, val, op.Span)
-	case TokPlusAssign, TokMinusAssign:
+	case TokOpAssign:
 		op := p.next()
-		binOp := "+"
-		if op.Kind == TokMinusAssign {
-			binOp = "-"
-		}
-		p.onceTarget(e, false)
 		rhs, err := p.parseExpr()
 		if err != nil {
 			return nil, err
 		}
-		val := &BinaryExpr{Op: binOp, Left: copyExpr(e), Right: rhs, Span: op.Span}
+		p.onceTarget(e, exprCalls(rhs))
+		val := &BinaryExpr{Op: strings.TrimSuffix(op.Text, "="), Left: copyExpr(e), Right: rhs, Span: op.Span, RightFirst: true}
 		return p.makeAssign(e, val, op.Span)
 	case TokPlusPlus, TokMinusMinus:
 		op := p.next()

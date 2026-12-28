@@ -76,15 +76,15 @@ func (v_slist1 Ref[Slist]) PrintOne(doparen bool) str {
         }
     } else {
         if doparen {
-            v_r1 = (v_r1 + "(")
+            v_r1 += "("
         }
-        v_r1 = (v_r1 + v_slist1.Car().PrintOne(true))
+        v_r1 += v_slist1.Car().PrintOne(true)
         if (v_slist1.Cdr() != nil) {
-            v_r1 = (v_r1 + " ")
-            v_r1 = (v_r1 + v_slist1.Cdr().PrintOne(false))
+            v_r1 += " "
+            v_r1 += v_slist1.Cdr().PrintOne(false)
         }
         if doparen {
-            v_r1 = (v_r1 + ")")
+            v_r1 += ")"
         }
     }
     return v_r1

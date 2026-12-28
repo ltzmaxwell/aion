@@ -73,69 +73,69 @@ func main() {
     if (f16 != count) {
         assert(false, "panic: fail")
     }
-    count = (count - 1.0)
+    count -= 1.0
     if (f15 != count) {
         assert(false, "panic: fail")
     }
-    count = (count - 1.0)
+    count -= 1.0
     if (f14 != count) {
         assert(false, "panic: fail")
     }
-    count = (count - 1.0)
+    count -= 1.0
     if (f13 != count) {
         assert(false, "panic: fail")
     }
-    count = (count - 1.0)
+    count -= 1.0
     if (f12 != count) {
         assert(false, "panic: fail")
     }
-    count = (count - 1.0)
+    count -= 1.0
     if (f11 != count) {
         assert(false, "panic: fail")
     }
-    count = (count - 1.0)
+    count -= 1.0
     if (f10 != count) {
         assert(false, "panic: fail")
     }
-    count = (count - 1.0)
+    count -= 1.0
     if (f9 != count) {
         assert(false, "panic: fail")
     }
-    count = (count - 1.0)
+    count -= 1.0
     if (f8 != count) {
         assert(false, "panic: fail")
     }
-    count = (count - 1.0)
+    count -= 1.0
     if (f7 != count) {
         assert(false, "panic: fail")
     }
-    count = (count - 1.0)
+    count -= 1.0
     if (f6 != count) {
         assert(false, "panic: fail")
     }
-    count = (count - 1.0)
+    count -= 1.0
     if (f5 != count) {
         assert(false, "panic: fail")
     }
-    count = (count - 1.0)
+    count -= 1.0
     if (f4 != count) {
         assert(false, "panic: fail")
     }
-    count = (count - 1.0)
+    count -= 1.0
     if (f3 != count) {
         assert(false, "panic: fail")
     }
-    count = (count - 1.0)
+    count -= 1.0
     if (f2 != count) {
         assert(false, "panic: fail")
     }
-    count = (count - 1.0)
+    count -= 1.0
     if (f1 != count) {
         assert(false, "panic: fail")
     }
-    count = (count - 1.0)
+    count -= 1.0
     if (f0 != count) {
         assert(false, "panic: fail")
     }
-    count = (count - 1.0)
+    count -= 1.0
 }

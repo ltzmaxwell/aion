@@ -223,17 +223,81 @@ func (t *translator) store(l ast.Expr, val string, define bool) {
 	t.line("%s = %s", t.expr(l), val)
 }
 
-// update writes `l op= r`. l appears twice in the output, so computing it must do nothing else.
+// inPlace writes `l op= r` as it is, where Aion computes the same thing.
+func (t *translator) inPlace(l ast.Expr, op token.Token, r string, rx ast.Expr) bool {
+	switch x := unparen(l).(type) {
+	case *ast.Ident:
+	case *ast.IndexExpr:
+		_, slice := t.info.TypeOf(x.X).Underlying().(*types.Slice)
+		_, name := unparen(x.X).(*ast.Ident)
+		if !slice || !name || t.acts(rx) { // Go reads the index after the call in rx
+			return false
+		}
+	case *ast.SelectorExpr:
+		if _, name := unparen(x.X).(*ast.Ident); !name {
+			return false
+		}
+	default:
+		return false
+	}
+	b, ok := t.info.TypeOf(l).Underlying().(*types.Basic)
+	if !ok || t.loose || t.boxedVar(l) != nil {
+		return false
+	}
+	switch op {
+	case token.ADD, token.SUB, token.MUL, token.QUO, token.REM, token.AND, token.OR, token.XOR:
+	case token.SHL, token.SHR:
+		switch b.Kind() {
+		case types.Int, types.Int64:
+			r = "i64(" + r + ")"
+		case types.Uint, types.Uint64:
+			r = "u64(" + r + ")"
+		default:
+			return false
+		}
+	default:
+		return false
+	}
+	t.line("%s %s= %s", t.expr(l), op, r)
+	return true
+}
+
+// update writes `l op= r`. l may appear twice in the output, so computing it must do nothing else.
 func (t *translator) update(n ast.Node, l ast.Expr, op token.Token, r string, rx ...ast.Expr) {
 	if !simple(l) {
 		t.no(n, "assignment like += whose target has a call")
+	}
+	if len(rx) > 0 && t.inPlace(l, op, r, rx[0]) {
+		return
 	}
 	ty := t.info.TypeOf(l)
 	var count types.Type = ty
 	if len(rx) > 0 {
 		count = t.info.TypeOf(rx[0])
+		if t.acts(rx[0]) { // Go reads l after it
+			first := t.temp()
+			t.line("var %s %s = %s", first, t.typ(n, count), r)
+			r = first
+		}
 	}
 	t.store(l, t.binary(n, op, t.expr(l), r, ty, count), false)
+}
+
+// acts reports whether e calls a function or receives, so that computing it may change a variable.
+func (t *translator) acts(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			found = found || !t.info.Types[x.Fun].IsType() && t.isBuiltin(x.Fun) == ""
+		case *ast.UnaryExpr:
+			found = found || x.Op == token.ARROW
+		}
+		return true
+	})
+	return found
 }
 
 // simple reports whether e can be computed twice without a visible effect.
@@ -350,8 +414,46 @@ func (t *translator) targets(n ast.Node, lhs []ast.Expr) []ast.Expr {
 	return lhs
 }
 
+// together reports whether Aion does `lhs = rhs` in one statement as Go does: variables and
+// elements of slices that are variables, and no call, which could change what is read before it.
+func (t *translator) together(lhs, rhs []ast.Expr) bool {
+	set := map[types.Object]bool{}
+	for _, l := range lhs {
+		id, name := unparen(l).(*ast.Ident)
+		if name && (id.Name == "_" || t.boxedVar(l) != nil) {
+			return false
+		}
+		if name {
+			set[t.obj(id)] = true
+		}
+	}
+	for i, l := range lhs {
+		if ix, ok := unparen(l).(*ast.IndexExpr); ok {
+			id, name := unparen(ix.X).(*ast.Ident)
+			_, slice := t.info.TypeOf(ix.X).Underlying().(*types.Slice)
+			if !name || !slice || set[t.obj(id)] || t.boxedVar(ix.X) != nil || !simple(ix.Index) {
+				return false
+			}
+		} else if _, name := unparen(l).(*ast.Ident); !name {
+			return false
+		}
+		if !simple(rhs[i]) || isNil(t.info.TypeOf(rhs[i])) || !types.Identical(t.info.TypeOf(l), t.info.TypeOf(rhs[i])) {
+			return false
+		}
+	}
+	return !t.loose
+}
+
 // parallel is `a, b = b, a`: all values first, then the stores from left to right.
 func (t *translator) parallel(n ast.Node, lhs, rhs []ast.Expr, define bool) {
+	if !define && t.together(lhs, rhs) {
+		var ls, rs []string
+		for i := range lhs {
+			ls, rs = append(ls, t.expr(lhs[i])), append(rs, t.expr(rhs[i]))
+		}
+		t.line("%s = %s", strings.Join(ls, ", "), strings.Join(rs, ", "))
+		return
+	}
 	lhs = t.targets(n, lhs)
 	vals := make([]string, len(rhs))
 	for i, r := range rhs {

@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // Codegen performance analysis helpers (Milestone 6.2):
 // provably non-trapping statements omit aion_trace_set_line(line) TLS stores.
@@ -246,6 +249,39 @@ func (g *cgen) stealInnerOwnedLocal(cName, ty string) bool {
 		}
 	}
 	return false
+}
+
+// dropOneUse releases a VarDeclStmt.OneUse variable right after the assignment that stored it,
+// so that a later write into the value need not copy it.
+func (g *cgen) dropOneUse(e Expr, indent string) {
+	id, ok := e.(*IdentExpr)
+	if !ok {
+		return
+	}
+	v := g.find(id.Name)
+	if v == nil || !v.oneUse {
+		return
+	}
+	sc := g.scopes[len(g.scopes)-1]
+	for i, rc := range sc.ownedRC {
+		if rc.name == v.c {
+			sc.ownedRC = append(sc.ownedRC[:i:i], sc.ownedRC[i+1:]...)
+			fmt.Fprintf(g.buf, "%s%s;\n", indent, g.rcDec(rc.name, rc.ty))
+			return
+		}
+	}
+}
+
+func storedValue(st Stmt) Expr {
+	switch s := st.(type) {
+	case *AssignStmt:
+		return s.Value
+	case *FieldAssignStmt:
+		return s.Value
+	case *IndexAssignStmt:
+		return s.Value
+	}
+	return nil
 }
 
 // canMoveReturnLocal returns the C variable name of a plain owned local variable in an open

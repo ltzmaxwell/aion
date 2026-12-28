@@ -1383,6 +1383,9 @@ func writeCanonExpr(buf *bytes.Buffer, e Expr) {
 		buf.WriteByte('(')
 		writeCanonExpr(buf, x.Left)
 		buf.WriteString(x.Op)
+		if x.RightFirst {
+			buf.WriteByte('<')
+		}
 		writeCanonExpr(buf, x.Right)
 		buf.WriteByte(')')
 	case *UnaryExpr:

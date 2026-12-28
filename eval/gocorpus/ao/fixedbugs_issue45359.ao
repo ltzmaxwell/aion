@@ -8,13 +8,10 @@ func f() {
     i = (-((i & (-1 - i))))
     for (i64(i64(1) >> i64(u64(i))) == 0) {
         _ = func() {
-            var go_t1 i64 = 0
-            var go_t2 bool = true
-            i = go_t1
-            b = go_t2
+            i, b = 0, true
         }
         _ = b
-        i = (i % j)
+        i %= j
     }
 }
 func main() {

@@ -11,7 +11,7 @@ func f() {
         if (i < 0) {
             return
         }
-        i = (i + minInt)
+        i += minInt
     }
     assert(false, "panic: unreachable")
 }
