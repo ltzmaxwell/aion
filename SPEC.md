@@ -253,6 +253,8 @@ Supported assignment targets (binding MUST be mutable `var` or `mut` param, othe
 Each `Ref[T]` header stores `borrow_state` (`0` = unlocked, `-1` = exclusive mutable borrow, `> 0` = active shared read borrows):
 - Mutable borrows (`mut` method receiver, `mut` field call, `with mut`, interface mutable trampoline, direct field write) require `borrow_state == 0` and trap with `"exclusivity violation"` if already borrowed.
 - Shared reads require `borrow_state >= 0` and trap with `"exclusivity violation"` while an exclusive mutable borrow is active.
+- A call holds each `Ref[T]` argument as long as it runs: for reading, or exclusively for a `mut` parameter. So with `s := r`, a write to `s` during a call that has `r` stops the program, and during one that has `mut r` a read does too. A call of a function value holds none itself.
+  - `emit-gno` output keeps no such state: Gno would store it with the object. There only two arguments of one call that are the same object stop (`"aliased Ref[T] in call to"`); otherwise the program goes on as Go does.
 
 ### §5.6 Lexical Arenas (`region`)
 `region name { ... }` pushes a thread-local bump-allocated slab (`AionArenaChunk`) onto `aion_cur_arena`. Small RC allocations (`<= 2048` bytes) bump-allocate inside the slab and increment `chunk->live_refs`. Exiting the region (normally, or via `break`, `continue`, or `return`) releases the scope's reference to the slab; if any object escaped the region, the slab stays alive until the last escaping RC object is freed, then frees cleanly with zero leaks.

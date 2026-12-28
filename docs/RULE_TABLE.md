@@ -351,6 +351,9 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | with-locks-owner | yes | - | - | - | - | - | - |
 | with-ref-lock | yes | - | part | part | refused | refused | refused |
 | with-ref-read-lock | yes | - | yes | part | refused | refused | refused |
+| ref-argument-held-for-reading | yes | - | part | part | differs | refused | refused |
+| ref-argument-of-a-function-value | yes | - | silent | silent | refused | refused | refused |
+| ref-argument-held-exclusively | yes | - | part | part | differs | refused | refused |
 | region-escape | yes | - | silent | silent | yes | refused | refused |
 | region-return | yes | - | yes | yes | yes | refused | refused |
 | closure-captures-value | yes | - | silent | silent | refused | refused | refused |
@@ -388,6 +391,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | call-aliased-ref | yes | - | part | part | yes | refused | refused |
 | call-aliased-ref-field | yes | - | part | part | refused | refused | refused |
 
+- ref-argument-held-for-reading, gno: Gno output keeps no borrow state (SPEC §5.5), so f(true) gives 9 there
+- ref-argument-held-exclusively, gno: Gno output keeps no borrow state (SPEC §5.5), so f(true) gives 1 there
 
 ## §6
 
