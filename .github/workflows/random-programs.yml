@@ -44,6 +44,11 @@ jobs:
           echo "first seed $SEED"
           AION_RANDOM_TOOL=${{ matrix.tool }} AION_RANDOM_SEED=$SEED AION_RANDOM_N=${{ inputs.n || '3000' }} \
             go test -C src -count=1 -timeout 80m -run 'TestRandomPrograms$' -v .
+      - name: JSON, nopanic and struct rules
+        if: matrix.tool == 'run' && !cancelled()
+        run: |
+          AION_RANDOM_SEED=$SEED AION_RANDOM_N=1500 go test -C src -count=1 -timeout 40m -run 'TestRandom(Nopanic|StructRules)$' -v .
+          AION_RANDOM_SEED=$SEED AION_RANDOM_N=60 go test -C src -count=1 -timeout 40m -run 'TestRandomJson$' -v .
 
   slow-tools:
     runs-on: ubuntu-latest

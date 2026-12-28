@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -17,6 +18,7 @@ type mtype struct {
 	elem   *mtype // of a slice, map or ref; the result of a func
 	key    *mtype
 	fields []mfield // of a struct; the variants of an enum, with a nil type for no payload
+	rules  []string // of a struct; only the compiler knows them, not the machine here
 	bits   int
 	signed bool
 }
@@ -206,6 +208,8 @@ type mfunc struct {
 	res               []*mtype
 	requires, ensures []*mexpr
 	body              []*mstmt
+	nopanic           bool
+	calmLine          int // where the printer put `nopanic`
 }
 
 type mprog struct {
@@ -217,11 +221,12 @@ type mprog struct {
 
 // The printer.
 
-var mlevel = map[string]int{"==>": 1, "||": 2, "&&": 3, "==": 4, "!=": 4, "<": 4, "<=": 4, ">": 4, ">=": 4, "|": 5, "^": 6, "&": 7, "<<": 8, ">>": 8, "+": 9, "-": 9, "*": 10, "/": 10, "%": 10}
+var mlevel = map[string]int{"==>": 0, "??": 1, "||": 2, "&&": 3, "==": 4, "!=": 4, "<": 4, "<=": 4, ">": 4, ">=": 4, "|": 5, "^": 6, "&": 7, "<<": 8, ">>": 8, "+": 9, "-": 9, "*": 10, "/": 10, "%": 10}
 
 type mprinter struct {
 	sb   strings.Builder
 	line int
+	head bool // before the { of a statement: a struct literal needs parentheses there
 }
 
 func (p *mprinter) put(depth int, f string, a ...any) {
@@ -278,7 +283,7 @@ func (p *mprinter) expr(e *mexpr, depth int) string {
 				l = 11
 			}
 		}
-		if l < level {
+		if l < level || p.head && level == 12 && (x.op == "struct" || x.op == "tuple") {
 			return "(" + s + ")"
 		}
 		return s
@@ -294,12 +299,14 @@ func (p *mprinter) expr(e *mexpr, depth int) string {
 		return "old(" + p.expr(e.a[0], depth) + ")"
 	case "bin":
 		l := mlevel[e.s]
-		if e.s == "==>" {
-			return sub(e.a[0], l+1) + " ==> " + sub(e.a[1], l)
+		if e.s == "==>" || e.s == "??" {
+			return sub(e.a[0], l+1) + " " + e.s + " " + sub(e.a[1], l)
 		}
 		return sub(e.a[0], l) + " " + e.s + " " + sub(e.a[1], l+1)
 	case "un":
 		return e.s + sub(e.a[0], 12)
+	case "try":
+		return sub(e.a[0], 12) + "?"
 	case "cast":
 		return e.t.name + "(" + p.expr(e.a[0], depth) + ")"
 	case "widen", "box":
@@ -310,6 +317,8 @@ func (p *mprinter) expr(e *mexpr, depth int) string {
 		return sub(e.a[0], 12) + "[" + p.expr(e.a[1], depth) + "]"
 	case "slice":
 		return e.a[0].s + "[" + p.expr(e.a[1], depth) + ":" + p.expr(e.a[2], depth) + "]"
+	case "list":
+		return e.t.name + "{" + p.list(e.a, depth) + "}"
 	case "make":
 		return "make(" + e.t.name + ", " + p.expr(e.a[0], depth) + ")"
 	case "makemap":
@@ -398,7 +407,11 @@ func (p *mprinter) simple(s *mstmt, depth int) string {
 
 func (p *mprinter) stmt(s *mstmt, depth int) {
 	s.line = p.line + 1
-	cond := func(e *mexpr) string { return p.expr(e, depth) }
+	cond := func(e *mexpr) string {
+		p.head = true
+		defer func() { p.head = false }()
+		return p.expr(e, depth)
+	}
 	switch s.op {
 	case "if":
 		p.put(depth, "if %s {", cond(s.e[0]))
@@ -416,6 +429,22 @@ func (p *mprinter) stmt(s *mstmt, depth int) {
 		p.put(depth, "}")
 	case "for": // e[1:] are invariants
 		p.put(depth, "for %s", cond(s.e[0]))
+		for _, inv := range s.e[1:] {
+			inv.line = p.line + 1
+			p.put(depth+1, "invariant %s", cond(inv))
+		}
+		p.put(depth, "{")
+		p.block(s.b[0], depth+1)
+		p.put(depth, "}")
+	case "range": // over e[0], which is computed once; ss are the index and the element, or `_`; e[1:] are invariants
+		names := strings.Join(s.ss, ", ") + " := "
+		if s.ss[1] == "_" {
+			names = s.ss[0] + " := "
+			if s.ss[0] == "_" {
+				names = ""
+			}
+		}
+		p.put(depth, "for %srange %s", names, cond(s.e[0]))
 		for _, inv := range s.e[1:] {
 			inv.line = p.line + 1
 			p.put(depth+1, "invariant %s", cond(inv))
@@ -485,6 +514,9 @@ func (g *mprog) text() string {
 			}
 		}
 		p.put(0, "}")
+		for _, r := range t.rules {
+			p.put(0, "invariant (x) %s", r)
+		}
 	}
 	for _, s := range g.ifcs {
 		p.put(0, "%s", s)
@@ -521,7 +553,7 @@ func (g *mprog) text() string {
 			res = " " + res
 		}
 		open := " {"
-		if len(f.requires)+len(f.ensures) > 0 {
+		if len(f.requires)+len(f.ensures) > 0 || f.nopanic {
 			open = ""
 		}
 		name := f.name
@@ -536,6 +568,10 @@ func (g *mprog) text() string {
 		for _, c := range f.ensures {
 			c.line = p.line + 1
 			p.put(1, "ensures %s", p.expr(c, 1))
+		}
+		if f.nopanic {
+			f.calmLine = p.line + 1
+			p.put(1, "nopanic")
 		}
 		if open == "" {
 			p.put(0, "{")
@@ -627,6 +663,40 @@ type machine struct {
 	worked       map[*mexpr]bool // divisions and calls that gave a result
 	keep         bool            // record a broken promise, and go on
 	methods      map[string]*mfunc
+	heap         []*mshared // everything that `new` made
+	alarms       []string   // stops in functions that promise none
+}
+
+// ring says if a Ref still holds itself at the end.
+func (m *machine) ring() bool {
+	var reach func(v mval, to *mshared, seen map[*mshared]bool) bool
+	reach = func(v mval, to *mshared, seen map[*mshared]bool) bool {
+		switch x := v.(type) {
+		case *mlist:
+			for _, e := range x.e {
+				if reach(e, to, seen) {
+					return true
+				}
+			}
+		case *mchoice:
+			return x.p != nil && reach(x.p, to, seen)
+		case *mboxed:
+			return reach(x.v, to, seen)
+		case *mshared:
+			if x == nil || x == to || seen[x] {
+				return x != nil && x == to
+			}
+			seen[x] = true
+			return reach(x.s, to, seen)
+		}
+		return false
+	}
+	for _, r := range m.heap {
+		if reach(r.s, r, map[*mshared]bool{}) {
+			return true
+		}
+	}
+	return false
 }
 
 const ( // what a statement does next
@@ -861,6 +931,9 @@ func (m *machine) eval(e *mexpr, env *menv, fr *mframe) mval {
 	m.tick()
 	switch e.op {
 	case "lit":
+		if e.t == tF32 {
+			return float64(float32(e.v.(float64)))
+		}
 		return e.v
 	case "nil":
 		return (*mshared)(nil)
@@ -889,6 +962,12 @@ func (m *machine) eval(e *mexpr, env *menv, fr *mframe) mval {
 		return checked(e.t, new(big.Int).Neg(v.(*big.Int)))
 	case "bin":
 		l := m.eval(e.a[0], env, fr)
+		if e.s == "??" {
+			if c := l.(*mchoice); c.n == 0 {
+				return c.p
+			}
+			return m.eval(e.a[1], env, fr)
+		}
 		switch {
 		case e.s == "&&" && !l.(bool), e.s == "||" && l.(bool):
 			return l
@@ -914,6 +993,13 @@ func (m *machine) eval(e *mexpr, env *menv, fr *mframe) mval {
 		v := marith(e.s, e.t, l, r)
 		m.worked[e] = true
 		return v
+	case "try":
+		c := m.eval(e.a[0], env, fr).(*mchoice)
+		if c.n == 0 {
+			return c.p
+		}
+		fr.res = []mval{c}
+		panic(mleave{})
 	case "cast":
 		return mcast(e.t, m.eval(e.a[0], env, fr))
 	case "widen":
@@ -941,6 +1027,12 @@ func (m *machine) eval(e *mexpr, env *menv, fr *mframe) mval {
 		return l
 	case "makemap":
 		return &mmap{}
+	case "list":
+		l := &mlist{}
+		for _, a := range e.a {
+			l.e = append(l.e, m.eval(a, env, fr))
+		}
+		return l
 	case "struct", "tuple":
 		l := e.t.zero().(*mlist)
 		for i := range e.a {
@@ -948,7 +1040,9 @@ func (m *machine) eval(e *mexpr, env *menv, fr *mframe) mval {
 		}
 		return l
 	case "new":
-		return &mshared{s: m.eval(e.a[0], env, fr).(*mlist)}
+		r := &mshared{s: m.eval(e.a[0], env, fr).(*mlist)}
+		m.heap = append(m.heap, r)
+		return r
 	case "variant":
 		c := &mchoice{n: e.n[0]}
 		if len(e.a) > 0 {
@@ -975,7 +1069,7 @@ func (m *machine) eval(e *mexpr, env *menv, fr *mframe) mval {
 		}
 		in := &mframe{}
 		m.enter()
-		m.block(c.fn.body, c.home.with(c.fn.s, v), in)
+		m.body(c.fn.body, c.home.with(c.fn.s, v), in)
 		m.depth--
 		return in.res[0]
 	case "builtin":
@@ -1031,6 +1125,39 @@ func (m *machine) builtin(e *mexpr, env *menv, fr *mframe) mval {
 		}
 		l.e = append(l.e, v[1])
 		return nil
+	case "append":
+		l := v[0].(*mlist)
+		if len(l.e) > 1000 {
+			panic(mgiveUp{})
+		}
+		return &mlist{append(l.e[:len(l.e):len(l.e)], v[1])}
+	case "str_to_bytes":
+		l := &mlist{}
+		for _, b := range []byte(v[0].(string)) {
+			l.e = append(l.e, num(int64(b)))
+		}
+		return l
+	case "bytes_to_str":
+		var b []byte
+		for _, x := range v[0].(*mlist).e {
+			b = append(b, byte(x.(*big.Int).Int64()))
+		}
+		return string(b)
+	case "str_cmp":
+		return num(int64(strings.Compare(v[0].(string), v[1].(string))))
+	case "str_to_i64":
+		d := regexp.MustCompile(`^[ \t\n\v\f\r]*([+-]?[0-9]+)`).FindStringSubmatch(v[0].(string))
+		if d == nil {
+			return num(0)
+		}
+		x, _ := new(big.Int).SetString(d[1], 10)
+		if x.Cmp(tI64.max()) > 0 {
+			return mcopy(tI64.max())
+		}
+		if x.Cmp(tI64.min()) < 0 {
+			return mcopy(tI64.min())
+		}
+		return x
 	case "map_set":
 		t := (*target()).(*mmap)
 		i, ok := t.find(v[1])
@@ -1143,6 +1270,13 @@ func (m *machine) call(fn *mfunc, args []*mexpr, env *menv, fr *mframe) []mval {
 		if b, ok := v.(*mboxed); ok && ps[i].t.kind != "iface" {
 			v = b.v
 		}
+		if r, ok := v.(*mshared); ok && r != nil { // the call reads it as long as it runs (SPEC §5.5)
+			if r.lock < 0 {
+				panic(mstop{"exclusivity violation"})
+			}
+			r.lock++
+			unlock = append(unlock, func() { r.lock-- })
+		}
 		cells[i] = &v
 	}
 	for i, p := range places {
@@ -1160,6 +1294,17 @@ func (m *machine) call(fn *mfunc, args []*mexpr, env *menv, fr *mframe) []mval {
 	for _, c := range fn.requires {
 		m.promise(c, "precondition failed", home, in)
 	}
+	if fn.nopanic {
+		defer func() {
+			r := recover()
+			if s, ok := r.(mstop); ok {
+				m.alarms = append(m.alarms, fmt.Sprintf("%s is nopanic, but stops: %s", fn.name, s.why))
+			}
+			if r != nil {
+				panic(r)
+			}
+		}()
+	}
 	var olds func(e *mexpr)
 	olds = func(e *mexpr) {
 		if e.op == "old" {
@@ -1174,7 +1319,7 @@ func (m *machine) call(fn *mfunc, args []*mexpr, env *menv, fr *mframe) []mval {
 		olds(c)
 	}
 	at := m.at
-	m.block(fn.body, home, in)
+	m.body(fn.body, home, in)
 	for i := len(in.late) - 1; i >= 0; i-- {
 		in.late[i]()
 	}
@@ -1270,9 +1415,8 @@ func (m *machine) stmt(s *mstmt, env *menv, fr *mframe) int {
 	case "with":
 		p := m.place(s.e[0], env, fr)()
 		unlock := takeLock(m.holder(s.e[0], env, fr))
-		next := m.block(s.b[0], &menv{env, s.s, p}, fr)
-		unlock()
-		return next
+		defer unlock()
+		return m.block(s.b[0], &menv{env, s.s, p}, fr)
 	case "if":
 		if m.eval(s.e[0], env, fr).(bool) {
 			return m.block(s.b[0], env, fr)
@@ -1296,6 +1440,31 @@ func (m *machine) stmt(s *mstmt, env *menv, fr *mframe) int {
 				check()
 				break
 			}
+		}
+	case "range": // SPEC §4.4: the length is read once, a later element shows a change by the body, a new list does not
+		l := (*m.place(s.e[0], env, fr)()).(*mlist)
+		n, i := len(l.e), 0
+		check := func() {
+			for _, c := range s.e[1:] {
+				m.promise(c, "loop invariant failed", env.with(s.ss[0], num(int64(i))), fr)
+			}
+		}
+		for check(); i < n; check() {
+			m.tick()
+			if i >= len(l.e) {
+				panic(mstop{"out of bounds"})
+			}
+			in := env.with(s.ss[0], num(int64(i))).with(s.ss[1], mcopy(l.e[i]))
+			next := m.block(s.b[0], in, fr)
+			m.at = s
+			if next == mreturn {
+				return next
+			}
+			if next == mbreak {
+				check()
+				break
+			}
+			i++
 		}
 	case "switch":
 		var v mval = true
@@ -1326,6 +1495,18 @@ func (m *machine) stmt(s *mstmt, env *menv, fr *mframe) int {
 	return mnext
 }
 
+// mleave is a `?` that returns from the function.
+type mleave struct{}
+
+func (m *machine) body(b []*mstmt, env *menv, fr *mframe) {
+	defer func() {
+		if x := recover(); x != nil && x != any(mleave{}) {
+			panic(x)
+		}
+	}()
+	m.block(b, env, fr)
+}
+
 // free stops if a Ref on the way to a written place is borrowed.
 func (m *machine) free(e *mexpr, env *menv, fr *mframe) {
 	if r := m.holder(e, env, fr); r != nil && r.lock != 0 {
@@ -1335,6 +1516,32 @@ func (m *machine) free(e *mexpr, env *menv, fr *mframe) {
 
 // run calls the last function. ok is false if the run was too long.
 func (g *mprog) run(m *machine, args []mval) (res mval, stop *mstop, ok bool) {
+	fn := g.fns[len(g.fns)-1]
+	var lits []*mexpr
+	for i, a := range args {
+		lits = append(lits, &mexpr{op: "lit", t: fn.ps[i].t, v: a})
+	}
+	stop, ok = g.start(m, func() { res = m.call(fn, lits, nil, &mframe{})[0] })
+	return res, stop, ok
+}
+
+// runFn calls any function; args starts with the receiver, if there is one.
+func (g *mprog) runFn(m *machine, fn *mfunc, args []mval) (stop *mstop, ok bool) {
+	ps := fn.ps
+	if fn.recv != nil {
+		ps = append([]mparam{*fn.recv}, ps...)
+	}
+	var env *menv
+	var names []*mexpr
+	for i := range args {
+		name := fmt.Sprint("in", i)
+		env = env.with(name, args[i])
+		names = append(names, &mexpr{op: "var", t: ps[i].t, s: name, mut: ps[i].mut})
+	}
+	return g.start(m, func() { m.call(fn, names, env, &mframe{}) })
+}
+
+func (g *mprog) start(m *machine, f func()) (stop *mstop, ok bool) {
 	m.worked, m.steps, m.depth, m.methods = map[*mexpr]bool{}, 0, 0, map[string]*mfunc{}
 	for _, f := range g.fns {
 		if f.recv != nil {
@@ -1352,10 +1559,6 @@ func (g *mprog) run(m *machine, args []mval) (res mval, stop *mstop, ok bool) {
 			panic(x)
 		}
 	}()
-	fn := g.fns[len(g.fns)-1]
-	var lits []*mexpr
-	for i, a := range args {
-		lits = append(lits, &mexpr{op: "lit", t: fn.ps[i].t, v: a})
-	}
-	return m.call(fn, lits, nil, &mframe{})[0], nil, true
+	f()
+	return nil, true
 }

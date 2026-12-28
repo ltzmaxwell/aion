@@ -15,7 +15,15 @@ func (g *mgen) block(n int) []*mstmt {
 
 func (g *mgen) stmts(n int) (out []*mstmt) {
 	for ; n > 0; n-- {
-		out = append(out, g.stmt()...)
+		seen := len(g.vars[len(g.vars)-1])
+		next := g.stmt()
+		if len(next) == 1 { // its own names do not count yet
+			top := g.vars[len(g.vars)-1]
+			g.vars[len(g.vars)-1] = top[:seen:seen]
+			g.tries(next[0])
+			g.vars[len(g.vars)-1] = top
+		}
+		out = append(out, next...)
 		if k := len(out); k > 0 {
 			switch out[k-1].op {
 			case "return", "break", "continue":
@@ -201,6 +209,15 @@ func (g *mgen) stmt() []*mstmt {
 			return out
 		}
 	}
+	if !g.small && g.one(12) { // a call whose result says if it worked
+		if fn := g.anyFn(func(f *mfunc) bool { return f.recv == nil && !f.generic && len(f.res) == 1 && isSum(f.res[0]) }); fn != nil {
+			if a, ok := g.args(fn, 1); ok {
+				v := mvar{name: g.fresh("c"), t: fn.res[0]}
+				g.add(v)
+				return one(&mstmt{op: "let", s: v.name, e: []*mexpr{{op: "call", t: v.t, fn: fn, a: a}}})
+			}
+		}
+	}
 	k := g.r.Intn(24)
 	if g.small {
 		k = []int{0, 5, 6, 12, 13, 20, 17, 21}[g.r.Intn(6+min(2, len(g.p.fns)))]
@@ -311,6 +328,11 @@ func (g *mgen) leave() *mstmt {
 }
 
 func (g *mgen) loop() []*mstmt {
+	if g.one(2) {
+		if out := g.rangeLoop(); out != nil {
+			return out
+		}
+	}
 	i := mvar{name: g.fresh("k"), t: tI64, loop: true}
 	start := &mstmt{op: "var", s: i.name, t: tI64, e: []*mexpr{lit(tI64, 0)}}
 	g.add(i)
@@ -352,6 +374,58 @@ func (g *mgen) loop() []*mstmt {
 	return []*mstmt{start, s}
 }
 
+// rangeLoop runs over a list: mostly a variable, which the body may change.
+func (g *mgen) rangeLoop() (out []*mstmt) {
+	var over *mexpr
+	if v, ok := g.pick(func(v mvar) bool { return v.t.kind == "slice" }); ok && !g.one(4) {
+		over = ref(v)
+	} else if over = g.expr(listOf(g.pickType([]*mtype{tI64, tI64, tU8, tStr})), 2); over.op != "var" && over.op != "call" && over.op != "builtin" && over.op != "make" {
+		return nil
+	}
+	s := &mstmt{op: "range", ss: []string{"_", "_"}, e: []*mexpr{over}}
+	g.push()
+	defer g.pop()
+	if !g.one(4) {
+		s.ss[0] = g.fresh("k")
+		g.add(mvar{name: s.ss[0], t: tI64})
+		if g.one(3) {
+			s.e = append(s.e, bin(">=", tBool, ref(mvar{name: s.ss[0], t: tI64}), lit(tI64, 0)))
+		}
+	}
+	if g.one(3) {
+		s.e = append(s.e, g.guess()...)
+	}
+	if !g.one(4) {
+		s.ss[1] = g.fresh("v")
+		g.add(mvar{name: s.ss[1], t: over.t.elem})
+	}
+	g.loops++
+	body := g.inner(func() []*mstmt { return g.stmts(1 + g.r.Intn(3)) })
+	g.loops--
+	s.b = [][]*mstmt{body}
+	if over.op != "var" {
+		return []*mstmt{s}
+	}
+	whole, part := false, false
+	eachStmt(body, func(b *mstmt) {
+		if b.op == "set" && root(b.e[0]) == over.s {
+			whole, part = whole || b.e[0].op == "var", part || b.e[0].op != "var"
+		}
+		for _, n := range b.ss {
+			whole = whole || b.op == "multiset" && n == over.s
+		}
+		for _, e := range b.e {
+			eachExpr(e, func(e *mexpr) { part = part || (e.mut || e.op == "method") && root(e) == over.s })
+		}
+	})
+	if whole && part { // refused (E102): run over a copy
+		c := g.fresh("v")
+		out = append(out, &mstmt{op: "let", s: c, t: over.t, e: []*mexpr{over}})
+		s.e[0] = ref(mvar{name: c, t: over.t})
+	}
+	return append(out, s)
+}
+
 // guess is a promise about a number or a length. The ones that do not hold are dropped later.
 func (g *mgen) guess() []*mexpr {
 	var x *mexpr
@@ -361,6 +435,9 @@ func (g *mgen) guess() []*mexpr {
 		x = builtin("len", tI64, ref(v))
 	} else {
 		return nil
+	}
+	if x.t == tI64 && g.one(3) { // the promise itself can overflow
+		x = bin([]string{"+", "-", "*"}[g.r.Intn(3)], tI64, x, lit(tI64, int64(1+g.r.Intn(3))))
 	}
 	op := []string{">=", "<=", "==", "!=", ">="}[g.r.Intn(5)]
 	return []*mexpr{bin(op, tBool, x, lit(x.t, int64(g.r.Intn(4))))}
@@ -491,6 +568,11 @@ func (g *mgen) function(name string) *mfunc {
 	default:
 		f.res = []*mtype{tI64}
 	}
+	if len(g.enums) > 0 && g.one(2) {
+		if t := g.pickType(g.enums); isSum(t) {
+			f.res = []*mtype{t}
+		}
+	}
 	if g.one(3) {
 		f.requires = g.guess()
 	}
@@ -509,9 +591,14 @@ func (g *mgen) function(name string) *mfunc {
 			f.body = []*mstmt{stop}
 		}
 	}
-	f.body = append(f.body, g.stmts(1+g.r.Intn(5))...)
+	if g.short {
+		f.body = append(f.body, g.stmts(1)...)
+	} else {
+		f.body = append(f.body, g.stmts(1+g.r.Intn(5))...)
+	}
 	if len(f.res) > 0 {
 		f.body = append(f.body, g.leave())
+		g.tries(f.body[len(f.body)-1])
 	}
 	return f
 }
@@ -647,8 +734,11 @@ func (g *mgen) digest(e *mexpr) *mexpr {
 }
 
 // randomProg makes one program; f is its last function.
-func randomProg(seed int64) *mprog {
-	g := &mgen{r: rand.New(rand.NewSource(seed)), p: &mprog{}, digests: map[string]*mfunc{}, gno: seed%4 == 1, small: seed%4 == 2 || seed%8 == 3}
+func randomProg(seed int64) *mprog { return randomProgWith(seed, 0) }
+
+// randomProgWith adds that many short functions.
+func randomProgWith(seed int64, more int) *mprog {
+	g := &mgen{r: rand.New(rand.NewSource(seed)), p: &mprog{}, digests: map[string]*mfunc{}, maybes: map[string]*mfunc{}, gno: seed%4 == 1, small: seed%4 == 2 || seed%8 == 3}
 	helpers := g.r.Intn(4)
 	if seed%8 == 3 { // one function without structs and calls: all that SMT covers
 		helpers = 0
@@ -663,6 +753,10 @@ func randomProg(seed int64) *mprog {
 	for n := helpers; n > 0; n-- {
 		g.p.fns = append(g.p.fns, g.function(g.fresh("g")))
 	}
+	for g.short = true; more > 0; more-- {
+		g.p.fns = append(g.p.fns, g.function(g.fresh("s")))
+	}
+	g.short = false
 	f := &mfunc{name: "f", res: []*mtype{tI64}}
 	g.fn, g.vars, g.depth, g.loops = f, [][]mvar{nil}, 0, 0
 	for i, t := range []*mtype{tI64, g.pickType([]*mtype{tI64, tI64, tBool, tU8, tI32})}[:1+g.r.Intn(2)] {
@@ -693,6 +787,7 @@ func randomProg(seed int64) *mprog {
 	}
 	f.body = append(f.body, g.leave())
 	g.p.fns = append(g.p.fns, f)
+	g.p.allowOnly()
 	if !g.one(5) {
 		g.p.repair(seed)
 	}
