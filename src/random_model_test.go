@@ -678,6 +678,13 @@ type machine struct {
 	methods      map[string]*mfunc
 	heap         []*mshared // everything that `new` made
 	alarms       []string   // stops in functions that promise none
+	loops        []*mloop   // the range loops that run
+}
+
+// An mloop reads the list l, which it found at the place at.
+type mloop struct {
+	at *mval
+	l  *mlist
 }
 
 // ring says if a Ref still holds itself at the end.
@@ -1263,6 +1270,7 @@ func (m *machine) call(fn *mfunc, args []*mexpr, env *menv, fr *mframe) []mval {
 	}
 	cells := make([]*mval, len(args))
 	places := make([]func() *mval, len(args))
+	was := make([]*mlist, len(args))
 	var unlock []func()
 	for i, a := range args {
 		if r, ok := m.through(fn, i, a, env); ok {
@@ -1295,6 +1303,7 @@ func (m *machine) call(fn *mfunc, args []*mexpr, env *menv, fr *mframe) []mval {
 	for i, p := range places {
 		if p != nil {
 			cells[i] = p()
+			was[i], _ = (*cells[i]).(*mlist)
 			unlock = append(unlock, takeLock(m.holder(args[i], env, fr)))
 		}
 	}
@@ -1345,6 +1354,16 @@ func (m *machine) call(fn *mfunc, args []*mexpr, env *menv, fr *mframe) []mval {
 	}
 	for _, f := range unlock {
 		f()
+	}
+	// SPEC §4.4: a loop shows what a `mut` argument did to its list, also a new value.
+	for i, p := range places {
+		if p != nil {
+			for _, lp := range m.loops {
+				if l, ok := (*cells[i]).(*mlist); ok && lp.at == cells[i] && lp.l == was[i] {
+					lp.l = l
+				}
+			}
+		}
 	}
 	m.at = at
 	m.depth--
@@ -1463,8 +1482,11 @@ func (m *machine) stmt(s *mstmt, env *menv, fr *mframe) int {
 			}
 		}
 	case "range": // SPEC §4.4: the length is read once, a later element shows a change by the body, a new list does not
-		l := (*m.place(s.e[0], env, fr)()).(*mlist)
-		n, i := len(l.e), 0
+		at := m.place(s.e[0], env, fr)()
+		lp := &mloop{at, (*at).(*mlist)}
+		m.loops = append(m.loops, lp)
+		defer func(n int) { m.loops = m.loops[:n] }(len(m.loops) - 1)
+		n, i := len(lp.l.e), 0
 		check := func() {
 			for _, c := range s.e[1:] {
 				m.promise(c, "loop invariant failed", env.with(s.ss[0], num(int64(i))), fr)
@@ -1472,10 +1494,10 @@ func (m *machine) stmt(s *mstmt, env *menv, fr *mframe) int {
 		}
 		for check(); i < n; check() {
 			m.tick()
-			if i >= len(l.e) {
+			if i >= len(lp.l.e) {
 				panic(mstop{"out of bounds"})
 			}
-			in := env.with(s.ss[0], num(int64(i))).with(s.ss[1], mcopy(l.e[i]))
+			in := env.with(s.ss[0], num(int64(i))).with(s.ss[1], mcopy(lp.l.e[i]))
 			next := m.block(s.b[0], in, fr)
 			m.at = s
 			if next == mreturn {

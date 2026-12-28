@@ -40,6 +40,12 @@ For the same reason `cap(a[0:1])` is the room of that slice alone, not of all of
 To share, put the slice in a struct behind a `Ref[T]`, or pass it as `mut`.
 A function that writes to a slice parameter without `mut` is refused (`E103_IMMUTABLE_MUT`).
 
+### A loop shows a list that a called function replaces (SPEC §4.4)
+
+In `for _, x := range a { renew(mut a) }`, where `renew` gives its parameter a new list, the next `x`
+comes from the new list, and the program stops if that is too short. Go's loop, with `renew(&a)` and
+`*q = …`, stays with the old list. `a = …` in the loop itself does not change the loop, as in Go.
+
 ### `defer` reads its arguments at the end (SPEC §4.4)
 
 ```go

@@ -953,6 +953,25 @@ func f(n i64) i64 {
 }
 > f(1) = 1712
 
+== range-changes-through-mut
+: also when the called function gives its `mut` parameter a new value
+func renew(mut q []i64, how i64) {
+    if how == 1 { q = []i64{0, 9} }
+    if how == 2 { q = []i64{} }
+}
+func f(n i64) i64 {
+    var xs []i64 = []i64{1, 2}
+    var t i64 = 0
+    for _, x := range xs {
+        renew(mut xs, n)
+        t = t * 10 + x
+    }
+    return t
+}
+> f(0) = 12
+> f(1) = 19
+> f(2) stops
+
 == range-body-block
 : The body is a block of its own
 func f(n i64) i64 {

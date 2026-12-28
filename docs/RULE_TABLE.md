@@ -320,6 +320,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | recursion-limit | yes | - | part | refused | yes | refused | refused |
 | range-loop | yes | - | silent | silent | yes | refused | refused |
 | range-changes | yes | - | silent | silent | yes | refused | refused |
+| range-changes-through-mut | yes | - | part | part | yes | refused | refused |
 | range-body-block | yes | - | silent | silent | yes | refused | refused |
 | range-of-a-field | yes | - | silent | silent | refused | refused | refused |
 | range-gets-shorter | yes | - | part | part | yes | refused | refused |

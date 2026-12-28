@@ -215,7 +215,7 @@ Supported assignment targets (binding MUST be mutable `var` or `mut` param, othe
 - `for i, x := range xs [invariant <expr>]* [decreases <expr>]* { ... }`, also `for i := range xs` and `for range xs`: one pass for each element of a **slice**, in order. For the bytes of a `str` use `str_to_bytes(s)`, for a map `map_keys(m)`.
   - `xs` is computed once, and its length is read once, before the first pass. `i` (`i64`) and `x` are new immutable bindings in each pass; `_` leaves one out.
   - The body is a block of its own: `x := x` in it is allowed.
-  - When the body changes elements of `xs` by its name (`xs[j] = v`, `mut xs`), a later `x` shows the change. When it gives `xs` a new value, the loop still runs over the old one. A body that does both is refused (`E102_MUT_ALIAS`).
+  - When the body changes elements of `xs` by its name (`xs[j] = v`, `mut xs`), a later `x` shows the change, also when the called function gives its `mut` parameter a new value. When the body itself gives `xs` a new value (`xs = ys`), the loop still runs over the old one. A body that does both is refused (`E102_MUT_ALIAS`).
   - A call that gets a value which holds `xs` does not change the loop: with `range s.xs`, neither the elements nor the length that `s.Add(v)` changes are seen (Go shows changed elements).
   - When `xs` gets shorter through a `mut` argument or a closure while the loop reads it, reading a missing element stops the program.
   - The prover knows that `0 <= i < len(xs)` in the body. In an `invariant` or `decreases`, `i` is the number of passes done, `0` to `len(xs)`, and `x` cannot be used (`E100_UNBOUND_VAR`).
