@@ -710,6 +710,61 @@ func (c *Checker) typeContainsCap(ty TypeRef, seen map[string]bool) bool {
 	return false
 }
 
+// typeContainsFunc reports whether ty is a function/closure type or recursively contains one.
+func (c *Checker) typeContainsFunc(ty TypeRef, seen map[string]bool) bool {
+	if ty.Name == "Func" {
+		return true
+	}
+	switch ty.Name {
+	case "Slice", "Chan", "Mutex":
+		if len(ty.Inner) == 1 && ty.Inner[0] != nil {
+			return c.typeContainsFunc(*ty.Inner[0], seen)
+		}
+		if ty.DType != "" {
+			return c.typeContainsFunc(c.elemTypeFromKey(ty.DType, ty.Span), seen)
+		}
+		return false
+	case "Map":
+		if ty.DType != "" {
+			return c.typeContainsFunc(c.mapValType(ty.DType, ty.Span), seen)
+		}
+		return false
+	}
+	sn := ty.Name
+	if sn == "Ref" {
+		sn = ty.DType
+	}
+	if sd, ok := c.structs[sn]; ok {
+		if seen == nil {
+			seen = map[string]bool{}
+		}
+		if seen[sn] {
+			return false
+		}
+		seen[sn] = true
+		for _, fld := range sd.Fields {
+			if c.typeContainsFunc(fld.Type, seen) {
+				return true
+			}
+		}
+	}
+	if ed, ok := c.enums[sn]; ok {
+		if seen == nil {
+			seen = map[string]bool{}
+		}
+		if seen["enum:"+sn] {
+			return false
+		}
+		seen["enum:"+sn] = true
+		for _, v := range ed.Variants {
+			if v.HasType && c.typeContainsFunc(v.Type, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // zeroHasCap reports whether the zero value of ty holds a (forged) capability ticket.
 // Empty slices, maps and channels and nil refs hold none.
 func (c *Checker) zeroHasCap(ty TypeRef, seen map[string]bool) bool {
@@ -950,6 +1005,40 @@ func (c *Checker) collectLocalTypesBestEffort(fn *FnDecl) map[string]TypeRef {
 		localTypes[p.Name] = p.Type
 	}
 	var scanDecls func([]Stmt)
+	var scanExprClosures func(Expr)
+	scanExprClosures = func(e Expr) {
+		if e == nil {
+			return
+		}
+		switch ex := e.(type) {
+		case *FnLitExpr:
+			for _, p := range ex.Params {
+				localTypes[p.Name] = p.Type
+			}
+			scanDecls(ex.Body)
+		case *CallExpr:
+			for _, a := range ex.Args {
+				scanExprClosures(a.Expr)
+			}
+		case *BinaryExpr:
+			scanExprClosures(ex.Left)
+			scanExprClosures(ex.Right)
+		case *UnaryExpr:
+			scanExprClosures(ex.X)
+		case *FieldExpr:
+			scanExprClosures(ex.X)
+		case *IndexExpr:
+			scanExprClosures(ex.BaseExpr)
+			scanExprClosures(ex.Index)
+			for _, r := range ex.Rest {
+				scanExprClosures(r)
+			}
+		case *StructLitExpr:
+			for _, fld := range ex.Fields {
+				scanExprClosures(fld.Value)
+			}
+		}
+	}
 	scanDecls = func(stmts []Stmt) {
 		for _, st := range stmts {
 			switch s := st.(type) {
@@ -958,6 +1047,16 @@ func (c *Checker) collectLocalTypesBestEffort(fn *FnDecl) map[string]TypeRef {
 					localTypes[s.Name] = *s.Type
 				} else if ty, ok := c.inferExprTypeBestEffort(s.Init, localTypes); ok {
 					localTypes[s.Name] = ty
+				}
+				scanExprClosures(s.Init)
+			case *AssignStmt:
+				scanExprClosures(s.Value)
+			case *ExprStmt:
+				scanExprClosures(s.Expr)
+			case *ReturnStmt:
+				scanExprClosures(s.Value)
+				for _, v := range s.Values {
+					scanExprClosures(v)
 				}
 			case *MultiVarDeclStmt:
 				if ce, ok := s.Init.(*CallExpr); ok {
@@ -2455,6 +2554,27 @@ func (c *Checker) checkIfaceSatisfied(concrete TypeRef, ifaceName string, sp Spa
 					File:      c.file,
 					Span:      sp,
 					Message:   fmt.Sprintf("type %q method %q does not match interface %q: return value %d expects %s, got %s", sn, m.Name, ifaceName, i+1, formatTypeRefShort(m.RetTypes[i]), formatTypeRefShort(mfn.RetTypes[i])),
+				}
+			}
+		}
+		// Prevent capability-capturing closure smuggling through interface erasure:
+		// a capability-bearing concrete receiver could return a closure capturing its
+		// capability field, which the interface call site would then treat as untainted.
+		if c.typeContainsCap(concrete, nil) && !c.paramsHaveCap(m.Params) {
+			retHasFunc := c.typeContainsFunc(m.RetType, nil)
+			for _, rt := range m.RetTypes {
+				if c.typeContainsFunc(rt, nil) {
+					retHasFunc = true
+					break
+				}
+			}
+			if retHasFunc {
+				return &Diagnostic{
+					ErrorCode:     "E107_CAPABILITY_VIOLATION",
+					File:          c.file,
+					Span:          sp,
+					Message:       fmt.Sprintf("capability-bearing type %q cannot satisfy interface %q: method %q returns a function value without taking a capability parameter", sn, ifaceName, m.Name),
+					SuggestedEdit: "pass the required capability explicitly to the interface method instead of hiding it inside a returned closure",
 				}
 			}
 		}

@@ -251,6 +251,9 @@ static void aion_seccomp_common(uint32_t pid, uint32_t pgid) {
 #endif
     aion_sc_one_of(__NR_tgkill, 0, self_only, 1);
     aion_sc_one_of(__NR_tkill, 0, self_only, 1);
+#ifdef __NR_prlimit64
+    aion_sc_one_of(__NR_prlimit64, 0, self_only, 2);
+#endif
     // A new thread may not get new namespaces; a process may be forked only to run a program.
 #if defined(AION_SANDBOX_ALLOW_EXEC)
     aion_sc_bits(__NR_clone, 0, AION_CLONE_NEW_ANY, 0);
@@ -375,7 +378,16 @@ static void aion_seccomp_denylist(void) {
 #endif
 #ifdef __x86_64__
         __NR_mknod, __NR_iopl, __NR_ioperm, __NR_uselib, __NR_modify_ldt,
+        __NR_chmod, __NR_chown, __NR_lchown, __NR_utimes, __NR_utime, __NR_futimesat,
 #endif
+        // Landlock does not mediate metadata/xattr/timestamp syscalls, so deny them
+        // even when dir-rw is granted under exec.
+        __NR_fchmod, __NR_fchmodat, __NR_fchownat, __NR_fchown,
+#ifdef __NR_fchmodat2
+        __NR_fchmodat2,
+#endif
+        __NR_setxattr, __NR_lsetxattr, __NR_fsetxattr, __NR_removexattr, __NR_lremovexattr,
+        __NR_fremovexattr, __NR_utimensat,
 #ifndef AION_SANDBOX_ALLOW_NET
         __NR_socket, __NR_socketpair, __NR_connect, __NR_bind, __NR_listen, __NR_accept,
         __NR_accept4, __NR_sendto, __NR_recvfrom, __NR_sendmsg, __NR_recvmsg, __NR_sendmmsg,
@@ -386,15 +398,12 @@ static void aion_seccomp_denylist(void) {
         __NR_renameat,
 #endif
         __NR_mkdirat, __NR_unlinkat, __NR_symlinkat, __NR_linkat, __NR_truncate,
-        __NR_ftruncate, __NR_fchmod, __NR_fchmodat, __NR_fchownat, __NR_fchown, __NR_fallocate,
-        __NR_setxattr, __NR_lsetxattr, __NR_fsetxattr, __NR_removexattr, __NR_lremovexattr,
-        __NR_fremovexattr, __NR_utimensat, __NR_copy_file_range,
+        __NR_ftruncate, __NR_fallocate, __NR_copy_file_range,
 #ifdef __NR_renameat2
         __NR_renameat2,
 #endif
 #ifdef __x86_64__
         __NR_creat, __NR_mkdir, __NR_rmdir, __NR_unlink, __NR_rename, __NR_symlink, __NR_link,
-        __NR_chmod, __NR_chown, __NR_lchown, __NR_utimes, __NR_utime, __NR_futimesat,
 #endif
 #endif
     };

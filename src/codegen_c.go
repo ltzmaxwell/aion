@@ -66,10 +66,23 @@ static AION_NORETURN_COLD void aion_fail(const char* msg);
 static inline void aion_mem_track_add(int64_t bytes) {
     if (AION_UNLIKELY(bytes < 0)) aion_fail("negative allocation size");
     if (bytes == 0) return;
+#ifdef AION_MAX_MEM_BYTES
+    if (AION_UNLIKELY(bytes > AION_MAX_MEM_BYTES)) {
+        fprintf(stderr, "sandbox violation: memory limit exceeded (%lld > %lld bytes)\n", (long long)bytes, (long long)AION_MAX_MEM_BYTES);
+        exit(98);
+    }
+#endif
 #ifdef AION_SINGLE_THREADED
+    if (AION_UNLIKELY(bytes > INT64_MAX - aion_live_bytes)) aion_fail("allocation size overflow");
     int64_t cur = (aion_live_bytes += bytes);
 #else
+    int64_t prev = __atomic_load_n(&aion_live_bytes, __ATOMIC_RELAXED);
+    if (AION_UNLIKELY(prev < 0 || bytes > INT64_MAX - prev)) aion_fail("allocation size overflow");
     int64_t cur = __atomic_add_fetch(&aion_live_bytes, bytes, __ATOMIC_RELAXED);
+    if (AION_UNLIKELY(cur < 0)) {
+        fprintf(stderr, "sandbox violation: memory limit exceeded (overflow)\n");
+        exit(98);
+    }
 #endif
 #ifdef AION_MAX_MEM_BYTES
     if (cur > AION_MAX_MEM_BYTES) {
@@ -95,7 +108,19 @@ static inline void aion_mem_track_sub(int64_t bytes) {
 static inline void* aion_scratch_alloc(int64_t count, int64_t elem, int zero) {
     if (count < 0 || elem <= 0 || count > INT64_MAX / elem) aion_fail("allocation size overflow");
     int64_t bytes = count * elem;
+#ifdef AION_MAX_MEM_BYTES
+    if (AION_UNLIKELY(bytes > AION_MAX_MEM_BYTES)) {
+        fprintf(stderr, "sandbox violation: memory limit exceeded (%lld > %lld bytes)\n", (long long)bytes, (long long)AION_MAX_MEM_BYTES);
+        exit(98);
+    }
+#endif
+    int64_t prev = __atomic_load_n(&aion_live_bytes, __ATOMIC_RELAXED);
+    if (AION_UNLIKELY(prev < 0 || bytes > INT64_MAX - prev)) aion_fail("allocation size overflow");
     int64_t cur = __atomic_add_fetch(&aion_live_bytes, bytes, __ATOMIC_RELAXED);
+    if (AION_UNLIKELY(cur < 0)) {
+        fprintf(stderr, "sandbox violation: memory limit exceeded (overflow)\n");
+        exit(98);
+    }
 #ifdef AION_MAX_MEM_BYTES
     if (cur > AION_MAX_MEM_BYTES) {
         fprintf(stderr, "sandbox violation: memory limit exceeded (%lld > %lld bytes)\n", (long long)cur, (long long)AION_MAX_MEM_BYTES);
