@@ -1,6 +1,7 @@
 package path
 
 import "std/errors"
+import "std/utf8"
 
 // Certified zero-GC `std/path`: slash-separated POSIX/URL path operations
 // (`Clean`, `Join`, `Dir`, `Base`, `Ext`, `Split`, `IsAbs`, `Match`)
@@ -190,77 +191,63 @@ func Ext(p str) str {
 
 // --- Shell-style glob matching (Go `path.Match`) ---
 
-func match_char_class(pat str, pi i64, ch i64) (bool, i64, errors.Error) {
+// class_rune reads one end of a range of a class: the rune, the index after it, and false when the
+// pattern is malformed there.
+func class_rune(pat str, at i64) (i64, i64, bool)
+    requires at >= 0
+{
+    var i i64 = at
+    if i >= len(pat) || str_byte(pat, i) == 45 || str_byte(pat, i) == 93 {
+        return 0, i, false
+    }
+    if str_byte(pat, i) == 92 {
+        i++
+    }
+    r, w := utf8.DecodeRuneInStringAt(pat, i)
+    if w <= 0 || i >= len(pat) || w >= len(pat) - i || (r == utf8.RUNE_ERROR && w == 1) {
+        return 0, i, false
+    }
+    return r, i + w, true
+}
+
+func match_char_class(pat str, pi i64, ch i64) (bool, i64, errors.Error)
+    requires pi >= 0 && pi < len(pat)
+{
     var n i64 = len(pat)
-    if pi < 0 || pi >= n {
-        return false, 0, errors.Invalid("syntax error in pattern")
-    }
     var i i64 = pi + 1
-    if i >= n {
-        return false, i, errors.Invalid("syntax error in pattern")
-    }
     var negated bool = false
-    if str_byte(pat, i) == 94 {
+    if i < n && str_byte(pat, i) == 94 {
         negated = true
         i++
     }
     var matched bool = false
-    var nrange i64 = 0
-    for true
+    var first bool = true
+    for i < n && (first || str_byte(pat, i) != 93)
         invariant i >= 0
     {
-        if i >= n {
-            return false, i, errors.Invalid("syntax error in pattern")
+        lo, after, ok := class_rune(pat, i)
+        if !ok || after <= i || after >= n {
+            break
         }
-        if str_byte(pat, i) == 93 && nrange > 0 {
-            i++
-            if negated {
-                return !matched, i, errors.OK()
-            }
-            return matched, i, errors.OK()
-        }
-        var lo i64 = str_byte(pat, i)
-        if lo == 45 || lo == 93 {
-            return false, i, errors.Invalid("syntax error in pattern")
-        }
-        if lo == 92 {
-            i++
-            if i >= n {
-                return false, i, errors.Invalid("syntax error in pattern")
-            }
-            lo = str_byte(pat, i)
-        }
-        i++
+        i = after
         var hi i64 = lo
-        if i < n && str_byte(pat, i) == 45 {
-            i++
-            if i >= n {
-                return false, i, errors.Invalid("syntax error in pattern")
+        if str_byte(pat, i) == 45 {
+            end, after_end, end_ok := class_rune(pat, i + 1)
+            if !end_ok || after_end <= i {
+                break
             }
-            hi = str_byte(pat, i)
-            if hi == 45 || hi == 93 {
-                return false, i, errors.Invalid("syntax error in pattern")
-            }
-            if hi == 92 {
-                i++
-                if i >= n {
-                    return false, i, errors.Invalid("syntax error in pattern")
-                }
-                hi = str_byte(pat, i)
-            }
-            if hi < lo {
-                return false, i, errors.Invalid("syntax error in pattern")
-            }
-            i++
+            hi = end
+            i = after_end
         }
         if ch >= lo && ch <= hi {
             matched = true
         }
-        if nrange < 9223372036854775807 {
-            nrange++
-        }
+        first = false
     }
-    return false, i, errors.Invalid("syntax error in pattern")
+    if first || i >= n || str_byte(pat, i) != 93 {
+        return false, i, errors.Invalid("syntax error in pattern")
+    }
+    return matched != negated, i + 1, errors.OK()
 }
 
 // check_pattern reports a malformed class or a trailing backslash anywhere in the pattern.
@@ -292,27 +279,27 @@ func check_pattern(pat str) Result[Unit, errors.Error] {
     return Result[Unit, errors.Error].Ok(Unit{})
 }
 
-// match_one matches the single pattern element at p, which is not '*', against byte ch; it returns
-// the index after the element.
-func match_one(pat str, p i64, ch i64) (bool, i64) {
-    if p < 0 || p >= len(pat) {
-        return false, 0
-    }
+// match_one matches the single pattern element at p, which is not '*', against name at s; it gives
+// the indexes after both. Like Go, only a class matches '/' without naming it.
+func match_one(pat str, p i64, name str, s i64) (bool, i64, i64)
+    requires p >= 0 && p < len(pat) && s >= 0 && s < len(name)
+{
     pc := str_byte(pat, p)
+    r, w := utf8.DecodeRuneInStringAt(name, s)
+    if w <= 0 || w > len(name) - s {
+        return false, p, s
+    }
     if pc == 63 {
-        return !is_slash(ch), p + 1
+        return !is_slash(str_byte(name, s)), p + 1, s + w
     }
     if pc == 91 {
-        ok, next_p, _ := match_char_class(pat, p, ch)
-        return ok && !is_slash(ch), next_p
+        ok, next_p, _ := match_char_class(pat, p, r)
+        return ok, next_p, s + w
     }
-    if pc == 92 {
-        if p + 1 < len(pat) {
-            return str_byte(pat, p + 1) == ch, p + 2
-        }
-        return false, 0
+    if pc == 92 && p + 1 < len(pat) {
+        return str_byte(pat, p + 1) == str_byte(name, s), p + 2, s + 1
     }
-    return pc == ch, p + 1
+    return pc == str_byte(name, s), p + 1, s + 1
 }
 
 // Match is Go's path.Match: '*' and '?' do not match '/', and the whole name must match. Only the
@@ -336,10 +323,10 @@ func Match(pattern str, name str) Result[bool, errors.Error] {
                 continue
             }
             if s < len(name) {
-                ok, next_p := match_one(pattern, p, str_byte(name, s))
-                if ok && next_p > p {
+                ok, next_p, next_s := match_one(pattern, p, name, s)
+                if ok && next_p > p && next_s > s {
                     p = next_p
-                    s++
+                    s = next_s
                     continue
                 }
             }

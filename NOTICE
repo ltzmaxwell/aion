@@ -22,6 +22,11 @@ Third-Party Notices and Attributions
    The programs in `eval/gocorpus/` are translated from Go's `test/` folder,
    Copyright The Go Authors, BSD 3-Clause (`eval/gocorpus/LICENSE`).
 
+   The tables in `src/stdlib/unicode/tables.ao` are made from Go's package
+   `unicode`, Copyright The Go Authors, BSD 3-Clause (same text), which holds
+   the Unicode Character Database, Copyright Unicode, Inc., Unicode License
+   (https://www.unicode.org/license.txt).
+
 2. TweetNaCl (Public Domain)
    The embedded Ed25519 / SHA-512 C runtime primitives in
    `src/runtime_crypto.go` are adapted from TweetNaCl (Daniel J. Bernstein,

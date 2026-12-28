@@ -163,11 +163,22 @@ func DecodeRune(p []u8) (i64, i64) {
 }
 
 func DecodeRuneInStringAt(s str, pos i64) (i64, i64) {
-    return DecodeRuneAt(str_to_bytes(s), pos)
+    if pos < 0 || pos >= len(s) {
+        return RUNE_ERROR, 0
+    }
+    b := str_byte(s, pos)
+    if b < 128 {
+        return b, 1
+    }
+    var end i64 = len(s)
+    if end - pos > UTF_MAX {
+        end = pos + UTF_MAX
+    }
+    return DecodeRuneAt(str_to_bytes(str_slice(s, pos, end)), 0)
 }
 
 func DecodeRuneInString(s str) (i64, i64) {
-    return DecodeRuneAt(str_to_bytes(s), 0)
+    return DecodeRuneInStringAt(s, 0)
 }
 
 func DecodeLastRune(p []u8) (i64, i64) {
@@ -197,6 +208,26 @@ func DecodeLastRune(p []u8) (i64, i64) {
         return RUNE_ERROR, 1
     }
     return r, size
+}
+
+func DecodeLastRuneInString(s str) (i64, i64) {
+    return DecodeLastRuneInStringAt(s, len(s))
+}
+
+// DecodeLastRuneInStringAt reads the rune that ends before end.
+func DecodeLastRuneInStringAt(s str, end i64) (i64, i64) {
+    if end <= 0 || end > len(s) {
+        return RUNE_ERROR, 0
+    }
+    b := str_byte(s, end - 1)
+    if b < 128 {
+        return b, 1
+    }
+    var lo i64 = end - UTF_MAX
+    if lo < 0 {
+        lo = 0
+    }
+    return DecodeLastRune(str_to_bytes(str_slice(s, lo, end)))
 }
 
 func AppendRune(mut dst []u8, r i64) i64

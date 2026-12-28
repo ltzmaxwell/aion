@@ -1,5 +1,8 @@
 package strconv
 
+import "std/unicode"
+import "std/utf8"
+
 // Certified pure-Aion `std/strconv` package (M46, zero-GC Perceus RC, 0 leaks).
 
 func digit_value_valid(b i64) i64
@@ -136,31 +139,73 @@ func ParseHex(s str) (i64, bool) {
     return parse_digits(s, idx, 16, neg)
 }
 
-func Quote(s str) str {
-    var out []u8 = make([]u8, 0)
-    push(mut out, u8(34))
-    var i i64 = 0
-    for i < len(s) {
-        b := str_byte(s, i)
-        var esc i64 = 0
-        if b == 34 || b == 92 {
-            esc = b
-        } else if b == 10 {
-            esc = 110
-        } else if b == 9 {
-            esc = 116
-        } else if b == 13 {
-            esc = 114
-        }
-        if esc != 0 {
-            push(mut out, u8(92))
-            push(mut out, u8(esc))
-        } else {
-            push(mut out, u8(b))
-        }
-        i++
+// ESCAPED has the letters after a backslash.
+const (
+    ESCAPED = "abtnvfr"
+    FIRST_RAW = 7 // the runes 7 to 13, in this order
+)
+
+func hex_digit(d i64) u8 {
+    if d >= 0 && d <= 9 {
+        return u8(48 + d)
     }
-    push(mut out, u8(34))
+    if d >= 10 && d <= 15 {
+        return u8(87 + d)
+    }
+    return 63
+}
+
+// push_hex writes v as n hex digits.
+func push_hex(mut out []u8, v i64, n i64)
+    requires n >= 1 && n <= 8 && v >= 0
+{
+    var shift i64 = (n - 1) * 4
+    for shift >= 0
+        invariant shift <= 28
+    {
+        push(mut out, hex_digit((v >> shift) & 15))
+        shift = shift - 4
+    }
+}
+
+// Quote writes s between double quotes as Go does: what cannot be seen becomes an escape.
+func Quote(s str) str {
+    var out []u8 = []u8{34}
+    var i i64 = 0
+    for i < len(s)
+        invariant i >= 0
+    {
+        r, w := utf8.DecodeRuneInStringAt(s, i)
+        if r < 0 || w <= 0 || w > len(s) - i {
+            break
+        }
+        if r == 34 || r == 92 {
+            push(mut out, 92)
+            push(mut out, u8(r))
+        } else if r == utf8.RUNE_ERROR && w == 1 {
+            push(mut out, 92)
+            push(mut out, 120)
+            push_hex(mut out, str_byte(s, i), 2)
+        } else if unicode.IsPrint(r) {
+            _ = utf8.AppendRune(mut out, r)
+        } else {
+            push(mut out, 92)
+            if r >= FIRST_RAW && r < FIRST_RAW + len(ESCAPED) {
+                push(mut out, u8(str_byte(ESCAPED, r - FIRST_RAW)))
+            } else if r < 128 {
+                push(mut out, 120)
+                push_hex(mut out, r, 2)
+            } else if r < 65536 {
+                push(mut out, 117)
+                push_hex(mut out, r, 4)
+            } else {
+                push(mut out, 85)
+                push_hex(mut out, r, 8)
+            }
+        }
+        i = i + w
+    }
+    push(mut out, 34)
     return bytes_to_str(out)
 }
 
@@ -230,6 +275,64 @@ func FormatInt(v i64, base i64) str {
     return FormatUint(u64(v), base)
 }
 
+func lower_byte(b i64) i64 {
+    if b >= 65 && b <= 90 {
+        return b + 32
+    }
+    return b
+}
+
+// underscores_fit says whether each _ in the number s is between two digits, or after a prefix such
+// as 0x and before a digit.
+func underscores_fit(s str) bool {
+    var i i64 = 0
+    if len(s) > 0 && (str_byte(s, 0) == 43 || str_byte(s, 0) == 45) {
+        i = 1
+    }
+    var hex bool = false
+    var digit bool = false
+    var under bool = false
+    if i + 1 < len(s) && str_byte(s, i) == 48 {
+        p := lower_byte(str_byte(s, i + 1))
+        if p == 120 || p == 98 || p == 111 {
+            hex = p == 120
+            digit = true
+            i = i + 2
+        }
+    }
+    for i < len(s) {
+        c := str_byte(s, i)
+        d := base_digit_val(c)
+        if (d >= 0 && d <= 9) || (hex && d >= 0 && d <= 15) {
+            digit = true
+            under = false
+        } else if c == 95 {
+            if !digit {
+                return false
+            }
+            digit = false
+            under = true
+        } else {
+            if under {
+                return false
+            }
+            digit = false
+        }
+        i++
+    }
+    return !under
+}
+
+func without_underscores(s str) str {
+    var out []u8 = []u8{}
+    for _, b := range str_to_bytes(s) {
+        if b != 95 {
+            push(mut out, b)
+        }
+    }
+    return bytes_to_str(out)
+}
+
 func ParseInt(s str, base i64) (i64, bool) {
     var n i64 = len(s)
     if n == 0 {
@@ -246,114 +349,289 @@ func ParseInt(s str, base i64) (i64, bool) {
     if idx >= n {
         return 0, false
     }
-    var b i64 = base
-    if b == 0 {
-        b = 10
-        if str_byte(s, idx) == 48 && idx + 1 < n {
-            var p i64 = str_byte(s, idx + 1)
-            if p == 120 || p == 88 {
-                b = 16
-                idx = idx + 2
-            } else if p == 98 || p == 66 {
-                b = 2
-                idx = idx + 2
-            } else if p == 111 || p == 79 {
-                b = 8
-                idx = idx + 2
-            }
-        }
+    if base != 0 {
+        return parse_digits(s, idx, base, neg)
     }
-    return parse_digits(s, idx, b, neg)
+    // Base 0 reads what a Go number literal can be: a prefix, and _ between digits.
+    if !underscores_fit(s) {
+        return 0, false
+    }
+    t := without_underscores(s)
+    if idx >= len(t) {
+        return 0, false
+    }
+    if str_byte(t, idx) != 48 || idx + 1 == len(t) {
+        return parse_digits(t, idx, 10, neg)
+    }
+    p := lower_byte(str_byte(t, idx + 1))
+    if p == 120 {
+        return parse_digits(t, idx + 2, 16, neg)
+    }
+    if p == 98 {
+        return parse_digits(t, idx + 2, 2, neg)
+    }
+    if p == 111 {
+        return parse_digits(t, idx + 2, 8, neg)
+    }
+    return parse_digits(t, idx + 1, 8, neg)
 }
 
 func FormatFloat(v f64) str {
     return f64_to_str(v)
 }
 
-func ParseFloat(s str) (f64, bool) {
-    var n i64 = len(s)
-    if n == 0 {
-        return 0.0, false
-    }
-    var i i64 = 0
-    if str_byte(s, i) == 43 || str_byte(s, i) == 45 {
-        i++
-    }
-    var has_digit bool = false
-    for i < n && str_byte(s, i) >= 48 && str_byte(s, i) <= 57 {
-        has_digit = true
-        i++
-    }
-    if i < n && str_byte(s, i) == 46 {
-        i++
-        for i < n && str_byte(s, i) >= 48 && str_byte(s, i) <= 57 {
-            has_digit = true
-            i++
+// skip_digits gives the first index from i on that holds no digit of the base and no _.
+func skip_digits(s str, from i64, base i64) i64
+    requires from >= 0 && from <= len(s)
+    ensures result >= from && result <= len(s)
+{
+    var i i64 = from
+    for i < len(s)
+        invariant i >= from && i <= len(s)
+    {
+        d := base_digit_val(str_byte(s, i))
+        if str_byte(s, i) != 95 && (d < 0 || d >= base) {
+            break
         }
+        i++
     }
-    if !has_digit {
-        return 0.0, false
+    return i
+}
+
+// float_syntax says whether s is a decimal or hexadecimal floating-point number as Go writes it.
+func float_syntax(s str) bool {
+    n := len(s)
+    var i i64 = 0
+    if n > 0 && (str_byte(s, 0) == 43 || str_byte(s, 0) == 45) {
+        i = 1
     }
-    if i < n && (str_byte(s, i) == 101 || str_byte(s, i) == 69) {
+    var base i64 = 10
+    var exponent i64 = 101
+    if i + 2 < n && str_byte(s, i) == 48 && lower_byte(str_byte(s, i + 1)) == 120 {
+        base = 16
+        exponent = 112
+        i = i + 2
+    }
+    whole := skip_digits(s, i, base)
+    var digits i64 = len(without_underscores(str_slice(s, i, whole)))
+    i = whole
+    if i < n && str_byte(s, i) == 46 {
+        end := skip_digits(s, i + 1, base)
+        if digits == 0 {
+            digits = len(without_underscores(str_slice(s, i + 1, end)))
+        }
+        i = end
+    }
+    if digits == 0 {
+        return false
+    }
+    if i < n && lower_byte(str_byte(s, i)) == exponent {
         i++
         if i < n && (str_byte(s, i) == 43 || str_byte(s, i) == 45) {
             i++
         }
-        var edig bool = false
-        for i < n && str_byte(s, i) >= 48 && str_byte(s, i) <= 57 {
-            edig = true
-            i++
+        if i >= n || str_byte(s, i) < 48 || str_byte(s, i) > 57 {
+            return false
         }
-        if !edig {
-            return 0.0, false
-        }
+        i = skip_digits(s, i, 10)
+    } else if base == 16 {
+        return false
     }
-    if i != n {
+    return i == n && underscores_fit(s)
+}
+
+// is_word says whether s from i on is the word w, in any case.
+func is_word(s str, from i64, w str) bool
+    requires from >= 0 && from <= len(s)
+{
+    if len(s) - from != len(w) {
+        return false
+    }
+    var i i64 = 0
+    for i < len(w)
+        invariant i >= 0
+    {
+        if lower_byte(str_byte(s, from + i)) != str_byte(w, i) {
+            return false
+        }
+        i++
+    }
+    return true
+}
+
+// ParseFloat reads a number as Go's strconv.ParseFloat(s, 64) does, also "Inf", "Infinity" and
+// "NaN"; it gives false for a malformed text and for a number too large for an f64.
+func ParseFloat(s str) (f64, bool) {
+    if is_word(s, 0, "nan") {
+        return f64_nan(), true
+    }
+    var signed i64 = 0
+    if len(s) > 0 && (str_byte(s, 0) == 43 || str_byte(s, 0) == 45) {
+        signed = 1
+    }
+    if is_word(s, signed, "inf") || is_word(s, signed, "infinity") {
+        if signed == 1 && str_byte(s, 0) == 45 {
+            return f64_inf(-1), true
+        }
+        return f64_inf(1), true
+    }
+    if !float_syntax(s) {
         return 0.0, false
     }
-    v := str_to_f64(s)
+    v := str_to_f64(without_underscores(s))
     if f64_is_inf(v) {
         return 0.0, false
     }
     return v, true
 }
 
-func Unquote(s str) (str, bool) {
-    var n i64 = len(s)
-    if n < 2 || str_byte(s, 0) != 34 || str_byte(s, n - 1) != 34 {
-        return "", false
+// digits_at reads n digits of base 8 or 16 at i, before end; -1 if one is missing.
+func digits_at(s str, i i64, end i64, n i64, base i64) i64
+    requires i >= 0 && end >= 0 && end <= len(s) && n >= 0 && n <= 8 && base >= 2 && base <= 16
+    ensures result >= -1
+    ensures result < 0 || n <= end - i
+{
+    if end - i < n {
+        return -1
     }
-    var out []u8 = make([]u8, 0)
-    var i i64 = 1
-    for i < n - 1 {
-        var b i64 = str_byte(s, i)
-        if b == 92 {
-            i++
-            if i >= n - 1 {
-                return "", false
-            }
-            var esc i64 = str_byte(s, i)
-            if esc == 34 {
-                push(mut out, u8(34))
-            } else if esc == 92 {
-                push(mut out, u8(92))
-            } else if esc == 110 {
-                push(mut out, u8(10))
-            } else if esc == 116 {
-                push(mut out, u8(9))
-            } else if esc == 114 {
-                push(mut out, u8(13))
-            } else {
-                return "", false
-            }
-            i++
-            continue
+    var v i64 = 0
+    var k i64 = 0
+    for k < n
+        invariant k >= 0 && k <= n && v >= 0
+    {
+        d := digit_value(str_byte(s, i + k))
+        if d < 0 || d >= base || v > 0xFFFFFFF {
+            return -1
         }
-        if b == 34 {
+        v = v * base + d
+        k++
+    }
+    return v
+}
+
+func digit_value(c i64) i64 {
+    if c >= 48 && c <= 57 {
+        return c - 48
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55
+    }
+    return -1
+}
+
+// unescape reads the escape after the backslash before i and writes what it stands for.
+// It gives the place after the escape, or -1.
+func unescape(s str, i i64, end i64, quote i64, mut out []u8) i64
+    requires i >= 0 && end >= 0 && end <= len(s)
+    ensures result >= -1
+{
+    if i >= end {
+        return -1
+    }
+    c := str_byte(s, i)
+    if c == 92 || c == quote {
+        push(mut out, u8(c))
+        return i + 1
+    }
+    var k i64 = 0
+    for k < 7 && k < len(ESCAPED)
+        invariant k >= 0
+    {
+        if str_byte(ESCAPED, k) == c {
+            push(mut out, u8(FIRST_RAW + k))
+            return i + 1
+        }
+        k++
+    }
+    if c >= 48 && c <= 55 {
+        v := digits_at(s, i, end, 3, 8)
+        if v < 0 || v > 255 {
+            return -1
+        }
+        push(mut out, u8(v))
+        return i + 3
+    }
+    if c == 120 {
+        v := digits_at(s, i + 1, end, 2, 16)
+        if v < 0 || v > 255 {
+            return -1
+        }
+        push(mut out, u8(v))
+        return i + 3
+    }
+    if c != 117 && c != 85 {
+        return -1
+    }
+    var n i64 = 4
+    if c == 85 {
+        n = 8
+    }
+    v := digits_at(s, i + 1, end, n, 16)
+    if !utf8.ValidRune(v) {
+        return -1
+    }
+    _ = utf8.AppendRune(mut out, v)
+    return i + 1 + n
+}
+
+// unquote_raw reads a text between back quotes: no escapes, and carriage returns are left out.
+func unquote_raw(s str) (str, bool) {
+    var out []u8 = []u8{}
+    var i i64 = 1
+    for i < len(s) - 1 {
+        c := str_byte(s, i)
+        if c == 96 {
             return "", false
         }
-        push(mut out, u8(b))
+        if c != 13 {
+            push(mut out, u8(c))
+        }
         i++
+    }
+    return bytes_to_str(out), true
+}
+
+// Unquote reads a Go string or character literal, as Go's strconv.Unquote does.
+func Unquote(s str) (str, bool) {
+    end := len(s) - 1
+    if end < 1 || str_byte(s, 0) != str_byte(s, end) {
+        return "", false
+    }
+    quote := str_byte(s, 0)
+    if quote == 96 {
+        return unquote_raw(s)
+    }
+    if quote != 34 && quote != 39 {
+        return "", false
+    }
+    var out []u8 = []u8{}
+    var i i64 = 1
+    var count i64 = 0
+    for i < end
+        invariant i >= 0
+    {
+        r, w := utf8.DecodeRuneInStringAt(s, i)
+        if w <= 0 || w > end - i || r == quote || r == 10 {
+            return "", false
+        }
+        if r == 92 {
+            i = unescape(s, i + 1, end, quote, mut out)
+            if i < 0 {
+                return "", false
+            }
+        } else {
+            _ = utf8.AppendRune(mut out, r)
+            i = i + w
+        }
+        if count < 2 {
+            count++
+        }
+    }
+    if quote == 39 && count != 1 {
+        return "", false
     }
     return bytes_to_str(out), true
 }

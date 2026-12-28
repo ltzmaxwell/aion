@@ -95,7 +95,25 @@ func Encode(src []u8) str {
     return bytes_to_str(out)
 }
 
-func Decode(s str) ([]u8, bool) {
+// without_line_ends leaves out \r and \n, which Go's decoder does not look at either.
+func without_line_ends(s str) str {
+    var out []u8 = []u8{}
+    var found bool = false
+    for _, b := range str_to_bytes(s) {
+        if b == 10 || b == 13 {
+            found = true
+        } else {
+            push(mut out, b)
+        }
+    }
+    if !found {
+        return s
+    }
+    return bytes_to_str(out)
+}
+
+func Decode(text str) ([]u8, bool) {
+    s := without_line_ends(text)
     var n i64 = len(s)
     if (n % 4) != 0 {
         return make([]u8, 0), false
