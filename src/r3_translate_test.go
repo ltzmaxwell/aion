@@ -1383,6 +1383,79 @@ func TestSMTExportStopsAtTooLargeFormula(t *testing.T) {
 	}
 }
 
+// A method with a struct receiver stops when the Ref behind the interface is nil.
+func TestR3NilRefBehindInterface(t *testing.T) {
+	t.Parallel()
+	const types = `
+type I interface { get() i64 }
+type C struct { v i64 }
+type D struct { v i64 }
+func (c Ref[C]) get() i64 { if c == nil { return -1 }
+    return c.v }
+func (d D) get() i64 { return d.v }
+func pass(i I) i64 { return i.get() }
+`
+	r3Accept(t, "takes_the_ref", types+`func f(c Ref[C]) i64 { return pass(c) }
+func main() { print_i64(f(nil)) }`)
+	r3Accept(t, "not_nil", types+`func f(d Ref[D]) i64 requires d != nil { var i I = d
+    return i.get() }
+func main() { print_i64(f(new(D{v: 1}))) }`)
+	for name, body := range map[string]string{
+		"variable": "{ var i I = d\n    return i.get() }", "argument": "{ return pass(d) }",
+	} {
+		r3Reject(t, name, "Precondition of function __aion_box", types+"func f(d Ref[D]) i64 "+body+"\nfunc main() { print_i64(f(nil)) }")
+	}
+}
+
+// A function that only returns new objects needs no `ensures result != nil`.
+func TestR3NewObjectIsNotNil(t *testing.T) {
+	t.Parallel()
+	const types = `
+type I interface { get() i64 }
+type D struct { v i64 }
+func (d D) get() i64 { return d.v }
+func pass(i I) i64 { return i.get() }
+func mk(v i64) Ref[D] { if v < 0 { return new(D{v: 0}) }
+    return new(D{v: v}) }
+func mk2(v i64) Ref[D] { return mk(v) }
+func maybe(v i64) Ref[D] { if v < 0 { return nil }
+    return new(D{v: v}) }
+func maybe2(v i64) Ref[D] { return maybe(v) }
+func loop(v i64) Ref[D] { if v < 0 { return loop(v + 1) }
+    return new(D{v: v}) }
+`
+	const main = "\nfunc main() { print_i64(f(1)) }"
+	r3Accept(t, "new", types+"func f(n i64) i64 { x := mk2(n)\n    y := pass(x)\n    if y == x.get() { return y }\n    return 0 }"+main)
+	for _, fn := range []string{"maybe", "maybe2"} {
+		r3Reject(t, fn, "x != null", types+"func f(n i64) i64 { x := "+fn+"(n)\n    return pass(x) }"+main)
+	}
+}
+
+func TestNilRefBehindInterfaceRuns(t *testing.T) {
+	runsWith(t, `
+type S struct { v i64 }
+type I interface { M(x i64) i64 }
+type J interface { N() i64 }
+func (p Ref[S]) M(x i64) i64 { if p == nil { return x }
+    return p.v }
+func (p mut Ref[S]) N() i64 { if p == nil { return 8 }
+    p.v += 1
+    return p.v }
+func call(i I) i64 { return i.M(3) }
+func main() {
+    var p Ref[S] = nil
+    print_i64(call(p))
+    var j J = p
+    print_i64(j.N())
+    var k I = p
+    k = new(S{v: 5})
+    print_i64(k.M(1))
+    k = p
+    var all []I = []I{k, new(S{v: 6})}
+    for _, x := range all { print_i64(x.M(2)) }
+}`, "38526")
+}
+
 // `_ = y` in a closure writes no variable, also where a pattern outside has a `_`.
 func TestClosureDropsAValueUnderAPattern(t *testing.T) {
 	runsWith(t, `

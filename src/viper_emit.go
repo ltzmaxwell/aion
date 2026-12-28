@@ -1818,6 +1818,9 @@ func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool)
 				for _, cl := range g.refReturnPermClauses(fn, fn.RetType, "res0") {
 					fmt.Fprintf(buf, "  ensures %s\n", cl)
 				}
+				if g.alwaysNew(fn, map[string]bool{}) {
+					fmt.Fprintf(buf, "  ensures res0 != null\n")
+				}
 			}
 			for _, cl := range g.valueTypeBoundsClauses(fn.RetType, "res0") {
 				fmt.Fprintf(buf, "  ensures %s\n", cl)
@@ -5506,9 +5509,14 @@ func (g *vipergen) boxInterfaceVal(val string, srcTy TypeRef, ifaceName string) 
 	dstVTy := viperIfaceType(ifaceName)
 	g.needDomains[dstVTy] = true
 	sname := fmt.Sprintf("__aion_box_%s_to_%s", viperTypeTag(srcVTy), viperSanitizeRaw(ifaceName))
+	var requires []string
+	if srcVTy == "Ref" && g.ifaceReadsStruct(srcTy.DType, g.ifaces[ifaceName]) {
+		sname, requires = "__aion_box_set_Ref_to_"+viperSanitizeRaw(ifaceName), []string{"_v != null"} // the call would stop
+	}
 	g.ensureStub(viperStubDecl{
 		name:     sname,
 		isPureFn: true,
+		requires: requires,
 		params:   []viperTypedParam{{name: "_v", vtype: srcVTy}},
 		returns:  []viperTypedParam{{name: "_r", vtype: dstVTy}},
 	})

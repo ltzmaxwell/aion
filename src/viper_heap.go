@@ -317,6 +317,23 @@ func (g *vipergen) refReturnPermClauses(fn *FnDecl, rt TypeRef, rn string) []str
 	return g.refParamPermClauses(Param{Type: rt, Mode: ModeMut}, rn)
 }
 
+// alwaysNew reports whether every return of fn gives `new(…)` or the result of such a function, so that
+// callers need no `ensures result != nil`. Viper proves the clause like any other.
+func (g *vipergen) alwaysNew(fn *FnDecl, seen map[string]bool) bool {
+	if fn == nil || seen[fn.Name] {
+		return false
+	}
+	seen[fn.Name] = true
+	some, all := false, true
+	astWalk{stmt: func(st Stmt) {
+		if r, ok := st.(*ReturnStmt); ok {
+			c, call := r.Value.(*CallExpr)
+			some, all = true, all && call && (c.Callee == "new" || g.alwaysNew(g.funcs[c.Callee], seen))
+		}
+	}}.stmts(fn.Body)
+	return some && all
+}
+
 // emitNewRef lowers `new(T{...})` into a Viper `new(...)` heap allocation and initializes all fields.
 func (g *vipergen) emitNewRef(buf *bytes.Buffer, ind string, ex *CallExpr) (string, TypeRef) {
 	if len(ex.Args) != 1 {

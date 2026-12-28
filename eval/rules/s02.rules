@@ -628,6 +628,29 @@ func f(a i64) i64 {
 > f(7) = 7
 > f(0) stops "nil interface method call"
 
+== nil-ref-behind-interface
+: A `Ref` that is `nil` may stand behind an interface, as in Go
+type I interface { get() i64 }
+type C struct { v i64 }
+type D struct { v i64 }
+func (c Ref[C]) get() i64 {
+    if c == nil { return -1 }
+    return c.v
+}
+func (d D) get() i64 { return d.v }
+func f(a i64) i64 {
+    var c Ref[C] = nil
+    var d Ref[D] = nil
+    if a == 1 { c = new(C{v: a}) }
+    var i I = c
+    if a == 2 { i = d }
+    return i.get()
+}
+> f(0) = -1
+> f(1) = 1
+> f(2) stops "nil Ref[T] dereference"
+~ gno: f(2) stops with Gno's own message, and only because get reads a field
+
 == nil-func-call
 type B struct { g func(i64) i64 }
 func add1(x i64) i64 { return x + 1 }
