@@ -1,0 +1,47 @@
+// Translated by src/go2ao from Go's test/ken/ptrvar.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type x2 struct {
+    a i64
+    b i64
+    c i64
+    d i64
+}
+type go_S1 struct {
+    a i64
+    b i64
+    c i64
+    d x2
+}
+func main() {
+    var g1 Ref[x2] = new(x2{})
+    var g2 Ref[go_S1] = new(go_S1{})
+    var x i64 = 0
+    var s1 Ref[x2] = nil
+    var s2 Ref[go_S1] = nil
+    s1 = g1
+    s2 = g2
+    s1.a = 1
+    s1.b = 2
+    s1.c = 3
+    s1.d = 5
+    s2.a = 7
+    s2.b = 11
+    s2.c = 13
+    s2.d.a = 17
+    s2.d.b = 19
+    s2.d.c = 23
+    s2.d.d = 20
+    if ((s2.d.c != 23)) {
+        print_str(i64_to_str(1))
+        assert(false, "panic")
+    }
+    if ((g2.d.c != 23)) {
+        print_str(i64_to_str(2))
+        assert(false, "panic")
+    }
+    x = ((((((((((s1.a + s1.b) + s1.c) + s1.d) + s2.a) + s2.b) + s2.c) + s2.d.a) + s2.d.b) + s2.d.c) + s2.d.d)
+    if ((x != 121)) {
+        print_str(i64_to_str(x))
+        assert(false, "panic")
+    }
+}

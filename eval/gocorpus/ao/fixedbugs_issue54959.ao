@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue54959.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var p Ref[go_Box[i64]] = nil
+    _ = p
+    var i Ref[go_Box[i64]] = new(go_Box[i64]{V: 0})
+    p = i
+    func() {
+        var go_t1 Ref[go_Box[i64]] = i
+        go_t1.V = (i.V + 1)
+    }()
+}
+
+type go_Box[T any] struct {
+    V T
+}

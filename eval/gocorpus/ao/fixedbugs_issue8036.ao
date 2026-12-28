@@ -1,0 +1,32 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue8036.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type T struct {
+    X Ref[go_Box[i64]]
+    Y Ref[go_Box[i64]]
+    Z Ref[go_Box[i64]]
+}
+func G() []u64 {
+    var t []u64 = make([]u64, 3)
+    t[0] = 1
+    t[1] = 2
+    t[2] = 3
+    return t
+}
+func F() T {
+    var v_t1 T = T{}
+    v_t1.X = newint()
+    v_t1.Y = v_t1.X
+    v_t1.Z = v_t1.Y
+    return v_t1
+}
+func newint() Ref[go_Box[i64]] {
+    return nil
+}
+func main() {
+    G()
+    F()
+}
+
+type go_Box[T any] struct {
+    V T
+}

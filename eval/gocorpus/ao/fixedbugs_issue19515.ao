@@ -1,0 +1,36 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue19515.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type VScrollPanel struct {
+    x i64
+    y i64
+}
+type Color struct {
+    R f32
+    G f32
+    B f32
+    A f32
+}
+type Paint struct {
+    xform []f32
+    feather f32
+    innerColor Color
+    outerColor Color
+}
+func maxF(a f32, b f32) f32 {
+    if (a > b) {
+        return 0.0
+    }
+    return 1.0
+}
+func BoxGradient(v_x1 f32, v_y1 f32, w f32, h f32, f f32, iColor Color, oColor Color) Paint {
+    return Paint{xform: []f32{9.0, 0.0, 0.0, 0.0, v_x1, v_y1}, feather: maxF(1.0, f), innerColor: iColor, outerColor: oColor}
+}
+func (v Ref[VScrollPanel]) Draw() {
+    var v_x2 f32 = f32(v.x)
+    var v_y2 f32 = f32(v.y)
+    BoxGradient(((v_x2 + v_x2) - 2.0), (v_y2 - 1.0), 0.0, 0.0, 0.0, Color{}, Color{})
+    BoxGradient(((v_x2 + v_y2) - 2.0), (v_y2 - 1.0), 0.0, 0.0, 0.0, Color{}, Color{})
+}
+func main() {
+}

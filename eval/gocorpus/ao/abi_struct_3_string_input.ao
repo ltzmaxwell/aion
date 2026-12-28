@@ -1,0 +1,25 @@
+// Translated by src/go2ao from Go's test/abi/struct_3_string_input.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type toobig struct {
+    a str
+    b str
+    c str
+}
+func H(x toobig) str {
+    return ((((x.a + " ") + x.b) + " ") + x.c)
+}
+func main() {
+    var v_sink1 Ref[go_Box[str]] = nil
+    _ = v_sink1
+    var s str = H(toobig{a: "Hello", b: "there,", c: "World"})
+    gotVsWant(s, "Hello there, World")
+}
+func gotVsWant(got str, want str) {
+    if (got != want) {
+        print_str(("FAIL, got " + got + ", wanted " + want + "\n"))
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}

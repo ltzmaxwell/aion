@@ -1,0 +1,20 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue39651.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(x f64, y f64, mut a Ref[go_Box[bool]], mut b Ref[go_Box[bool]], mut r Ref[go_Box[i64]]) {
+    a.V = (x < y)
+    r.V = i64(x)
+    b.V = (x == y)
+}
+func main() {
+    var v_a1 Ref[go_Box[bool]] = new(go_Box[bool]{V: false})
+    var v_b1 Ref[go_Box[bool]] = new(go_Box[bool]{V: false})
+    var v_r1 Ref[go_Box[i64]] = new(go_Box[i64]{V: 0})
+    f(1.0, 1.0, mut v_a1, mut v_b1, mut v_r1)
+    if (v_a1.V || !(v_b1.V)) {
+        assert(false, "panic: comparison incorrect")
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}

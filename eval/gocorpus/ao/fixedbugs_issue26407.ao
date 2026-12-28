@@ -1,0 +1,42 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue26407.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    poison()
+    v_test1()
+}
+func poison() {
+    var large []u64 = make([]u64, 256)
+    for go_t1 := range large {
+        var i i64 = go_t1
+        large[i] = 1
+    }
+    use(large[:])
+}
+func v_test1() {
+    var a Ref[go_Box[i64]] = new(go_Box[i64]{V: 2})
+    var x Ref[go_Box[Ref[go_Box[i64]]]] = new(go_Box[Ref[go_Box[i64]]]{V: a})
+    if (x.V != compare(x)) {
+        assert(false, "panic: not possible")
+    }
+}
+func compare(v_x1 Ref[go_Box[Ref[go_Box[i64]]]]) Ref[go_Box[i64]] {
+    var y Ref[go_Box[Ref[go_Box[i64]]]] = new(go_Box[Ref[go_Box[i64]]]{V: nil})
+    if (v_x1 == y) {
+        assert(false, "panic: not possible")
+    }
+    grow()
+    if (v_x1 == y) {
+        assert(false, "panic: not possible")
+    }
+    return v_x1.V
+}
+func grow() {
+    var v_large1 []u64 = make([]u64, 65536)
+    use(v_large1[:])
+}
+func use(go_t3 []u64) {
+}
+
+type go_Box[T any] struct {
+    V T
+}

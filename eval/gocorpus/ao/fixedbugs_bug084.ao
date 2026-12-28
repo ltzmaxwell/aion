@@ -1,0 +1,23 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug084.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type Service struct {
+    rpc []i64
+}
+func (s Ref[Service]) Serve(a i64) {
+    if (a != 1234) {
+        print_str(i64_to_str(a) + " not 1234\n")
+        assert(false, "panic: fail")
+    }
+}
+func main() {
+    var arith Service = Service{rpc: make([]i64, 2)}
+    _ = arith
+    var c Chan[str] = make(Chan[str])
+    var v_a1 Ref[Service] = new(Service{rpc: make([]i64, 2)})
+    var go_t2 Ref[Service] = v_a1
+    _ = thread_spawn(func() i64 {
+        go_t2.Serve(1234)
+        return 0
+    })
+    _ = c
+}

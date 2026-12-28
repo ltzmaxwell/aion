@@ -1,0 +1,26 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue14591.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f() (Ref[go_Box[[]i64]], Ref[go_Box[[]i64]]) {
+    var r Ref[go_Box[[]i64]] = nil
+    var s Ref[go_Box[[]i64]] = nil
+    r = new(go_Box[[]i64]{V: []i64{48, 49, 50, 51}})
+    s = new(go_Box[[]i64]{V: []i64{64, 65, 66, 67}})
+    return r, s
+}
+func main() {
+    go_t3, go_t4 := f()
+    var v_r1 Ref[go_Box[[]i64]] = go_t3
+    var v_s1 Ref[go_Box[[]i64]] = go_t4
+    if (v_r1.V[1] != 49) {
+        _ = v_r1.V[1]
+        print_str(("bad r[1], want 0x31 got " + "<go2ao: verb x>" + "\n"))
+    }
+    if (v_s1.V[1] != 65) {
+        _ = v_s1.V[1]
+        print_str(("bad s[1], want 0x41 got " + "<go2ao: verb x>" + "\n"))
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}

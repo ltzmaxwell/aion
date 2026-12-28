@@ -1,0 +1,22 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue15013.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func F1(p Ref[go_Box[i64]], a []Ref[go_Box[i64]]) (i64, Ref[go_Box[i64]]) {
+    if (p == nil) {
+        return F2(), a[0]
+    }
+    return 0, a[0]
+}
+func F2() i64 {
+    var i0 Ref[go_Box[i64]] = new(go_Box[i64]{V: 0})
+    var i1 Ref[go_Box[i64]] = new(go_Box[i64]{V: 0})
+    go_t1, _ := F1(i0, []Ref[go_Box[i64]]{i1})
+    var v_a1 i64 = go_t1
+    return v_a1
+}
+func main() {
+}
+
+type go_Box[T any] struct {
+    V T
+}

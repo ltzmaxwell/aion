@@ -1,0 +1,236 @@
+// Translated by src/go2ao from Go's test/ken/rob2.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type Atom struct {
+    v_str1 str
+    integer i64
+    next Ref[Slist]
+}
+type List struct {
+    car Ref[Slist]
+    cdr Ref[Slist]
+}
+type Slist struct {
+    isatom bool
+    isstring bool
+    atom Atom
+    list List
+}
+const nilchar = 0
+func (this Ref[Slist]) Car() Ref[Slist] {
+    return this.list.car
+}
+func (v_this1 Ref[Slist]) Cdr() Ref[Slist] {
+    return v_this1.list.cdr
+}
+func (v_this2 Ref[Slist]) String() str {
+    return v_this2.atom.v_str1
+}
+func (v_this3 Ref[Slist]) Integer() i64 {
+    return v_this3.atom.integer
+}
+func (slist Ref[Slist]) Free() {
+    if (slist == nil) {
+        return
+    }
+    if slist.isatom {
+    } else {
+        slist.Car().Free()
+        slist.Cdr().Free()
+    }
+}
+const EOF i64 = -1
+func main() {
+    var token i64 = 0
+    var input str = ""
+    var tokenbuf []u8 = make([]u8, 100)
+    var peekc i64 = (-1)
+    var lineno i32 = 1
+    var inputindex i64 = 0
+    var tokenlen i64 = 0
+    var v_list1 Ref[Slist] = nil
+    OpenFile(mut token, mut peekc, mut lineno, mut input, mut inputindex, mut tokenbuf, mut tokenlen)
+    for true {
+        v_list1 = Parse(input, mut token, mut peekc, mut lineno, mut inputindex, mut tokenbuf, mut tokenlen)
+        if (v_list1 == nil) {
+            break
+        }
+        var r str = v_list1.Print()
+        v_list1.Free()
+        if (r != "(defn foo (add 12 34))") {
+            print_str(r)
+            assert(false, "panic")
+        }
+        break
+    }
+}
+func (v_slist1 Ref[Slist]) PrintOne(doparen bool) str {
+    if (v_slist1 == nil) {
+        return ""
+    }
+    var v_r1 str = ""
+    if v_slist1.isatom {
+        if v_slist1.isstring {
+            v_r1 = v_slist1.String()
+        } else {
+            v_r1 = (i64_to_str(v_slist1.Integer()))
+        }
+    } else {
+        if doparen {
+            v_r1 = (v_r1 + "(")
+        }
+        v_r1 = (v_r1 + v_slist1.Car().PrintOne(true))
+        if (v_slist1.Cdr() != nil) {
+            v_r1 = (v_r1 + " ")
+            v_r1 = (v_r1 + v_slist1.Cdr().PrintOne(false))
+        }
+        if doparen {
+            v_r1 = (v_r1 + ")")
+        }
+    }
+    return v_r1
+}
+func (v_slist2 Ref[Slist]) Print() str {
+    return v_slist2.PrintOne(true)
+}
+func Get(input str, mut peekc i64, mut lineno i32, mut inputindex i64) i64 {
+    var c i64 = 0
+    if (peekc >= 0) {
+        c = peekc
+        peekc = (-1)
+    } else {
+        c = i64(u8(input[inputindex]))
+        inputindex = (inputindex + 1)
+        if (c == 10) {
+            lineno = (lineno + 1)
+        }
+        if (c == nilchar) {
+            inputindex = (inputindex - 1)
+            c = EOF
+        }
+    }
+    return c
+}
+func WhiteSpace(v_c1 i64) bool {
+    return ((((v_c1 == 32) || (v_c1 == 9)) || (v_c1 == 13)) || (v_c1 == 10))
+}
+func NextToken(input str, mut token i64, mut peekc i64, mut lineno i32, mut inputindex i64, mut tokenbuf []u8, mut tokenlen i64) {
+    var i i64 = 0
+    var v_c2 i64 = 0
+    tokenbuf[0] = nilchar
+    v_c2 = Get(input, mut peekc, mut lineno, mut inputindex)
+    for WhiteSpace(v_c2) {
+        v_c2 = Get(input, mut peekc, mut lineno, mut inputindex)
+    }
+    switch v_c2 {
+    case EOF:
+        token = EOF
+    case 40, 41:
+        token = v_c2
+        break
+    default:
+        i = 0
+        for (i < (100 - 1)) {
+            tokenbuf[i] = u8(v_c2)
+            i = (i + 1)
+            v_c2 = Get(input, mut peekc, mut lineno, mut inputindex)
+            if (v_c2 == EOF) {
+                break
+            }
+            if (WhiteSpace(v_c2) || (v_c2 == 41)) {
+                peekc = v_c2
+                break
+            }
+        }
+        if (i >= (100 - 1)) {
+            assert(false, "panic: atom too long\n")
+        }
+        tokenlen = i
+        tokenbuf[i] = nilchar
+        if ((48 <= tokenbuf[0]) && (tokenbuf[0] <= 57)) {
+            token = 48
+        } else {
+            token = 65
+        }
+    }
+}
+func Expect(v_c3 i64, input str, mut token i64, mut peekc i64, mut lineno i32, mut inputindex i64, mut tokenbuf []u8, mut tokenlen i64) {
+    if (token != v_c3) {
+        print_str("parse error: expected " + i64_to_str(v_c3) + "\n")
+        assert(false, "panic: parse")
+    }
+    NextToken(input, mut token, mut peekc, mut lineno, mut inputindex, mut tokenbuf, mut tokenlen)
+}
+func ParseList(input str, mut token i64, mut peekc i64, mut lineno i32, mut inputindex i64, mut tokenbuf []u8, mut tokenlen i64) Ref[Slist] {
+    var v_slist3 Ref[Slist] = nil
+    var retval Ref[Slist] = nil
+    v_slist3 = new(Slist{})
+    v_slist3.list.car = nil
+    v_slist3.list.cdr = nil
+    v_slist3.isatom = false
+    v_slist3.isstring = false
+    retval = v_slist3
+    for true {
+        v_slist3.list.car = Parse(input, mut token, mut peekc, mut lineno, mut inputindex, mut tokenbuf, mut tokenlen)
+        if ((token == 41) || (token == EOF)) {
+            break
+        }
+        v_slist3.list.cdr = new(Slist{})
+        v_slist3 = v_slist3.list.cdr
+    }
+    return retval
+}
+func atom(v_i1 i64, token i64, tokenbuf []u8, tokenlen i64) Ref[Slist] {
+    var v_slist4 Ref[Slist] = nil
+    v_slist4 = new(Slist{})
+    if (token == 48) {
+        v_slist4.atom.integer = v_i1
+        v_slist4.isstring = false
+    } else {
+        v_slist4.atom.v_str1 = bytes_to_str(tokenbuf[0:tokenlen])
+        v_slist4.isstring = true
+    }
+    v_slist4.isatom = true
+    return v_slist4
+}
+func atoi(tokenbuf []u8, tokenlen i64) i64 {
+    var v i64 = 0
+    var v_i2 i64 = 0
+    for (((v_i2 < tokenlen) && (48 <= tokenbuf[v_i2])) && (tokenbuf[v_i2] <= 57)) {
+        v = ((10 * v) + i64((tokenbuf[v_i2] - 48)))
+        v_i2 = (v_i2 + 1)
+    }
+    return v
+}
+func Parse(input str, mut token i64, mut peekc i64, mut lineno i32, mut inputindex i64, mut tokenbuf []u8, mut tokenlen i64) Ref[Slist] {
+    var v_slist5 Ref[Slist] = nil
+    if ((token == EOF) || (token == 41)) {
+        return nil
+    }
+    if (token == 40) {
+        NextToken(input, mut token, mut peekc, mut lineno, mut inputindex, mut tokenbuf, mut tokenlen)
+        v_slist5 = ParseList(input, mut token, mut peekc, mut lineno, mut inputindex, mut tokenbuf, mut tokenlen)
+        Expect(41, input, mut token, mut peekc, mut lineno, mut inputindex, mut tokenbuf, mut tokenlen)
+        return v_slist5
+    } else {
+        switch token {
+        case EOF:
+            return nil
+        case 48:
+            v_slist5 = atom(atoi(tokenbuf, tokenlen), token, tokenbuf, tokenlen)
+        case 34, 65:
+            v_slist5 = atom(0, token, tokenbuf, tokenlen)
+        default:
+            v_slist5 = nil
+            print_str("unknown token: " + i64_to_str(token) + "\n")
+        }
+        NextToken(input, mut token, mut peekc, mut lineno, mut inputindex, mut tokenbuf, mut tokenlen)
+        return v_slist5
+    }
+    return nil
+}
+func OpenFile(mut token i64, mut peekc i64, mut lineno i32, mut input str, mut inputindex i64, mut tokenbuf []u8, mut tokenlen i64) {
+    input = bytes_to_str([]u8{40, 100, 101, 102, 110, 32, 102, 111, 111, 32, 40, 97, 100, 100, 32, 49, 50, 32, 51, 52, 41, 41, 10, 0})
+    inputindex = 0
+    peekc = (-1)
+    NextToken(input, mut token, mut peekc, mut lineno, mut inputindex, mut tokenbuf, mut tokenlen)
+}

@@ -1,0 +1,48 @@
+// Translated by src/go2ao from Go's test/abi/more_intstar_input.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func F(a Ref[go_Box[i64]], b Ref[go_Box[i64]], c Ref[go_Box[i64]], d Ref[go_Box[i64]], e Ref[go_Box[i64]], f Ref[go_Box[i64]], g Ref[go_Box[i64]], h Ref[go_Box[i64]], i Ref[go_Box[i64]], j Ref[go_Box[i64]], k Ref[go_Box[i64]], l Ref[go_Box[i64]], m Ref[go_Box[i64]], mut v_sink1 i64) {
+    G(m, l, k, j, i, h, g, f, e, d, c, b, a, mut v_sink1)
+    v_sink1 = (a.V + m.V)
+}
+func G(v_a1 Ref[go_Box[i64]], v_b1 Ref[go_Box[i64]], v_c1 Ref[go_Box[i64]], v_d1 Ref[go_Box[i64]], v_e1 Ref[go_Box[i64]], v_f1 Ref[go_Box[i64]], v_g1 Ref[go_Box[i64]], v_h1 Ref[go_Box[i64]], v_i1 Ref[go_Box[i64]], v_j1 Ref[go_Box[i64]], v_k1 Ref[go_Box[i64]], v_l1 Ref[go_Box[i64]], v_m1 Ref[go_Box[i64]], mut v_sink1 i64) {
+    var scratch []i64 = make([]i64, 100000)
+    var I i64 = ((v_c1.V - v_e1.V) - v_l1.V)
+    scratch[I] = v_d1.V
+    print_str("Got this far!" + "\n")
+    v_sink1 = (v_sink1 + scratch[0])
+}
+func main() {
+    var v_sink1 i64 = 0
+    var go_t1 i64 = 1
+    var go_t2 i64 = 2
+    var go_t3 i64 = 3
+    var go_t4 i64 = 4
+    var go_t5 i64 = 5
+    var go_t6 i64 = 6
+    var go_t7 i64 = 7
+    var go_t8 i64 = 8
+    var go_t9 i64 = 9
+    var go_t10 i64 = 10
+    var go_t11 i64 = 11
+    var go_t12 i64 = 12
+    var go_t13 i64 = 13
+    var v_a2 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t1})
+    var v_b2 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t2})
+    var v_c2 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t3})
+    var v_d2 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t4})
+    var v_e2 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t5})
+    var v_f2 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t6})
+    var v_g2 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t7})
+    var v_h2 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t8})
+    var v_i2 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t9})
+    var v_j2 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t10})
+    var v_k2 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t11})
+    var v_l2 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t12})
+    var v_m2 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t13})
+    F(v_a2, v_b2, v_c2, v_d2, v_e2, v_f2, v_g2, v_h2, v_i2, v_j2, v_k2, v_l2, v_m2, mut v_sink1)
+    print_str("Sink =" + " " + i64_to_str((v_sink1 - 7)) + "\n")
+}
+
+type go_Box[T any] struct {
+    V T
+}

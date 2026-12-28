@@ -1,0 +1,11 @@
+// Translated by src/go2ao from Go's test/typeparam/issue39755.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type PathParams[T any] struct {
+    t T
+}
+func (pp Ref[PathParams[v_T1]]) IsNil() bool {
+    return (pp.t == nil)
+}
+func main() {
+}

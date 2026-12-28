@@ -1,0 +1,105 @@
+// Translated by src/go2ao from Go's test/ken/string.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var c str = ""
+    var a str = "abc"
+    var b str = "xyz"
+    print_str("abc")
+    print_str(b + "-")
+    print_str("abcxyz" + "-")
+    print_str((a + b) + "-")
+    if false {
+        assert(false, "panic: compare literals")
+    }
+    if (((a == b) || (a != a)) || (str_cmp(a, b) > 0)) {
+        assert(false, "panic: compare variables")
+    }
+    c = (a + b)
+    print_str(c + "-")
+    c = a
+    c = (c + b)
+    print_str(c + "-")
+    c = b
+    c = (a + c)
+    print_str(c + "-")
+    if (len(c) != 6) {
+        print_str("len " + i64_to_str(len(c)))
+        assert(false, "panic: fail")
+    }
+    var i i64 = 0
+    for (i < len(c)) {
+        if (u8(c[i]) != u8(((a + b))[i])) {
+            print_str("index " + i64_to_str(i) + " " + i64_to_str(u8(c[i])) + " " + i64_to_str(u8(((a + b))[i])))
+            assert(false, "panic: fail")
+        }
+        i = (i + 1)
+    }
+    print_str(c[0:3] + c[3:])
+    print_str("\n")
+    c = "x"
+    if (c != "x") {
+        print_str(("create int " + c))
+        assert(false, "panic")
+    }
+    var v i32 = 120
+    c = go_rune(i64(v))
+    if (c != "x") {
+        print_str(("create int " + c))
+        assert(false, "panic")
+    }
+    var z1 []u8 = make([]u8, 3)
+    z1[0] = 97
+    z1[1] = 98
+    z1[2] = 99
+    c = bytes_to_str(z1[0:])
+    if (c != "abc") {
+        print_str(("create byte array " + c))
+        assert(false, "panic")
+    }
+    var z2 []i32 = make([]i32, 3)
+    z2[0] = 97
+    z2[1] = 4660
+    z2[2] = 99
+    c = go_from_runes(z2[0:])
+    if (c != "aሴc") {
+        print_str(("create int array " + c))
+        assert(false, "panic")
+    }
+    var z3 Ref[go_Box[[]u8]] = new(go_Box[[]u8]{V: make([]u8, 3)})
+    z3.V[0] = 97
+    z3.V[1] = 98
+    z3.V[2] = 99
+    c = bytes_to_str(z3.V[0:])
+    if (c != "abc") {
+        print_str(("create array pointer " + c))
+        assert(false, "panic")
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}
+
+func go_from_runes(rs []i32) str {
+    var s str = ""
+    for _, r := range rs {
+        s = s + go_rune(i64(r))
+    }
+    return s
+}
+
+func go_rune(r i64) str {
+    if r < 0 || r > 0x10FFFF || r >= 0xD800 && r <= 0xDFFF {
+        return go_rune(0xFFFD)
+    }
+    if r < 0x80 {
+        return bytes_to_str([]u8{u8(r)})
+    }
+    if r < 0x800 {
+        return bytes_to_str([]u8{u8(0xC0 | (r >> 6)), u8(0x80 | (r & 63))})
+    }
+    if r < 0x10000 {
+        return bytes_to_str([]u8{u8(0xE0 | (r >> 12)), u8(0x80 | ((r >> 6) & 63)), u8(0x80 | (r & 63))})
+    }
+    return bytes_to_str([]u8{u8(0xF0 | (r >> 18)), u8(0x80 | ((r >> 12) & 63)), u8(0x80 | ((r >> 6) & 63)), u8(0x80 | (r & 63))})
+}

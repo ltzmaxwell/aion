@@ -1,0 +1,81 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue25776.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type Triangular interface {
+    Triangle() (i64, bool)
+    Tryangle() (i64, bool)
+}
+type blas64_Triangular struct {
+    Stride i64
+    Uplo i64
+}
+type TriDense struct {
+    mat blas64_Triangular
+}
+const Upper = true
+const blas_Upper = 121
+const badTriangle = "bad triangle"
+func NewTriDense() Ref[TriDense] {
+    return new(TriDense{mat: blas64_Triangular{Stride: 3, Uplo: blas_Upper}})
+}
+func (t Ref[TriDense]) isUpper() bool {
+    return isUpperUplo(t.mat.Uplo)
+}
+func (v_t1 Ref[TriDense]) triKind() bool {
+    return isUpperUplo(v_t1.mat.Uplo)
+}
+func isUpperUplo(u i64) bool {
+    switch u {
+    case blas_Upper:
+        return true
+    default:
+        assert(false, "panic: bad triangle")
+    }
+    assert(false, "unreachable")
+}
+func (v_t2 Ref[TriDense]) IsZero() bool {
+    return (v_t2.mat.Stride == 0)
+}
+func (v_t3 Ref[TriDense]) ScaleTri(f f64, a Triangular) {
+    go_t5, go_t6 := a.Triangle()
+    var n i64 = go_t5
+    var kind bool = go_t6
+    if (kind == false) {
+        print_str("ScaleTri n, kind=" + " " + i64_to_str(n) + " " + ", " + " " + go_bool(kind) + " " + " (FAIL, expected true)" + "\n")
+    }
+}
+func (v_t4 Ref[TriDense]) ScaleTry(v_f1 f64, v_a1 Triangular) {
+    go_t8, go_t9 := v_a1.Tryangle()
+    var v_n1 i64 = go_t8
+    var v_kind1 bool = go_t9
+    if (v_kind1 == false) {
+        print_str("ScaleTry n, kind=" + " " + i64_to_str(v_n1) + " " + ", " + " " + go_bool(v_kind1) + " " + " (FAIL, expected true)" + "\n")
+    }
+}
+func (v_t5 Ref[TriDense]) Triangle() (i64, bool) {
+    var nnnn i64 = 0
+    _ = nnnn
+    var v_kind2 bool = false
+    _ = v_kind2
+    return 3, (!(v_t5.IsZero()) && v_t5.triKind())
+}
+func (v_t6 Ref[TriDense]) Tryangle() (i64, bool) {
+    return 3, (!(v_t6.IsZero()) && v_t6.triKind())
+}
+func main() {
+    var ta Ref[TriDense] = NewTriDense()
+    go_t14, go_t15 := ta.Triangle()
+    var v_n2 i64 = go_t14
+    var v_kind3 bool = go_t15
+    if (v_kind3 == false) {
+        print_str("    main n, kind=" + " " + i64_to_str(v_n2) + " " + ", " + " " + go_bool(v_kind3) + " " + " (FAIL, expected true)" + "\n")
+    }
+    ta.ScaleTri(1.0, ta)
+    ta.ScaleTry(1.0, ta)
+}
+
+func go_bool(b bool) str {
+    if b {
+        return "true"
+    }
+    return "false"
+}

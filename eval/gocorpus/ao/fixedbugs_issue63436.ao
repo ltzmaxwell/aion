@@ -1,0 +1,10 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue63436.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    _ = new(go_Box[i64]{V: 0})
+}
+
+type go_Box[T any] struct {
+    V T
+}

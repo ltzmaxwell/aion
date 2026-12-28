@@ -1,0 +1,35 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue53702.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type Elem struct {
+}
+type Base struct {
+    elem []Ref[Elem]
+}
+type Sub struct {
+    Base Ref[Base]
+}
+func (go_t1 Ref[Elem]) Wait(callback func()) {
+}
+func (s Ref[Base]) Do(g_val Ref[go_Box[i64]]) Ref[go_Box[i64]] {
+    var resp Ref[go_Box[i64]] = g_val
+    for _, go_t4 := range s.elem {
+        var e Ref[Elem] = go_t4
+        e.Wait(func() {
+            var go_t5 Ref[go_Box[i64]] = resp
+            go_t5.V = 0
+        })
+    }
+    return resp
+}
+func main() {
+    var g_val Ref[go_Box[i64]] = new(go_Box[i64]{V: 1})
+    var a Sub = Sub{Base: new(Base{elem: make([]Ref[Elem], 8)})}
+    var v_resp1 Ref[go_Box[i64]] = a.Base.Do(g_val)
+    if ((v_resp1 != nil) && (v_resp1.V != 1)) {
+        assert(false, "panic: FAIL")
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}

@@ -1,0 +1,48 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue21048.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type T struct {
+    v_1 []u8
+    a []u8
+    v_2 []u8
+    b []u16
+    v_3 []u8
+    c []u32
+    v_4 []u8
+    d []i16
+    v_5 []u8
+    e []i32
+}
+func newT() T {
+    return T{a: []u8{1, 2}, b: []u16{1, 2}, c: []u32{1, 2}, d: []i16{1, 2}, e: []i32{1, 2}, v_1: make([]u8, 1), v_2: make([]u8, 3), v_3: make([]u8, 2), v_4: make([]u8, 2), v_5: make([]u8, 2)}
+}
+func moves(Source T, mut Sink T) {
+    Sink.a = Source.a
+    Sink.b = Source.b
+    Sink.c = Source.c
+    Sink.d = Source.d
+    Sink.e = Source.e
+}
+func loads(Source T) Ref[T] {
+    var t Ref[T] = new(newT())
+    t.a = Source.a
+    t.b = Source.b
+    t.c = Source.c
+    t.d = Source.d
+    t.e = Source.e
+    return t
+}
+func stores(mut Sink T) {
+    var v_t1 T = newT()
+    Sink.a = v_t1.a
+    Sink.b = v_t1.b
+    Sink.c = v_t1.c
+    Sink.d = v_t1.d
+    Sink.e = v_t1.e
+}
+func main() {
+    var Source T = T{v_1: make([]u8, 1), a: make([]u8, 2), v_2: make([]u8, 3), b: make([]u16, 2), v_3: make([]u8, 2), c: make([]u32, 2), v_4: make([]u8, 2), d: make([]i16, 2), v_5: make([]u8, 2), e: make([]i32, 2)}
+    var Sink T = T{v_1: make([]u8, 1), a: make([]u8, 2), v_2: make([]u8, 3), b: make([]u16, 2), v_3: make([]u8, 2), c: make([]u32, 2), v_4: make([]u8, 2), d: make([]i16, 2), v_5: make([]u8, 2), e: make([]i32, 2)}
+    moves(Source, mut Sink)
+    loads(Source)
+    stores(mut Sink)
+}

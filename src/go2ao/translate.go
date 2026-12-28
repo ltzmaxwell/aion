@@ -72,7 +72,8 @@ func Translate(name string, src []byte) (out string, err error) {
 
 func newTranslator(fset *token.FileSet, info *types.Info) *translator {
 	return &translator{fset: fset, info: info, names: map[types.Object]string{}, used: map[string]bool{}, helpers: map[string]string{},
-		assigned: map[types.Object]bool{}, reads: map[types.Object]bool{}, elems: map[types.Object]bool{}, open: map[types.Type]bool{}, needs: map[types.Object]map[*types.Var]bool{}, printed: map[ast.Expr]bool{}, scoped: map[types.Object]bool{}}
+		assigned: map[types.Object]bool{}, reads: map[types.Object]bool{}, elems: map[types.Object]bool{}, open: map[types.Type]bool{}, needs: map[types.Object]map[*types.Var]bool{}, printed: map[ast.Expr]bool{}, scoped: map[types.Object]bool{},
+		through: map[types.Object]bool{}, byValue: map[types.Object]bool{}, boxed: map[types.Object]bool{}, mutNames: map[string]bool{}}
 }
 
 type translator struct {
@@ -106,6 +107,13 @@ type translator struct {
 	label    string                               // of the statement that comes next
 	scoped   map[types.Object]bool                // parameters that are `scoped func`
 	seed     *types.Var                           // the state of math/rand, when the program uses it
+	through  map[types.Object]bool                // pointer parameters that the function writes through: see ptr.go
+	byValue  map[types.Object]bool                // receivers *T that some call gives a variable of type T
+	boxed    map[types.Object]bool                // variables that have an address in the program: a Ref in Aion
+	lift     bool                                 // the next call is a statement: see call
+	lit      *ast.FuncLit                         // the closure that is being written
+	mutNames map[string]bool                      // methods that write through their receiver
+	pre      []string                             // variables that the call being written needs before it
 }
 
 type funcCtx struct {
@@ -253,7 +261,7 @@ func (t *translator) typ(n ast.Node, ty types.Type) string {
 		}
 		return "[]" + t.typ(n, ty.Elem())
 	case *types.Pointer:
-		return t.no(n, "pointer")
+		return t.ptrType(n, ty)
 	case *types.Chan:
 		return t.chanType(n, ty)
 	case *types.Interface:
@@ -365,6 +373,9 @@ func (t *translator) fields(b *strings.Builder, n ast.Node, u *types.Struct) {
 func (t *translator) path(n ast.Node, ty types.Type, index []int) string {
 	out := ""
 	for _, i := range index[:len(index)-1] {
+		if e := ptrElem(ty); e != nil && !t.loose {
+			ty = e
+		}
 		u, ok := ty.Underlying().(*types.Struct)
 		if !ok {
 			return t.no(n, "pointer")
@@ -415,7 +426,7 @@ func (t *translator) zero(n ast.Node, ty types.Type) string {
 		return t.typ(n, ty) + "{" + strings.Join(fs, ", ") + "}"
 	case *types.Array:
 		return t.makeSlice(n, u.Elem(), strconv.FormatInt(u.Len(), 10))
-	case *types.Slice, *types.Signature, *types.Interface, *types.Chan:
+	case *types.Slice, *types.Signature, *types.Interface, *types.Chan, *types.Pointer:
 		return "nil"
 	}
 	return t.no(n, "zero value of "+ty.String())
@@ -445,6 +456,9 @@ func (t *translator) file(f *ast.File) string {
 					}
 					return
 				case *ast.SelectorExpr:
+					if s := t.info.Selections[x]; s != nil && crosses(s) {
+						return // see findPointers
+					}
 					e = x.X
 				case *ast.IndexExpr:
 					if _, ok := t.info.TypeOf(x.X).Underlying().(*types.Array); ok && !t.loose {
@@ -484,8 +498,10 @@ func (t *translator) file(f *ast.File) string {
 				}
 			}
 		case *ast.UnaryExpr:
-			if n.Op == token.AND {
-				t.no(n, "pointer")
+			_, lit := unparen(n.X).(*ast.CompositeLit)
+			_, id := unparen(n.X).(*ast.Ident)
+			if n.Op == token.AND && (t.loose || !lit && !id) {
+				t.address(n)
 			}
 		case *ast.CallExpr:
 			if b := t.isBuiltin(n.Fun); (b == "delete" || b == "clear") && len(n.Args) > 0 {
@@ -508,6 +524,7 @@ func (t *translator) file(f *ast.File) string {
 	if t.loose {
 		t.looseVars(f)
 	} else {
+		t.findPointers(f)
 		t.packageVars(f)
 		t.findScoped(f)
 	}
@@ -635,6 +652,10 @@ func (t *translator) writes(fd ast.Node, v *types.Var) bool {
 				e = x.X
 			case *ast.SliceExpr: // of copy
 				e = x.X
+			case *ast.StarExpr:
+				e = x.X
+			case *ast.UnaryExpr:
+				e = x.X
 			default:
 				return
 			}
@@ -658,6 +679,9 @@ func (t *translator) writes(fd ast.Node, v *types.Var) bool {
 		case *ast.CallExpr:
 			if b := t.isBuiltin(n.Fun); b == "delete" || b == "copy" || b == "clear" {
 				target(n.Args[0])
+			}
+			for _, p := range t.mutPlaces(n) {
+				target(p)
 			}
 		}
 		return true
@@ -703,7 +727,7 @@ func (t *translator) varParams(n ast.Node, fn types.Object) string {
 		if t.needs[fn][v] {
 			mut = "mut "
 		}
-		out = append(out, mut+t.name(v)+" "+t.typ(n, v.Type()))
+		out = append(out, mut+t.name(v)+" "+t.varType(n, v))
 	}
 	return strings.Join(out, ", ")
 }
@@ -1018,8 +1042,11 @@ func (t *translator) method(m types.Object) string { return m.Name() }
 // so T is written as i64 and its methods become functions, unless an interface may call them.
 func (t *translator) plainMethod(n ast.Node, fn *types.Func) bool {
 	ty := fn.Type().(*types.Signature).Recv().Type()
+	if e := ptrElem(ty); e != nil {
+		ty = e
+	}
 	switch ty.Underlying().(type) {
-	case *types.Struct, *types.Interface, *types.Pointer:
+	case *types.Struct, *types.Interface:
 		return false
 	}
 	if t.inInterface(fn.Name()) {
@@ -1032,7 +1059,11 @@ func (t *translator) plainName(fn *types.Func) string {
 	fn = fn.Origin()
 	n, ok := t.names[fn]
 	if !ok {
-		n = "go_" + fn.Type().(*types.Signature).Recv().Type().(*types.Named).Obj().Name() + "_" + fn.Name()
+		ty := fn.Type().(*types.Signature).Recv().Type()
+		if e := ptrElem(ty); e != nil {
+			ty = e
+		}
+		n = "go_" + ty.(*types.Named).Obj().Name() + "_" + fn.Name()
 		if !ascii(n) {
 			n = "go_method" + strconv.Itoa(len(t.names))
 		}
@@ -1056,9 +1087,6 @@ func (t *translator) funcDecl(d *ast.FuncDecl) {
 	sig := obj.Type().(*types.Signature)
 	name, recv, first := "", "", ""
 	if d.Recv != nil {
-		if _, ptr := sig.Recv().Type().(*types.Pointer); ptr {
-			t.no(d, "pointer")
-		}
 		r := t.temp()
 		if len(d.Recv.List[0].Names) > 0 && d.Recv.List[0].Names[0].Name != "_" {
 			o := t.info.Defs[d.Recv.List[0].Names[0]]
@@ -1067,8 +1095,19 @@ func (t *translator) funcDecl(d *ast.FuncDecl) {
 			}
 			r = t.name(o)
 		}
-		recv = r + " " + t.typ(d, sig.Recv().Type())
+		rt := sig.Recv().Type()
+		if t.byValue[sig.Recv()] {
+			t.typ(d, rt)
+			rt = ptrElem(rt)
+		}
+		if recv = r + " "; t.through[sig.Recv()] {
+			recv += "mut "
+		}
+		recv += t.typ(d, rt)
 		if name = t.method(obj); t.plainMethod(d, obj) {
+			if t.through[sig.Recv()] {
+				recv = "mut " + r + " " + t.typ(d, rt)
+			}
 			name, first, recv = t.plainName(obj)+t.typeParams(sig.RecvTypeParams()), recv, ""
 		} else {
 			recv = "(" + recv + ") "
@@ -1132,12 +1171,21 @@ func (t *translator) funcParts(n ast.Node, ft *ast.FuncType, sig *types.Signatur
 			if t.scoped[o] {
 				ty = "scoped " + ty
 			}
-			if t.assigned[o] {
+			if t.through[o] {
+				if t.assigned[o] {
+					t.no(f, "pointer parameter that is assigned and written through")
+				}
+				name = "mut " + name
+			} else if t.assigned[o] || t.boxed[o] {
 				if _, array := o.Type().Underlying().(*types.Array); t.elems[o] && !array { // a copy would hide that Go's caller sees the write
 					t.no(f, "parameter that gets a new slice and new elements")
 				}
 				in := t.temp()
-				t.line("var %s %s = %s", name, ty, in)
+				if t.boxed[o] {
+					t.line("var %s %s = %s", name, t.varType(f, o), t.fresh(f, o.Type(), in))
+				} else {
+					t.line("var %s %s = %s", name, ty, in)
+				}
 				t.keep(o)
 				name = in
 			}

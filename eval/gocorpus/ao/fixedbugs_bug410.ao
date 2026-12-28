@@ -1,0 +1,21 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug410.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type y struct {
+    num i64
+}
+func zzz() {
+    var k []u8 = make([]u8, 10)
+    var arr []Ref[y] = make([]Ref[y], 0)
+    for go_t1 := range arr {
+        var s i64 = go_t1
+        var x []u8 = make([]u8, 10)
+        var i i64 = 0
+        for (i < 100) {
+            x[i] = u8(x[i] ^ k[(i - (arr[s].num % 3))])
+            i = (i + 1)
+        }
+    }
+}
+func main() {
+}

@@ -1,0 +1,15 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug475.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type s1 struct {
+    f Ref[s1]
+}
+func F() {
+    var v_f1 Ref[s1] = nil
+    _ = func() {
+        _ = s1{f: nil}
+    }
+    _ = v_f1
+}
+func main() {
+}

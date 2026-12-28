@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue26340.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type T struct {
+    x i64
+}
+func main() {
+    _ = func() Map[str, Ref[go_Box[[]T]]] {
+        var go_t1 = make(Map[str, Ref[go_Box[[]T]]])
+        map_set(mut go_t1, "a", new(go_Box[[]T]{V: []T{T{x: 1}}}))
+        return go_t1
+    }()
+    _ = []Ref[go_Box[[]T]]{new(go_Box[[]T]{V: []T{T{x: 1}}})}
+}
+
+type go_Box[T any] struct {
+    V T
+}

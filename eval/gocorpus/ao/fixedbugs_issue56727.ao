@@ -1,0 +1,22 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue56727.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type I interface {
+    M() 
+}
+type S struct {
+}
+type go_S1 struct {
+    i I
+}
+type go_S2 struct {
+    s []I
+}
+func (go_t1 Ref[S]) M() {
+}
+func f() {
+    var ss go_S1 = go_S1{i: new(S{})}
+    _ = []go_S2{go_S2{s: []I{ss.i}}, go_S2{s: []I{ss.i}}, go_S2{s: []I{ss.i}}, go_S2{s: []I{ss.i}}, go_S2{s: []I{ss.i}}}
+}
+func main() {
+}

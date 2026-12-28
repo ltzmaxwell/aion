@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue71759.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(p Ref[go_Box[[]i32]]) (i64, i64) {
+    return i64(p.V[0]), i64(p.V[1])
+}
+func main() {
+    var v_p1 Ref[go_Box[[]i32]] = new(go_Box[[]i32]{V: []i32{(-1), (-1)}})
+    go_t1, go_t2 := f(v_p1)
+    var x i64 = go_t1
+    var y i64 = go_t2
+    if ((x != (-1)) || (y != (-1))) {
+        print_str(i64_to_str(x) + " " + i64_to_str(y) + "\n")
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}

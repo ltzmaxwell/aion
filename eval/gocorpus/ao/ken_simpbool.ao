@@ -1,0 +1,210 @@
+// Translated by src/go2ao from Go's test/ken/simpbool.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type s struct {
+    a bool
+    b bool
+}
+func main() {
+    var v_a1 bool = false
+    var v_b1 bool = false
+    v_a1 = true
+    v_b1 = false
+    if !(v_a1) {
+        print_str(i64_to_str(1))
+        assert(false, "panic")
+    }
+    if v_b1 {
+        print_str(i64_to_str(2))
+        assert(false, "panic")
+    }
+    if !(!(!(v_a1))) {
+        print_str(i64_to_str(3))
+        assert(false, "panic")
+    }
+    if !(!(v_b1)) {
+        print_str(i64_to_str(4))
+        assert(false, "panic")
+    }
+    v_a1 = !(v_b1)
+    if !(v_a1) {
+        print_str(i64_to_str(5))
+        assert(false, "panic")
+    }
+    if !(!(!(v_a1))) {
+        print_str(i64_to_str(6))
+        assert(false, "panic")
+    }
+    var x Ref[s] = nil
+    x = new(s{})
+    x.a = true
+    x.b = false
+    if !(x.a) {
+        print_str(i64_to_str(7))
+        assert(false, "panic")
+    }
+    if x.b {
+        print_str(i64_to_str(8))
+        assert(false, "panic")
+    }
+    if !(!(!(x.a))) {
+        print_str(i64_to_str(9))
+        assert(false, "panic")
+    }
+    if !(!(x.b)) {
+        print_str(i64_to_str(10))
+        assert(false, "panic")
+    }
+    x.a = !(x.b)
+    if !(x.a) {
+        print_str(i64_to_str(11))
+        assert(false, "panic")
+    }
+    if !(!(!(x.a))) {
+        print_str(i64_to_str(12))
+        assert(false, "panic")
+    }
+    v_a1 = true
+    v_b1 = true
+    if !(((v_a1 && v_b1))) {
+        print_str(i64_to_str(21))
+        assert(false, "panic")
+    }
+    if (v_a1 && !(v_b1)) {
+        print_str(i64_to_str(22))
+        assert(false, "panic")
+    }
+    if (!(v_a1) && v_b1) {
+        print_str(i64_to_str(23))
+        assert(false, "panic")
+    }
+    if (!(v_a1) && !(v_b1)) {
+        print_str(i64_to_str(24))
+        assert(false, "panic")
+    }
+    v_a1 = false
+    v_b1 = true
+    if !(((!(v_a1) && v_b1))) {
+        print_str(i64_to_str(31))
+        assert(false, "panic")
+    }
+    if (!(v_a1) && !(v_b1)) {
+        print_str(i64_to_str(32))
+        assert(false, "panic")
+    }
+    if (v_a1 && v_b1) {
+        print_str(i64_to_str(33))
+        assert(false, "panic")
+    }
+    if (v_a1 && !(v_b1)) {
+        print_str(i64_to_str(34))
+        assert(false, "panic")
+    }
+    v_a1 = true
+    v_b1 = false
+    if !(((v_a1 && !(v_b1)))) {
+        print_str(i64_to_str(41))
+        assert(false, "panic")
+    }
+    if (v_a1 && v_b1) {
+        print_str(i64_to_str(41))
+        assert(false, "panic")
+    }
+    if (!(v_a1) && !(v_b1)) {
+        print_str(i64_to_str(41))
+        assert(false, "panic")
+    }
+    if (!(v_a1) && v_b1) {
+        print_str(i64_to_str(44))
+        assert(false, "panic")
+    }
+    v_a1 = false
+    v_b1 = false
+    if !(((!(v_a1) && !(v_b1)))) {
+        print_str(i64_to_str(51))
+        assert(false, "panic")
+    }
+    if (!(v_a1) && v_b1) {
+        print_str(i64_to_str(52))
+        assert(false, "panic")
+    }
+    if (v_a1 && !(v_b1)) {
+        print_str(i64_to_str(53))
+        assert(false, "panic")
+    }
+    if (v_a1 && v_b1) {
+        print_str(i64_to_str(54))
+        assert(false, "panic")
+    }
+    v_a1 = true
+    v_b1 = true
+    if !(((v_a1 || v_b1))) {
+        print_str(i64_to_str(61))
+        assert(false, "panic")
+    }
+    if !(((v_a1 || !(v_b1)))) {
+        print_str(i64_to_str(62))
+        assert(false, "panic")
+    }
+    if !(((!(v_a1) || v_b1))) {
+        print_str(i64_to_str(63))
+        assert(false, "panic")
+    }
+    if (!(v_a1) || !(v_b1)) {
+        print_str(i64_to_str(64))
+        assert(false, "panic")
+    }
+    v_a1 = false
+    v_b1 = true
+    if !(((!(v_a1) || v_b1))) {
+        print_str(i64_to_str(71))
+        assert(false, "panic")
+    }
+    if !(((!(v_a1) || !(v_b1)))) {
+        print_str(i64_to_str(72))
+        assert(false, "panic")
+    }
+    if !(((v_a1 || v_b1))) {
+        print_str(i64_to_str(73))
+        assert(false, "panic")
+    }
+    if (v_a1 || !(v_b1)) {
+        print_str(i64_to_str(74))
+        assert(false, "panic")
+    }
+    v_a1 = true
+    v_b1 = false
+    if !(((v_a1 || !(v_b1)))) {
+        print_str(i64_to_str(81))
+        assert(false, "panic")
+    }
+    if !(((v_a1 || v_b1))) {
+        print_str(i64_to_str(82))
+        assert(false, "panic")
+    }
+    if !(((!(v_a1) || !(v_b1)))) {
+        print_str(i64_to_str(83))
+        assert(false, "panic")
+    }
+    if (!(v_a1) || v_b1) {
+        print_str(i64_to_str(84))
+        assert(false, "panic")
+    }
+    v_a1 = false
+    v_b1 = false
+    if !(((!(v_a1) || !(v_b1)))) {
+        print_str(i64_to_str(91))
+        assert(false, "panic")
+    }
+    if !(((!(v_a1) || v_b1))) {
+        print_str(i64_to_str(92))
+        assert(false, "panic")
+    }
+    if !(((v_a1 || !(v_b1)))) {
+        print_str(i64_to_str(93))
+        assert(false, "panic")
+    }
+    if (v_a1 || v_b1) {
+        print_str(i64_to_str(94))
+        assert(false, "panic")
+    }
+}

@@ -1,0 +1,60 @@
+// Translated by src/go2ao from Go's test/ken/intervar.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type Iputs interface {
+    puts(p0 str) str
+}
+type Print struct {
+    whoami i64
+    put Iputs
+}
+type Bio struct {
+    whoami i64
+    put Iputs
+}
+type File struct {
+    whoami i64
+    put Iputs
+}
+func (p Ref[Print]) dop() str {
+    var r str = (" print " + go_rune(i64((p.whoami + 48))))
+    return (r + p.put.puts("abc"))
+}
+func (b Ref[Bio]) puts(s str) str {
+    var v_r1 str = (" bio " + go_rune(i64((b.whoami + 48))))
+    return (v_r1 + b.put.puts(s))
+}
+func (f Ref[File]) puts(v_s1 str) str {
+    return (((" file " + go_rune(i64((f.whoami + 48)))) + " -- ") + v_s1)
+}
+func main() {
+    var v_p1 Ref[Print] = new(Print{})
+    var v_b1 Ref[Bio] = new(Bio{})
+    var v_f1 Ref[File] = new(File{})
+    v_p1.whoami = 1
+    v_p1.put = v_b1
+    v_b1.whoami = 2
+    v_b1.put = v_f1
+    v_f1.whoami = 3
+    var v_r2 str = v_p1.dop()
+    var expected str = " print 1 bio 2 file 3 -- abc"
+    if (v_r2 != expected) {
+        print_str(((v_r2 + " != ") + expected))
+        assert(false, "panic")
+    }
+}
+
+func go_rune(r i64) str {
+    if r < 0 || r > 0x10FFFF || r >= 0xD800 && r <= 0xDFFF {
+        return go_rune(0xFFFD)
+    }
+    if r < 0x80 {
+        return bytes_to_str([]u8{u8(r)})
+    }
+    if r < 0x800 {
+        return bytes_to_str([]u8{u8(0xC0 | (r >> 6)), u8(0x80 | (r & 63))})
+    }
+    if r < 0x10000 {
+        return bytes_to_str([]u8{u8(0xE0 | (r >> 12)), u8(0x80 | ((r >> 6) & 63)), u8(0x80 | (r & 63))})
+    }
+    return bytes_to_str([]u8{u8(0xF0 | (r >> 18)), u8(0x80 | ((r >> 12) & 63)), u8(0x80 | ((r >> 6) & 63)), u8(0x80 | (r & 63))})
+}

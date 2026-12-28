@@ -1,0 +1,125 @@
+// Translated by src/go2ao from Go's test/complit.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type T struct {
+    i i64
+    f f64
+    s str
+    next Ref[T]
+}
+type R struct {
+    num i64
+}
+type P struct {
+    a i64
+    b i64
+}
+func itor(a i64) Ref[R] {
+    var r Ref[R] = new(R{})
+    r.num = a
+    return r
+}
+func eq(v_a1 []Ref[R]) {
+    var v_i1 i64 = 0
+    for (v_i1 < len(v_a1)) {
+        if (v_a1[v_i1].num != v_i1) {
+            assert(false, "panic: bad")
+        }
+        v_i1 = (v_i1 + 1)
+    }
+}
+func teq(go_t1 Ref[T], n i64) {
+    var t Ref[T] = go_t1
+    var v_i2 i64 = 0
+    for (v_i2 < n) {
+        if ((t == nil) || (t.i != v_i2)) {
+            assert(false, "panic: bad")
+        }
+        t = t.next
+        v_i2 = (v_i2 + 1)
+    }
+    if (t != nil) {
+        assert(false, "panic: bad")
+    }
+}
+func NewP(v_a2 i64, v_b1 i64) Ref[P] {
+    return new(P{a: v_a2, b: v_b1})
+}
+func main() {
+    var v_t1 Ref[T] = new(T{})
+    go_store_T(mut v_t1, T{i: 0, f: 7.2, s: "hi", next: v_t1})
+    var tp Ref[T] = nil
+    tp = new(T{i: 0, f: 7.2, s: "hi", next: v_t1})
+    var tl Ref[T] = new(T{i: 0, next: new(T{i: 1, next: new(T{i: 2, next: new(T{i: 3, next: new(T{i: 4})})})})})
+    teq(tl, 5)
+    var a1 []i64 = []i64{1, 2, 3}
+    if (len(a1) != 3) {
+        assert(false, "panic: a1")
+    }
+    var a2 []i64 = func() []i64 {
+        var go_t2 []i64 = make([]i64, 10)
+        go_t2[0] = 1
+        go_t2[1] = 2
+        go_t2[2] = 3
+        return go_t2
+    }()
+    if false {
+        assert(false, "panic: a2")
+    }
+    var a3 []i64 = func() []i64 {
+        var go_t3 []i64 = make([]i64, 10)
+        go_t3[0] = 1
+        go_t3[1] = 2
+        go_t3[2] = 3
+        return go_t3
+    }()
+    _ = a3
+    if (false || (a2[3] != 0)) {
+        assert(false, "panic: a3")
+    }
+    var oai []i64 = nil
+    oai = []i64{1, 2, 3}
+    if (len(oai) != 3) {
+        assert(false, "panic: oai")
+    }
+    var at []Ref[T] = []Ref[T]{v_t1, tp, v_t1}
+    if false {
+        assert(false, "panic: at")
+    }
+    var c Chan[i64] = make(Chan[i64])
+    var ac []Chan[i64] = []Chan[i64]{c, c, c}
+    if (len(ac) != 3) {
+        assert(false, "panic: ac")
+    }
+    var aat [][]Ref[T] = [][]Ref[T]{at, at}
+    if ((len(aat) != 2) || false) {
+        assert(false, "panic: aat")
+    }
+    var v_s1 str = bytes_to_str([]u8{104, 101, 108, 108, 111})
+    if (v_s1 != "hello") {
+        assert(false, "panic: s")
+    }
+    var m Map[str, f64] = func() Map[str, f64] {
+        var go_t4 = make(Map[str, f64])
+        map_set(mut go_t4, "one", 1.0)
+        map_set(mut go_t4, "two", 2.0)
+        map_set(mut go_t4, "pi", 3.142857142857143)
+        return go_t4
+    }()
+    if (len(m) != 3) {
+        assert(false, "panic: m")
+    }
+    eq([]Ref[R]{itor(0), itor(1), itor(2), itor(3), itor(4), itor(5)})
+    eq([]Ref[R]{new(R{num: 0}), new(R{num: 1}), new(R{num: 2}), new(R{num: 3}), new(R{num: 4}), new(R{num: 5})})
+    var p1 Ref[P] = NewP(1, 2)
+    var p2 Ref[P] = NewP(1, 2)
+    if (p1 == p2) {
+        assert(false, "panic: NewP")
+    }
+}
+
+func go_store_T(mut p Ref[T], v T) {
+    p.i = v.i
+    p.f = v.f
+    p.s = v.s
+    p.next = v.next
+}

@@ -1,0 +1,15 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue10253.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type v_str1 struct {
+    text str
+}
+func main() {
+    var text str = "abc"
+    var s Ref[v_str1] = new(v_str1{text: text})
+    if !(eq(text, s)) {
+        assert(false, "panic: wrong value")
+    }
+}
+func eq(text str, s Ref[v_str1]) bool {
+    return (u8(text[0]) == u8(s.text[0]))
+}

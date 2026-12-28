@@ -1,0 +1,41 @@
+// Translated by src/go2ao from Go's test/abi/spills4.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type i5f5 struct {
+    a i16
+    b i16
+    c i32
+    d i32
+    e i32
+    r f32
+    s f32
+    t f32
+    u f32
+    v f32
+}
+func spills(go_t1 Ref[go_Box[f32]]) {
+}
+func F(go_t2 i5f5) i5f5 {
+    var x i5f5 = go_t2
+    var y Ref[go_Box[f32]] = new(go_Box[f32]{V: x.v})
+    spills(y)
+    x.r = y.V
+    return x
+}
+func main() {
+    var v_x1 i5f5 = i5f5{a: 1, b: 2, c: 3, d: 4, e: 5, r: 6.0, s: 7.0, t: 8.0, u: 9.0, v: 10.0}
+    var v_y1 i5f5 = v_x1
+    var z i5f5 = F(v_x1)
+    if !go_eq_i5f5((i5f5{a: 1, b: 2, c: 3, d: 4, e: 5, r: 10.0, s: 7.0, t: 8.0, u: 9.0, v: 10.0}), z) {
+        _ = v_y1
+        _ = z
+        print_str(("y=" + "<go2ao: verb v>" + ", z=" + "<go2ao: verb v>" + "\n"))
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}
+
+func go_eq_i5f5(a i5f5, b i5f5) bool {
+    return true && (a.a == b.a) && (a.b == b.b) && (a.c == b.c) && (a.d == b.d) && (a.e == b.e) && (a.r == b.r) && (a.s == b.s) && (a.t == b.t) && (a.u == b.u) && (a.v == b.v)
+}

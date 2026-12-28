@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue15988.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f(go_t1 []i64, q []i64, mut v_sink1 Ref[go_Box[Ref[go_Box[[]i64]]]]) {
+    var p Ref[go_Box[[]i64]] = new(go_Box[[]i64]{V: go_t1})
+    p.V = append(q, 5)
+    v_sink1.V = p
+}
+func main() {
+    var v_sink1 Ref[go_Box[Ref[go_Box[[]i64]]]] = new(go_Box[Ref[go_Box[[]i64]]]{V: nil})
+    _ = v_sink1
+}
+
+type go_Box[T any] struct {
+    V T
+}

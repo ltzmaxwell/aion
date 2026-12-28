@@ -1,0 +1,10 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue23489.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type T struct {
+}
+func (go_t1 Ref[T]) Foo() {
+}
+func main() {
+    var p Ref[T] = nil
+    p.Foo()
+}

@@ -1,0 +1,72 @@
+// Translated by src/go2ao from Go's test/indirect.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func crash(a1 Ref[go_Box[[]i64]]) {
+    print_str("crash" + " " + i64_to_str((10 + 10)) + "\n")
+}
+func nocrash(m0 Ref[go_Box[Map[str, i64]]], m3 Ref[go_Box[Map[str, i64]]], s0 Ref[go_Box[str]], s3 Ref[go_Box[str]], a0 Ref[go_Box[[]i64]], a2 Ref[go_Box[[]i64]], b0 Ref[go_Box[[]i64]], b3 Ref[go_Box[[]i64]]) {
+    var x i64 = (len(m0.V) + len(m3.V))
+    if (x != 1) {
+        print_str("wrong maplen" + "\n")
+        assert(false, "panic: fail")
+    }
+    x = (len(s0.V) + len(s3.V))
+    if (x != 1) {
+        print_str("wrong stringlen" + "\n")
+        assert(false, "panic: fail")
+    }
+    x = (10 + 10)
+    if (x != 20) {
+        print_str("wrong arraylen" + "\n")
+        assert(false, "panic: fail")
+    }
+    x = (len(b0.V) + len(b3.V))
+    if (x != 3) {
+        print_str("wrong slicelen" + "\n")
+        assert(false, "panic: fail")
+    }
+    x = (cap(b0.V) + cap(b3.V))
+    if (x != 3) {
+        print_str("wrong slicecap" + "\n")
+        assert(false, "panic: fail")
+    }
+}
+func main() {
+    var m0 Ref[go_Box[Map[str, i64]]] = new(go_Box[Map[str, i64]]{V: make(Map[str, i64])})
+    var m1 Ref[go_Box[Map[str, i64]]] = nil
+    _ = m1
+    var s0 Ref[go_Box[str]] = new(go_Box[str]{V: ""})
+    var s1 Ref[go_Box[str]] = nil
+    _ = s1
+    var a0 Ref[go_Box[[]i64]] = new(go_Box[[]i64]{V: make([]i64, 10)})
+    var a1 Ref[go_Box[[]i64]] = nil
+    _ = a1
+    var b0 Ref[go_Box[[]i64]] = new(go_Box[[]i64]{V: nil})
+    var b1 Ref[go_Box[[]i64]] = nil
+    _ = b1
+    var m2 Ref[go_Box[Map[str, i64]]] = m0
+    _ = m2
+    var m3 Ref[go_Box[Map[str, i64]]] = new(go_Box[Map[str, i64]]{V: func() Map[str, i64] {
+        var go_t1 = make(Map[str, i64])
+        map_set(mut go_t1, "a", 1)
+        return go_t1
+    }()})
+    var m4 Ref[go_Box[Map[str, i64]]] = m3
+    _ = m4
+    var s2 Ref[go_Box[str]] = s0
+    _ = s2
+    var s3 Ref[go_Box[str]] = new(go_Box[str]{V: "a"})
+    var s4 Ref[go_Box[str]] = s3
+    _ = s4
+    var a2 Ref[go_Box[[]i64]] = a0
+    _ = a2
+    var b2 Ref[go_Box[[]i64]] = b0
+    _ = b2
+    var b3 Ref[go_Box[[]i64]] = new(go_Box[[]i64]{V: []i64{1, 2, 3}})
+    var b4 Ref[go_Box[[]i64]] = b3
+    _ = b4
+    nocrash(m0, m3, s0, s3, a0, a2, b0, b3)
+}
+
+type go_Box[T any] struct {
+    V T
+}

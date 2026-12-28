@@ -1,0 +1,17 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug071.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type rat struct {
+    den i64
+}
+type dch struct {
+    dat Chan[Ref[rat]]
+}
+func (u Ref[rat]) pr() {
+}
+func dosplit(v_in1 Ref[dch]) {
+    var v_dat1 Ref[rat] = chan_recv(v_in1.dat)
+    _ = v_dat1
+}
+func main() {
+}

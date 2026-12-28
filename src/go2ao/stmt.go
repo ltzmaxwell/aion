@@ -49,7 +49,9 @@ func (t *translator) stmt(s ast.Stmt) {
 		}
 		c = t.spread(c).(*ast.CallExpr)
 		if !t.callStmt(c) {
-			t.line("%s", t.expr(c))
+			t.lift = true
+			text := t.expr(c)
+			t.line("%s", text)
 		}
 	case *ast.AssignStmt:
 		t.assign(s)
@@ -122,7 +124,11 @@ func (t *translator) varSpec(s *ast.ValueSpec) {
 				if holdsChan(ty) && !t.assigned[t.info.Defs[id]] {
 					t.no(s, "nil channel")
 				}
-				t.line("var %s %s = %s", t.name(t.info.Defs[id]), t.typ(s, ty), t.zero(s, ty))
+				val := t.zero(s, ty)
+				if t.boxed[t.info.Defs[id]] {
+					val = t.fresh(s, ty, val)
+				}
+				t.line("var %s %s = %s", t.name(t.info.Defs[id]), t.varType(s, t.info.Defs[id]), val)
 				t.keep(t.info.Defs[id])
 			}
 			continue
@@ -136,6 +142,10 @@ func (t *translator) declare(id *ast.Ident, val string, from ...ast.Expr) {
 	o := t.info.Defs[id]
 	if id.Name == "_" || o == nil {
 		t.line("_ = %s", val)
+		return
+	}
+	if t.boxed[o] {
+		t.line("var %s %s = %s", t.name(o), t.varType(id, o), t.fresh(id, o.Type(), val))
 		return
 	}
 	if len(from) > 0 && !t.assigned[o] { // a closure that changes outer variables may not go into a `var`
@@ -192,6 +202,17 @@ func (t *translator) store(l ast.Expr, val string, define bool) {
 	if id, ok := l.(*ast.Ident); ok && (id.Name == "_" || define && t.info.Defs[id] != nil) {
 		t.declare(id, val)
 		return
+	}
+	if !t.loose {
+		l = t.hoist(l)
+		if s, ok := l.(*ast.StarExpr); ok {
+			t.storeStar(s, val)
+			return
+		}
+		if v := t.boxedVar(l); v != nil {
+			t.storeAt(l, v.Type(), t.name(v), val)
+			return
+		}
 	}
 	if ix, ok := l.(*ast.IndexExpr); ok {
 		if _, isMap := t.info.TypeOf(ix.X).Underlying().(*types.Map); isMap {
@@ -414,12 +435,23 @@ func (t *translator) ifStmt(s *ast.IfStmt) {
 
 func (t *translator) forStmt(s *ast.ForStmt) {
 	t.stmt(s.Init)
+	var again []string // each round has a variable of its own, with an address of its own
+	if as, ok := s.Init.(*ast.AssignStmt); ok && as.Tok == token.DEFINE {
+		for _, l := range as.Lhs {
+			if v := t.boxedVar(l); v != nil {
+				again = append(again, t.name(v)+" = "+t.fresh(l, v.Type(), t.load(l, v.Type(), t.name(v))))
+			}
+		}
+	}
 	cond := "true"
 	if s.Cond != nil {
 		cond = t.expr(s.Cond)
 	}
 	t.line("for %s {", cond)
 	t.loopBody(s.Body, func() {
+		for _, a := range again {
+			t.line("%s", a)
+		}
 		if s.Post != nil {
 			t.stmt(s.Post)
 		}
@@ -458,8 +490,14 @@ func (t *translator) rangeStmt(s *ast.RangeStmt) {
 			t.depth--
 		}
 	}
-	switch u := t.info.TypeOf(s.X).Underlying().(type) {
+	switch u := noPtr(t.info.TypeOf(s.X)).Underlying().(type) {
 	case *types.Slice, *types.Array:
+		_, star := unparen(s.X).(*ast.StarExpr)
+		if _, array := u.(*types.Array); array && (star || ptrElem(t.info.TypeOf(s.X)) != nil) {
+			if blank(s.Value) { // Go does not look behind the pointer
+				t.no(s, "range over a pointer to an array")
+			}
+		}
 		i, x := t.temp(), t.temp()
 		switch {
 		case blank(s.Value) && blank(s.Key):
@@ -467,9 +505,9 @@ func (t *translator) rangeStmt(s *ast.RangeStmt) {
 		case blank(s.Value):
 			t.line("for %s := range %s {", i, t.expr(s.X))
 		case blank(s.Key):
-			t.line("for _, %s := range %s {", x, t.expr(s.X))
+			t.line("for _, %s := range %s {", x, t.indexed(s.X))
 		default:
-			t.line("for %s, %s := range %s {", i, x, t.expr(s.X))
+			t.line("for %s, %s := range %s {", i, x, t.indexed(s.X))
 		}
 		set(s.Key, i)
 		set(s.Value, x)
@@ -560,6 +598,9 @@ func (t *translator) switchStmt(s *ast.SwitchStmt) {
 		} else { // compared case by case
 			on = t.temp()
 			t.line("var %s %s = %s", on, t.typ(s, t.info.TypeOf(s.Tag)), t.expr(s.Tag))
+			if !slices.ContainsFunc(s.Body.List, func(c ast.Stmt) bool { return c.(*ast.CaseClause).List != nil }) {
+				t.line("_ = %s", on)
+			}
 		}
 	}
 	t.line("switch %s{", tag)

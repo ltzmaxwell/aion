@@ -1,0 +1,13 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue73180.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type go_S1 struct {
+    n i64
+    f f32
+}
+func F(a Map[f32, i64], b Map[f32, i64]) i64 {
+    var st Ref[go_S1] = nil
+    return (map_get(a, 0.0) + map_get(b, st.f))
+}
+func main() {
+}

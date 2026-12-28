@@ -1,0 +1,39 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue13261.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type T struct {
+}
+type go_S1 struct {
+}
+func main() {
+    _ = new(T{})
+    _ = new(T{})
+    _ = new(T{})
+    _ = new(go_S1{})
+    _ = new(go_S1{})
+    _ = new(go_S1{})
+    var go_t1 Ref[T] = (new(T{}))
+    _ = go_t1
+    switch {
+    }
+    var go_t2 Ref[T] = new(T{})
+    _ = go_t2
+    switch {
+    }
+    var go_t3 Ref[T] = new(T{})
+    _ = go_t3
+    switch {
+    }
+    var go_t4 Ref[go_S1] = new(go_S1{})
+    _ = go_t4
+    switch {
+    }
+    var go_t5 Ref[go_S1] = new(go_S1{})
+    _ = go_t5
+    switch {
+    }
+    var go_t6 Ref[go_S1] = new(go_S1{})
+    _ = go_t6
+    switch {
+    }
+}

@@ -38,7 +38,7 @@ func solve(center i64, mut board []i32, mut moves i64) bool {
         var v_pos3 i64 = go_t3
         var v_field1 i32 = go_t4
         if (v_field1 == 9679) {
-            for _, go_t6 := range []i64{(-1), (-N), 1, 12} {
+            for _, go_t6 := range ([]i64{(-1), (-N), 1, 12}) {
                 var v_dir2 i64 = go_t6
                 if v_move1(v_pos3, v_dir2, mut board, mut moves) {
                     if solve(center, mut board, mut moves) {

@@ -1,0 +1,14 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug045.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type T struct {
+    i i64
+}
+func main() {
+    var ta []Ref[T] = nil
+    ta = new(go_Box[[]Ref[T]]{V: make([]Ref[T], 1)}).V[0:]
+    ta[0] = nil
+}
+
+type go_Box[T any] struct {
+    V T
+}

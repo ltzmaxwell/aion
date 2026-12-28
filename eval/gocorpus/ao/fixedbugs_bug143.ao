@@ -1,0 +1,53 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug143.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f() Map[str, i64] {
+    var m Map[str, i64] = make(Map[str, i64])
+    return m
+}
+func main() {
+    var v_m1 Ref[go_Box[Map[str, i64]]] = new(go_Box[Map[str, i64]]{V: make(Map[str, i64])})
+    var mp Ref[go_Box[Map[str, i64]]] = v_m1
+    var go_t1 str = "key"
+    var go_t2 i64 = map_get(v_m1.V, go_t1)
+    var go_t3 bool = map_has(v_m1.V, go_t1)
+    var x i64 = go_t2
+    var ok bool = go_t3
+    var go_t4 i64 = x
+    var go_t5 bool = ok
+    _ = go_t4
+    _ = go_t5
+    var go_t6 str = "key"
+    var go_t7 i64 = map_get((mp.V), go_t6)
+    var go_t8 bool = map_has((mp.V), go_t6)
+    var v_x1 i64 = go_t7
+    var v_ok1 bool = go_t8
+    var go_t9 i64 = v_x1
+    var go_t10 bool = v_ok1
+    _ = go_t9
+    _ = go_t10
+    var go_t11 str = "key"
+    var go_t12 i64 = map_get(f(), go_t11)
+    var go_t13 bool = map_has(f(), go_t11)
+    var v_x2 i64 = go_t12
+    var v_ok2 bool = go_t13
+    var go_t14 i64 = v_x2
+    var go_t15 bool = v_ok2
+    _ = go_t14
+    _ = go_t15
+    var v_x3 i64 = 0
+    var v_ok3 bool = false
+    var go_t16 str = "key"
+    var go_t17 i64 = map_get(f(), go_t16)
+    var go_t18 bool = map_has(f(), go_t16)
+    v_x3 = go_t17
+    v_ok3 = go_t18
+    var go_t19 i64 = v_x3
+    var go_t20 bool = v_ok3
+    _ = go_t19
+    _ = go_t20
+}
+
+type go_Box[T any] struct {
+    V T
+}

@@ -1,0 +1,23 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue33438.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type hasPtrs struct {
+    x []Ref[go_Box[i64]]
+}
+func main() {
+    var v_x1 Ref[hasPtrs] = nil
+    var y Ref[hasPtrs] = nil
+    go_store_hasPtrs(mut v_x1, go_load_hasPtrs(y))
+}
+
+type go_Box[T any] struct {
+    V T
+}
+
+func go_load_hasPtrs(p Ref[hasPtrs]) hasPtrs {
+    return hasPtrs{x: p.x}
+}
+
+func go_store_hasPtrs(mut p Ref[hasPtrs], v hasPtrs) {
+    p.x = v.x
+}

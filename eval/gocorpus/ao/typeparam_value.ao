@@ -1,0 +1,103 @@
+// Translated by src/go2ao from Go's test/typeparam/value.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type value[T any] struct {
+    val T
+}
+func get[v_T1 any](v Ref[value[v_T1]]) v_T1 {
+    return v.val
+}
+func set[v_T2 any](mut v_v1 Ref[value[v_T2]], v_val1 v_T2) {
+    v_v1.val = v_val1
+}
+func (v_v2 mut value[v_T3]) set(v_val2 v_T3) {
+    v_v2.val = v_val2
+}
+func (v_v3 value[v_T4]) get() v_T4 {
+    return v_v3.val
+}
+func main() {
+    var v1 Ref[value[i64]] = new(value[i64]{})
+    set[i64](mut v1, 1)
+    var go_t3 i64 = get[i64](v1)
+    var go_t4 i64 = 1
+    var got i64 = go_t3
+    var want i64 = go_t4
+    if (got != want) {
+        print_str(("get() == " + i64_to_str(got) + ", want " + i64_to_str(want)))
+        assert(false, "panic")
+    }
+    v1.set(2)
+    var go_t5 i64 = v1.get()
+    var go_t6 i64 = 2
+    var v_got1 i64 = go_t5
+    var v_want1 i64 = go_t6
+    if (v_got1 != v_want1) {
+        print_str(("get() == " + i64_to_str(v_got1) + ", want " + i64_to_str(v_want1)))
+        assert(false, "panic")
+    }
+    var v1p Ref[value[i64]] = new(value[i64]{})
+    set[i64](mut v1p, 3)
+    var go_t7 i64 = get[i64](v1p)
+    var go_t8 i64 = 3
+    var v_got2 i64 = go_t7
+    var v_want2 i64 = go_t8
+    if (v_got2 != v_want2) {
+        print_str(("get() == " + i64_to_str(v_got2) + ", want " + i64_to_str(v_want2)))
+        assert(false, "panic")
+    }
+    v1p.set(4)
+    var go_t9 i64 = v1p.get()
+    var go_t10 i64 = 4
+    var v_got3 i64 = go_t9
+    var v_want3 i64 = go_t10
+    if (v_got3 != v_want3) {
+        print_str(("get() == " + i64_to_str(v_got3) + ", want " + i64_to_str(v_want3)))
+        assert(false, "panic")
+    }
+    var v2 Ref[value[str]] = new(value[str]{})
+    set[str](mut v2, "a")
+    var go_t11 str = get[str](v2)
+    var go_t12 str = "a"
+    var v_got4 str = go_t11
+    var v_want4 str = go_t12
+    if (v_got4 != v_want4) {
+        _ = v_got4
+        _ = v_want4
+        print_str(("get() == " + "<go2ao: verb q>" + ", want " + "<go2ao: verb q>"))
+        assert(false, "panic")
+    }
+    v2.set("b")
+    var go_t13 str = get[str](v2)
+    var go_t14 str = "b"
+    var v_got5 str = go_t13
+    var v_want5 str = go_t14
+    if (v_got5 != v_want5) {
+        _ = v_got5
+        _ = v_want5
+        print_str(("get() == " + "<go2ao: verb q>" + ", want " + "<go2ao: verb q>"))
+        assert(false, "panic")
+    }
+    var v2p Ref[value[str]] = new(value[str]{})
+    set[str](mut v2p, "c")
+    var go_t15 str = get[str](v2p)
+    var go_t16 str = "c"
+    var v_got6 str = go_t15
+    var v_want6 str = go_t16
+    if (v_got6 != v_want6) {
+        _ = v_got6
+        _ = v_want6
+        print_str(("get() == " + "<go2ao: verb d>" + ", want " + "<go2ao: verb d>"))
+        assert(false, "panic")
+    }
+    v2p.set("d")
+    var go_t17 str = v2p.get()
+    var go_t18 str = "d"
+    var v_got7 str = go_t17
+    var v_want7 str = go_t18
+    if (v_got7 != v_want7) {
+        _ = v_got7
+        _ = v_want7
+        print_str(("get() == " + "<go2ao: verb d>" + ", want " + "<go2ao: verb d>"))
+        assert(false, "panic")
+    }
+}

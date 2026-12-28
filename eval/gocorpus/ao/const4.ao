@@ -1,0 +1,66 @@
+// Translated by src/go2ao from Go's test/const4.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type go_S1 struct {
+    a []i64
+}
+const n1 i64 = 10
+const n2 i64 = 20
+const n3 i64 = 30
+func f(mut calledF bool) Ref[go_Box[[]i64]] {
+    calledF = true
+    return nil
+}
+func g(mut calledG bool) Ref[go_Box[[]i64]] {
+    calledG = true
+    return nil
+}
+func main() {
+    var b go_S1 = go_S1{a: make([]i64, 10)}
+    _ = b
+    var m Map[str, []i64] = make(Map[str, []i64])
+    _ = m
+    var s [][]i64 = nil
+    _ = s
+    var calledF bool = false
+    var n4 i64 = len(f(mut calledF).V)
+    var c Chan[Ref[go_Box[[]i64]]] = func() Chan[Ref[go_Box[[]i64]]] {
+        var v_c1 Chan[Ref[go_Box[[]i64]]] = make(Chan[Ref[go_Box[[]i64]]], 2)
+        assert(chan_send(v_c1, nil) == 0, "panic: send on closed channel")
+        assert(chan_send(v_c1, new(go_Box[[]i64]{V: make([]i64, 50)})) == 0, "panic: send on closed channel")
+        return v_c1
+    }()
+    var n5 i64 = len(chan_recv(c).V)
+    var calledG bool = false
+    var n6 i64 = cap(g(mut calledG).V)
+    var c1 Chan[Ref[go_Box[[]i64]]] = func() Chan[Ref[go_Box[[]i64]]] {
+        var v_c2 Chan[Ref[go_Box[[]i64]]] = make(Chan[Ref[go_Box[[]i64]]], 2)
+        assert(chan_send(v_c2, nil) == 0, "panic: send on closed channel")
+        assert(chan_send(v_c2, new(go_Box[[]i64]{V: make([]i64, 70)})) == 0, "panic: send on closed channel")
+        return v_c2
+    }()
+    var n7 i64 = cap(chan_recv(c1).V)
+    if ((((false || (n4 != 40)) || (n5 != 50)) || (n6 != 60)) || (n7 != 70)) {
+        print_str("BUG:" + " " + i64_to_str(n1) + " " + i64_to_str(n2) + " " + i64_to_str(n3) + " " + i64_to_str(n4) + " " + i64_to_str(n5) + " " + i64_to_str(n6) + " " + i64_to_str(n7) + "\n")
+        assert(false, "panic: fail")
+    }
+    if !(calledF) {
+        print_str("BUG: did not call f" + "\n")
+        assert(false, "panic: fail")
+    }
+    if (chan_recv(c) == nil) {
+        print_str("BUG: did not receive from c" + "\n")
+        assert(false, "panic: fail")
+    }
+    if !(calledG) {
+        print_str("BUG: did not call g" + "\n")
+        assert(false, "panic: fail")
+    }
+    if (chan_recv(c1) == nil) {
+        print_str("BUG: did not receive from c1" + "\n")
+        assert(false, "panic: fail")
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}

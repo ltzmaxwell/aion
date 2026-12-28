@@ -1,0 +1,40 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue43570.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(x i64) []Ref[go_Box[i64]] {
+    return make([]Ref[go_Box[i64]], 8)
+}
+func g(v_x1 i64, t []Ref[go_Box[i64]]) {
+    if !go_eq_aaRef_go_Box_i64__(t, (make([]Ref[go_Box[i64]], 8))) {
+        _ = t
+        print_str(("bad: " + "<go2ao: verb v>"))
+        assert(false, "panic")
+    }
+}
+func main() {
+    var v_sink1 []u8 = nil
+    _ = v_sink1
+    const N = 10000
+    var q []Ref[go_Box[i64]] = make([]Ref[go_Box[i64]], 8)
+    func() {
+        var i i64 = 0
+        for (i < N) {
+            q = f(0)
+            g(0, q)
+            v_sink1 = make([]u8, 1024)
+            i = (i + 1)
+        }
+    }()
+}
+
+type go_Box[T any] struct {
+    V T
+}
+
+func go_eq_aaRef_go_Box_i64__(a []Ref[go_Box[i64]], b []Ref[go_Box[i64]]) bool {
+    for i, x := range a {
+        if !(x == b[i]) {
+            return false
+        }
+    }
+    return true
+}
