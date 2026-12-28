@@ -278,7 +278,7 @@ In Go, Rust, or Python, any third-party library can silently read `~/.ssh/id_rsa
 | `IO` | `os.io()` | stdout printing, CLI args |
 | `Dir` | `os.dir("root")` | Scoped filesystem access — kernel `openat(..., O_NOFOLLOW)` blocks `../` and symlink escapes |
 | `Net` | `os.net()` | TCP networking |
-| `Clock` | `os.clock()` | Wall-clock time & sleep |
+| `Clock` | `os.clock()` | Date and time (`wall_ms`), measuring (`now_ms`) & sleep |
 | `Rand` | `os.rand()` / `os.rand_seeded(seed)` | Entropy or **bit-exact replayable PRNG** |
 | `Spawn` | `os.spawn()` | Threads / channels |
 

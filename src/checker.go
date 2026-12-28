@@ -662,7 +662,8 @@ func (c *Checker) checkBuiltinArgs(ex *CallExpr, types []TypeRef) *Diagnostic {
 		if name == "range" {
 			return c.typeErr(ex.Span, "undefined function \"range\"; a loop over a slice has no parentheses: `for range xs`")
 		}
-		return withNearName(&Diagnostic{ErrorCode: "E100_UNBOUND_VAR", File: c.file, Span: ex.Span, Message: fmt.Sprintf("undefined function %q", name)}, name, c.fnNames(head(name)))
+		return withNearName(&Diagnostic{ErrorCode: "E100_UNBOUND_VAR", File: c.file, Span: ex.Span,
+			Message: fmt.Sprintf("undefined function %q", name) + typedCase(name)}, name, c.fnNames(head(name)))
 	}
 	if err := c.checkArgWords(name, sig.args, ex.Args, types, ex.Span); err != nil || c.lenient {
 		return err
@@ -5593,7 +5594,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				ErrorCode: "E100_UNBOUND_VAR",
 				File:      c.file,
 				Span:      ex.Span,
-				Message:   fmt.Sprintf("undefined variable %q", ex.Name),
+				Message:   fmt.Sprintf("undefined variable %q", ex.Name) + typedCase(ex.Name),
 			}
 		}
 		if vi.moved {
