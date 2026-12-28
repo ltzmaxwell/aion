@@ -322,6 +322,16 @@ static inline void aion_ref_borrow_read(void* ptr) {
 #endif
 }
 
+static inline void aion_ref_check_readable(void* ptr) {
+    if (ptr == NULL) return;
+    AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
+#ifdef AION_SINGLE_THREADED
+    if (h->borrow_state < 0) aion_fail(AION_MSG_BORROW_READ);
+#else
+    if (__atomic_load_n(&h->borrow_state, __ATOMIC_ACQUIRE) < 0) aion_fail(AION_MSG_BORROW_READ);
+#endif
+}
+
 static inline void aion_ref_release_read(void* ptr) {
     if (ptr == NULL) return;
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
@@ -833,6 +843,7 @@ type cgen struct {
 	pins            map[Expr]cval   // operands already evaluated in source order
 	usesConcurrency bool            // true if unit uses Spawn/Chan/Mutex/threads
 	cowKnownUnique  map[string]bool // slice vars provably unique (rc==1, non-null, non-mmap) at current point
+	pureRefReaders  map[string]bool // free functions provably read-only over Ref[T] (Phase 4b)
 	fxMemo         map[Expr]cfx    // per function
 	ioFns          map[string]bool // functions that do I/O, locking or an unknown call
 	wrFns          map[string]bool // functions that may change memory reached through a Ref
@@ -1131,6 +1142,7 @@ func genCSplit(f *File) (string, string, error) {
 		rules:           rulesOf(f),
 		sandbox:         f.Sandbox,
 		usesConcurrency: unitUsesConcurrency(f),
+		pureRefReaders:  computePureRefReaders(f),
 	}
 	var concreteStructs []*StructDecl
 	for _, sd := range f.Structs {
@@ -3840,8 +3852,8 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		if strings.HasPrefix(xt, "ref:") {
 			sn := strings.TrimPrefix(xt, "ref:")
 			rm := g.meaning.Refs[ex]
-			if rm != nil && rm.IsMutRef {
-				if rm.NilCheck.IsProven() {
+			if (rm != nil && rm.IsMutRef) || g.canElideBorrowCheckOnRefParam(ex) {
+				if rm != nil && rm.NilCheck != nil && rm.NilCheck.IsProven() {
 					if g.elisions != nil {
 						g.elisions.Stats.NonNullElided++
 					}
@@ -5230,12 +5242,23 @@ func (g *cgen) needsProtectedCall(fn *FnDecl, args []CallArg) bool {
 // self, when set, is an extra leading C argument (the receiver of an interface method).
 func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallArg, retCType string, isVoid bool) string {
 	type refArgInfo struct {
-		tmpVar     string
-		isMut      bool
-		isReborrow bool
-		downgraded string
-		argIdx     int
-		lockGuard  string
+		tmpVar        string
+		isMut         bool
+		isReborrow    bool
+		downgraded    string
+		argIdx        int
+		lockGuard     string
+		readCheckOnly bool
+	}
+	isPureReader := !noProofOptFlag && !g.usesConcurrency && self == "" && fn != nil && g.pureRefReaders[fn.Name]
+	allArgsPure := isPureReader
+	if allArgsPure {
+		for _, a := range args {
+			if a.Mode == ModeMut || !g.exprHasNoRefMutation(a.Expr) {
+				allArgsPure = false
+				break
+			}
+		}
 	}
 	var body bytes.Buffer
 	body.WriteString("({ ")
@@ -5357,14 +5380,16 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallA
 			tv := fmt.Sprintf("_rb%d", g.tempSeq)
 			g.tempSeq++
 			val := g.coerce(c, t, pt)
-			fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(pt), tv, val, g.rcInc(tv, pt))
-			kept = append(kept, rcTemp{name: tv, ty: pt})
 			isMut := fn.Params[i].Mode == ModeMut
-			isReb := false
-			if g.isMutRef(a.Expr) {
-				isReb = true
+			isReb := g.isMutRef(a.Expr)
+			skipRC := allArgsPure && !isMut && !isReb && g.isStableBorrowedRefExpr(a.Expr)
+			if skipRC {
+				fmt.Fprintf(&body, "%s %s = %s; ", cType(pt), tv, val)
+			} else {
+				fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(pt), tv, val, g.rcInc(tv, pt))
+				kept = append(kept, rcTemp{name: tv, ty: pt})
 			}
-			refs = append(refs, refArgInfo{tmpVar: tv, isMut: isMut, isReborrow: isReb, argIdx: i})
+			refs = append(refs, refArgInfo{tmpVar: tv, isMut: isMut, isReborrow: isReb, argIdx: i, readCheckOnly: isPureReader && !isMut && !isReb})
 			cargs = append(cargs, tv)
 		} else if g.isManagedRC(pt) {
 			ka := fmt.Sprintf("_ka_%d", g.tempSeq)
@@ -5422,6 +5447,8 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallA
 			g.tempSeq++
 			r.downgraded = dw
 			fmt.Fprintf(&body, "int %s = aion_ref_downgrade_or_read(%s); ", dw, r.tmpVar)
+		} else if r.readCheckOnly {
+			fmt.Fprintf(&body, "aion_ref_check_readable(%s); ", r.tmpVar)
 		} else {
 			fmt.Fprintf(&body, "aion_ref_borrow_read(%s); ", r.tmpVar)
 		}
@@ -5452,7 +5479,7 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallA
 			}
 		} else if r.isReborrow {
 			fmt.Fprintf(&body, "aion_ref_undowngrade_or_release(%s, %s); ", r.tmpVar, r.downgraded)
-		} else {
+		} else if !r.readCheckOnly {
 			fmt.Fprintf(&body, "aion_ref_release_read(%s); ", r.tmpVar)
 		}
 	}

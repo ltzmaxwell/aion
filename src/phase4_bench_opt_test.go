@@ -200,3 +200,102 @@ func main() i64 {
 	}
 	noProofOptFlag = false
 }
+
+func TestPhase4b_PureRefReaderOptAndSoundness(t *testing.T) {
+	prev := noProofOptFlag
+	defer func() { noProofOptFlag = prev }()
+
+	// 1. Verify Phase 4b fires on 02_tree_arena's check_tree under --proof-opt and is disabled under --no-proof-opt.
+	raw, err := os.ReadFile("../benchmarks/02_tree_arena/main.ao")
+	if err != nil {
+		t.Fatal(err)
+	}
+	noProofOptFlag = false
+	fOpt, d := parseFile("b02.ao", string(raw))
+	if d != nil || checkAndLower(fOpt) != nil {
+		t.Fatal("b02 opt setup failed")
+	}
+	_, _ = proveFile(fOpt)
+	cOpt, err := genC(fOpt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctStart := strings.LastIndex(cOpt, "static int64_t aion_fn_check_tree(")
+	ctEnd := strings.Index(cOpt[ctStart:], "\nstatic int64_t aion_main(")
+	ctBody := cOpt[ctStart : ctStart+ctEnd]
+	if strings.Contains(ctBody, "aion_ref_TreeNode_inc") || strings.Contains(ctBody, "aion_ref_borrow_read") {
+		t.Fatalf("Phase 4b failed to eliminate inc/borrow_read in check_tree:\n%s", ctBody)
+	}
+	if !strings.Contains(ctBody, "aion_ref_check_readable(") {
+		t.Fatalf("Phase 4b expected aion_ref_check_readable in check_tree:\n%s", ctBody)
+	}
+	t.Logf("Phase 4b optimized check_tree:\n%s", ctBody)
+
+	noProofOptFlag = true
+	fNo, _ := parseFile("b02.ao", string(raw))
+	_ = checkAndLower(fNo)
+	_, _ = proveFile(fNo)
+	cNo, _ := genC(fNo)
+	ctStartNo := strings.LastIndex(cNo, "static int64_t aion_fn_check_tree(")
+	if strings.Contains(cNo[ctStartNo:], "aion_ref_check_readable(") {
+		t.Fatalf("Phase 4b must be disabled under --no-proof-opt")
+	}
+	noProofOptFlag = false
+
+	// 2. Exclusivity trap MUST STILL FIRE when a child node is mutably borrowed (`with mut l := root.left`)!
+	srcChildMut := `package main
+type Node struct {
+	v i64
+	l Ref[Node]
+}
+func sum_nodes(n Ref[Node]) i64 {
+	if is_nil(n) { return 0 }
+	return wrap_add(n.v, sum_nodes(n.l))
+}
+func main() i64 {
+	var leaf Ref[Node] = new(Node{v: 10, l: nil})
+	var root Ref[Node] = new(Node{v: 1, l: leaf})
+	with mut lm := leaf {
+		_ = sum_nodes(root)
+		lm.v = 20
+	}
+	return 0
+}
+`
+	outTrap, errTrap := compileAndRunR4(t, srcChildMut, false)
+	if errTrap == nil || !strings.Contains(strings.ToLower(outTrap), "exclusivity") {
+		t.Fatalf("Phase 4b MUST preserve exclusivity trap on mutably borrowed child node: err=%v out=%q", errTrap, outTrap)
+	}
+
+	// 3. Fresh temp `new(Node{...})` passed to pureRefReader MUST still be freed (0 leaks under ASan!).
+	// 4. Sibling mutating argument `read2(r, drop_r(mut r))` MUST still retain `r` (0 UAF under ASan!).
+	srcLifetime := `package main
+type Node struct {
+	v i64
+	l Ref[Node]
+}
+func sum_nodes(n Ref[Node]) i64 {
+	if is_nil(n) { return 0 }
+	return wrap_add(n.v, sum_nodes(n.l))
+}
+func read2(n Ref[Node], extra i64) i64 {
+	if is_nil(n) { return extra }
+	return wrap_add(n.v, extra)
+}
+func clear_child(mut p Ref[Node]) i64 {
+	p.l = nil
+	return 7
+}
+func main() i64 {
+	a := sum_nodes(new(Node{v: 42, l: nil}))
+	var root Ref[Node] = new(Node{v: 1, l: new(Node{v: 100, l: nil})})
+	b := read2(root.l, clear_child(mut root))
+	print_i64(a + b)
+	return 0
+}
+`
+	outLife, errLife := compileAndRunR4(t, srcLifetime, true)
+	if errLife != nil || strings.TrimSpace(outLife) != "149" {
+		t.Fatalf("Phase 4b lifetime/temp/sibling-mut test failed: err=%v out=%q (want 149)", errLife, outLife)
+	}
+}
