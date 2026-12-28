@@ -1,0 +1,24 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue57778.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type FreeListG[T any] struct {
+    freelist []Ref[node[T]]
+}
+type node[v_T1 any] struct {
+}
+func NewFreeListG[v_T2 any](size i64) Ref[FreeListG[v_T2]] {
+    return new(FreeListG[v_T2]{freelist: make([]Ref[node[v_T2]], go_len(0, size))})
+}
+func main() {
+    var bf Ref[FreeListG[Ref[go_Box[i64]]]] = NewFreeListG[Ref[go_Box[i64]]](1024)
+    _ = bf
+}
+
+type go_Box[T any] struct {
+    V T
+}
+
+func go_len(n i64, most i64) i64 {
+    assert(n >= 0 && n <= most, "panic: makeslice: cap out of range")
+    return n
+}

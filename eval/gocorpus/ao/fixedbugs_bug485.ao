@@ -1,0 +1,20 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug485.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type A struct {
+    embedded str
+}
+type B struct {
+    A A
+    embedded str
+}
+func go_embedded_val(s str) str {
+    return (s)
+}
+func main() {
+    var b Ref[B] = new(B{A: A{embedded: "a"}, embedded: "b"})
+    var v_s1 str = go_embedded_val(b.embedded)
+    if (v_s1 != "b") {
+        print_str(v_s1)
+        assert(false, "panic")
+    }
+}

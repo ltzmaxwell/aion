@@ -1,0 +1,20 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue15733.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type S struct {
+    a []u8
+}
+func f1() {
+    var p Ref[S] = new(S{a: make([]u8, 65536)})
+    _ = p
+}
+func f2() {
+    var v_p1 Ref[go_Box[[]u8]] = new(go_Box[[]u8]{V: make([]u8, 65536)})
+    _ = v_p1
+}
+func main() {
+}
+
+type go_Box[T any] struct {
+    V T
+}

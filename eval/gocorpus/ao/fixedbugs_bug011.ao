@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug011.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type T struct {
+    x i64
+    y i64
+}
+func (t Ref[T]) m(a i64, b f64) i64 {
+    return (((t.x + a)) * ((t.y + i64(b))))
+}
+func main() {
+    var v_t1 Ref[T] = new(T{})
+    v_t1.x = 1
+    v_t1.y = 2
+    var r10 i64 = v_t1.m(1, 3.0)
+    _ = r10
+}

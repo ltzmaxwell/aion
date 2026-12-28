@@ -1,0 +1,146 @@
+// Translated by src/go2ao from Go's test/sizeof.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type T struct {
+    X i64
+}
+type T2 struct {
+    A i32
+    U2 U2
+}
+type U2 struct {
+    B i32
+    C i32
+}
+type S1 struct {
+    A i64
+    S2 S2
+}
+type S2 struct {
+    B i64
+    S3 S3
+}
+type S3 struct {
+    C i64
+    S4 S4
+}
+type S4 struct {
+    D i64
+    S5 S5
+}
+type S5 struct {
+    E i64
+    S6 S6
+}
+type S6 struct {
+    F i64
+    S7 S7
+}
+type S7 struct {
+    G i64
+    S8 S8
+}
+type S8 struct {
+    H i64
+    S1 Ref[S1]
+}
+type v_T21 struct {
+    B i32
+    C i32
+}
+type T1 struct {
+    A i32
+    T2 v_T21
+}
+type v_T1 struct {
+    Dummy i32
+    F T1
+    P Ref[T1]
+}
+func isUintptr(go_t1 u64) {
+}
+func main() {
+    var t T = T{}
+    _ = t
+    var t2 T2 = T2{}
+    _ = t2
+    var p2 Ref[T2] = nil
+    _ = p2
+    isUintptr(8)
+    isUintptr(8)
+    isUintptr(0)
+    if false {
+        print_str(go_u64(8) + " " + "!= 8" + "\n")
+        assert(false, "panic: unsafe.Offsetof(t2.C) != 8")
+    }
+    if false {
+        print_str(go_u64(8) + " " + "!= 8" + "\n")
+        assert(false, "panic: unsafe.Offsetof(p2.C) != 8")
+    }
+    if false {
+        print_str(go_u64(4) + " " + "!= 4" + "\n")
+        assert(false, "panic: unsafe.Offsetof(t2.U2.C) != 4")
+    }
+    if false {
+        print_str(go_u64(4) + " " + "!= 4" + "\n")
+        assert(false, "panic: unsafe.Offsetof(p2.U2.C) != 4")
+    }
+    testDeep()
+    testNotEmbedded()
+}
+func testDeep() {
+    var s1 S1 = S1{}
+    _ = s1
+    switch {
+    case false:
+        assert(false, "panic: unsafe.Offsetof(s1.A) != 0")
+    case false:
+        assert(false, "panic: unsafe.Offsetof(s1.B) != 8")
+    case false:
+        assert(false, "panic: unsafe.Offsetof(s1.C) != 16")
+    case false:
+        assert(false, "panic: unsafe.Offsetof(s1.D) != 24")
+    case false:
+        assert(false, "panic: unsafe.Offsetof(s1.E) != 32")
+    case false:
+        assert(false, "panic: unsafe.Offsetof(s1.F) != 40")
+    case false:
+        assert(false, "panic: unsafe.Offsetof(s1.G) != 48")
+    case false:
+        assert(false, "panic: unsafe.Offsetof(s1.H) != 56")
+    case false:
+        assert(false, "panic: unsafe.Offsetof(s1.S1) != 64")
+    case false:
+        assert(false, "panic: unsafe.Offsetof(s1.S1.S2.S3.S4.S5.S6.S7.S8.S1.S2) != 8")
+    }
+}
+func testNotEmbedded() {
+    var v_t1 v_T1 = v_T1{}
+    _ = v_t1
+    var p Ref[v_T1] = nil
+    _ = p
+    switch {
+    case false:
+        assert(false, "panic: unsafe.Offsetof(t.F.B) != 4")
+    case false:
+        assert(false, "panic: unsafe.Offsetof(t.F.C) != 8")
+    case false:
+        assert(false, "panic: unsafe.Offsetof(t.P.B) != 4")
+    case false:
+        assert(false, "panic: unsafe.Offsetof(t.P.C) != 8")
+    case false:
+        assert(false, "panic: unsafe.Offsetof(p.F.B) != 4")
+    case false:
+        assert(false, "panic: unsafe.Offsetof(p.F.C) != 8")
+    case false:
+        assert(false, "panic: unsafe.Offsetof(p.P.B) != 4")
+    case false:
+        assert(false, "panic: unsafe.Offsetof(p.P.C) != 8")
+    }
+}
+
+func go_u64(n u64) str {
+    if n < 10 {
+        return i64_to_str(i64(n))
+    }
+    return i64_to_str(i64(n / 10)) + i64_to_str(i64(n % 10))
+}

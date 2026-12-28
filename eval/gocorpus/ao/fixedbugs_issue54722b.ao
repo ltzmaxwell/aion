@@ -1,0 +1,26 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue54722b.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type value[V comparable] struct {
+    node Ref[node[value[V]]]
+    value V
+}
+type node[v_V1 comparable] struct {
+    index Ref[index[v_V1]]
+    children Map[str, Ref[node[v_V1]]]
+}
+type index[v_V2 comparable] struct {
+    arrays []array[v_V2]
+}
+type array[v_V3 comparable] struct {
+    valueMap Map[i64, v_V3]
+}
+type Column struct {
+    column i64
+}
+func main() {
+    var x value[i64] = value[i64]{}
+    _ = x
+    var y value[Ref[Column]] = value[Ref[Column]]{}
+    _ = y
+}

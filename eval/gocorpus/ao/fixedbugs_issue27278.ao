@@ -1,0 +1,41 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue27278.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type T struct {
+    v_1 []str
+    T2 T2
+}
+type T2 struct {
+    T3 T3
+}
+type T3 struct {
+    a str
+}
+func (t Ref[T]) M() []str {
+    return t.T2.M()
+}
+func (v_t1 T2) M() []str {
+    return v_t1.T3.M()
+}
+func (v_t2 T3) M() []str {
+    return []str{}
+}
+func main() {
+    var g []i64 = make([]i64, 10)
+    _ = g
+    poison(mut g)
+    f()
+}
+func f() {
+    (new(T{v_1: make([]str, 3)})).M()
+    grow(10000)
+}
+func grow(n i64) {
+    if (n == 0) {
+        return
+    }
+    grow((n - 1))
+}
+func poison(mut g []i64) {
+    var x []i64 = []i64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+    g = x
+}

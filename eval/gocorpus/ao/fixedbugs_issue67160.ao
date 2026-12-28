@@ -1,0 +1,49 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue67160.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type T struct {
+    src []u8
+    v_1 u8
+}
+func f(x Ref[go_Box[[]T]], y Ref[go_Box[[]T]]) bool {
+    return go_eq_aaT(x.V, y.V)
+}
+func main() {
+    var a Ref[go_Box[[]T]] = new(go_Box[[]T]{V: go_make[T](8, T{src: make([]u8, 8)})})
+    _ = f(a, a)
+}
+
+type go_Box[T any] struct {
+    V T
+}
+
+func go_eq_T(a T, b T) bool {
+    return true && go_eq_aau8(a.src, b.src)
+}
+
+func go_eq_aaT(a []T, b []T) bool {
+    for i, x := range a {
+        if !go_eq_T(x, b[i]) {
+            return false
+        }
+    }
+    return true
+}
+
+func go_eq_aau8(a []u8, b []u8) bool {
+    for i, x := range a {
+        if !(x == b[i]) {
+            return false
+        }
+    }
+    return true
+}
+
+func go_make[T any](n i64, zero T) []T {
+    var r []T = make([]T, n)
+    var i i64 = 0
+    for i < n {
+        r[i] = zero
+        i += 1
+    }
+    return r
+}

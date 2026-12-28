@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue14405.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type T struct {
+    Slice [][]i64
+    Ptr Ref[go_Box[i64]]
+}
+func New(p Ref[go_Box[i64]]) Ref[T] {
+    return new(T{Ptr: p, Slice: make([][]i64, 1048576)})
+}
+func main() {
+}
+
+type go_Box[T any] struct {
+    V T
+}

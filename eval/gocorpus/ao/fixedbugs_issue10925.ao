@@ -8,7 +8,7 @@ func main() {
     f = func(ss []str) {
         got = append(got, ss)
     }
-    for _, go_t2 := range []str{"one", "two", "three"} {
+    for _, go_t2 := range ([]str{"one", "two", "three"}) {
         var s str = go_t2
         f([]str{s})
     }

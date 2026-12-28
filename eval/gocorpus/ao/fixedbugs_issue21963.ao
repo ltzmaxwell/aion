@@ -1,0 +1,22 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue21963.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func f(x []i32, y Ref[go_Box[i8]]) i32 {
+    var c i32 = i32(i16(y.V))
+    return (x[0] * c)
+}
+func main() {
+    var v_x1 []i32 = []i32{5}
+    var v_y1 Ref[go_Box[i8]] = new(go_Box[i8]{V: (-1)})
+    var go_t1 i32 = f(v_x1[:], v_y1)
+    var go_t2 i32 = -5
+    var got i32 = go_t1
+    var want i32 = go_t2
+    if (got != want) {
+        print_str(("wanted " + i64_to_str(want) + ", got " + i64_to_str(got)))
+        assert(false, "panic")
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}

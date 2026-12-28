@@ -1,0 +1,9 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue4399.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type A struct {
+    a i64
+}
+func main() {
+    print_str(i64_to_str((func() Ref[A] { return nil }()).a) + "\n")
+}

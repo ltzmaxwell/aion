@@ -1,0 +1,17 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue10441.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func bar() {
+    var f Ref[go_Box[func()]] = new(go_Box[func()]{V: func() {
+    }})
+    foo(f)
+}
+func foo(v_f1 Ref[go_Box[func()]]) func() {
+    return v_f1.V
+}
+func main() {
+}
+
+type go_Box[T any] struct {
+    V T
+}

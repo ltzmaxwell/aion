@@ -1,0 +1,21 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug099.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type I interface {
+    F() i64
+}
+type S struct {
+}
+func (s Ref[S]) F() i64 {
+    return 1
+}
+func NewI(i i64) I {
+    return new(S{})
+}
+func Use(x I) {
+    x.F()
+}
+func main() {
+    var v_i1 I = NewI(0)
+    Use(v_i1)
+    Use(NewI(0))
+}

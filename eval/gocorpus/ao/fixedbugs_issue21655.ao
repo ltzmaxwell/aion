@@ -1,0 +1,48 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue21655.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f1(a []i64, i i64) i64 {
+    return a[(i + (1 << 30))]
+}
+func f2(v_a1 []i32, v_i1 i64) i32 {
+    return v_a1[(v_i1 + (1 << 30))]
+}
+func f3(v_a2 []i16, v_i2 i64) i16 {
+    return v_a2[(v_i2 + (1 << 30))]
+}
+func f4(v_a3 []i8, v_i3 i64) i8 {
+    return v_a3[(v_i3 + (1 << 31))]
+}
+func f5(v_a4 []f64, v_i4 i64) f64 {
+    return v_a4[(v_i4 + (1 << 30))]
+}
+func f6(v_a5 []f32, v_i5 i64) f32 {
+    return v_a5[(v_i5 + (1 << 30))]
+}
+func f7(ss []Ref[go_Box[str]], v_i6 i64) str {
+    const offset = (3 << 29)
+    if (v_i6 > offset) {
+        return ss[(v_i6 - offset)].V
+    }
+    return ""
+}
+func f8(v_ss1 []Ref[go_Box[str]], v_i7 i64) str {
+    const v_offset1 = ((3 << 29) + 10)
+    if (v_i7 > v_offset1) {
+        return v_ss1[(v_i7 - v_offset1)].V
+    }
+    return ""
+}
+func f9(v_ss2 []Ref[go_Box[str]], v_i8 i64) str {
+    const v_offset2 = ((3 << 29) - 10)
+    if (v_i8 > v_offset2) {
+        return v_ss2[(v_i8 - v_offset2)].V
+    }
+    return ""
+}
+func main() {
+}
+
+type go_Box[T any] struct {
+    V T
+}

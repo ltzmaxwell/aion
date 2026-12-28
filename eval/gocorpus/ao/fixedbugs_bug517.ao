@@ -1,0 +1,24 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug517.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func go_A_V(r []Ref[go_Box[u8]]) u8 {
+    return r[0].V
+}
+func F() u8 {
+    assert(false, "panic: F")
+    assert(false, "unreachable")
+}
+func go_B_V(v_r1 []Ref[go_Box[u8]]) u8 {
+    return v_r1[0].V
+}
+func main() {
+    var b Ref[go_Box[u8]] = new(go_Box[u8]{V: 1})
+    var v u8 = (go_A_V([]Ref[go_Box[u8]]{b}) + go_B_V([]Ref[go_Box[u8]]{b}))
+    if (v != 2) {
+        print_str(i64_to_str(v))
+        assert(false, "panic")
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}

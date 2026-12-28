@@ -1,0 +1,22 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug119.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func foo(a []i64) i64 {
+    return a[0]
+}
+func main() {
+    var v_a1 Ref[go_Box[[]i64]] = new(go_Box[[]i64]{V: []i64{12}})
+    var x i64 = (v_a1.V)[0]
+    if (x != 12) {
+        print_str(i64_to_str(2))
+        assert(false, "panic")
+    }
+    var v_x1 i64 = foo(v_a1.V)
+    if (v_x1 != 12) {
+        print_str(i64_to_str(3))
+        assert(false, "panic")
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}

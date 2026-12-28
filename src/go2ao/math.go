@@ -87,6 +87,9 @@ func (t *translator) funcValue(e ast.Expr, id *ast.Ident) string {
 	}
 	var ps, args []string
 	for i := 0; i < sig.Params().Len(); i++ {
+		if t.through[fn.Origin().Type().(*types.Signature).Params().At(i)] {
+			t.no(e, "function value that writes through a pointer")
+		}
 		n := t.temp()
 		ps = append(ps, n+" "+t.typ(e, sig.Params().At(i).Type()))
 		args = append(args, n)

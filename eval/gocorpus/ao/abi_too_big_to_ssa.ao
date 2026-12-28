@@ -1,0 +1,32 @@
+// Translated by src/go2ao from Go's test/abi/too_big_to_ssa.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type toobig struct {
+    a str
+    b str
+    c str
+}
+func H(x toobig) str {
+    return ((((x.a + " ") + x.b) + " ") + x.c)
+}
+func I(v_a1 str, v_b1 str, v_c1 str) toobig {
+    return toobig{a: v_a1, b: v_b1, c: v_c1}
+}
+func main() {
+    var v_sink1 Ref[go_Box[str]] = nil
+    _ = v_sink1
+    var s str = H(toobig{a: "Hello", b: "there,", c: "World"})
+    gotVsWant(s, "Hello there, World")
+    print_str(s + "\n")
+    var t str = H(I("Ahoy", "there,", "Matey"))
+    gotVsWant(t, "Ahoy there, Matey")
+    print_str(t + "\n")
+}
+func gotVsWant(got str, want str) {
+    if (got != want) {
+        print_str(("FAIL, got " + got + ", wanted " + want + "\n"))
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}

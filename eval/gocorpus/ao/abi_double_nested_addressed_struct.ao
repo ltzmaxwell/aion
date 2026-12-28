@@ -1,0 +1,44 @@
+// Translated by src/go2ao from Go's test/abi/double_nested_addressed_struct.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type stringPair struct {
+    a str
+    b str
+}
+type stringPairPair struct {
+    x stringPair
+    y stringPair
+}
+func H(go_t1 stringPairPair) str {
+    var spp Ref[stringPairPair] = new(go_t1)
+    F(mut spp)
+    return ((((((spp.x.a + " ") + spp.x.b) + " ") + spp.y.a) + " ") + spp.y.b)
+}
+func G(d str, c str, v_b1 str, v_a1 str) stringPairPair {
+    return stringPairPair{x: stringPair{a: v_a1, b: v_b1}, y: stringPair{a: c, b: d}}
+}
+func F(mut v_spp1 Ref[stringPairPair]) {
+    var go_t2 str = v_spp1.y.b
+    var go_t3 str = v_spp1.y.a
+    var go_t4 str = v_spp1.x.b
+    var go_t5 str = v_spp1.x.a
+    v_spp1.x.a = go_t2
+    v_spp1.x.b = go_t3
+    v_spp1.y.a = go_t4
+    v_spp1.y.b = go_t5
+}
+func main() {
+    var v_sink1 Ref[go_Box[str]] = nil
+    _ = v_sink1
+    var v_spp2 stringPairPair = G("this", "is", "a", "test")
+    var s str = H(v_spp2)
+    gotVsWant(s, "this is a test")
+}
+func gotVsWant(got str, want str) {
+    if (got != want) {
+        print_str(("FAIL, got " + got + ", wanted " + want + "\n"))
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}

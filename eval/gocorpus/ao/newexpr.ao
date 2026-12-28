@@ -1,0 +1,39 @@
+// Translated by src/go2ao from Go's test/newexpr.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var x Ref[go_Box[i64]] = new(go_Box[i64]{V: 0})
+    var y Ref[go_Box[i64]] = x
+    _ = y
+    var p Ref[go_Box[i64]] = new(go_Box[i64]{V: 123})
+    if (p.V != 123) {
+        assert(false, "panic: wrong value")
+    }
+    var v_x1 i64 = 42
+    var v_p1 Ref[go_Box[i64]] = new(go_Box[i64]{V: v_x1})
+    if (v_p1.V != v_x1) {
+        assert(false, "panic: wrong value")
+    }
+    var v_x2 []i64 = []i64{123, 456}
+    var v_p2 Ref[go_Box[[]i64]] = new(go_Box[[]i64]{V: v_x2})
+    if !go_eq_aai64(v_p2.V, v_x2) {
+        assert(false, "panic: wrong value")
+    }
+    var i i64 = 0
+    var v Ref[go_Box[bool]] = new(go_Box[bool]{V: (i > 0)})
+    if (v.V != false) {
+        assert(false, "panic: wrong value")
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}
+
+func go_eq_aai64(a []i64, b []i64) bool {
+    for i, x := range a {
+        if !(x == b[i]) {
+            return false
+        }
+    }
+    return true
+}

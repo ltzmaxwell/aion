@@ -1,0 +1,40 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue19137.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type T struct {
+    p Ref[go_Box[i64]]
+    a []u8
+    b []u8
+}
+type T2 struct {
+    a []u8
+    b []u8
+    c []u8
+    d []u8
+}
+func f(v_b1 []u8) T {
+    var x []i64 = make([]i64, 1000)
+    _ = x
+    return T{b: v_b1, a: make([]u8, 2)}
+}
+func v_move1(v_a1 []u8, v_b2 []u8) []u8 {
+    var v_x1 []i64 = make([]i64, 1000)
+    _ = v_x1
+    return v_b2
+}
+func zero() ([]u8, []u8) {
+    var v_x2 []i64 = make([]i64, 1000)
+    _ = v_x2
+    return make([]u8, 20), make([]u8, 20)
+}
+func f2(mut v_x3 Ref[T2]) {
+    v_x3.b = make([]u8, 8)
+    v_x3.c = make([]u8, 4)
+    v_x3.d = make([]u8, 2)
+}
+func main() {
+}
+
+type go_Box[T any] struct {
+    V T
+}

@@ -1,0 +1,27 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue41780.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type decimal struct {
+    d []u8
+    dp i64
+}
+func foo(v_d1 Ref[decimal], powtab []i64) i64 {
+    var v_exp1 i64 = i64(v_d1.d[1])
+    if ((v_d1.dp < 0) || ((v_d1.dp == 0) && (v_d1.d[0] < 53))) {
+        var n i64 = 0
+        if ((-v_d1.dp) >= len(powtab)) {
+            n = 27
+        } else {
+            n = powtab[(-v_d1.dp)]
+        }
+        v_exp1 = (v_exp1 + n)
+    }
+    return v_exp1
+}
+func main() {
+    var powtab []i64 = []i64{1, 3, 6, 9, 13, 16, 19, 23, 26}
+    var v_d2 Ref[decimal] = new(decimal{d: make([]u8, 8)})
+    v_d2.d[0] = 49
+    if (foo(v_d2, powtab) != 1) {
+        print_str("FAILURE (though not the one this test was written to catch)" + "\n")
+    }
+}

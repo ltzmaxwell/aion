@@ -1,0 +1,14 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug380.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var q Ref[go_Box[Map[i64, str]]] = new(go_Box[Map[i64, str]]{V: func() Map[i64, str] {
+        var go_t1 = make(Map[i64, str])
+        return go_t1
+    }()})
+    _ = q
+}
+
+type go_Box[T any] struct {
+    V T
+}

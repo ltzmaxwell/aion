@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue7995.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var p Ref[go_Box[i64]] = new(go_Box[i64]{V: 1})
+    var q Ref[go_Box[i64]] = p
+    p.V = 50
+    q.V = 100
+    var s str = (i64_to_str(p.V) + " " + i64_to_str(q.V) + "\n")
+    if (s != "100 100\n") {
+        print_str("BUG:" + " " + s + "\n")
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}

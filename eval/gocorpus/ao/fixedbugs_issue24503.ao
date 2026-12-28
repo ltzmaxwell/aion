@@ -1,0 +1,20 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue24503.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type v_test2 struct {
+}
+func v_test1() str {
+    var o1 Ref[v_test2] = new(v_test2{})
+    var o2 Ref[v_test2] = new(v_test2{})
+    if (o1 == o2) {
+        return "equal"
+    }
+    if (o1 != o2) {
+        return "unequal"
+    }
+    return "failed"
+}
+func main() {
+    if (v_test1() == "failed") {
+        assert(false, "panic: expected either 'equal' or 'unequal'")
+    }
+}

@@ -142,7 +142,9 @@ func go_bool(b bool) str {
 // What cannot be spelled is refused with its name, and never written in some other way.
 func TestUnsupported(t *testing.T) {
 	for src, want := range map[string]string{
-		`x := 1; p := &x; _ = p`:                                   "pointer",
+		`x := []int{1}; p := &x[0]; _ = p`:                         "address of an element",
+		`x := struct{ a int }{}; p := &x.a; _ = p`:                 "address of a field",
+		`x := [2]int{}; p := &x; for i := range *p { _ = i }`:      "range over a pointer to an array",
 		`defer func() { recover() }()`:                             "built-in recover",
 		`a := []int{1}; a, a[0] = nil, 2; _ = a`:                   "assignment whose targets depend on each other",
 		`f := func() int { return 0 }; a := []int{1}; a[f()] += 1`: "assignment like += whose target has a call",
@@ -154,6 +156,20 @@ func TestUnsupported(t *testing.T) {
 		`var c chan int; c <- 1`:                                   "nil channel",
 	} {
 		_, err := Translate("x.go", []byte("package main\nfunc main() {"+src+"}\n"))
+		var no *Unsupported
+		if !errors.As(err, &no) || no.Feature != want {
+			t.Errorf("%s: got %v, want %q", src, err, want)
+		}
+	}
+	for src, want := range map[string]string{
+		`func f() (n int) { p := &n; *p = 1; return }`:                                            "address of a receiver or result",
+		`func f[T any](p *T) {}`:                                                                  "pointer to a type parameter",
+		`type E struct{}; func f(p *E) E { return *p }`:                                           "*p of an empty or generic struct",
+		`type I interface { m(*int) }; type S struct{}; func (S) m(p *int) { *p = 1 }`:            "pointer that a method of an interface writes through",
+		`type S struct{ n int }; func (s *S) m() { s.n = 1 }; func f(s *S) { g := s.m; g() }`:     "method value that writes through a pointer",
+		`type S struct{ n int }; var l *S; func (s *S) m() { l = s }; func f(a []S) { a[0].m() }`: "method that keeps the address of its variable",
+	} {
+		_, err := Translate("x.go", []byte("package main\n"+src+"\n"))
 		var no *Unsupported
 		if !errors.As(err, &no) || no.Feature != want {
 			t.Errorf("%s: got %v, want %q", src, err, want)
@@ -218,6 +234,83 @@ func go_T_plus(t i64, xs []i64) i64 {
 }
 func main() {
     print_str(i64_to_str(go_T_plus(1, nil)) + " " + i64_to_str(go_T_plus(1, []i64{2, 3})) + " " + i64_to_str(go_T_plus(1, []i64{4})) + "\n")
+}`},
+		{"pointers", `
+type S struct { n int }
+func (s *S) inc() { s.n++ }
+func set(p *S, q *int) { p.n = *q; *q = 5 }
+func get(p *S) int { return p.n }
+func main() { s := S{1}; s.inc(); k := 2; r := &S{}; set(r, &k); r.inc(); println(s.n, k, get(r), r == nil) }`, `
+type S struct {
+    n i64
+}
+func (s mut S) inc() {
+    s.n = (s.n + 1)
+}
+func set(mut p Ref[S], mut q Ref[go_Box[i64]]) {
+    p.n = q.V
+    q.V = 5
+}
+func get(v_p1 Ref[S]) i64 {
+    return v_p1.n
+}
+func main() {
+    var v_s1 S = S{n: 1}
+    v_s1.inc()
+    var k Ref[go_Box[i64]] = new(go_Box[i64]{V: 2})
+    var r Ref[S] = new(S{})
+    set(mut r, mut k)
+    r.inc()
+    print_str(i64_to_str(v_s1.n) + " " + i64_to_str(k.V) + " " + i64_to_str(get(r)) + " " + go_bool((r == nil)) + "\n")
+}
+
+type go_Box[T any] struct {
+    V T
+}
+
+func go_bool(b bool) str {
+    if b {
+        return "true"
+    }
+    return "false"
+}`},
+		{"what defer computes now", `
+type S struct { n int }
+func (s S) get(i int) { println(s.n, i) }
+func (s *S) inc() { s.n++ }
+func f(q *S) { k, p := 1, q; defer p.get(k); defer p.inc(); k = 2; p = &S{k}; same := 3; defer p.get(same) }
+func main() { f(&S{1}) }`, `
+type S struct {
+    n i64
+}
+func (s S) get(i i64) {
+    print_str(i64_to_str(s.n) + " " + i64_to_str(i) + "\n")
+}
+func (v_s1 mut Ref[S]) inc() {
+    v_s1.n = (v_s1.n + 1)
+}
+func f(q Ref[S]) {
+    var go_t3 i64 = 1
+    var go_t4 Ref[S] = q
+    var k i64 = go_t3
+    var p Ref[S] = go_t4
+    let go_t5 S = go_load_S(p)
+    let go_t6 i64 = k
+    defer go_t5.get(go_t6)
+    var go_t7 Ref[S] = p
+    defer go_t7.inc()
+    k = 2
+    p = new(S{n: k})
+    var same i64 = 3
+    let go_t8 S = go_load_S(p)
+    defer go_t8.get(same)
+}
+func main() {
+    f(new(S{n: 1}))
+}
+
+func go_load_S(p Ref[S]) S {
+    return S{n: p.n}
 }`},
 		{"methods as values, fields without a name, no main", `
 type S struct { a, _ int; _ bool }

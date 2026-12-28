@@ -1,0 +1,32 @@
+// Translated by src/go2ao from Go's test/abi/double_nested_struct.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type stringPair struct {
+    a str
+    b str
+}
+type stringPairPair struct {
+    x stringPair
+    y stringPair
+}
+func H(spp stringPairPair) str {
+    return ((((((spp.x.a + " ") + spp.x.b) + " ") + spp.y.a) + " ") + spp.y.b)
+}
+func G(v_a1 str, v_b1 str, c str, d str) stringPairPair {
+    return stringPairPair{x: stringPair{a: v_a1, b: v_b1}, y: stringPair{a: c, b: d}}
+}
+func main() {
+    var v_sink1 Ref[go_Box[str]] = nil
+    _ = v_sink1
+    var v_spp1 stringPairPair = G("this", "is", "a", "test")
+    var s str = H(v_spp1)
+    gotVsWant(s, "this is a test")
+}
+func gotVsWant(got str, want str) {
+    if (got != want) {
+        print_str(("FAIL, got " + got + ", wanted " + want + "\n"))
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}

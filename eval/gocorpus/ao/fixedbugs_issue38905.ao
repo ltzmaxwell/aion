@@ -1,0 +1,37 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue38905.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type go_S1 struct {
+    f i64
+}
+type t struct {
+    v_1 []go_S1
+}
+func f(x i64) t {
+    return t{v_1: func() []go_S1 {
+        var go_t1 []go_S1 = make([]go_S1, 10)
+        go_t1[0] = go_S1{f: (1 / x)}
+        go_t1[1] = go_S1{f: (1 % x)}
+        return go_t1
+    }()}
+}
+func g(p Ref[go_Box[i64]]) t {
+    return t{v_1: func() []go_S1 {
+        var go_t2 []go_S1 = make([]go_S1, 10)
+        go_t2[0] = go_S1{f: p.V}
+        return go_t2
+    }()}
+}
+func h(s []i64) t {
+    return t{v_1: func() []go_S1 {
+        var go_t3 []go_S1 = make([]go_S1, 10)
+        go_t3[0] = go_S1{f: s[0]}
+        return go_t3
+    }()}
+}
+func main() {
+}
+
+type go_Box[T any] struct {
+    V T
+}

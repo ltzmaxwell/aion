@@ -1,0 +1,15 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug096.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var a Ref[go_Box[[]i64]] = new(go_Box[[]i64]{V: []i64{0}})
+    var b Ref[go_Box[[]i64]] = new(go_Box[[]i64]{V: []i64{0, 1}})
+    var go_t1 Ref[go_Box[[]i64]] = a
+    var go_t2 Ref[go_Box[[]i64]] = b
+    _ = go_t1
+    _ = go_t2
+}
+
+type go_Box[T any] struct {
+    V T
+}

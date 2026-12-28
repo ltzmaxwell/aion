@@ -1,0 +1,22 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue25516.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f(mut p Ref[go_Box[Ref[go_Box[i64]]]]) {
+    var i i64 = 0
+    var b []bool = nil
+    var s str = ""
+    for true {
+        if b[i] {
+            var a []str = nil
+            s = a[len(s)]
+            i = 0
+        }
+        p.V = nil
+    }
+}
+func main() {
+}
+
+type go_Box[T any] struct {
+    V T
+}

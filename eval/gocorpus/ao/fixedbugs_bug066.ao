@@ -1,0 +1,17 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug066.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type Scope struct {
+    entries Map[str, Ref[Object]]
+}
+type Type struct {
+    scope Ref[Scope]
+}
+type Object struct {
+    typ Ref[Type]
+}
+func Lookup(v_scope1 Ref[Scope]) Ref[Object] {
+    return map_get(v_scope1.entries, "foo")
+}
+func main() {
+}

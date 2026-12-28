@@ -1,0 +1,17 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue30679.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func main() {
+    var f Ref[go_Box[f64]] = new(go_Box[f64]{V: 0.0})
+    var p Ref[go_Box[f64]] = nil
+    var q Ref[go_Box[f64]] = nil
+    p = f
+    if (q.V > 0.0) {
+        p = q
+    }
+    _ = p.V
+}
+
+type go_Box[T any] struct {
+    V T
+}

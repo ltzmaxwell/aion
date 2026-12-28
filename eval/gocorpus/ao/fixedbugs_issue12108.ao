@@ -1,0 +1,22 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue12108.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type Base struct {
+}
+type Super struct {
+    Base Base
+}
+type T interface {
+    Method() []u64
+}
+const N = 9
+func (b Ref[Base]) Method() []u64 {
+    var x []u64 = make([]u64, 9)
+    return x
+}
+func f(q T) {
+    q.Method()
+}
+func main() {
+    var s Ref[Super] = new(Super{})
+    f(s)
+}

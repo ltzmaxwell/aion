@@ -1,0 +1,12 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug058.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type Box struct {
+}
+func main() {
+    var m Map[str, Ref[Box]] = make(Map[str, Ref[Box]])
+    _ = m
+    var v_m1 Map[str, Ref[Box]] = make(Map[str, Ref[Box]])
+    var s str = "foo"
+    var x Ref[Box] = nil
+    map_set(mut v_m1, s, x)
+}

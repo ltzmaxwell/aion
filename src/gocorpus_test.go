@@ -33,6 +33,7 @@ var decidedStops = map[string]string{
 
 // decidedResults are files whose two programs print different things, with the place that decides it.
 var decidedResults = map[string]string{
+	"complit.go":              "§5.1: objects that refer to each other in a ring are never freed",
 	"fixedbugs/issue18906.go": "§5.3: a slice of an array is a copy",
 	"ken/slicearray.go":       "§2.2: a slice has the capacity of its own storage",
 	"ken/sliceslice.go":       "§2.2: a slice has the capacity of its own storage",

@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue28445.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f(fp Ref[go_Box[Ref[go_Box[f64]]]]) {
+    var go_t1 Ref[go_Box[Ref[go_Box[f64]]]] = fp
+    switch {
+    case (go_t1 == new(go_Box[Ref[go_Box[f64]]]{V: nil})):
+        print_str("\n")
+    }
+}
+func main() {
+    var fp Ref[go_Box[Ref[go_Box[f64]]]] = func() Ref[go_Box[Ref[go_Box[f64]]]] { return nil }()
+    _ = fp
+}
+
+type go_Box[T any] struct {
+    V T
+}
