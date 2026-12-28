@@ -572,12 +572,13 @@ func (b *ruleBench) whole() string {
 		return b.bad("run", "refused (%s): %s %s (line %d)", stage, d.ErrorCode, d.Message, d.Span.Line)
 	}
 	for _, removed := range []bool{false, true} {
-		f := *u.File
+		undo := func() {}
 		if !removed {
-			f.Elisions = nil
+			undo = keepAllChecks(u.File)
 		}
 		bin := filepath.Join(b.dir, fmt.Sprintf("whole%v", removed))
-		if err := buildNative(&f, bin, nil); err != nil {
+		err := buildNative(u.File, bin, nil)
+		if undo(); err != nil {
 			return b.bad("run", "%v", err)
 		}
 		run := func() ([]byte, error) {
@@ -631,11 +632,10 @@ func (h *ruleHall) runAll(cc string) {
 			h.t.Errorf("%s: %s: %s %s (line %d)", name, stage, d.ErrorCode, d.Message, d.Span.Line)
 			return
 		}
-		f := *u.File
 		if !removed {
-			f.Elisions = nil
+			keepAllChecks(u.File)
 		}
-		csrc, err := genC(&f)
+		csrc, err := genC(u.File)
 		if err != nil {
 			h.t.Errorf("%s: %v", name, err)
 			return

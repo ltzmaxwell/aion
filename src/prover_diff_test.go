@@ -349,8 +349,32 @@ func genDiffBodies(seed int64, nFuncs int) []string {
 	return fnBodies
 }
 
+// keepAllChecks makes genC(f) keep the proven checks too, until undo is called.
+func keepAllChecks(f *File) (undo func()) {
+	was := make([]elisionState, len(f.Meaning.AllChecks))
+	for i, c := range f.Meaning.AllChecks {
+		was[i], c.State = c.State, elisionUnsafe
+	}
+	return func() {
+		for i, c := range f.Meaning.AllChecks {
+			c.State = was[i]
+		}
+	}
+}
+
+// genCAllChecks is genC without removed checks. opt is what genC gave for f.
+func genCAllChecks(f *File, opt string) (string, error) {
+	removed := f.Meaning.SummaryStats()
+	defer keepAllChecks(f)()
+	all, err := genC(f)
+	if err == nil && all == opt && removed.TotalElided() > 0 {
+		err = fmt.Errorf("%d checks are proven, but both C programs are the same", removed.TotalElided())
+	}
+	return all, err
+}
+
 // prepareDiffCSources parses, checks, proves, and generates C for both proof-opt
-// (with computed Elisions) and --no-proof-opt (Elisions cleared) in parallel.
+// and --no-proof-opt in parallel.
 // Caller must set noProofOptFlag = false before spawning workers.
 func prepareDiffCSources(aoPath string) (cOpt, cNoOpt string, stOpt ProofElisionStats, dOpt, dNoOpt *Diagnostic, err error) {
 	u, diag, lerr := loadUnit(aoPath, nil)
@@ -373,9 +397,7 @@ func prepareDiffCSources(aoPath string) (cOpt, cNoOpt string, stOpt ProofElision
 	if u.File.Elisions != nil {
 		stOpt = u.File.Elisions.Stats
 	}
-	fNoOpt := *u.File
-	fNoOpt.Elisions = nil
-	cNoOpt, err = genC(&fNoOpt)
+	cNoOpt, err = genCAllChecks(u.File, cOpt)
 	if err != nil {
 		return "", "", ProofElisionStats{}, nil, nil, err
 	}

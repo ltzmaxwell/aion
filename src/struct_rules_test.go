@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -546,5 +547,43 @@ func main() i64 {
 	out, errOut, code = runAionc(t, dir, "run", "--report-elided", "--no-proof-opt", "m.ao")
 	if all := out + errOut; code != 0 || strings.Contains(all, "struct_rules=1") || strings.Contains(all, "struct_rules=3") {
 		t.Fatalf("rc=%d\n%s", code, all)
+	}
+}
+
+// A rule that looks proven keeps its check when something else can still stop the program.
+func TestStructRulesKeptForTheRest(t *testing.T) {
+	for src, want := range map[string]string{
+		// the rule of Out is proven, but not that of the omitted field
+		`type In struct { f f64 } invariant (x) x.f > 0.5
+type Out struct { n i64 in In } invariant (x) x.n >= 0
+func main() { print_i64(Out{n: 3}.n) }`: "struct invariant of In failed",
+		// never false, but it divides by a field
+		`type A struct { a i64 b i64 } invariant (x) x.a % x.b < 100 || true
+func main() { print_i64(A{a: 3, b: 0}.a) }`: "division by zero",
+	} {
+		dir := writeTree(t, map[string]string{"m.ao": "package main\n" + src + "\n"})
+		if out, errOut, code := runAionc(t, dir, "run", "m.ao"); code == 0 || !strings.Contains(out+errOut, want) {
+			t.Errorf("rc=%d, want %q\n%s%s\n%s", code, want, out, errOut, src)
+		}
+	}
+}
+
+// A function that may break a rule is never reported as proven.
+func TestStructRulesInReport(t *testing.T) {
+	const s = "type S struct { v i64 } invariant (x) x.v <= 100\ntype W struct { s S n i64 }\ntype In struct { v i64 }\n" +
+		"type Out struct { in In } invariant (x) x.in.v <= 100\nfunc set(mut p i64, n i64) { p = n }\nfunc main() { }\n"
+	for src, bad := range map[string]bool{
+		"func f(mut o []Out, n i64)\n    requires len(o) == 1\n{ set(mut o[0].in.v, n) }":                   true,
+		"func f(mut o []Out, n i64)\n    requires len(o) == 1\n{\n    with mut p := o[0].in { p.v = n }\n}": true,
+		"func f(mut a S, n i64) { a.v = n }":                                                                true,
+		"func f(mut a S, n i64)\n    requires n <= 100\n{ a.v = n }":                                        false,
+		"func f(mut a Ref[S], n i64) { a.v = n }":                                                           true,
+		"func f(mut a Ref[S], n i64)\n    requires n <= 100\n{ a.v = n }":                                   false,
+	} {
+		dir := writeTree(t, map[string]string{"m.ao": "package main\n" + s + src + "\n"})
+		out, errOut, _ := runAionc(t, dir, "check", "--report", "m.ao")
+		if named := regexp.MustCompile(`(?m)^\s*not proven, .*\bf\b`).MatchString(out); named != bad || !strings.Contains(out, "status=") {
+			t.Errorf("f named as not proven: %v, want %v\n%s%s\n%s", named, bad, out, errOut, src)
+		}
 	}
 }

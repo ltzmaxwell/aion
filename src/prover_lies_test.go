@@ -61,6 +61,10 @@ func main() {
   var m Map[str, Pos] = make(Map[str, Pos])
   print_i64(f(m, make_slice_i64(1)))
 }`, "out of bounds"},
+		{"a struct rule", "prover.go", "return !li && lo.Sign() >= 0", "return !li && lo.Cmp(big.NewInt(-1)) >= 0",
+			`type Pos struct { x i64 } invariant (p) p.x >= 1
+func f(n i64) Pos requires n >= 0 { return Pos{x: n} }
+func main() { print_i64(f(0).x) }`, "struct invariant of Pos failed"},
 		{"value: a sum that wraps", "prover.go", "return a.safeAdd(b)\n", "return a.add(b), true\n",
 			`func f(x i64) i64 requires x >= -1 && x <= -1 { y := (x + 9223372036854775807) + 1 return y + 1 }
 func main() { print_i64(f(-1)) }`, "integer overflow"},
