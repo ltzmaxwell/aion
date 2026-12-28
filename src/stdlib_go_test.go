@@ -241,8 +241,8 @@ func textOrBad(s string, err error) string {
 
 // closeTo has the functions whose last digits may differ from Go's.
 var closeTo = map[string]func(a, b float64) float64{
-	"math.Hypot": math.Hypot, "math.PowF64": math.Pow,
-	"math.ExpF64": func(a, _ float64) float64 { return math.Exp(a) }, "math.LogF64": func(a, _ float64) float64 { return math.Log(a) },
+	"math.Hypot": math.Hypot, "math.PowF64": goPow,
+	"math.ExpF64": func(a, _ float64) float64 { return math.Exp(a) }, "math.LogF64": func(a, _ float64) float64 { return goLog(a) },
 }
 
 func atof(s string) float64 { v, _ := strconv.ParseFloat(s, 64); return v }
@@ -531,6 +531,24 @@ func stdArg(r *rand.Rand, kind byte) string {
 		n.Neg(n)
 	}
 	return n.String()
+}
+
+// goLog and goPow are math.Log and math.Pow. On amd64 Go has math.Log in assembly, which is wrong for
+// numbers below 2.2e-308 (5e-324 gives -709, not -744), so those are scaled first.
+func goLog(a float64) float64 {
+	if a > 0 && a < 0x1p-1022 {
+		return math.Log(a*0x1p52) - 52*math.Ln2
+	}
+	return math.Log(a)
+}
+
+func goPow(a, b float64) float64 {
+	if a > 0 && a < 0x1p-1022 && b != math.Trunc(b) && math.Abs(b) < 1000 {
+		f, e := math.Frexp(a)
+		whole, part := math.Modf(float64(e) * b)
+		return math.Ldexp(math.Pow(f, b)*math.Exp2(part), int(whole))
+	}
+	return math.Pow(a, b)
 }
 
 // TestStdlibAsGo calls functions that have the name of a Go function, and wants Go's answer.
