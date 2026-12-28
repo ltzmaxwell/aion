@@ -148,7 +148,11 @@ func (t *translator) bind(e ast.Expr) ast.Expr {
 		return e
 	}
 	name := t.temp()
-	t.line("let %s %s = %s", name, t.typ(e, tv.Type), t.expr(e))
+	let := "let"
+	if ptrElem(tv.Type) != nil { // the call may write through it
+		let = "var"
+	}
+	t.line("%s %s %s = %s", let, name, t.typ(e, tv.Type), t.expr(e))
 	return t.known(e, name, tv.Type)
 }
 
@@ -167,8 +171,14 @@ func (t *translator) deferStmt(s *ast.DeferStmt) {
 	fun := unparen(c.Fun)
 	if sel, ok := fun.(*ast.SelectorExpr); ok {
 		if m := t.info.Selections[sel]; m != nil && m.Kind() == types.MethodVal {
+			byPtr := isPointer(m.Obj().Type().(*types.Signature).Recv().Type())
 			with := *sel
-			if !isPointer(m.Obj().Type().(*types.Signature).Recv().Type()) {
+			to := ptrElem(t.info.TypeOf(sel.X))
+			if !byPtr && to != nil { // the call works on a copy of *p
+				all := &ast.StarExpr{Star: sel.Pos(), X: sel.X}
+				t.info.Types[all] = types.TypeAndValue{Type: to}
+				with.X = t.bind(all)
+			} else if !byPtr || to != nil {
 				with.X = now(sel.X)
 			} else if _, name := unparen(sel.X).(*ast.Ident); !name {
 				t.no(s, "defer of a method on a part of a variable")
@@ -200,7 +210,7 @@ func (t *translator) steady(e ast.Expr) bool {
 	}
 	o := t.obj(id)
 	_, variable := o.(*types.Var)
-	return !variable || !t.assigned[o]
+	return !variable || !t.assigned[o] && !t.boxed[o]
 }
 
 // known is a use of the Aion variable name, which has the type ty.

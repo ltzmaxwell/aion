@@ -1,0 +1,39 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue49378.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type go_S3 struct {
+    i i64
+}
+type go_S2 struct {
+    s go_S3
+}
+type go_S1 struct {
+    s go_S2
+}
+type go_S4 struct {
+    a go_S3
+    b i64
+}
+func f(go_t1 i64) {
+    var i i64 = go_t1
+    var s1 go_S1 = go_S1{}
+    var s2 go_S4 = go_S4{}
+    var s3 go_S4 = go_S4{}
+    func() {
+        i = ((((1 + (2 * i)) + s3.a.i) + func() i64 {
+            var go_t2 go_S3 = s3.a
+            var go_t3 i64 = s3.b
+            s2.a = go_t2
+            s2.b = go_t3
+            return 0
+        }()) + func(go_t4 Ref[go_Box[i64]]) i64 {
+            return s1.s.s.i
+        }(new(go_Box[i64]{V: 0})))
+    }()
+}
+func main() {
+}
+
+type go_Box[T any] struct {
+    V T
+}

@@ -5,47 +5,47 @@ abi/convF_criteria.go	not translated: printing not a number, string or bool
 abi/convT64_criteria.go	not translated: printing not a number, string or bool
 abi/defer_aggregate.go	same
 abi/defer_recover_results.go	not translated: named result and defer
-abi/double_nested_addressed_struct.go	not translated: pointer
-abi/double_nested_struct.go	not translated: pointer
+abi/double_nested_addressed_struct.go	same
+abi/double_nested_struct.go	same
 abi/f_ret_z_not.go	same
 abi/fibish.go	same
 abi/fibish_closure.go	not translated: type that contains itself
 abi/fuzz_trailing_zero_field.go	not translated: type complex128
-abi/idata.go	not translated: pointer
+abi/idata.go	not translated: type math/big.Int
 abi/leaf.go	same
 abi/leaf2.go	same
 abi/many_int_input.go	same
-abi/many_intstar_input.go	not translated: pointer
-abi/map.go	not translated: pointer
-abi/method_wrapper.go	not translated: pointer
-abi/more_intstar_input.go	not translated: pointer
-abi/named_results.go	not translated: pointer
-abi/named_return_stuff.go	not translated: pointer
-abi/open_defer_1.go	not translated: pointer
-abi/part_live.go	not translated: pointer
-abi/part_live_2.go	not translated: pointer
+abi/many_intstar_input.go	same
+abi/map.go	not translated: package runtime
+abi/method_wrapper.go	not translated: method used as a value
+abi/more_intstar_input.go	same
+abi/named_results.go	not translated: address of a receiver or result
+abi/named_return_stuff.go	not translated: address of a receiver or result
+abi/open_defer_1.go	not translated: built-in recover
+abi/part_live.go	not translated: address of an element
+abi/part_live_2.go	not translated: address of an element
 abi/reg_not_ssa.go	same
 abi/result_regalloc.go	same
-abi/return_stuff.go	not translated: pointer
+abi/return_stuff.go	same
 abi/s_sif_sif.go	same
-abi/spills3.go	not translated: pointer
-abi/spills4.go	not translated: pointer
+abi/spills3.go	same
+abi/spills4.go	same
 abi/store_reg_args.go	same
-abi/struct_3_string_input.go	not translated: pointer
+abi/struct_3_string_input.go	same
 abi/struct_lower_1.go	not translated: printing a value that is not a number, string or bool
-abi/too_big_to_ssa.go	not translated: pointer
-abi/uglyfib.go	not translated: pointer
+abi/too_big_to_ssa.go	same
+abi/uglyfib.go	not translated: address of an element
 abi/wrapdefer_largetmp.go	same
 abi/zombie_struct_select.go	same, nothing checked
 alg.go	not translated: interface without a name
 alias1.go	not translated: interface without a name
-align.go	not translated: pointer
-append.go	not translated: pointer
+align.go	not translated: address of an element
+append.go	not translated: interface without a name
 armimm.go	stops, SPEC §3.1: integer overflow
-atomicload.go	not translated: pointer
-bigalg.go	not translated: pointer
+atomicload.go	refused E112_THREAD_UNSAFE_CAPTURE: thread_spawn closure cannot capture non-thread-safe variable "v_x1" (Ref[go_Box__u8]) across threads
+bigalg.go	not translated: address of an element
 bigmap.go	not translated: map of arrays
-blank.go	not translated: pointer
+blank.go	not translated: package os
 chan/doubleselect.go	not translated: select with a send and other cases
 chan/fifo.go	same
 chan/goroutines.go	not translated: package os
@@ -55,7 +55,7 @@ chan/powser2.go	not translated: nil channel
 chan/select.go	not translated: nil channel
 chan/select2.go	not translated: package runtime
 chan/select3.go	not translated: built-in recover
-chan/select4.go	not translated: pointer
+chan/select4.go	same
 chan/select6.go	same
 chan/select7.go	not translated: select with a send and other cases
 chan/select8.go	not translated: select with a send and other cases
@@ -68,31 +68,31 @@ chanlinear.go	not translated: package time
 char_lit.go	same
 clear.go	refused E200_TYPE_ERROR: map keys must be str, bool, an integer or a struct of those, not f64
 closedchan.go	not translated: package variable in a method of an interface
-closure.go	not translated: pointer
+closure.go	not translated: type runtime.MemStats
 closure1.go	same
 closure2.go	refused E320_CLOSURE_COPY_CHANGED: "w" changes here, but the closure made on line 41 copied it before and can still run with the old value
 closure4.go	not translated: built-in recover
 closure6.go	compiles
 closure7.go	same, nothing checked
-cmp.go	not translated: pointer
-complit.go	not translated: pointer
-compos.go	not translated: pointer
-const.go	not translated: pointer
+cmp.go	not translated: type Pointer
+complit.go	differs, SPEC §5.1: objects that refer to each other in a ring are never freed
+compos.go	same
+const.go	not translated: package os
 const3.go	not translated: text of a value that is not a number, string or bool
-const4.go	not translated: pointer
-const7.go	not translated: pointer
+const4.go	refused E112_THREAD_UNSAFE_CAPTURE: cannot share non-thread-safe type Ref[go_Box__Slice_i64] via Chan[Ref:go_Box__Slice_i64] (Ref[T] is single-thread shared mutable state)
+const7.go	not translated: type bytes.Buffer
 const8.go	same
-convT2X.go	not translated: pointer
+convT2X.go	not translated: interface with a named basic type in it
 convert.go	not translated: interface without a name
-convert4.go	not translated: pointer
+convert4.go	not translated: address of an element
 copy.go	not translated: copy to a value without a name
-ddd.go	not translated: pointer
+ddd.go	not translated: interface without a name
 decl.go	same
 defer.go	not translated: interface without a name
-deferfin.go	not translated: pointer
+deferfin.go	not translated: type sync.WaitGroup
 defernil.go	not translated: built-in recover
 deferprint.go	not translated: defer of a built-in
-devirtualization_nil_panics.go	not translated: pointer
+devirtualization_nil_panics.go	not translated: built-in recover
 divide.go	stops, SPEC §3.1: integer overflow
 divmod.go	not translated: built-in recover
 dwarf/linedirectives.go	same
@@ -100,7 +100,7 @@ empty.go	compiles
 env.go	not translated: package os
 eof.go	compiles
 eof1.go	compiles
-escape.go	not translated: pointer
+escape.go	not translated: address of a receiver or result
 escape3.go	same
 finprofiled.go	not translated: package runtime
 fixedbugs/bug000.go	same, nothing checked
@@ -113,19 +113,19 @@ fixedbugs/bug007.go	same, nothing checked
 fixedbugs/bug008.go	same, nothing checked
 fixedbugs/bug009.go	same, nothing checked
 fixedbugs/bug010.go	same, nothing checked
-fixedbugs/bug011.go	not translated: pointer
+fixedbugs/bug011.go	same, nothing checked
 fixedbugs/bug012.go	same
 fixedbugs/bug013.go	same, nothing checked
 fixedbugs/bug017.go	same, nothing checked
 fixedbugs/bug020.go	refused E103_IMMUTABLE_MUT: cannot store into elements of immutable binding "buf"
 fixedbugs/bug021.go	same, nothing checked
-fixedbugs/bug023.go	not translated: pointer
+fixedbugs/bug023.go	same, nothing checked
 fixedbugs/bug024.go	same, nothing checked
 fixedbugs/bug026.go	not translated: empty or constraint interface
 fixedbugs/bug027.go	not translated: empty or constraint interface
 fixedbugs/bug028.go	same
 fixedbugs/bug031.go	same, nothing checked
-fixedbugs/bug045.go	not translated: pointer
+fixedbugs/bug045.go	same, nothing checked
 fixedbugs/bug047.go	same, nothing checked
 fixedbugs/bug048.go	same, nothing checked
 fixedbugs/bug052.go	same, nothing checked
@@ -134,35 +134,35 @@ fixedbugs/bug054.go	not translated: empty or constraint interface
 fixedbugs/bug055.go	same, nothing checked
 fixedbugs/bug056.go	same, nothing checked
 fixedbugs/bug057.go	compiles
-fixedbugs/bug058.go	not translated: pointer
-fixedbugs/bug059.go	not translated: pointer
+fixedbugs/bug058.go	same, nothing checked
+fixedbugs/bug059.go	refused E001_PARSE_ERROR: only a variable, or a field or element of one, can be assigned to
 fixedbugs/bug060.go	same
 fixedbugs/bug061.go	same, nothing checked
 fixedbugs/bug063.go	compiles
 fixedbugs/bug064.go	compiles
 fixedbugs/bug065.go	same, nothing checked
-fixedbugs/bug066.go	not translated: pointer
+fixedbugs/bug066.go	compiles
 fixedbugs/bug067.go	same, nothing checked
-fixedbugs/bug069.go	not translated: pointer
+fixedbugs/bug069.go	compiles
 fixedbugs/bug070.go	same
-fixedbugs/bug071.go	not translated: pointer
+fixedbugs/bug071.go	compiles
 fixedbugs/bug073.go	compiles
-fixedbugs/bug075.go	not translated: pointer
+fixedbugs/bug075.go	same, nothing checked
 fixedbugs/bug076.go	not translated: goto
 fixedbugs/bug077.go	not translated: goto
 fixedbugs/bug078.go	same, nothing checked
 fixedbugs/bug080.go	compiles
 fixedbugs/bug082.go	same
-fixedbugs/bug084.go	not translated: pointer
+fixedbugs/bug084.go	refused E112_THREAD_UNSAFE_CAPTURE: thread_spawn closure cannot capture non-thread-safe variable "go_t2" (Ref[Service]) across threads
 fixedbugs/bug087.go	compiles
 fixedbugs/bug089.go	not translated: empty or constraint interface
 fixedbugs/bug092.go	same, nothing checked
-fixedbugs/bug093.go	not translated: pointer
+fixedbugs/bug093.go	same, nothing checked
 fixedbugs/bug094.go	compiles
-fixedbugs/bug096.go	not translated: pointer
+fixedbugs/bug096.go	compiles
 fixedbugs/bug097.go	same
-fixedbugs/bug098.go	not translated: pointer
-fixedbugs/bug099.go	not translated: pointer
+fixedbugs/bug098.go	compiles
+fixedbugs/bug099.go	same, nothing checked
 fixedbugs/bug101.go	same
 fixedbugs/bug102.go	same
 fixedbugs/bug109.go	compiles
@@ -174,18 +174,18 @@ fixedbugs/bug114.go	same
 fixedbugs/bug115.go	compiles
 fixedbugs/bug116.go	same
 fixedbugs/bug118.go	compiles
-fixedbugs/bug119.go	not translated: pointer
+fixedbugs/bug119.go	same
 fixedbugs/bug120.go	not translated: package strconv
 fixedbugs/bug128.go	same, nothing checked
 fixedbugs/bug129.go	compiles
-fixedbugs/bug130.go	not translated: pointer
+fixedbugs/bug130.go	not translated: os.Exit(0)
 fixedbugs/bug135.go	not translated: empty or constraint interface
 fixedbugs/bug137.go	not translated: goto
 fixedbugs/bug139.go	compiles
 fixedbugs/bug140.go	not translated: goto
-fixedbugs/bug141.go	not translated: pointer
+fixedbugs/bug141.go	not translated: empty or constraint interface
 fixedbugs/bug142.go	same
-fixedbugs/bug143.go	not translated: pointer
+fixedbugs/bug143.go	compiles
 fixedbugs/bug144.go	compiles
 fixedbugs/bug145.go	compiles
 fixedbugs/bug147.go	refused E112_THREAD_UNSAFE_CAPTURE: thread_spawn closure cannot capture mutable stack variable "count" by reference across threads
@@ -204,25 +204,25 @@ fixedbugs/bug159.go	same
 fixedbugs/bug161.go	compiles
 fixedbugs/bug164.go	compiles
 fixedbugs/bug167.go	compiles
-fixedbugs/bug168.go	not translated: pointer
+fixedbugs/bug168.go	refused E001_PARSE_ERROR: only a variable, or a field or element of one, can be assigned to
 fixedbugs/bug173.go	compiles
 fixedbugs/bug174.go	compiles
 fixedbugs/bug177.go	not translated: package reflect
 fixedbugs/bug178.go	not translated: goto
 fixedbugs/bug180.go	same
-fixedbugs/bug184.go	not translated: pointer
+fixedbugs/bug184.go	not translated: interface with a named basic type in it
 fixedbugs/bug185.go	same
 fixedbugs/bug187.go	not translated: interface without a name
-fixedbugs/bug190.go	not translated: pointer
+fixedbugs/bug190.go	not translated: interface without a name
 fixedbugs/bug194.go	same
 fixedbugs/bug19403.go	same
-fixedbugs/bug196.go	not translated: pointer
-fixedbugs/bug199.go	not translated: pointer
-fixedbugs/bug201.go	not translated: pointer
+fixedbugs/bug196.go	not translated: nil channel
+fixedbugs/bug199.go	same
+fixedbugs/bug201.go	not translated: interface without a name
 fixedbugs/bug202.go	same, nothing checked
 fixedbugs/bug203.go	same, nothing checked
 fixedbugs/bug204.go	same
-fixedbugs/bug206.go	not translated: pointer
+fixedbugs/bug206.go	not translated: type go/ast.Expr
 fixedbugs/bug207.go	not translated: text of a value that is not a number, string or bool
 fixedbugs/bug214.go	compiles
 fixedbugs/bug216.go	compiles
@@ -235,15 +235,15 @@ fixedbugs/bug230.go	not translated: interface without a name
 fixedbugs/bug232.go	compiles
 fixedbugs/bug233.go	not translated: package fmt
 fixedbugs/bug234.go	same
-fixedbugs/bug235.go	not translated: pointer
+fixedbugs/bug235.go	compiles
 fixedbugs/bug236.go	same
 fixedbugs/bug237.go	refused E200_TYPE_ERROR: argument 3 of slice__str: u64 may not fit in i64
 fixedbugs/bug239.go	compiles
-fixedbugs/bug242.go	not translated: pointer
+fixedbugs/bug242.go	not translated: address of an element
 fixedbugs/bug243.go	not translated: package errors
 fixedbugs/bug244.go	same
 fixedbugs/bug245.go	not translated: function without a body
-fixedbugs/bug246.go	not translated: pointer
+fixedbugs/bug246.go	not translated: type Pointer
 fixedbugs/bug247.go	not translated: interface without a name
 fixedbugs/bug250.go	refused E209_MISSING_METHOD: a value of interface "I2" cannot become a value of interface "I1"
 fixedbugs/bug253.go	same
@@ -251,12 +251,12 @@ fixedbugs/bug254.go	same
 fixedbugs/bug257.go	not translated: package crypto/md5
 fixedbugs/bug258.go	same
 fixedbugs/bug259.go	same, nothing checked
-fixedbugs/bug260.go	not translated: pointer
+fixedbugs/bug260.go	not translated: address of an element
 fixedbugs/bug261.go	same
-fixedbugs/bug262.go	not translated: pointer
+fixedbugs/bug262.go	not translated: type error of Go
 fixedbugs/bug263.go	same
 fixedbugs/bug264.go	same
-fixedbugs/bug265.go	not translated: pointer
+fixedbugs/bug265.go	not translated: address of a receiver or result
 fixedbugs/bug266.go	not translated: built-in recover
 fixedbugs/bug267.go	compiles
 fixedbugs/bug269.go	not translated: interface without a name
@@ -265,19 +265,19 @@ fixedbugs/bug272.go	not translated: built-in recover
 fixedbugs/bug273.go	not translated: built-in recover
 fixedbugs/bug275.go	not translated: type complex64
 fixedbugs/bug276.go	same
-fixedbugs/bug277.go	not translated: pointer
+fixedbugs/bug277.go	not translated: conversion between types
 fixedbugs/bug279.go	same
-fixedbugs/bug281.go	not translated: pointer
+fixedbugs/bug281.go	same
 fixedbugs/bug283.go	compiles
-fixedbugs/bug285.go	not translated: pointer
+fixedbugs/bug285.go	not translated: empty or constraint interface
 fixedbugs/bug286.go	not translated: package variable in a method of an interface
 fixedbugs/bug288.go	compiles
 fixedbugs/bug290.go	same, nothing checked
-fixedbugs/bug291.go	not translated: pointer
+fixedbugs/bug291.go	not translated: interface without a name
 fixedbugs/bug292.go	same
 fixedbugs/bug293.go	same
 fixedbugs/bug294.go	not translated: package variable in a method of an interface
-fixedbugs/bug295.go	not translated: pointer
+fixedbugs/bug295.go	same, nothing checked
 fixedbugs/bug296.go	not translated: package variable in a method of an interface
 fixedbugs/bug301.go	not translated: built-in recover
 fixedbugs/bug303.go	not translated: type io.Reader
@@ -291,8 +291,8 @@ fixedbugs/bug314.go	not translated: interface without a name
 fixedbugs/bug315.go	not translated: complex number
 fixedbugs/bug316.go	compiles
 fixedbugs/bug317.go	same, nothing checked
-fixedbugs/bug319.go	not translated: pointer
-fixedbugs/bug320.go	not translated: pointer
+fixedbugs/bug319.go	not translated: type Pointer
+fixedbugs/bug320.go	not translated: select with a send and other cases
 fixedbugs/bug321.go	same
 fixedbugs/bug327.go	not translated: empty or constraint interface
 fixedbugs/bug328.go	not translated: type Pointer
@@ -300,15 +300,15 @@ fixedbugs/bug329.go	not translated: interface without a name
 fixedbugs/bug331.go	not translated: type error of Go
 fixedbugs/bug333.go	same, nothing checked
 fixedbugs/bug334.go	not translated: type complex64
-fixedbugs/bug336.go	not translated: pointer
+fixedbugs/bug336.go	not translated: type that contains itself
 fixedbugs/bug338.go	compiles
 fixedbugs/bug339.go	not translated: interface without a name
 fixedbugs/bug341.go	same, nothing checked
 fixedbugs/bug343.go	not translated: interface without a name
 fixedbugs/bug346.go	refused E001_PARSE_ERROR: expected =, got "("
-fixedbugs/bug347.go	not translated: pointer
-fixedbugs/bug348.go	not translated: pointer
-fixedbugs/bug352.go	not translated: pointer
+fixedbugs/bug347.go	not translated: nil channel
+fixedbugs/bug348.go	not translated: package runtime
+fixedbugs/bug352.go	not translated: address of an element
 fixedbugs/bug354.go	not translated: type error of Go
 fixedbugs/bug355.go	same
 fixedbugs/bug356.go	stops, SPEC §3.3: shift count out of range
@@ -321,7 +321,7 @@ fixedbugs/bug370.go	same, nothing checked
 fixedbugs/bug372.go	same
 fixedbugs/bug375.go	not translated: interface without a name
 fixedbugs/bug378.go	same, nothing checked
-fixedbugs/bug380.go	not translated: pointer
+fixedbugs/bug380.go	compiles
 fixedbugs/bug387.go	not translated: package path/filepath
 fixedbugs/bug391.go	compiles
 fixedbugs/bug393.go	not translated: interface without a name
@@ -332,15 +332,15 @@ fixedbugs/bug403.go	not translated: interface without a name
 fixedbugs/bug405.go	same
 fixedbugs/bug406.go	not translated: interface without a name
 fixedbugs/bug409.go	not translated: printing a float or complex number
-fixedbugs/bug410.go	not translated: pointer
+fixedbugs/bug410.go	compiles
 fixedbugs/bug411.go	compiles
-fixedbugs/bug417.go	not translated: pointer
+fixedbugs/bug417.go	not translated: channel of arrays
 fixedbugs/bug419.go	not translated: empty or constraint interface
 fixedbugs/bug420.go	compiles
 fixedbugs/bug422.go	compiles
 fixedbugs/bug423.go	not translated: interface without a name
 fixedbugs/bug425.go	compiles
-fixedbugs/bug426.go	not translated: pointer
+fixedbugs/bug426.go	not translated: type that contains itself
 fixedbugs/bug427.go	not translated: interface without a name
 fixedbugs/bug428.go	not translated: panic with a value that is not a number or string
 fixedbugs/bug430.go	compiles
@@ -350,42 +350,42 @@ fixedbugs/bug433.go	not translated: panic with a value that is not a number or s
 fixedbugs/bug434.go	same
 fixedbugs/bug436.go	same
 fixedbugs/bug438.go	compiles
-fixedbugs/bug439.go	not translated: pointer
+fixedbugs/bug439.go	not translated: address of a receiver or result
 fixedbugs/bug440_32.go	same
 fixedbugs/bug440_64.go	same
 fixedbugs/bug441.go	same
 fixedbugs/bug442.go	not translated: interface without a name
-fixedbugs/bug443.go	not translated: pointer
+fixedbugs/bug443.go	not translated: function without a body
 fixedbugs/bug444.go	not translated: empty or constraint interface
 fixedbugs/bug445.go	compiles
 fixedbugs/bug446.go	same
 fixedbugs/bug450.go	same, nothing checked
 fixedbugs/bug452.go	refused E001_PARSE_ERROR: nesting depth exceeds maximum limit (256)
 fixedbugs/bug453.go	same
-fixedbugs/bug454.go	not translated: pointer
-fixedbugs/bug455.go	not translated: pointer
+fixedbugs/bug454.go	not translated: range over a pointer to an array
+fixedbugs/bug455.go	same
 fixedbugs/bug456.go	same
 fixedbugs/bug457.go	same, nothing checked
-fixedbugs/bug458.go	not translated: pointer
-fixedbugs/bug461.go	not translated: pointer
+fixedbugs/bug458.go	compiles
+fixedbugs/bug461.go	not translated: package reflect
 fixedbugs/bug470.go	same
 fixedbugs/bug471.go	compiles
 fixedbugs/bug473.go	not translated: interface without a name
 fixedbugs/bug474.go	not translated: type sync.Once
-fixedbugs/bug475.go	not translated: pointer
+fixedbugs/bug475.go	compiles
 fixedbugs/bug476.go	not translated: interface with a named basic type in it
 fixedbugs/bug477.go	not translated: embedded field with a method of an interface
 fixedbugs/bug481.go	compiles
 fixedbugs/bug482.go	compiles
-fixedbugs/bug483.go	not translated: pointer
+fixedbugs/bug483.go	not translated: interface without a name
 fixedbugs/bug484.go	not translated: interface without a name
-fixedbugs/bug485.go	not translated: pointer
+fixedbugs/bug485.go	same
 fixedbugs/bug486.go	compiles
 fixedbugs/bug489.go	not translated: type untyped nil
 fixedbugs/bug490.go	not translated: interface without a name
 fixedbugs/bug491.go	not translated: type complex128
 fixedbugs/bug493.go	compiles
-fixedbugs/bug494.go	not translated: pointer
+fixedbugs/bug494.go	not translated: interface with a named basic type in it
 fixedbugs/bug495.go	not translated: goto
 fixedbugs/bug496.go	compiles
 fixedbugs/bug497.go	not translated: interface without a name
@@ -393,22 +393,22 @@ fixedbugs/bug498.go	same
 fixedbugs/bug499.go	refused E200_TYPE_ERROR: map keys must be str, bool, an integer or a struct of those, not []u8
 fixedbugs/bug500.go	same
 fixedbugs/bug501.go	not translated: type error of Go
-fixedbugs/bug502.go	not translated: pointer
+fixedbugs/bug502.go	not translated: type context.Context
 fixedbugs/bug503.go	compiles
 fixedbugs/bug505.go	compiles
 fixedbugs/bug508.go	compiles
-fixedbugs/bug509.go	not translated: pointer
-fixedbugs/bug512.go	not translated: pointer
-fixedbugs/bug514.go	not translated: pointer
+fixedbugs/bug509.go	not translated: type assertion
+fixedbugs/bug512.go	not translated: address of a field
+fixedbugs/bug514.go	not translated: type runtime/cgo.Incomplete
 fixedbugs/bug515.go	not translated: interface without a name
-fixedbugs/bug516.go	not translated: pointer
-fixedbugs/bug517.go	not translated: pointer
+fixedbugs/bug516.go	not translated: conversion between types
+fixedbugs/bug517.go	same
 fixedbugs/gcc101994.go	compiles
 fixedbugs/gcc61204.go	compiles
 fixedbugs/gcc61244.go	not translated: type switch
 fixedbugs/gcc61246.go	compiles
 fixedbugs/gcc61248.go	not translated: interface without a name
-fixedbugs/gcc61253.go	not translated: pointer
+fixedbugs/gcc61253.go	compiles
 fixedbugs/gcc61254.go	refused E001_PARSE_ERROR: only a variable, or a field or element of one, can be assigned to
 fixedbugs/gcc61255.go	not translated: assignment like += whose target has a call
 fixedbugs/gcc61258.go	refused E200_TYPE_ERROR: map keys must be str, bool, an integer or a struct of those, not []bool
@@ -421,18 +421,18 @@ fixedbugs/gcc80226.go	compiles
 fixedbugs/gcc89321.go	compiles
 fixedbugs/issue10047.go	not translated: interface without a name
 fixedbugs/issue10135.go	same, nothing checked
-fixedbugs/issue10253.go	not translated: pointer
+fixedbugs/issue10253.go	same
 fixedbugs/issue10284.go	not translated: type Pointer
 fixedbugs/issue10320.go	same, nothing checked
 fixedbugs/issue10332.go	not translated: package reflect
-fixedbugs/issue10353.go	not translated: pointer
-fixedbugs/issue10441.go	not translated: pointer
+fixedbugs/issue10353.go	not translated: method used as a value
+fixedbugs/issue10441.go	compiles
 fixedbugs/issue10486.go	not translated: built-in recover
-fixedbugs/issue10607.go	not translated: pointer
+fixedbugs/issue10607.go	not translated: package os/exec
 fixedbugs/issue10654.go	compiles
 fixedbugs/issue10925.go	refused E105_SCOPED_ESCAPE: scoped function value cannot escape via assignment to non-scoped variable "f"
 fixedbugs/issue10977.go	compiles
-fixedbugs/issue11256.go	not translated: pointer
+fixedbugs/issue11256.go	not translated: package sync/atomic
 fixedbugs/issue11286.go	same
 fixedbugs/issue11326b.go	same
 fixedbugs/issue11354.go	compiles
@@ -440,14 +440,14 @@ fixedbugs/issue11369.go	same
 fixedbugs/issue11370.go	compiles
 fixedbugs/issue11699.go	not translated: function without a body
 fixedbugs/issue11750.go	compiles
-fixedbugs/issue11771.go	not translated: pointer
-fixedbugs/issue11790.go	not translated: pointer
+fixedbugs/issue11771.go	not translated: package io/ioutil
+fixedbugs/issue11790.go	compiles
 fixedbugs/issue11945.go	not translated: interface without a name
 fixedbugs/issue11987.go	same
-fixedbugs/issue12108.go	not translated: pointer
+fixedbugs/issue12108.go	refused E209_MISSING_METHOD: type "Super" does not implement interface "T": missing method "Method"
 fixedbugs/issue12133.go	same
 fixedbugs/issue12226.go	same
-fixedbugs/issue12347.go	not translated: pointer
+fixedbugs/issue12347.go	compiles
 fixedbugs/issue12411.go	same
 fixedbugs/issue12413.go	not translated: type switch
 fixedbugs/issue12536.go	not translated: interface without a name
@@ -459,7 +459,7 @@ fixedbugs/issue13160.go	not translated: package runtime
 fixedbugs/issue13162.go	same
 fixedbugs/issue13169.go	not translated: interface without a name
 fixedbugs/issue13171.go	same
-fixedbugs/issue13261.go	not translated: pointer
+fixedbugs/issue13261.go	compiles
 fixedbugs/issue13262.go	not translated: fallthrough
 fixedbugs/issue13263.go	compiles
 fixedbugs/issue13268.go	not translated: package io/ioutil
@@ -467,64 +467,64 @@ fixedbugs/issue13337.go	compiles
 fixedbugs/issue13684.go	not translated: goto
 fixedbugs/issue13777.dir/main.go	not translated: import of C or of a folder
 fixedbugs/issue13821.go	compiles
-fixedbugs/issue14405.go	not translated: pointer
+fixedbugs/issue14405.go	compiles
 fixedbugs/issue14553.go	same
-fixedbugs/issue14591.go	not translated: pointer
+fixedbugs/issue14591.go	same
 fixedbugs/issue14636.go	not translated: package os/exec
 fixedbugs/issue14646.go	not translated: package runtime
 fixedbugs/issue14651.go	same
 fixedbugs/issue14652.go	not translated: interface without a name
-fixedbugs/issue14725.go	not translated: pointer
+fixedbugs/issue14725.go	not translated: address of a receiver or result
 fixedbugs/issue15002.go	not translated: package syscall
-fixedbugs/issue15013.go	not translated: pointer
+fixedbugs/issue15013.go	compiles
 fixedbugs/issue15039.go	same
 fixedbugs/issue15042.go	same
 fixedbugs/issue15071.dir/main.go	not translated: import of C or of a folder
 fixedbugs/issue15084.go	not translated: interface without a name
 fixedbugs/issue15141.go	compiles
 fixedbugs/issue15175.go	stops, SPEC §3.1: integer overflow
-fixedbugs/issue15252.go	not translated: pointer
-fixedbugs/issue15277.go	not translated: pointer
-fixedbugs/issue15281.go	not translated: pointer
+fixedbugs/issue15252.go	not translated: built-in recover
+fixedbugs/issue15277.go	not translated: type runtime.MemStats
+fixedbugs/issue15281.go	not translated: type runtime.MemStats
 fixedbugs/issue15303.go	same
-fixedbugs/issue15329.go	not translated: pointer
-fixedbugs/issue15439.go	not translated: pointer
-fixedbugs/issue15528.go	not translated: pointer
+fixedbugs/issue15329.go	not translated: type Pointer
+fixedbugs/issue15439.go	not translated: package reflect
+fixedbugs/issue15528.go	not translated: type error of Go
 fixedbugs/issue15550.go	same
 fixedbugs/issue15585.go	not translated: goto
 fixedbugs/issue15602.go	not translated: interface without a name
 fixedbugs/issue15604.go	not translated: type error of Go
-fixedbugs/issue15733.go	not translated: pointer
-fixedbugs/issue15747b.go	not translated: pointer
+fixedbugs/issue15733.go	compiles
+fixedbugs/issue15747b.go	not translated: address of a receiver or result
 fixedbugs/issue15895.go	compiles
-fixedbugs/issue15902.go	not translated: pointer
+fixedbugs/issue15902.go	same, nothing checked
 fixedbugs/issue15926.go	compiles
 fixedbugs/issue15961.go	refused E103_IMMUTABLE_MUT: cannot pass immutable binding "m" to `mut` parameter of "map_set"
 fixedbugs/issue15975.go	not translated: built-in recover
-fixedbugs/issue15988.go	not translated: pointer
+fixedbugs/issue15988.go	compiles
 fixedbugs/issue15992.go	not translated: copy to a value without a name
-fixedbugs/issue16016.go	not translated: pointer
+fixedbugs/issue16016.go	not translated: interface without a name
 fixedbugs/issue16037_run.go	not translated: package html/template
-fixedbugs/issue16095.go	not translated: pointer
+fixedbugs/issue16095.go	not translated: address of a receiver or result
 fixedbugs/issue16130.go	not translated: built-in recover
 fixedbugs/issue16193.go	compiles
-fixedbugs/issue16249.go	not translated: pointer
+fixedbugs/issue16249.go	not translated: address of a receiver or result
 fixedbugs/issue16306.go	not translated: type Pointer
 fixedbugs/issue16331.go	not translated: type reflect.Value
-fixedbugs/issue16515.go	not translated: pointer
+fixedbugs/issue16515.go	not translated: address of a field
 fixedbugs/issue16733.go	compiles
 fixedbugs/issue16741.go	compiles
 fixedbugs/issue16760.go	not translated: built-in recover
 fixedbugs/issue16804.go	compiles
-fixedbugs/issue16870.go	not translated: pointer
-fixedbugs/issue16948.go	not translated: pointer
-fixedbugs/issue16985.go	not translated: pointer
+fixedbugs/issue16870.go	not translated: interface without a name
+fixedbugs/issue16948.go	not translated: address of a receiver or result
+fixedbugs/issue16985.go	not translated: package sync/atomic
 fixedbugs/issue17005.go	compiles
 fixedbugs/issue17039.go	not translated: type that contains itself
 fixedbugs/issue17111.go	not translated: interface without a name
 fixedbugs/issue17194.go	not translated: interface without a name
 fixedbugs/issue17270.go	compiles
-fixedbugs/issue17381.go	not translated: pointer
+fixedbugs/issue17381.go	not translated: package runtime
 fixedbugs/issue17551.go	compiles
 fixedbugs/issue17596.go	not translated: function without a body
 fixedbugs/issue17640.go	same
@@ -533,30 +533,30 @@ fixedbugs/issue17752.go	refused E200_TYPE_ERROR: map keys must be str, bool, an 
 fixedbugs/issue17918.go	not translated: type time.Duration
 fixedbugs/issue18089.go	compiles
 fixedbugs/issue18149.go	not translated: package runtime
-fixedbugs/issue18410.go	not translated: pointer
-fixedbugs/issue18595.go	not translated: pointer
-fixedbugs/issue18636.go	not translated: pointer
-fixedbugs/issue18640.go	not translated: pointer
+fixedbugs/issue18410.go	not translated: method used as a value
+fixedbugs/issue18595.go	not translated: interface without a name
+fixedbugs/issue18636.go	not translated: package runtime/debug
+fixedbugs/issue18640.go	compiles
 fixedbugs/issue18661.go	not translated: interface without a name
 fixedbugs/issue18725.go	not translated: os.Exit(0)
 fixedbugs/issue18808.go	same
 fixedbugs/issue18906.go	differs, SPEC §5.3: a slice of an array is a copy
 fixedbugs/issue18994.go	same
 fixedbugs/issue19040.go	not translated: interface with a named basic type in it
-fixedbugs/issue19078.go	not translated: pointer
+fixedbugs/issue19078.go	not translated: interface without a name
 fixedbugs/issue19084.go	compiles
 fixedbugs/issue19113.go	not translated: interface without a name
-fixedbugs/issue19137.go	not translated: pointer
-fixedbugs/issue19182.go	not translated: pointer
+fixedbugs/issue19137.go	compiles
+fixedbugs/issue19182.go	not translated: package sync/atomic
 fixedbugs/issue19201.go	not translated: package encoding/binary
-fixedbugs/issue19217.go	not translated: pointer
+fixedbugs/issue19217.go	not translated: package encoding/binary
 fixedbugs/issue19246.go	not translated: interface without a name
-fixedbugs/issue19275.go	not translated: pointer
+fixedbugs/issue19275.go	not translated: type error of Go
 fixedbugs/issue19359.go	not translated: interface without a name
-fixedbugs/issue19515.go	not translated: pointer
-fixedbugs/issue19555.go	not translated: pointer
+fixedbugs/issue19515.go	compiles
+fixedbugs/issue19555.go	compiles
 fixedbugs/issue19632.go	compiles
-fixedbugs/issue19658.go	not translated: pointer
+fixedbugs/issue19658.go	not translated: package io/ioutil
 fixedbugs/issue19671.go	compiles
 fixedbugs/issue19678.go	not translated: goto
 fixedbugs/issue19679.go	not translated: interface without a name
@@ -565,51 +565,51 @@ fixedbugs/issue19705.go	compiles
 fixedbugs/issue19710.go	not translated: defer of a built-in
 fixedbugs/issue19783.go	not translated: goto
 fixedbugs/issue19799.go	not translated: built-in recover
-fixedbugs/issue19911.go	not translated: pointer
+fixedbugs/issue19911.go	not translated: interface compared with a value
 fixedbugs/issue20029.go	same, nothing checked
 fixedbugs/issue20097.go	compiles
 fixedbugs/issue20145.go	not translated: type untyped nil
-fixedbugs/issue20333.go	not translated: pointer
-fixedbugs/issue20335.go	not translated: pointer
+fixedbugs/issue20333.go	not translated: printing a value that is not a number, string or bool
+fixedbugs/issue20335.go	not translated: package sync/atomic
 fixedbugs/issue20530.go	same
-fixedbugs/issue20739.go	not translated: pointer
+fixedbugs/issue20739.go	not translated: printing a value that is not a number, string or bool
 fixedbugs/issue20811.go	same, nothing checked
 fixedbugs/issue20923.go	not translated: select with a send and other cases
-fixedbugs/issue21048.go	not translated: pointer
+fixedbugs/issue21048.go	same, nothing checked
 fixedbugs/issue21221.go	not translated: type Pointer
 fixedbugs/issue21253.go	not translated: embedded field with a method of an interface
 fixedbugs/issue21317.go	not translated: package io/ioutil
 fixedbugs/issue21576.go	not translated: package io/ioutil
-fixedbugs/issue21655.go	not translated: pointer
-fixedbugs/issue21687.go	not translated: pointer
+fixedbugs/issue21655.go	compiles
+fixedbugs/issue21687.go	refused E001_PARSE_ERROR: expected =, got "("
 fixedbugs/issue21808.go	same
 fixedbugs/issue21879.go	not translated: package runtime
 fixedbugs/issue21887.go	same
-fixedbugs/issue21963.go	not translated: pointer
+fixedbugs/issue21963.go	same
 fixedbugs/issue22076.go	compiles
 fixedbugs/issue22083.go	not translated: built-in recover
-fixedbugs/issue22198.go	not translated: pointer
+fixedbugs/issue22198.go	compiles
 fixedbugs/issue22305.go	compiles
 fixedbugs/issue22326.go	not translated: call with the results of another call
 fixedbugs/issue22327.go	not translated: interface without a name
 fixedbugs/issue22344.go	compiles
-fixedbugs/issue22429.go	not translated: pointer
-fixedbugs/issue22458.go	not translated: pointer
+fixedbugs/issue22429.go	compiles
+fixedbugs/issue22458.go	compiles
 fixedbugs/issue22605.go	not translated: package reflect
-fixedbugs/issue22660.go	not translated: pointer
+fixedbugs/issue22660.go	not translated: package io/ioutil
 fixedbugs/issue22662.go	not translated: package runtime
 fixedbugs/issue22662b.go	not translated: package io/ioutil
-fixedbugs/issue22683.go	not translated: pointer
+fixedbugs/issue22683.go	not translated: channel of arrays
 fixedbugs/issue22781.go	not translated: package runtime/debug
 fixedbugs/issue22881.go	not translated: built-in recover
-fixedbugs/issue23017.go	not translated: pointer
+fixedbugs/issue23017.go	not translated: built-in recover
 fixedbugs/issue23188.go	not translated: assignment whose targets depend on each other
 fixedbugs/issue23298.go	compiles
 fixedbugs/issue23305.go	same
 fixedbugs/issue23414.go	compiles
-fixedbugs/issue23489.go	not translated: pointer
+fixedbugs/issue23489.go	same, nothing checked
 fixedbugs/issue23504.go	compiles
-fixedbugs/issue23522.go	not translated: pointer
+fixedbugs/issue23522.go	not translated: package math
 fixedbugs/issue23536.go	same, nothing checked
 fixedbugs/issue23545.go	not translated: interface without a name
 fixedbugs/issue23546.go	not translated: interface without a name
@@ -619,19 +619,19 @@ fixedbugs/issue23780.go	compiles
 fixedbugs/issue23781.go	compiles
 fixedbugs/issue23812.go	same
 fixedbugs/issue23814.go	not translated: type untyped nil
-fixedbugs/issue23837.go	not translated: pointer
+fixedbugs/issue23837.go	not translated: *p of an empty or generic struct
 fixedbugs/issue23868.go	compiles
 fixedbugs/issue23870.go	compiles
 fixedbugs/issue23912.go	refused E200_TYPE_ERROR: type mismatch in declaration of "y": cannot assign X to go_S1
 fixedbugs/issue24120.go	compiles
 fixedbugs/issue24173.go	compiles
-fixedbugs/issue24187.go	not translated: pointer
+fixedbugs/issue24187.go	not translated: type Pointer
 fixedbugs/issue24419.go	not translated: package bytes
-fixedbugs/issue24449.go	not translated: pointer
+fixedbugs/issue24449.go	not translated: package sync/atomic
 fixedbugs/issue24488.go	not translated: package runtime
-fixedbugs/issue24491a.go	not translated: pointer
-fixedbugs/issue24491b.go	not translated: pointer
-fixedbugs/issue24503.go	not translated: pointer
+fixedbugs/issue24491a.go	not translated: package runtime
+fixedbugs/issue24491b.go	not translated: package runtime
+fixedbugs/issue24503.go	same
 fixedbugs/issue24547.go	not translated: package bytes
 fixedbugs/issue24760.go	not translated: type untyped nil
 fixedbugs/issue24763.go	not translated: interface without a name
@@ -642,11 +642,11 @@ fixedbugs/issue24939.go	not translated: interface without a name
 fixedbugs/issue25006.go	compiles
 fixedbugs/issue25101.go	not translated: interface without a name
 fixedbugs/issue25322.go	not translated: format verb %x
-fixedbugs/issue25516.go	not translated: pointer
+fixedbugs/issue25516.go	compiles
 fixedbugs/issue25741.go	compiles
-fixedbugs/issue25776.go	not translated: pointer
+fixedbugs/issue25776.go	same
 fixedbugs/issue25897a.go	not translated: type assertion
-fixedbugs/issue25897b.go	not translated: pointer
+fixedbugs/issue25897b.go	not translated: type assertion
 fixedbugs/issue26024.go	compiles
 fixedbugs/issue26043.go	compiles
 fixedbugs/issue26094.go	not translated: type assertion
@@ -655,25 +655,25 @@ fixedbugs/issue26105.go	not translated: interface without a name
 fixedbugs/issue26116.go	same
 fixedbugs/issue26120.go	compiles
 fixedbugs/issue2615.go	same
-fixedbugs/issue26153.go	not translated: pointer
+fixedbugs/issue26153.go	not translated: pointer parameter that is assigned and written through
 fixedbugs/issue26248.go	not translated: interface without a name
-fixedbugs/issue26335.go	not translated: pointer
-fixedbugs/issue26340.go	not translated: pointer
-fixedbugs/issue26407.go	not translated: pointer
+fixedbugs/issue26335.go	not translated: package reflect
+fixedbugs/issue26340.go	compiles
+fixedbugs/issue26407.go	same
 fixedbugs/issue26411.go	not translated: package io/ioutil
 fixedbugs/issue26438.go	same
 fixedbugs/issue26495.go	same
 fixedbugs/issue27143.go	compiles
-fixedbugs/issue27201.go	not translated: pointer
-fixedbugs/issue27232.go	not translated: pointer
-fixedbugs/issue27267.go	not translated: pointer
-fixedbugs/issue27278.go	not translated: pointer
+fixedbugs/issue27201.go	not translated: built-in recover
+fixedbugs/issue27232.go	compiles
+fixedbugs/issue27267.go	compiles
+fixedbugs/issue27278.go	stops, SPEC §4.4: stack overflow: recursion depth limit exceeded
 fixedbugs/issue27289.go	not translated: built-in recover
-fixedbugs/issue27518a.go	not translated: pointer
-fixedbugs/issue27518b.go	not translated: pointer
-fixedbugs/issue27695.go	not translated: pointer
-fixedbugs/issue27695b.go	not translated: pointer
-fixedbugs/issue27695c.go	not translated: pointer
+fixedbugs/issue27518a.go	not translated: interface without a name
+fixedbugs/issue27518b.go	not translated: package runtime
+fixedbugs/issue27695.go	not translated: package runtime/debug
+fixedbugs/issue27695b.go	not translated: address of an element
+fixedbugs/issue27695c.go	not translated: address of an element
 fixedbugs/issue27718.go	same
 fixedbugs/issue27829.go	same
 fixedbugs/issue27961.go	same, nothing checked
@@ -682,23 +682,23 @@ fixedbugs/issue28078.go	not translated: type Pointer
 fixedbugs/issue28079a.go	not translated: type Pointer
 fixedbugs/issue28390.go	not translated: interface without a name
 fixedbugs/issue28430.go	not translated: function without a body
-fixedbugs/issue28445.go	not translated: pointer
+fixedbugs/issue28445.go	compiles
 fixedbugs/issue28601.go	compiles
 fixedbugs/issue28616.go	not translated: goto
 fixedbugs/issue28748.go	not translated: built-in recover
 fixedbugs/issue28797.go	not translated: built-in recover
-fixedbugs/issue29013a.go	not translated: pointer
+fixedbugs/issue29013a.go	not translated: address of an element
 fixedbugs/issue29013b.go	not translated: interface without a name
 fixedbugs/issue29190.go	not translated: built-in recover
 fixedbugs/issue29215.go	compiles
-fixedbugs/issue29218.go	not translated: pointer
+fixedbugs/issue29218.go	not translated: address of a field
 fixedbugs/issue29220.go	compiles
 fixedbugs/issue29264.go	not translated: text of a value that is not a number, string or bool
 fixedbugs/issue29304.go	not translated: package errors
-fixedbugs/issue29312.go	not translated: pointer
+fixedbugs/issue29312.go	not translated: text of a value that is not a number, string or bool
 fixedbugs/issue29350.go	not translated: interface without a name
-fixedbugs/issue29362.go	not translated: pointer
-fixedbugs/issue29362b.go	not translated: pointer
+fixedbugs/issue29362.go	not translated: address of an element
+fixedbugs/issue29362b.go	not translated: address of an element
 fixedbugs/issue29389.go	not translated: package io
 fixedbugs/issue29402.go	same
 fixedbugs/issue29504.go	not translated: built-in recover
@@ -707,24 +707,24 @@ fixedbugs/issue29612.dir/main.go	not translated: Go does not accept the file by 
 fixedbugs/issue29735.go	not translated: package runtime
 fixedbugs/issue29870.go	compiles
 fixedbugs/issue29943.go	stops, SPEC §3.1: integer overflow
-fixedbugs/issue30041.go	not translated: pointer
-fixedbugs/issue30061.go	not translated: pointer
-fixedbugs/issue30116.go	not translated: pointer
-fixedbugs/issue30116u.go	not translated: pointer
+fixedbugs/issue30041.go	not translated: address of an element
+fixedbugs/issue30061.go	not translated: function without a body
+fixedbugs/issue30116.go	not translated: type text/tabwriter.Writer
+fixedbugs/issue30116u.go	not translated: type text/tabwriter.Writer
 fixedbugs/issue30243.go	not translated: format verb %g
 fixedbugs/issue30430.go	compiles
-fixedbugs/issue30476.go	not translated: pointer
+fixedbugs/issue30476.go	not translated: package runtime
 fixedbugs/issue30566a.go	same
 fixedbugs/issue30566b.go	same
 fixedbugs/issue30606.go	not translated: package reflect
 fixedbugs/issue30606b.go	not translated: type reflect.Type
-fixedbugs/issue30679.go	not translated: pointer
+fixedbugs/issue30679.go	compiles
 fixedbugs/issue30709.go	same
 fixedbugs/issue30956.go	not translated: interface without a name
 fixedbugs/issue30977.go	same
 fixedbugs/issue31010.go	not translated: function without a body
 fixedbugs/issue31412a.go	compiles
-fixedbugs/issue31419.go	not translated: pointer
+fixedbugs/issue31419.go	not translated: interface with a named basic type in it
 fixedbugs/issue31546.go	not translated: package reflect
 fixedbugs/issue31777.go	compiles
 fixedbugs/issue31782.go	not translated: interface without a name
@@ -732,30 +732,30 @@ fixedbugs/issue31959.dir/main.go	not translated: import of C or of a folder
 fixedbugs/issue31987.go	not translated: panic with a value that is not a number or string
 fixedbugs/issue32175.go	refused E200_TYPE_ERROR: defer statement cannot reference block-scoped variable "go_t2" declared inside a nested block
 fixedbugs/issue32187.go	not translated: interface without a name
-fixedbugs/issue32288.go	not translated: pointer
+fixedbugs/issue32288.go	not translated: built-in recover
 fixedbugs/issue32347.go	compiles
-fixedbugs/issue32454.go	not translated: pointer
-fixedbugs/issue32477.go	not translated: pointer
+fixedbugs/issue32454.go	not translated: address of a field
+fixedbugs/issue32477.go	not translated: package runtime
 fixedbugs/issue32560.go	same
 fixedbugs/issue32680b.go	compiles
 fixedbugs/issue32959.go	not translated: type Pointer
 fixedbugs/issue33062.go	not translated: interface without a name
-fixedbugs/issue33275_run.go	not translated: pointer
-fixedbugs/issue33355.go	not translated: pointer
-fixedbugs/issue33438.go	not translated: pointer
-fixedbugs/issue33555.go	not translated: pointer
-fixedbugs/issue33724.go	not translated: pointer
+fixedbugs/issue33275_run.go	not translated: package os/exec
+fixedbugs/issue33355.go	not translated: type sync.Mutex
+fixedbugs/issue33438.go	compiles
+fixedbugs/issue33555.go	not translated: type error of Go
+fixedbugs/issue33724.go	not translated: built-in recover
 fixedbugs/issue33903.go	compiles
-fixedbugs/issue34123.go	not translated: pointer
+fixedbugs/issue34123.go	not translated: built-in recover
 fixedbugs/issue34395.go	same
 fixedbugs/issue34520.go	compiles
-fixedbugs/issue35157.go	not translated: pointer
+fixedbugs/issue35157.go	compiles
 fixedbugs/issue35576.go	not translated: printing a float or complex number
 fixedbugs/issue35652.go	compiles
 fixedbugs/issue36259.go	refused E103_IMMUTABLE_MUT: cannot pass immutable binding "s" to `mut` parameter of "go_copy__i64"
 fixedbugs/issue36437.go	not translated: package io/ioutil
 fixedbugs/issue37246.go	compiles
-fixedbugs/issue37716.go	not translated: pointer
+fixedbugs/issue37716.go	not translated: package reflect
 fixedbugs/issue37753.go	stops, SPEC §3.1: integer overflow
 fixedbugs/issue37975.go	not translated: built-in recover
 fixedbugs/issue38093.go	not translated: Go does not accept the file by itself
@@ -765,48 +765,48 @@ fixedbugs/issue38359.go	compiles
 fixedbugs/issue38496.go	not translated: built-in recover
 fixedbugs/issue38690.go	not translated: built-in recover
 fixedbugs/issue38698.go	compiles
-fixedbugs/issue38746.go	not translated: pointer
-fixedbugs/issue38905.go	not translated: pointer
+fixedbugs/issue38746.go	compiles
+fixedbugs/issue38905.go	compiles
 fixedbugs/issue38916.go	not translated: type complex128
 fixedbugs/issue39459.go	not translated: interface without a name
 fixedbugs/issue39505.go	not translated: nil channel
-fixedbugs/issue39505b.go	not translated: pointer
+fixedbugs/issue39505b.go	same
 fixedbugs/issue39541.go	not translated: type reflect.Value
-fixedbugs/issue39651.go	not translated: pointer
+fixedbugs/issue39651.go	same
 fixedbugs/issue40152.go	not translated: interface without a name
 fixedbugs/issue40367.go	not translated: goto
-fixedbugs/issue40629.go	not translated: pointer
+fixedbugs/issue40629.go	not translated: built-in recover
 fixedbugs/issue4066.go	not translated: built-in recover
 fixedbugs/issue40746.go	compiles
-fixedbugs/issue4085b.go	not translated: pointer
-fixedbugs/issue40954.go	not translated: pointer
+fixedbugs/issue4085b.go	not translated: built-in recover
+fixedbugs/issue40954.go	not translated: type runtime/cgo.Incomplete
 fixedbugs/issue41239.go	not translated: slice with a capacity
 fixedbugs/issue4162.go	not translated: type untyped nil
-fixedbugs/issue4167.go	not translated: pointer
+fixedbugs/issue4167.go	not translated: address of a receiver or result
 fixedbugs/issue41680.go	compiles
-fixedbugs/issue41736.go	not translated: pointer
-fixedbugs/issue41780.go	not translated: pointer
+fixedbugs/issue41736.go	not translated: type complex128
+fixedbugs/issue41780.go	same
 fixedbugs/issue41872.go	same
-fixedbugs/issue42032.go	not translated: pointer
-fixedbugs/issue42076.go	not translated: pointer
+fixedbugs/issue42032.go	not translated: type runtime/cgo.Incomplete
+fixedbugs/issue42076.go	not translated: type runtime/cgo.Incomplete
 fixedbugs/issue42568.go	not translated: type assertion
 fixedbugs/issue42587.go	compiles
 fixedbugs/issue42703.go	refused E105_SCOPED_ESCAPE: scoped function value cannot escape via return
-fixedbugs/issue42727.go	not translated: pointer
+fixedbugs/issue42727.go	not translated: empty or constraint interface
 fixedbugs/issue42784.go	not translated: empty or constraint interface
 fixedbugs/issue42790.go	compiles
 fixedbugs/issue42876.go	same
 fixedbugs/issue43099.go	not translated: nil channel
 fixedbugs/issue43111.go	not translated: nil channel
 fixedbugs/issue43112.go	not translated: empty or constraint interface
-fixedbugs/issue4313.go	not translated: pointer
-fixedbugs/issue4316.go	not translated: pointer
-fixedbugs/issue4323.go	not translated: pointer
+fixedbugs/issue4313.go	not translated: select with a send and other cases
+fixedbugs/issue4316.go	not translated: type that contains itself
+fixedbugs/issue4323.go	not translated: type error of Go
 fixedbugs/issue43292.go	not translated: conversion to an interface
 fixedbugs/issue43444.go	not translated: interface without a name
 fixedbugs/issue43480.go	stops, SPEC §3.1: integer overflow
-fixedbugs/issue4353.go	not translated: pointer
-fixedbugs/issue43570.go	not translated: pointer
+fixedbugs/issue4353.go	not translated: built-in recover
+fixedbugs/issue43570.go	same
 fixedbugs/issue43619.go	same
 fixedbugs/issue43677.go	not translated: function without a body
 fixedbugs/issue43701.go	compiles
@@ -814,8 +814,8 @@ fixedbugs/issue43835.go	not translated: built-in recover
 fixedbugs/issue43908.go	same
 fixedbugs/issue43942.go	not translated: built-in recover
 fixedbugs/issue4396a.go	same, nothing checked
-fixedbugs/issue4396b.go	not translated: pointer
-fixedbugs/issue4399.go	not translated: pointer
+fixedbugs/issue4396b.go	not translated: address of a field
+fixedbugs/issue4399.go	compiles
 fixedbugs/issue44344.go	compiles
 fixedbugs/issue44378.go	not translated: empty or constraint interface
 fixedbugs/issue44383.go	refused E301_CONTRACT_VIOLATION: division/modulo by zero in "main": divisor (0) is provably 0
@@ -824,47 +824,47 @@ fixedbugs/issue44739.go	compiles
 fixedbugs/issue44823.go	not translated: package encoding/binary
 fixedbugs/issue44830.go	not translated: package reflect
 fixedbugs/issue4495.go	same
-fixedbugs/issue45045.go	not translated: pointer
+fixedbugs/issue45045.go	not translated: address of an element
 fixedbugs/issue45175.go	same
 fixedbugs/issue4518.go	not translated: interface without a name
 fixedbugs/issue45242.go	refused E103_IMMUTABLE_MUT: cannot store into elements of immutable binding "b"
-fixedbugs/issue45258.go	not translated: pointer
+fixedbugs/issue45258.go	compiles
 fixedbugs/issue4529.go	not translated: empty or constraint interface
 fixedbugs/issue45323.go	not translated: function without a body
 fixedbugs/issue45344.go	not translated: interface without a name
 fixedbugs/issue45359.go	refused E301_CONTRACT_VIOLATION: division/modulo by zero in "f": divisor (0) is provably 0
 fixedbugs/issue45606.go	compiles
-fixedbugs/issue4562.go	not translated: pointer
-fixedbugs/issue45665.go	not translated: pointer
+fixedbugs/issue4562.go	not translated: built-in recover
+fixedbugs/issue45665.go	not translated: conversion between types
 fixedbugs/issue45693.go	compiles
-fixedbugs/issue45706.go	not translated: pointer
+fixedbugs/issue45706.go	compiles
 fixedbugs/issue45743.go	not translated: interface without a name
-fixedbugs/issue4585.go	not translated: pointer
-fixedbugs/issue45851.go	not translated: pointer
+fixedbugs/issue4585.go	not translated: copy to a value without a name
+fixedbugs/issue45851.go	not translated: type assertion
 fixedbugs/issue45947.go	not translated: goto
 fixedbugs/issue4614.go	not translated: type untyped nil
-fixedbugs/issue4618.go	not translated: pointer
+fixedbugs/issue4618.go	not translated: package testing
 fixedbugs/issue4620.go	same
-fixedbugs/issue46304.go	not translated: pointer
+fixedbugs/issue46304.go	not translated: address of an element
 fixedbugs/issue46556.go	not translated: empty or constraint interface
-fixedbugs/issue4667.go	not translated: pointer
-fixedbugs/issue46720.go	not translated: pointer
-fixedbugs/issue46725.go	not translated: pointer
-fixedbugs/issue46903.go	not translated: pointer
-fixedbugs/issue46907.go	not translated: pointer
-fixedbugs/issue4734.go	not translated: pointer
+fixedbugs/issue4667.go	not translated: package testing
+fixedbugs/issue46720.go	not translated: conversion between types
+fixedbugs/issue46725.go	not translated: package runtime
+fixedbugs/issue46903.go	not translated: address of a field
+fixedbugs/issue46907.go	not translated: conversion between types
+fixedbugs/issue4734.go	compiles
 fixedbugs/issue4748.go	not translated: goto
 fixedbugs/issue4752.go	not translated: interface without a name
 fixedbugs/issue47712.go	not translated: built-in recover
-fixedbugs/issue47771.go	not translated: pointer
+fixedbugs/issue47771.go	not translated: panic with a value that is not a number or string
 fixedbugs/issue4785.go	not translated: interface without a name
 fixedbugs/issue48033.go	not translated: package strings
-fixedbugs/issue48289.go	not translated: pointer
+fixedbugs/issue48289.go	same
 fixedbugs/issue48357.go	not translated: package reflect
 fixedbugs/issue48459.go	not translated: built-in recover
 fixedbugs/issue48473.go	stops, SPEC §3.1: integer overflow
 fixedbugs/issue48476.go	same
-fixedbugs/issue48536.go	not translated: pointer
+fixedbugs/issue48536.go	not translated: address of an element
 fixedbugs/issue48898.go	not translated: type assertion
 fixedbugs/issue48916.go	not translated: type error of Go
 fixedbugs/issue49029.go	compiles
@@ -875,22 +875,22 @@ fixedbugs/issue49122.go	compiles
 fixedbugs/issue49145.go	same
 fixedbugs/issue49240.go	not translated: built-in copy in a goroutine
 fixedbugs/issue49282.go	compiles
-fixedbugs/issue49378.go	not translated: pointer
-fixedbugs/issue49512.go	not translated: pointer
+fixedbugs/issue49378.go	compiles
+fixedbugs/issue49512.go	not translated: method value that writes through a pointer
 fixedbugs/issue49592.go	compiles
 fixedbugs/issue49611.go	compiles
 fixedbugs/issue49619.go	not translated: interface without a name
-fixedbugs/issue49665.go	not translated: pointer
+fixedbugs/issue49665.go	not translated: interface without a name
 fixedbugs/issue5002.go	compiles
-fixedbugs/issue50169.go	not translated: pointer
+fixedbugs/issue50169.go	not translated: empty or constraint interface
 fixedbugs/issue50190.go	not translated: interface without a name
 fixedbugs/issue50439.go	not translated: conversion between types
-fixedbugs/issue5056.go	not translated: pointer
+fixedbugs/issue5056.go	not translated: interface with a named basic type in it
 fixedbugs/issue50671.go	same
 fixedbugs/issue50672.go	not translated: call with the results of another call
 fixedbugs/issue50854.go	stops, SPEC §3.1: integer overflow
-fixedbugs/issue51101.go	not translated: pointer
-fixedbugs/issue51401.go	not translated: pointer
+fixedbugs/issue51101.go	same, nothing checked
+fixedbugs/issue51401.go	not translated: type error of Go
 fixedbugs/issue51437.go	compiles
 fixedbugs/issue51475.go	compiles
 fixedbugs/issue51733.go	not translated: type runtime/cgo.Incomplete
@@ -899,64 +899,64 @@ fixedbugs/issue51913.go	same
 fixedbugs/issue52020.go	compiles
 fixedbugs/issue52072.go	not translated: built-in recover
 fixedbugs/issue52127.go	not translated: package os
-fixedbugs/issue5231.go	not translated: pointer
+fixedbugs/issue5231.go	not translated: interface with a named basic type in it
 fixedbugs/issue52438.go	same
 fixedbugs/issue5244.go	same, nothing checked
 fixedbugs/issue52535.go	not translated: interface without a name
-fixedbugs/issue52612.go	not translated: pointer
+fixedbugs/issue52612.go	not translated: type Pointer
 fixedbugs/issue52673.go	compiles
 fixedbugs/issue52701.go	not translated: conversion between types
 fixedbugs/issue52788.go	not translated: package reflect
 fixedbugs/issue52788a.go	not translated: os.Exit(0)
 fixedbugs/issue52841.go	not translated: interface without a name
 fixedbugs/issue52846.go	compiles
-fixedbugs/issue52870.go	not translated: pointer
-fixedbugs/issue52871.go	not translated: pointer
+fixedbugs/issue52870.go	compiles
+fixedbugs/issue52871.go	not translated: method of a pointer used as a value
 fixedbugs/issue52907.go	compiles
-fixedbugs/issue52953.go	not translated: pointer
+fixedbugs/issue52953.go	not translated: address of a field
 fixedbugs/issue53018.go	compiles
-fixedbugs/issue53137.go	not translated: pointer
-fixedbugs/issue53309.go	not translated: pointer
+fixedbugs/issue53137.go	not translated: package unsafe
+fixedbugs/issue53309.go	not translated: interface with type parameters
 fixedbugs/issue53439.go	not translated: package unsafe
 fixedbugs/issue53454.go	not translated: function without a body
 fixedbugs/issue53600.go	stops, SPEC §3.1: integer overflow
 fixedbugs/issue53619.go	not translated: type assertion
 fixedbugs/issue53635.go	not translated: type untyped nil
 fixedbugs/issue53653.go	stops, SPEC §3.1: integer overflow
-fixedbugs/issue53702.go	not translated: pointer
+fixedbugs/issue53702.go	refused E112_THREAD_UNSAFE_CAPTURE: cannot pass closure capturing non-thread-safe state (Ref[T]) to parameter "callback" of Ref_Elem.Wait
 fixedbugs/issue5373.go	same
-fixedbugs/issue53982.go	not translated: pointer
+fixedbugs/issue53982.go	not translated: method of a pointer used as a value
 fixedbugs/issue54220.go	not translated: type sync/atomic.Int32
 fixedbugs/issue54307.go	not translated: conversion of a type parameter
 fixedbugs/issue54343.go	not translated: method used as a value
 fixedbugs/issue54348.go	not translated: zero value of a type parameter
-fixedbugs/issue54467.go	not translated: pointer
+fixedbugs/issue54467.go	not translated: conversion between types
 fixedbugs/issue54542.go	not translated: package os
 fixedbugs/issue54632.go	same
 fixedbugs/issue54638.go	not translated: interface without a name
 fixedbugs/issue54722.go	compiles
-fixedbugs/issue54722b.go	not translated: pointer
+fixedbugs/issue54722b.go	compiles
 fixedbugs/issue54911.go	compiles
-fixedbugs/issue5493.go	not translated: pointer
-fixedbugs/issue54959.go	not translated: pointer
-fixedbugs/issue54991.go	not translated: pointer
-fixedbugs/issue55122.go	not translated: pointer
-fixedbugs/issue55122b.go	not translated: pointer
+fixedbugs/issue5493.go	not translated: package runtime
+fixedbugs/issue54959.go	same, nothing checked
+fixedbugs/issue54991.go	not translated: embedded field with a method of an interface
+fixedbugs/issue55122.go	not translated: interface without a name
+fixedbugs/issue55122b.go	not translated: interface without a name
 fixedbugs/issue5515.go	not translated: interface with a named basic type in it
 fixedbugs/issue55242.go	compiles
 fixedbugs/issue5607.go	same
 fixedbugs/issue56109.go	compiles
-fixedbugs/issue56727.go	not translated: pointer
+fixedbugs/issue56727.go	compiles
 fixedbugs/issue56768.go	not translated: interface without a name
 fixedbugs/issue56777.go	compiles
 fixedbugs/issue56923.go	not translated: interface with a named basic type in it
-fixedbugs/issue56990.go	not translated: pointer
+fixedbugs/issue56990.go	not translated: address of a field
 fixedbugs/issue5704.go	same
 fixedbugs/issue57184.go	not translated: type assertion
-fixedbugs/issue57309.go	not translated: pointer
-fixedbugs/issue5753.go	not translated: pointer
-fixedbugs/issue57778.go	not translated: pointer
-fixedbugs/issue57823.go	not translated: pointer
+fixedbugs/issue57309.go	not translated: conversion to an interface
+fixedbugs/issue5753.go	not translated: method of a pointer used as a value
+fixedbugs/issue57778.go	compiles
+fixedbugs/issue57823.go	not translated: package unsafe
 fixedbugs/issue57846.go	compiles
 fixedbugs/issue5793.go	not translated: built-in complex
 fixedbugs/issue57955.go	not translated: type switch
@@ -964,27 +964,27 @@ fixedbugs/issue5809.go	same
 fixedbugs/issue5820.go	same
 fixedbugs/issue58293.go	compiles
 fixedbugs/issue58300.go	not translated: interface without a name
-fixedbugs/issue58300b.go	not translated: pointer
+fixedbugs/issue58300b.go	not translated: interface without a name
 fixedbugs/issue58325.go	compiles
 fixedbugs/issue58341.go	not translated: defer of a built-in
 fixedbugs/issue58345.go	not translated: empty or constraint interface
 fixedbugs/issue5841.go	compiles
 fixedbugs/issue58439.go	compiles
 fixedbugs/issue5856.go	not translated: package runtime
-fixedbugs/issue58572.go	not translated: pointer
+fixedbugs/issue58572.go	not translated: interface without a name
 fixedbugs/issue58671.go	not translated: zero value of a type parameter
-fixedbugs/issue59169.go	not translated: pointer
+fixedbugs/issue59169.go	not translated: conversion between types
 fixedbugs/issue59174.go	not translated: built-in copy
 fixedbugs/issue59293.go	not translated: package unsafe
 fixedbugs/issue59338.go	not translated: zero value of a type parameter
-fixedbugs/issue59367.go	not translated: pointer
-fixedbugs/issue59378.go	not translated: pointer
+fixedbugs/issue59367.go	refused E103_IMMUTABLE_MUT: cannot store into elements of immutable binding "v_b1"
+fixedbugs/issue59378.go	not translated: pointer to a type parameter
 fixedbugs/issue59404part2.go	refused E105_SCOPED_ESCAPE: scoped function value cannot escape via assignment to non-scoped variable "G"
 fixedbugs/issue59411.go	not translated: package reflect
 fixedbugs/issue59572.go	same
 fixedbugs/issue5963.go	not translated: os.Exit(0)
-fixedbugs/issue59680.go	not translated: pointer
-fixedbugs/issue6036.go	not translated: pointer
+fixedbugs/issue59680.go	not translated: type error of Go
+fixedbugs/issue6036.go	compiles
 fixedbugs/issue6055.go	not translated: built-in recover
 fixedbugs/issue60582.go	compiles
 fixedbugs/issue60601.go	not translated: package unsafe
@@ -992,50 +992,50 @@ fixedbugs/issue60982.go	compiles
 fixedbugs/issue60990.go	not translated: built-in min of values that are not integers
 fixedbugs/issue60991.go	not translated: built-in min of values that are not integers
 fixedbugs/issue61127.go	compiles
-fixedbugs/issue61187.go	not translated: pointer
+fixedbugs/issue61187.go	not translated: type Pointer
 fixedbugs/issue6131.go	compiles
-fixedbugs/issue6140.go	not translated: pointer
+fixedbugs/issue6140.go	not translated: interface without a name
 fixedbugs/issue61778.go	compiles
 fixedbugs/issue61895.go	compiles
 fixedbugs/issue61908.go	compiles
 fixedbugs/issue61992.go	compiles
 fixedbugs/issue62203.go	not translated: package maps
-fixedbugs/issue62313.go	not translated: pointer
+fixedbugs/issue62313.go	not translated: type error of Go
 fixedbugs/issue62360.go	not translated: package math/big
 fixedbugs/issue62469.go	compiles
 fixedbugs/issue6247.go	not translated: type assertion
 fixedbugs/issue62515.go	not translated: nil channel
 fixedbugs/issue6269.go	not translated: type error of Go
 fixedbugs/issue6298.go	not translated: interface without a name
-fixedbugs/issue63436.go	not translated: pointer
+fixedbugs/issue63436.go	compiles
 fixedbugs/issue63462.go	compiles
 fixedbugs/issue63490.go	compiles
 fixedbugs/issue63505.go	compiles
-fixedbugs/issue63657.go	not translated: pointer
+fixedbugs/issue63657.go	not translated: address of a field
 fixedbugs/issue63955.go	not translated: goto
 fixedbugs/issue6399.go	compiles
 fixedbugs/issue64565.go	not translated: built-in max of values that are not integers
 fixedbugs/issue64715.go	same
 fixedbugs/issue64826.go	compiles
-fixedbugs/issue65362.go	not translated: pointer
+fixedbugs/issue65362.go	not translated: interface with type parameters
 fixedbugs/issue65417.go	not translated: package unsafe
 fixedbugs/issue65593.go	compiles
 fixedbugs/issue65808.go	compiles
-fixedbugs/issue65893.go	not translated: pointer
+fixedbugs/issue65893.go	compiles
 fixedbugs/issue65962.go	not translated: type assertion
 fixedbugs/issue66066.go	stops, SPEC §3.1: integer overflow
 fixedbugs/issue66066b.go	same
 fixedbugs/issue66096.go	compiles
-fixedbugs/issue66261.go	not translated: pointer
+fixedbugs/issue66261.go	refused E112_THREAD_UNSAFE_CAPTURE: closure capturing non-thread-safe state (such as Ref[T]) cannot escape via return
 fixedbugs/issue66575.go	same
 fixedbugs/issue66585.go	same
-fixedbugs/issue66663.go	not translated: pointer
+fixedbugs/issue66663.go	not translated: interface with type parameters
 fixedbugs/issue66873.go	compiles
-fixedbugs/issue67160.go	not translated: pointer
+fixedbugs/issue67160.go	same, nothing checked
 fixedbugs/issue67190.go	not translated: interface compared with a value
 fixedbugs/issue67255.go	not translated: interface without a name
 fixedbugs/issue68054.go	not translated: Go does not accept the file by itself
-fixedbugs/issue68227.go	not translated: pointer
+fixedbugs/issue68227.go	same
 fixedbugs/issue68264.go	compiles
 fixedbugs/issue68322.go	same
 fixedbugs/issue6847.go	not translated: nil channel
@@ -1046,62 +1046,62 @@ fixedbugs/issue68809.go	same
 fixedbugs/issue68816.go	not translated: built-in recover
 fixedbugs/issue6899.go	not translated: printing a float or complex number
 fixedbugs/issue6902.go	same
-fixedbugs/issue69434.go	not translated: pointer
+fixedbugs/issue69434.go	not translated: type iter.Seq[int]
 fixedbugs/issue69507.go	not translated: type error of Go
-fixedbugs/issue70156.go	not translated: pointer
+fixedbugs/issue70156.go	not translated: interface without a name
 fixedbugs/issue70175.go	compiles
 fixedbugs/issue70189.go	refused E200_TYPE_ERROR: map keys must be str, bool, an integer or a struct of those, not f64
 fixedbugs/issue7044.go	not translated: package reflect
 fixedbugs/issue70481.go	same
-fixedbugs/issue7050.go	not translated: pointer
-fixedbugs/issue7083.go	not translated: pointer
-fixedbugs/issue71184.go	not translated: pointer
+fixedbugs/issue7050.go	not translated: package os
+fixedbugs/issue7083.go	not translated: package runtime/debug
+fixedbugs/issue71184.go	not translated: zero value of a type parameter
 fixedbugs/issue71225.go	not translated: import of C or of a folder
 fixedbugs/issue71226.go	not translated: import of C or of a folder
 fixedbugs/issue71675.go	not translated: range over a function
-fixedbugs/issue71680.go	not translated: pointer
-fixedbugs/issue71759.go	not translated: pointer
+fixedbugs/issue71680.go	not translated: type that contains itself
+fixedbugs/issue71759.go	same
 fixedbugs/issue71852.go	not translated: package math
-fixedbugs/issue71857.go	not translated: pointer
-fixedbugs/issue71932.go	not translated: pointer
+fixedbugs/issue71857.go	not translated: type sync/atomic.Uint64
+fixedbugs/issue71932.go	not translated: address of an element
 fixedbugs/issue72063.go	not translated: type that contains itself
-fixedbugs/issue72090.go	not translated: pointer
+fixedbugs/issue72090.go	not translated: range over a function
 fixedbugs/issue7272.go	not translated: nil channel
-fixedbugs/issue72844.go	not translated: pointer
-fixedbugs/issue72860.go	not translated: pointer
-fixedbugs/issue73180.go	not translated: pointer
+fixedbugs/issue72844.go	not translated: range over a pointer to an array
+fixedbugs/issue72860.go	not translated: built-in recover
+fixedbugs/issue73180.go	refused E200_TYPE_ERROR: map keys must be str, bool, an integer or a struct of those, not f32
 fixedbugs/issue73200.go	compiles
 fixedbugs/issue73309.go	not translated: Go does not accept the file by itself
 fixedbugs/issue73309b.go	not translated: Go does not accept the file by itself
-fixedbugs/issue7346.go	not translated: pointer
-fixedbugs/issue73476.go	not translated: pointer
-fixedbugs/issue73491.go	not translated: pointer
+fixedbugs/issue7346.go	compiles
+fixedbugs/issue73476.go	not translated: range over a pointer to an array
+fixedbugs/issue73491.go	not translated: type untyped nil
 fixedbugs/issue7366.go	compiles
 fixedbugs/issue73716.go	compiles
-fixedbugs/issue73748a.go	not translated: pointer
-fixedbugs/issue73748b.go	not translated: pointer
+fixedbugs/issue73748a.go	not translated: package runtime/trace
+fixedbugs/issue73748b.go	not translated: package runtime/trace
 fixedbugs/issue73823.go	not translated: type error of Go
-fixedbugs/issue73888.go	not translated: pointer
-fixedbugs/issue73888b.go	not translated: pointer
+fixedbugs/issue73888.go	not translated: conversion between types
+fixedbugs/issue73888b.go	not translated: conversion between types
 fixedbugs/issue73916.go	not translated: built-in recover
 fixedbugs/issue73916b.go	not translated: built-in recover
 fixedbugs/issue73917.go	not translated: built-in recover
-fixedbugs/issue73920.go	not translated: pointer
+fixedbugs/issue73920.go	not translated: built-in recover
 fixedbugs/issue7405.go	not translated: embedded field with a method of an interface
 fixedbugs/issue7419.go	same
 fixedbugs/issue74379.go	not translated: type error of Go
 fixedbugs/issue74379b.go	not translated: type error of Go
 fixedbugs/issue74379c.go	not translated: type error of Go
 fixedbugs/issue74836.go	not translated: function without a body
-fixedbugs/issue74888.go	not translated: pointer
+fixedbugs/issue74888.go	not translated: interface without a name
 fixedbugs/issue74908.go	not translated: interface without a name
-fixedbugs/issue74935.go	not translated: pointer
+fixedbugs/issue74935.go	not translated: package reflect
 fixedbugs/issue75063.go	compiles
 fixedbugs/issue75327.go	not translated: built-in recover
 fixedbugs/issue7538b.go	compiles
-fixedbugs/issue7547.go	not translated: pointer
+fixedbugs/issue7547.go	not translated: interface without a name
 fixedbugs/issue7550.go	not translated: built-in recover
-fixedbugs/issue75569.go	not translated: pointer
+fixedbugs/issue75569.go	not translated: goto
 fixedbugs/issue7590.go	compiles
 fixedbugs/issue76008.go	not translated: interface without a name
 fixedbugs/issue76709.go	same
@@ -1109,52 +1109,52 @@ fixedbugs/issue7690.go	not translated: package runtime
 fixedbugs/issue76950.go	not translated: goto
 fixedbugs/issue7740.go	same
 fixedbugs/issue7742.go	compiles
-fixedbugs/issue77534.go	not translated: pointer
-fixedbugs/issue77604.go	not translated: pointer
+fixedbugs/issue77534.go	not translated: interface without a name
+fixedbugs/issue77604.go	not translated: interface without a name
 fixedbugs/issue77613.go	same
 fixedbugs/issue77635.go	not translated: package reflect
-fixedbugs/issue77635b.go	not translated: pointer
-fixedbugs/issue77779.go	not translated: pointer
-fixedbugs/issue77815.go	not translated: pointer
+fixedbugs/issue77635b.go	not translated: interface without a name
+fixedbugs/issue77779.go	not translated: type error of Go
+fixedbugs/issue77815.go	not translated: nil channel
 fixedbugs/issue77919.go	not translated: interface without a name
 fixedbugs/issue7794.go	compiles
-fixedbugs/issue78404.go	not translated: pointer
-fixedbugs/issue7863.go	not translated: pointer
+fixedbugs/issue78404.go	not translated: interface with type parameters
+fixedbugs/issue7863.go	not translated: method used as a value
 fixedbugs/issue78641.go	same
 fixedbugs/issue7884.go	not translated: interface without a name
 fixedbugs/issue79182.go	same
-fixedbugs/issue79186.go	not translated: pointer
+fixedbugs/issue79186.go	not translated: type sync.RWMutex
 fixedbugs/issue7944.go	same, nothing checked
-fixedbugs/issue7995.go	not translated: pointer
+fixedbugs/issue7995.go	same
 fixedbugs/issue7996.go	not translated: interface without a name
-fixedbugs/issue7997.go	not translated: pointer
+fixedbugs/issue7997.go	compiles
 fixedbugs/issue7998.go	compiles
-fixedbugs/issue80004.go	not translated: pointer
+fixedbugs/issue80004.go	not translated: address of an element
 fixedbugs/issue8004.go	not translated: interface without a name
 fixedbugs/issue8011.go	same
 fixedbugs/issue8017.go	not translated: nil channel
 fixedbugs/issue8028.go	not translated: empty or constraint interface
-fixedbugs/issue8036.go	not translated: pointer
+fixedbugs/issue8036.go	same, nothing checked
 fixedbugs/issue8039.go	not translated: defer of a built-in
 fixedbugs/issue8042.go	not translated: goto
 fixedbugs/issue8047.go	not translated: built-in recover
 fixedbugs/issue8047b.go	not translated: built-in recover
-fixedbugs/issue8048.go	not translated: pointer
+fixedbugs/issue8048.go	not translated: address of an element
 fixedbugs/issue8073.go	compiles
 fixedbugs/issue8074.go	not translated: built-in copy in a goroutine
-fixedbugs/issue8076.go	not translated: pointer
+fixedbugs/issue8076.go	not translated: goto
 fixedbugs/issue8079.go	compiles
-fixedbugs/issue8132.go	not translated: pointer
+fixedbugs/issue8132.go	not translated: built-in recover
 fixedbugs/issue8139.go	not translated: type assertion
 fixedbugs/issue8154.go	compiles
-fixedbugs/issue8155.go	not translated: pointer
+fixedbugs/issue8155.go	not translated: address of an element
 fixedbugs/issue8158.go	not translated: built-in recover
 fixedbugs/issue8325.go	same
 fixedbugs/issue8336.go	not translated: built-in recover
 fixedbugs/issue8347.go	same
 fixedbugs/issue8475.go	not translated: interface without a name
 fixedbugs/issue8606.go	not translated: interface without a name
-fixedbugs/issue8606b.go	not translated: pointer
+fixedbugs/issue8606b.go	not translated: address of an element
 fixedbugs/issue8613.go	not translated: built-in recover
 fixedbugs/issue8620.go	not translated: built-in copy
 fixedbugs/issue8761.go	not translated: empty or constraint interface
@@ -1162,55 +1162,55 @@ fixedbugs/issue887.go	compiles
 fixedbugs/issue8947.go	same
 fixedbugs/issue8961.go	same
 fixedbugs/issue9006.go	same
-fixedbugs/issue9110.go	not translated: pointer
-fixedbugs/issue9321.go	not translated: pointer
+fixedbugs/issue9110.go	not translated: package runtime/debug
+fixedbugs/issue9321.go	not translated: type sync.WaitGroup
 fixedbugs/issue9355.go	not translated: package os
 fixedbugs/issue9604.go	stops, SPEC §3.1: integer overflow
 fixedbugs/issue9691.go	same
 fixedbugs/issue9731.go	not translated: interface without a name
 fixedbugs/issue9738.go	same
-fixedbugs/issue9862_run.go	not translated: pointer
+fixedbugs/issue9862_run.go	not translated: package os/exec
 float_lit.go	same
 float_lit2.go	not translated: interface without a name
 floatcmp.go	same
 for.go	same
-func.go	not translated: pointer
+func.go	same
 func2.go	not translated: function without a body
 func5.go	same
 func6.go	same, nothing checked
 func7.go	same
 func8.go	same
-gc.go	not translated: pointer
-gc1.go	not translated: pointer
-gc2.go	not translated: pointer
-gcgort.go	not translated: pointer
-gcstring.go	not translated: pointer
+gc.go	same, nothing checked
+gc1.go	same, nothing checked
+gc2.go	not translated: type runtime.MemStats
+gcgort.go	not translated: interface without a name
+gcstring.go	not translated: interface without a name
 goprint.go	not translated: package runtime
-heapsampling.go	not translated: pointer
+heapsampling.go	not translated: package runtime
 helloworld.go	same
 if.go	same
 import.go	not translated: function without a body
-indirect.go	not translated: pointer
-init1.go	not translated: pointer
+indirect.go	same
+init1.go	not translated: type runtime.MemStats
 initcomma.go	same
-initialize.go	not translated: pointer
+initialize.go	not translated: address of an element
 inline_literal.go	not translated: interface without a name
 int_lit.go	same
 intcvt.go	same
-interface/bigdata.go	not translated: pointer
+interface/bigdata.go	not translated: interface with a named basic type in it
 interface/convert.go	not translated: empty or constraint interface
 interface/convert1.go	not translated: interface without a name
 interface/convert2.go	not translated: interface without a name
-interface/embed.go	not translated: pointer
-interface/fail.go	not translated: pointer
+interface/embed.go	not translated: interface with a named basic type in it
+interface/fail.go	not translated: interface without a name
 interface/fake.go	not translated: package reflect
 interface/noeq.go	not translated: interface without a name
-interface/receiver.go	not translated: pointer
+interface/receiver.go	not translated: method that keeps the address of its variable
 interface/recursive.go	not translated: interface with a named basic type in it
-interface/returntype.go	not translated: pointer
-interface/struct.go	not translated: pointer
+interface/returntype.go	not translated: type assertion
+interface/struct.go	not translated: receiver that is assigned
 iota.go	same
-ken/array.go	not translated: pointer
+ken/array.go	not translated: make with a capacity that the program asks for
 ken/chan.go	not translated: nil channel
 ken/chan1.go	not translated: goroutine that uses a package variable
 ken/complit.go	not translated: map of arrays
@@ -1218,70 +1218,70 @@ ken/convert.go	same
 ken/cplx0.go	not translated: type complex128
 ken/cplx1.go	not translated: complex number
 ken/cplx2.go	not translated: complex number
-ken/cplx3.go	not translated: pointer
+ken/cplx3.go	not translated: complex number
 ken/cplx4.go	not translated: type complex128
-ken/cplx5.go	not translated: pointer
+ken/cplx5.go	not translated: type complex128
 ken/divconst.go	stops, SPEC §3.1: integer overflow
 ken/divmod.go	same
-ken/embed.go	not translated: pointer
+ken/embed.go	not translated: address of a field
 ken/for.go	same
 ken/interbasic.go	not translated: empty or constraint interface
-ken/interfun.go	not translated: pointer
-ken/intervar.go	not translated: pointer
+ken/interfun.go	not translated: type assertion
+ken/intervar.go	same
 ken/label.go	not translated: goto
 ken/litfun.go	same
 ken/mfunc.go	same
 ken/modconst.go	stops, SPEC §3.1: integer overflow
-ken/ptrfun.go	not translated: pointer
-ken/ptrvar.go	not translated: pointer
+ken/ptrfun.go	same
+ken/ptrvar.go	same
 ken/range.go	same
-ken/rob1.go	not translated: pointer
-ken/rob2.go	not translated: pointer
+ken/rob1.go	same
+ken/rob2.go	same
 ken/robfor.go	same
-ken/robfunc.go	not translated: pointer
+ken/robfunc.go	same
 ken/shift.go	stops, SPEC §3.3: shift count out of range
-ken/simparray.go	not translated: pointer
-ken/simpbool.go	not translated: pointer
+ken/simparray.go	same
+ken/simpbool.go	same
 ken/simpconv.go	same
 ken/simpfun.go	same
 ken/simpswitch.go	same
 ken/simpvar.go	same
 ken/slicearray.go	differs, SPEC §2.2: a slice has the capacity of its own storage
 ken/sliceslice.go	differs, SPEC §2.2: a slice has the capacity of its own storage
-ken/string.go	not translated: pointer
-ken/strvar.go	not translated: pointer
+ken/string.go	same
+ken/strvar.go	same
 linkmain_run.go	not translated: package os
 linkobj.go	not translated: package io/ioutil
-linkx_run.go	not translated: pointer
+linkx_run.go	not translated: package os/exec
 literal.go	same
 literal2.go	not translated: interface without a name
 live1.go	not translated: function without a body
-makeslice.go	not translated: pointer
-mallocfin.go	not translated: pointer
-map.go	not translated: pointer
+makeslice.go	not translated: built-in recover
+mallocfin.go	not translated: package runtime
+map.go	not translated: text of a value that is not a number, string or bool
 mapclear.go	same
 maplinear.go	not translated: package time
-method.go	not translated: pointer
-method3.go	not translated: pointer
-method5.go	not translated: pointer
-method7.go	not translated: pointer
-named.go	not translated: pointer
-newexpr.go	not translated: pointer
+method.go	not translated: interface with a named basic type in it
+method3.go	not translated: interface with a named basic type in it
+method5.go	not translated: interface with a named basic type in it
+method7.go	not translated: package variable in a method of an interface
+named.go	not translated: interface without a name
+newexpr.go	same
 nil.go	not translated: nil channel
-nilptr.go	not translated: pointer
-nilptr2.go	not translated: pointer
-nilptr4.go	not translated: pointer
-nilptr_aix.go	not translated: pointer
+nilptr.go	not translated: address of a field
+nilptr2.go	not translated: address of an element
+nilptr4.go	not translated: address of a field
+nilptr_aix.go	not translated: address of a field
 noinit.go	not translated: nil channel
-nosplit.go	not translated: pointer
+nosplit.go	not translated: package regexp
 parentype.go	not translated: function without a body
-peano.go	not translated: pointer
+peano.go	not translated: type that contains itself
 print.go	not translated: printing a value that is not a number, string or bool
 printbig.go	same
-range.go	not translated: pointer
-range3.go	not translated: pointer
-range4.go	not translated: pointer
-recover.go	not translated: pointer
+range.go	not translated: range over a pointer to an array
+range3.go	same
+range4.go	not translated: range over a function
+recover.go	not translated: address of a receiver or result
 recover1.go	not translated: package runtime
 recover2.go	not translated: built-in recover
 recover3.go	not translated: built-in recover
@@ -1295,7 +1295,7 @@ reflectmethod6.go	not translated: method used as a value
 reflectmethod7.go	not translated: package reflect
 reflectmethod8.go	compiles
 rename.go	not translated: package runtime
-reorder.go	not translated: pointer
+reorder.go	not translated: address of an element
 reorder2.go	not translated: package variable in a method of an interface
 rune.go	compiles
 shift2.go	not translated: interface without a name
@@ -1305,20 +1305,20 @@ sigchld.go	not translated: package syscall
 simassign.go	same
 simd/bug1.go	not translated: Go does not accept the file by itself
 simd/bug2.go	not translated: Go does not accept the file by itself
-sizeof.go	not translated: pointer
-slicecap.go	not translated: pointer
+sizeof.go	same
+slicecap.go	not translated: type Pointer
 solitaire.go	compiles
 stack.go	stops, SPEC §4.4: stack overflow: recursion depth limit exceeded
-stackobj.go	not translated: pointer
-stackobj2.go	not translated: pointer
-stackobj3.go	not translated: pointer
-strcopy.go	not translated: pointer
+stackobj.go	not translated: package runtime
+stackobj2.go	not translated: address of a field
+stackobj3.go	not translated: package runtime
+strcopy.go	not translated: type reflect.StringHeader
 string_lit.go	not translated: string with a byte that has no escape
 stringrange.go	not translated: package unicode/utf8
 struct0.go	not translated: interface without a name
 switch.go	not translated: fallthrough
-tinyfin.go	not translated: pointer
-torture.go	not translated: pointer
+tinyfin.go	not translated: package runtime
+torture.go	not translated: type that contains itself
 turing.go	same
 typeparam/absdiff.go	same, nothing checked
 typeparam/absdiff2.go	not translated: array
@@ -1330,27 +1330,27 @@ typeparam/builtins.go	not translated: make of a type parameter
 typeparam/chans.go	not translated: nil channel
 typeparam/combine.go	not translated: zero value of a type parameter
 typeparam/cons.go	not translated: empty or constraint interface
-typeparam/devirtualize1.go	not translated: pointer
-typeparam/devirtualize2.go	not translated: pointer
-typeparam/dictionaryCapture.go	not translated: pointer
+typeparam/devirtualize1.go	not translated: interface without a name
+typeparam/devirtualize2.go	not translated: type assertion
+typeparam/dictionaryCapture.go	not translated: interface without a name
 typeparam/dottype.go	not translated: interface without a name
 typeparam/double.go	not translated: make of a type parameter
 typeparam/eface.go	not translated: interface with type parameters
 typeparam/equal.go	not translated: interface without a name
 typeparam/fact.go	same
-typeparam/genembed.go	not translated: pointer
+typeparam/genembed.go	not translated: interface with type parameters
 typeparam/genembed2.go	not translated: type sync.Mutex
-typeparam/graph.go	not translated: pointer
+typeparam/graph.go	not translated: package variable in a method of an interface
 typeparam/ifaceconv.go	not translated: empty or constraint interface
 typeparam/importtest.go	compiles
-typeparam/index.go	not translated: pointer
+typeparam/index.go	refused E200_TYPE_ERROR: operator == does not apply to obj2 and obj2
 typeparam/index2.go	not translated: index of interface{[]int64 | [5]int64}
-typeparam/interfacearg.go	not translated: pointer
+typeparam/interfacearg.go	not translated: empty or constraint interface
 typeparam/issue23536.go	not translated: conversion of a type parameter
-typeparam/issue376214.go	not translated: pointer
-typeparam/issue39755.go	not translated: pointer
+typeparam/issue376214.go	not translated: append to a type parameter
+typeparam/issue39755.go	compiles
 typeparam/issue42758.go	not translated: interface without a name
-typeparam/issue44688.go	not translated: pointer
+typeparam/issue44688.go	not translated: embedded field with a method of an interface
 typeparam/issue45547.go	not translated: zero value of a type parameter
 typeparam/issue45722.go	not translated: type error of Go
 typeparam/issue45738.go	compiles
@@ -1369,39 +1369,39 @@ typeparam/issue47684b.go	not translated: zero value of a type parameter
 typeparam/issue47684c.go	same, nothing checked
 typeparam/issue47708.go	same, nothing checked
 typeparam/issue47710.go	not translated: interface with a named basic type in it
-typeparam/issue47713.go	not translated: pointer
+typeparam/issue47713.go	not translated: type error of Go
 typeparam/issue47716.go	not translated: package unsafe
 typeparam/issue47723.go	same, nothing checked
 typeparam/issue47740.go	not translated: interface with type parameters
 typeparam/issue47740b.go	not translated: interface without a name
-typeparam/issue47775b.go	not translated: pointer
+typeparam/issue47775b.go	not translated: method of a pointer used as a value
 typeparam/issue47797.go	compiles
 typeparam/issue47877.go	same, nothing checked
-typeparam/issue47878.go	not translated: pointer
+typeparam/issue47878.go	not translated: type that contains itself
 typeparam/issue47901.go	not translated: type that contains itself
 typeparam/issue47924.go	not translated: interface without a name
 typeparam/issue47925.go	not translated: interface with type parameters
-typeparam/issue47925b.go	not translated: pointer
-typeparam/issue47925c.go	not translated: pointer
-typeparam/issue47925d.go	not translated: pointer
+typeparam/issue47925b.go	not translated: interface with type parameters
+typeparam/issue47925c.go	not translated: interface with type parameters
+typeparam/issue47925d.go	not translated: interface with type parameters
 typeparam/issue47948.go	compiles
 typeparam/issue47966.go	compiles
 typeparam/issue48013.go	not translated: type Pointer
 typeparam/issue48016.go	not translated: interface without a name
 typeparam/issue48030.go	not translated: type that contains itself
-typeparam/issue48042.go	not translated: pointer
-typeparam/issue48047.go	not translated: pointer
+typeparam/issue48042.go	not translated: pointer to a type parameter
+typeparam/issue48047.go	not translated: interface with type parameters
 typeparam/issue48049.go	not translated: interface with type parameters
-typeparam/issue48056.go	not translated: pointer
+typeparam/issue48056.go	not translated: embedded field with a method of an interface
 typeparam/issue48137.go	not translated: zero value of a type parameter
 typeparam/issue48198.go	compiles
-typeparam/issue48225.go	not translated: pointer
-typeparam/issue48253.go	not translated: pointer
+typeparam/issue48225.go	not translated: pointer to a type parameter
+typeparam/issue48253.go	not translated: pointer to a type parameter
 typeparam/issue48276a.go	not translated: zero value of a type parameter
 typeparam/issue48276b.go	not translated: interface without a name
-typeparam/issue48317.go	not translated: pointer
-typeparam/issue48318.go	not translated: pointer
-typeparam/issue48344.go	not translated: pointer
+typeparam/issue48317.go	not translated: package encoding/json
+typeparam/issue48318.go	not translated: package encoding/xml
+typeparam/issue48344.go	not translated: interface with type parameters
 typeparam/issue48424.go	refused E200_TYPE_ERROR: operator < does not apply to str and str
 typeparam/issue48453.go	not translated: make of a type parameter
 typeparam/issue48537.go	not translated: array
@@ -1414,51 +1414,51 @@ typeparam/issue48617.go	not translated: type that contains itself
 typeparam/issue48645a.go	not translated: package reflect
 typeparam/issue48645b.go	not translated: interface with a named basic type in it
 typeparam/issue48838.go	not translated: interface with type parameters
-typeparam/issue49049.go	not translated: pointer
-typeparam/issue49295.go	not translated: pointer
+typeparam/issue49049.go	not translated: interface with type parameters
+typeparam/issue49295.go	not translated: zero value of a type parameter
 typeparam/issue49309.go	not translated: zero value of a type parameter
 typeparam/issue49421.go	not translated: interface with a named basic type in it
-typeparam/issue49432.go	not translated: pointer
-typeparam/issue49516.go	not translated: pointer
-typeparam/issue49538.go	not translated: pointer
+typeparam/issue49432.go	not translated: interface without a name
+typeparam/issue49516.go	not translated: method used as a value
+typeparam/issue49538.go	not translated: interface without a name
 typeparam/issue49547.go	not translated: text of a value that is not a number, string or bool
 typeparam/issue49611.go	compiles
-typeparam/issue49659b.go	not translated: pointer
+typeparam/issue49659b.go	not translated: address of an element
 typeparam/issue49875.go	not translated: interface without a name
 typeparam/issue50002.go	not translated: interface with type parameters
-typeparam/issue50109.go	not translated: pointer
+typeparam/issue50109.go	not translated: embedded field with a method of an interface
 typeparam/issue50109b.go	not translated: interface without a name
-typeparam/issue50147.go	not translated: pointer
+typeparam/issue50147.go	not translated: pointer to a type parameter
 typeparam/issue50177.go	not translated: type error of Go
 typeparam/issue50193.go	not translated: conversion to a type parameter
 typeparam/issue50259.go	compiles
 typeparam/issue50264.go	not translated: interface without a name
 typeparam/issue50417.go	same, nothing checked
 typeparam/issue50417b.go	same, nothing checked
-typeparam/issue50419.go	not translated: pointer
+typeparam/issue50419.go	not translated: text of a value that is not a number, string or bool
 typeparam/issue50642.go	not translated: type assertion
 typeparam/issue50690a.go	not translated: zero value of a type parameter
 typeparam/issue50690b.go	not translated: printing not a number, string or bool
 typeparam/issue50690c.go	not translated: printing not a number, string or bool
-typeparam/issue50833.go	not translated: pointer
+typeparam/issue50833.go	not translated: array
 typeparam/issue51236.go	not translated: zero value of a type parameter
 typeparam/issue51245.go	compiles
 typeparam/issue51303.go	not translated: interface with a named basic type in it
-typeparam/issue51355.go	not translated: pointer
+typeparam/issue51355.go	compiles
 typeparam/issue51521.go	not translated: interface without a name
 typeparam/issue51522a.go	not translated: interface without a name
 typeparam/issue51522b.go	not translated: interface without a name
 typeparam/issue51700.go	not translated: type assertion
-typeparam/issue51765.go	not translated: pointer
+typeparam/issue51765.go	not translated: zero value of a type parameter
 typeparam/issue51832.go	not translated: type that contains itself
-typeparam/issue51840.go	not translated: pointer
-typeparam/issue51909.go	not translated: pointer
+typeparam/issue51840.go	not translated: range over a function
+typeparam/issue51909.go	not translated: zero value of a type parameter
 typeparam/issue51925.go	not translated: range over a function
 typeparam/issue52026.go	not translated: interface with type parameters
 typeparam/issue52124.go	not translated: empty or constraint interface
 typeparam/issue52228.go	not translated: zero value of a type parameter
-typeparam/issue52241.go	not translated: pointer
-typeparam/issue53087.go	not translated: pointer
+typeparam/issue52241.go	not translated: method of a pointer used as a value
+typeparam/issue53087.go	not translated: make of a type parameter
 typeparam/issue53254.go	not translated: interface with type parameters
 typeparam/issue53390.go	not translated: package unsafe
 typeparam/issue53406.go	compiles
@@ -1468,45 +1468,45 @@ typeparam/issue53762.go	not translated: interface with type parameters
 typeparam/issue54135.go	not translated: interface with type parameters
 typeparam/issue54225.go	not translated: zero value of a type parameter
 typeparam/issue54456.go	not translated: interface without a name
-typeparam/issue54535.go	not translated: pointer
-typeparam/issue54537.go	not translated: pointer
-typeparam/issue55101.go	not translated: pointer
+typeparam/issue54535.go	not translated: struct type without a name
+typeparam/issue54537.go	not translated: pointer to a type parameter
+typeparam/issue55101.go	not translated: type error of Go
 typeparam/issue58513.go	not translated: method used as a value
-typeparam/list.go	not translated: pointer
-typeparam/list2.go	not translated: pointer
+typeparam/list.go	not translated: zero value of a type parameter
+typeparam/list2.go	not translated: address of a field
 typeparam/lockable.go	not translated: type sync.Mutex
 typeparam/map.go	not translated: package strconv
 typeparam/maps.go	not translated: package sort
-typeparam/mdempsky/13.go	not translated: pointer
-typeparam/mdempsky/14.go	not translated: pointer
+typeparam/mdempsky/13.go	not translated: interface with a named basic type in it
+typeparam/mdempsky/14.go	not translated: zero value of a type parameter
 typeparam/mdempsky/16.go	not translated: type assertion
 typeparam/mdempsky/17.go	not translated: interface without a name
 typeparam/mdempsky/18.go	not translated: interface without a name
 typeparam/mdempsky/19.go	not translated: interface with a named basic type in it
 typeparam/mdempsky/2.go	compiles
-typeparam/mdempsky/20.go	not translated: pointer
+typeparam/mdempsky/20.go	not translated: method of a pointer used as a value
 typeparam/mdempsky/21.go	not translated: interface with type parameters
 typeparam/mdempsky/5.go	not translated: interface without a name
 typeparam/mdempsky/6.go	not translated: interface with type parameters
-typeparam/mdempsky/9.go	not translated: pointer
+typeparam/mdempsky/9.go	not translated: pointer to a type parameter
 typeparam/metrics.go	not translated: type sync.Mutex
 typeparam/min.go	refused E200_TYPE_ERROR: operator < does not apply to str and str
 typeparam/nested.go	not translated: type reflect.Type
 typeparam/ordered.go	not translated: package sort
-typeparam/orderedmap.go	not translated: pointer
+typeparam/orderedmap.go	not translated: address of a field
 typeparam/pair.go	not translated: conversion between types
 typeparam/sets.go	not translated: struct type without a name
-typeparam/settable.go	not translated: pointer
-typeparam/shape1.go	not translated: pointer
+typeparam/settable.go	not translated: address of an element
+typeparam/shape1.go	not translated: interface with a named basic type in it
 typeparam/slices.go	not translated: zero value of a type parameter
 typeparam/smallest.go	refused E200_TYPE_ERROR: operator < does not apply to str and str
 typeparam/smoketest.go	not translated: expression *ast.IndexListExpr
 typeparam/stringable.go	not translated: interface with a named basic type in it
 typeparam/stringer.go	not translated: interface with a named basic type in it
-typeparam/struct.go	not translated: pointer
-typeparam/subdict.go	not translated: pointer
+typeparam/struct.go	same
+typeparam/subdict.go	same
 typeparam/sum.go	not translated: zero value of a type parameter
-typeparam/typelist.go	not translated: pointer
+typeparam/typelist.go	not translated: index of interface{~[]E}
 typeparam/typeswitch1.go	not translated: interface without a name
 typeparam/typeswitch2.go	not translated: interface without a name
 typeparam/typeswitch3.go	not translated: interface with a named basic type in it
@@ -1514,16 +1514,16 @@ typeparam/typeswitch4.go	not translated: interface with a named basic type in it
 typeparam/typeswitch5.go	not translated: interface without a name
 typeparam/typeswitch6.go	not translated: interface without a name
 typeparam/typeswitch7.go	not translated: interface without a name
-typeparam/value.go	not translated: pointer
+typeparam/value.go	same
 typeswitch.go	not translated: interface without a name
-typeswitch1.go	not translated: pointer
+typeswitch1.go	not translated: interface without a name
 uintptrescapes3.go	not translated: type Pointer
-unsafe_slice_data.go	not translated: pointer
-unsafe_string.go	not translated: pointer
-unsafe_string_data.go	not translated: pointer
-unsafebuiltins.go	not translated: pointer
+unsafe_slice_data.go	not translated: type reflect.SliceHeader
+unsafe_string.go	not translated: address of an element
+unsafe_string_data.go	not translated: type reflect.StringHeader
+unsafebuiltins.go	not translated: address of an element
 utf.go	not translated: package unicode/utf8
 varinit.go	same
 winbatch.go	not translated: package path/filepath
 zerodivide.go	not translated: complex number
-zerosize.go	not translated: pointer
+zerosize.go	not translated: printing a value that is not a number, string or bool

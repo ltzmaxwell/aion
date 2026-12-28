@@ -1,0 +1,19 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue22429.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type T struct {
+    a f32
+    b f32
+    c f32
+    d f32
+}
+func f(v_a1 Ref[go_Box[[]T]], i i64, j i64, k i64) f32 {
+    var v_b1 []T = v_a1.V
+    return ((v_b1[i].a + v_b1[j].b) + v_b1[k].c)
+}
+func main() {
+}
+
+type go_Box[T any] struct {
+    V T
+}

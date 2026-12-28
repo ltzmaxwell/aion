@@ -1,0 +1,30 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue6036.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type T struct {
+    Large []u8
+    A i64
+    B i64
+}
+type S struct {
+    A i32
+    B i32
+}
+func F(mut t Ref[T]) {
+    t.B = t.A
+}
+func F2(mut v_t1 Ref[go_Box[[]u8]]) {
+    v_t1.V[((1 << 31) + 1)] = 42
+}
+func F3(mut v_t2 Ref[go_Box[[][]i64]]) {
+    v_t2.V[(1 << 15)][(1 << 15)] = 42
+}
+func F4(mut v_t3 Ref[go_Box[[]S]]) {
+    v_t3.V[(1 << 29)].B = 42
+}
+func main() {
+}
+
+type go_Box[T any] struct {
+    V T
+}

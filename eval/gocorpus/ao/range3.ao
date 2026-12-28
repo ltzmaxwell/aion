@@ -1,0 +1,98 @@
+// Translated by src/go2ao from Go's test/range3.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func testint1() {
+    var bad bool = false
+    var j i64 = 0
+    var go_t2 i64 = 4
+    var go_t1 i64 = 0
+    for go_t1 < go_t2 {
+        var i i64 = go_t1
+        go_t1 += 1
+        if (i != j) {
+            print_str("range var" + " " + i64_to_str(i) + " " + "want" + " " + i64_to_str(j) + "\n")
+            bad = true
+        }
+        j = (j + 1)
+    }
+    if (j != 4) {
+        print_str("wrong count ranging over 4:" + " " + i64_to_str(j) + "\n")
+        bad = true
+    }
+    if bad {
+        assert(false, "panic: testint1")
+    }
+}
+func testint2() {
+    var v_bad1 bool = false
+    var v_j1 i64 = 0
+    var go_t4 i64 = 4
+    var go_t3 i64 = 0
+    for go_t3 < go_t4 {
+        var v_i1 i64 = go_t3
+        go_t3 += 1
+        if (v_i1 != v_j1) {
+            print_str("range var" + " " + i64_to_str(v_i1) + " " + "want" + " " + i64_to_str(v_j1) + "\n")
+            v_bad1 = true
+        }
+        v_j1 = (v_j1 + 1)
+    }
+    if (v_j1 != 4) {
+        print_str("wrong count ranging over 4:" + " " + i64_to_str(v_j1) + "\n")
+        v_bad1 = true
+    }
+    if v_bad1 {
+        assert(false, "panic: testint2")
+    }
+}
+func testint3() {
+    var v_bad2 bool = false
+    var v_j2 i64 = 0
+    var go_t6 i64 = 4
+    var go_t5 i64 = 0
+    for go_t5 < go_t6 {
+        var v_i2 i64 = go_t5
+        go_t5 += 1
+        if (v_i2 != v_j2) {
+            print_str("range var" + " " + i64_to_str(v_i2) + " " + "want" + " " + i64_to_str(v_j2) + "\n")
+            v_bad2 = true
+        }
+        v_j2 = (v_j2 + 1)
+    }
+    if (v_j2 != 4) {
+        print_str("wrong count ranging over 4:" + " " + i64_to_str(v_j2) + "\n")
+        v_bad2 = true
+    }
+    if v_bad2 {
+        assert(false, "panic: testint3")
+    }
+}
+func testint4() {
+    var go_t8 i64 = (-1)
+    var go_t7 i64 = 0
+    for go_t7 < go_t8 {
+        var v_i3 i64 = go_t7
+        go_t7 += 1
+        _ = v_i3
+        assert(false, "panic: must not be executed")
+    }
+}
+func testint5() {
+    var go_t10 i32 = 97
+    var go_t9 i32 = 0
+    for go_t9 < go_t10 {
+        var v_i4 Ref[go_Box[i32]] = new(go_Box[i32]{V: go_t9})
+        go_t9 += 1
+        _ = v_i4
+    }
+}
+func main() {
+    testint1()
+    testint2()
+    testint3()
+    testint4()
+    testint5()
+}
+
+type go_Box[T any] struct {
+    V T
+}

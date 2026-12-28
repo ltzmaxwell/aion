@@ -10,9 +10,9 @@ import (
 
 // jumps has every kind of `break L` and `continue L`, copy, min, max and f(g()).
 // text has fmt.Sprint and strings with odd bytes. values has functions used as values, switch on
-// structs and package math. The .want files are what Go prints.
+// structs and package math, pointers has *T. The .want files are what Go prints.
 func TestTranslatedGoPrintsTheSame(t *testing.T) {
-	for _, name := range []string{"jumps", "text", "values", "library", "late", "defer"} {
+	for _, name := range []string{"jumps", "text", "values", "library", "late", "defer", "pointers"} {
 		t.Run(name, func(t *testing.T) {
 			src, err := os.ReadFile("testdata/go2ao_" + name + ".go.txt")
 			if err != nil {

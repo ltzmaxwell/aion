@@ -1,0 +1,26 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue66261.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var env func(Ref[go_Box[bool]]) func() i64 = func() func(Ref[go_Box[bool]]) func() i64 {
+        return func() func(Ref[go_Box[bool]]) func() i64 {
+            return func(go_t1 Ref[go_Box[bool]]) func() i64 {
+                var ptr Ref[go_Box[bool]] = go_t1
+                return func() i64 {
+                    var go_t2 Ref[go_Box[bool]] = ptr
+                    go_t2.V = true
+                    return 0
+                }
+            }
+        }()
+    }()
+    var ok Ref[go_Box[bool]] = new(go_Box[bool]{V: false})
+    func(go_t3 i64) {
+    }(env(ok)())
+    if !(ok.V) {
+        assert(false, "panic: FAIL")
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}

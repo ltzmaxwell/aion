@@ -1,0 +1,47 @@
+// Translated by src/go2ao from Go's test/typeparam/struct.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type E[T any] struct {
+    v T
+}
+type S1 struct {
+    E E[i64]
+    v str
+}
+type S2 struct {
+    Eint E[i64]
+    Ebool E[bool]
+    v str
+}
+type S3 struct {
+    E Ref[E[i64]]
+}
+func main() {
+    var s1 S1 = S1{E: E[i64]{v: 2}, v: "foo"}
+    var go_t1 i64 = s1.E.v
+    var go_t2 i64 = 2
+    var got i64 = go_t1
+    var want i64 = go_t2
+    if (got != want) {
+        print_str(("got " + i64_to_str(got) + ", want " + i64_to_str(want)))
+        assert(false, "panic")
+    }
+    var s2 S2 = S2{Eint: E[i64]{v: 3}, Ebool: E[bool]{v: true}, v: "foo"}
+    var go_t3 i64 = s2.Eint.v
+    var go_t4 i64 = 3
+    var v_got1 i64 = go_t3
+    var v_want1 i64 = go_t4
+    if (v_got1 != v_want1) {
+        print_str(("got " + i64_to_str(v_got1) + ", want " + i64_to_str(v_want1)))
+        assert(false, "panic")
+    }
+    var s3 S3 = S3{}
+    s3.E = new(E[i64]{v: 4})
+    var go_t5 i64 = s3.E.v
+    var go_t6 i64 = 4
+    var v_got2 i64 = go_t5
+    var v_want2 i64 = go_t6
+    if (v_got2 != v_want2) {
+        print_str(("got " + i64_to_str(v_got2) + ", want " + i64_to_str(v_want2)))
+        assert(false, "panic")
+    }
+}

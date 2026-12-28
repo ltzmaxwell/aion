@@ -1,0 +1,72 @@
+// Translated by src/go2ao from Go's test/ken/rob1.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type Item interface {
+    Print() str
+}
+type ListItem struct {
+    item Item
+    next Ref[ListItem]
+}
+type List struct {
+    head Ref[ListItem]
+}
+type Integer struct {
+    val i64
+}
+func (list mut Ref[List]) Init() {
+    list.head = nil
+}
+func (v_list1 mut Ref[List]) Insert(i Item) {
+    var v_item1 Ref[ListItem] = new(ListItem{})
+    v_item1.item = i
+    v_item1.next = v_list1.head
+    v_list1.head = v_item1
+}
+func (v_list2 Ref[List]) Print() str {
+    var r str = ""
+    var v_i1 Ref[ListItem] = v_list2.head
+    for (v_i1 != nil) {
+        r = (r + v_i1.item.Print())
+        v_i1 = v_i1.next
+    }
+    return r
+}
+func (this mut Ref[Integer]) Init(v_i2 i64) Ref[Integer] {
+    this.val = v_i2
+    return this
+}
+func (v_this1 Ref[Integer]) Print() str {
+    return go_rune(i64((v_this1.val + 48)))
+}
+func main() {
+    var v_list3 Ref[List] = new(List{})
+    v_list3.Init()
+    var v_i3 i64 = 0
+    for (v_i3 < 10) {
+        var integer Ref[Integer] = new(Integer{})
+        integer.Init(v_i3)
+        v_list3.Insert(integer)
+        v_i3 = (v_i3 + 1)
+    }
+    var v_r1 str = v_list3.Print()
+    if (v_r1 != "9876543210") {
+        print_str(v_r1)
+        assert(false, "panic")
+    }
+}
+
+func go_rune(r i64) str {
+    if r < 0 || r > 0x10FFFF || r >= 0xD800 && r <= 0xDFFF {
+        return go_rune(0xFFFD)
+    }
+    if r < 0x80 {
+        return bytes_to_str([]u8{u8(r)})
+    }
+    if r < 0x800 {
+        return bytes_to_str([]u8{u8(0xC0 | (r >> 6)), u8(0x80 | (r & 63))})
+    }
+    if r < 0x10000 {
+        return bytes_to_str([]u8{u8(0xE0 | (r >> 12)), u8(0x80 | ((r >> 6) & 63)), u8(0x80 | (r & 63))})
+    }
+    return bytes_to_str([]u8{u8(0xF0 | (r >> 18)), u8(0x80 | ((r >> 12) & 63)), u8(0x80 | ((r >> 6) & 63)), u8(0x80 | (r & 63))})
+}

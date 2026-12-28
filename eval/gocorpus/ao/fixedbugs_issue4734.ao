@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue4734.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type S1 struct {
+}
+type go_S1 struct {
+    S1 Ref[S1]
+}
+type S2 struct {
+    F go_S1
+}
+func (s Ref[S1]) M() {
+}
+func F() {
+    _ = go_S1{}
+}
+func main() {
+}

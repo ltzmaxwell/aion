@@ -1,0 +1,27 @@
+// Translated by src/go2ao from Go's test/typeparam/issue51355.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type Cache[E comparable] struct {
+    adder func([]E)
+}
+func New[v_E1 comparable]() Ref[Cache[v_E1]] {
+    var c Ref[Cache[v_E1]] = new(Cache[v_E1]{})
+    c.adder = func(elements []v_E1) {
+        for _, go_t2 := range elements {
+            var value v_E1 = go_t2
+            var v_value1 v_E1 = value
+            _ = thread_spawn(func() i64 {
+                func() {
+                    _ = v_value1
+                    print_str("<go2ao: not a number, string or bool>" + "\n")
+                }()
+                return 0
+            })
+        }
+    }
+    return c
+}
+func main() {
+    var v_c1 Ref[Cache[str]] = New[str]()
+    v_c1.adder([]str{"test"})
+}

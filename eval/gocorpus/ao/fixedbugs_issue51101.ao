@@ -1,0 +1,31 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue51101.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var a Ref[go_Box[i64]] = new(go_Box[i64]{V: 0})
+    var b Ref[go_Box[i64]] = new(go_Box[i64]{V: 0})
+    F(b, a)
+}
+func F(v_a1 Ref[go_Box[i64]], v_b1 Ref[go_Box[i64]]) bool {
+    var x bool = (v_a1 == v_b1)
+    G(x)
+    var y bool = (v_a1 != v_b1)
+    return y
+}
+func G(go_t1 bool) {
+    grow(func() []i64 {
+        var go_t2 []i64 = make([]i64, 1000)
+        go_t2[0] = 20
+        return go_t2
+    }())
+}
+func grow(go_t3 []i64) {
+    var v_x1 []i64 = go_t3
+    if (v_x1[0] != 0) {
+        v_x1[0] = (v_x1[0] - 1)
+        grow(v_x1)
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}

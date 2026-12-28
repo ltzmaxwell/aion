@@ -1,0 +1,20 @@
+// Translated by src/go2ao from Go's test/gc.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func mk2() {
+    var b Ref[go_Box[[]u8]] = new(go_Box[[]u8]{V: make([]u8, 10000)})
+    _ = b
+}
+func mk1() {
+    mk2()
+}
+func main() {
+    var i i64 = 0
+    for (i < 10) {
+        mk1()
+        i = (i + 1)
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}

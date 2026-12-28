@@ -1,0 +1,46 @@
+// Translated by src/go2ao from Go's test/abi/many_intstar_input.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func F(mut a Ref[go_Box[i64]], mut b Ref[go_Box[i64]], mut c Ref[go_Box[i64]], mut d Ref[go_Box[i64]], mut e Ref[go_Box[i64]], mut f Ref[go_Box[i64]], mut v_sink1 i64) {
+    G(mut f, mut e, mut d, mut c, mut b, mut a, mut v_sink1)
+    v_sink1 = (v_sink1 + a.V)
+}
+func G(mut v_a1 Ref[go_Box[i64]], mut v_b1 Ref[go_Box[i64]], mut v_c1 Ref[go_Box[i64]], mut v_d1 Ref[go_Box[i64]], mut v_e1 Ref[go_Box[i64]], mut v_f1 Ref[go_Box[i64]], mut v_sink1 i64) {
+    var scratch []i64 = make([]i64, 100000)
+    scratch[v_a1.V] = v_f1.V
+    print_str(i64_to_str(v_a1.V) + " " + i64_to_str(v_b1.V) + " " + i64_to_str(v_c1.V) + " " + i64_to_str(v_d1.V) + " " + i64_to_str(v_e1.V) + " " + i64_to_str(v_f1.V) + "\n")
+    v_sink1 = scratch[(v_b1.V + 1)]
+    var go_t1 i64 = v_a1.V
+    var go_t2 i64 = v_f1.V
+    v_f1.V = go_t1
+    v_a1.V = go_t2
+    var go_t3 i64 = v_b1.V
+    var go_t4 i64 = v_e1.V
+    v_e1.V = go_t3
+    v_b1.V = go_t4
+    var go_t5 i64 = v_c1.V
+    var go_t6 i64 = v_d1.V
+    v_d1.V = go_t5
+    v_c1.V = go_t6
+}
+func main() {
+    var v_sink1 i64 = 3
+    var go_t7 i64 = 1
+    var go_t8 i64 = 2
+    var go_t9 i64 = 3
+    var go_t10 i64 = 4
+    var go_t11 i64 = 5
+    var go_t12 i64 = 6
+    var v_a2 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t7})
+    var v_b2 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t8})
+    var v_c2 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t9})
+    var v_d2 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t10})
+    var v_e2 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t11})
+    var v_f2 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t12})
+    F(mut v_a2, mut v_b2, mut v_c2, mut v_d2, mut v_e2, mut v_f2, mut v_sink1)
+    print_str(i64_to_str(v_a2.V) + " " + i64_to_str(v_b2.V) + " " + i64_to_str(v_c2.V) + " " + i64_to_str(v_d2.V) + " " + i64_to_str(v_e2.V) + " " + i64_to_str(v_f2.V) + "\n")
+    print_str(i64_to_str(v_sink1) + "\n")
+}
+
+type go_Box[T any] struct {
+    V T
+}

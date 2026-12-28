@@ -1,0 +1,20 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug075.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type T struct {
+    m Map[i64, i64]
+}
+func main() {
+    var t Ref[T] = new(T{})
+    t.m = make(Map[i64, i64])
+    var x i64 = 0
+    var ok bool = false
+    var go_t1 i64 = 0
+    var go_t2 i64 = map_get(t.m, go_t1)
+    var go_t3 bool = map_has(t.m, go_t1)
+    x = go_t2
+    ok = go_t3
+    var go_t4 i64 = x
+    var go_t5 bool = ok
+    _ = go_t4
+    _ = go_t5
+}

@@ -1,0 +1,24 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue19555.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type NodeLink struct {
+}
+const LinkServer i64 = 0
+const LinkClient i64 = 1
+const linkNoRecvSend i64 = 65536
+const linkFlagsMask i64 = 281474976645120
+func NewNodeLink(role i64) Ref[NodeLink] {
+    var nextConnId u32 = 0
+    switch (role & (-1 - linkFlagsMask)) {
+    case LinkServer:
+        nextConnId = 0
+    case LinkClient:
+        nextConnId = 1
+    default:
+        assert(false, "panic: invalid conn role")
+    }
+    _ = nextConnId
+    return nil
+}
+func main() {
+}

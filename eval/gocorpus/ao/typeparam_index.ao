@@ -1,0 +1,70 @@
+// Translated by src/go2ao from Go's test/typeparam/index.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type obj struct {
+    x i64
+}
+type obj2 struct {
+    x i8
+    y f64
+}
+type obj3 struct {
+    x i64
+    y i8
+}
+type inner struct {
+    y i64
+    z i32
+}
+type obj4 struct {
+    x i32
+    s inner
+}
+func Index[T comparable](s []T, x T) i64 {
+    for go_t1, go_t2 := range s {
+        var i i64 = go_t1
+        var v T = go_t2
+        if (v == x) {
+            return i
+        }
+    }
+    return (-1)
+}
+func main() {
+    var want i64 = 2
+    var vec1 []str = []str{"ab", "cd", "ef"}
+    var got i64 = Index[str](vec1, "ef")
+    if (got != want) {
+        print_str(("got " + i64_to_str(got) + ", want " + i64_to_str(want)))
+        assert(false, "panic")
+    }
+    var vec2 []u8 = []u8{99, 54, 64}
+    var v_got1 i64 = Index[u8](vec2, 64)
+    if (v_got1 != want) {
+        print_str(("got " + i64_to_str(v_got1) + ", want " + i64_to_str(want)))
+        assert(false, "panic")
+    }
+    var vec3 []Ref[obj] = []Ref[obj]{new(obj{x: 2}), new(obj{x: 42}), new(obj{x: 1})}
+    var v_got2 i64 = Index[Ref[obj]](vec3, vec3[2])
+    if (v_got2 != want) {
+        print_str(("got " + i64_to_str(v_got2) + ", want " + i64_to_str(want)))
+        assert(false, "panic")
+    }
+    var vec4 []obj2 = []obj2{obj2{x: 2, y: 3.0}, obj2{x: 3, y: 4.0}, obj2{x: 4, y: 5.0}}
+    var v_got3 i64 = Index[obj2](vec4, vec4[2])
+    if (v_got3 != want) {
+        print_str(("got " + i64_to_str(v_got3) + ", want " + i64_to_str(want)))
+        assert(false, "panic")
+    }
+    var vec5 []obj3 = []obj3{obj3{x: 2, y: 3}, obj3{x: 3, y: 4}, obj3{x: 4, y: 5}}
+    var v_got4 i64 = Index[obj3](vec5, vec5[2])
+    if (v_got4 != want) {
+        print_str(("got " + i64_to_str(v_got4) + ", want " + i64_to_str(want)))
+        assert(false, "panic")
+    }
+    var vec6 []obj4 = []obj4{obj4{x: 2, s: inner{y: 3, z: 4}}, obj4{x: 3, s: inner{y: 4, z: 5}}, obj4{x: 4, s: inner{y: 5, z: 6}}}
+    var v_got5 i64 = Index[obj4](vec6, vec6[2])
+    if (v_got5 != want) {
+        print_str(("got " + i64_to_str(v_got5) + ", want " + i64_to_str(want)))
+        assert(false, "panic")
+    }
+}

@@ -1,0 +1,11 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue18640.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type b struct {
+    a Ref[b]
+}
+type c struct {
+    d Ref[c]
+}
+func main() {
+}

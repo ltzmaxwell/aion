@@ -1,0 +1,15 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug235.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type T struct {
+    x []u8
+}
+func main() {
+    var p Ref[T] = nil
+    var v T = go_load_T(p)
+    _ = v
+}
+
+func go_load_T(p Ref[T]) T {
+    return T{x: p.x}
+}

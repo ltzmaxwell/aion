@@ -18,6 +18,12 @@ About 500 more files are only compiled there (`// compile`, `// build`): Aion mu
 | `not translated: …` | The first thing in the file that go2ao has no spelling for, or a text that it cannot make |
 | `BUG …` | Another answer that nobody decided. The tests fail |
 
+Pointers: Go's `*T` is `Ref[T]` when `T` is a struct, and `Ref[go_Box[T]]` otherwise, where `go_Box` is a struct with the
+one field `V`. A variable whose address is taken is such a `Ref` from the start. A parameter that is written through becomes
+`mut p Ref[T]`. The address of a field, an element, a receiver or a result is not translated: Aion has nothing for it.
+A call holds its `Ref` arguments while it runs (`SPEC.md` §5.5), so a Go function that writes to one of them under another
+name (`q := p; q.x++`) stops with "exclusivity violation". It never gives another result.
+
 - `TestGoCorpus` runs the saved translations in `ao/`, against the text that Go printed (`out/`, no file when it printed nothing).
   It needs no Go sources. It fails when a verdict changes, also for the better.
 - `AION_GOCORPUS_WRITE=1 go test -C src -run 'TestGoCorpusWrite$'` makes all of it again from the installed Go.

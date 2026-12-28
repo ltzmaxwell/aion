@@ -75,11 +75,11 @@ func (t *translator) expr(e ast.Expr) string {
 		if t.loose && len(sel.Index()) > 1 {
 			return t.no(e, "embedded field")
 		}
-		return t.expr(e.X) + t.path(e, sel.Recv(), sel.Index()) + "." + t.name(sel.Obj())
+		return t.base(e.X) + t.path(e, sel.Recv(), sel.Index()) + "." + t.name(sel.Obj())
 	case *ast.IndexExpr:
-		switch u := t.info.TypeOf(e.X).Underlying().(type) {
+		switch u := noPtr(t.info.TypeOf(e.X)).Underlying().(type) {
 		case *types.Slice, *types.Array:
-			return t.operand(e.X) + "[" + t.expr(e.Index) + "]"
+			return t.indexed(e.X) + "[" + t.expr(e.Index) + "]"
 		case *types.Map:
 			if holdsArray(u.Elem()) {
 				return t.no(e, "map of arrays")
@@ -99,7 +99,7 @@ func (t *translator) expr(e ast.Expr) string {
 		if e.Slice3 {
 			return t.no(e, "slice with a capacity")
 		}
-		switch t.info.TypeOf(e.X).Underlying().(type) {
+		switch noPtr(t.info.TypeOf(e.X)).Underlying().(type) {
 		case *types.Slice, *types.Basic, *types.Array:
 		default:
 			return t.no(e, "pointer")
@@ -111,15 +111,20 @@ func (t *translator) expr(e ast.Expr) string {
 		if e.High != nil {
 			hi = t.expr(e.High)
 		}
-		return t.operand(e.X) + "[" + lo + ":" + hi + "]"
+		return t.indexed(e.X) + "[" + lo + ":" + hi + "]"
 	case *ast.CompositeLit:
 		return t.composite(e)
 	case *ast.FuncLit:
 		sig := t.info.TypeOf(e).(*types.Signature)
+		defer func(old *ast.FuncLit) { t.lit = old }(t.lit)
+		t.lit = e
 		params, body := t.funcParts(e, e.Type, sig, e.Body)
 		return "func(" + params + ") " + spaced(t.resultType(e, sig.Results())) + "{\n" + body + strings.Repeat("    ", t.depth) + "}"
 	case *ast.StarExpr:
-		return t.no(e, "pointer")
+		if t.loose {
+			return t.no(e, "pointer")
+		}
+		return t.star(e)
 	case *ast.TypeAssertExpr:
 		return t.no(e, "type assertion")
 	}
@@ -158,10 +163,12 @@ func (t *translator) methodValue(e *ast.SelectorExpr, sel *types.Selection) stri
 	}
 	_, isName := x.(*ast.Ident) // anything else must be computed now, not in each call
 	switch {
+	case !t.loose && isPointer(sel.Recv()) && sel.Kind() == types.MethodVal && t.writesThrough(fn):
+		return t.no(e, "method value that writes through a pointer")
 	case t.loose || sig.Variadic() || sig.Results().Len() > 1 || t.plainMethod(e, fn.Origin()) || sel.Kind() == types.MethodVal && !isName:
 		return t.no(e, "method used as a value")
 	case isPointer(recv) || isPointer(sel.Recv()):
-		return t.no(e, "pointer")
+		return t.no(e, "method of a pointer used as a value")
 	}
 	var ps, args []string
 	for i := 0; i < sig.Params().Len(); i++ {
@@ -186,6 +193,9 @@ func (t *translator) ident(e *ast.Ident) string {
 	o := t.obj(e)
 	if _, ok := o.(*types.Nil); ok {
 		return "nil"
+	}
+	if t.boxed[o] {
+		return t.load(e, o.Type(), t.name(o))
 	}
 	if fn, ok := o.(*types.Func); ok && !t.loose {
 		if fn.Pkg() == t.pkg && (fn.Type().(*types.Signature).TypeParams().Len() > 0 || len(t.needs[fn]) > 0) {
@@ -311,7 +321,7 @@ func (t *translator) equal(n ast.Node, ty types.Type, x, y string) string {
 		return "(" + x + " == " + y + ")"
 	}
 	switch u := ty.Underlying().(type) {
-	case *types.Basic, *types.Chan:
+	case *types.Basic, *types.Chan, *types.Pointer:
 		return "(" + x + " == " + y + ")"
 	case *types.Array:
 		name := t.typ(n, ty)
@@ -413,11 +423,14 @@ func (t *translator) unary(e *ast.UnaryExpr) string {
 	case token.ARROW:
 		return "chan_recv(" + t.expr(e.X) + ")"
 	}
-	return t.no(e, "pointer")
+	return t.address(e)
 }
 
 func (t *translator) composite(e *ast.CompositeLit) string {
-	ty := t.info.TypeOf(e)
+	return t.literal(e, t.info.TypeOf(e))
+}
+
+func (t *translator) literal(e *ast.CompositeLit, ty types.Type) string {
 	switch u := ty.Underlying().(type) {
 	case *types.Struct:
 		var fs []string
@@ -443,8 +456,8 @@ func (t *translator) composite(e *ast.CompositeLit) string {
 		return t.elements(e, u.Elem(), u.Len())
 	case *types.Slice:
 		return t.elements(e, u.Elem(), -1)
-	case *types.Pointer:
-		return t.no(e, "pointer")
+	case *types.Pointer: // {…} in a []*T
+		return t.fresh(e, u.Elem(), t.literal(e, u.Elem()))
 	case *types.Map: // no map literal in Aion: a function makes the map
 		mt, m := t.typ(e, ty), t.temp()
 		out := "func() " + mt + " {\n"
@@ -495,6 +508,26 @@ func (t *translator) elements(e *ast.CompositeLit, elem types.Type, n int64) str
 
 // args writes the arguments; those of a `...T` parameter go into a slice, as Go does it.
 func (t *translator) args(c *ast.CallExpr, sig *types.Signature) string {
+	if fn := t.callee(c); fn != nil && !t.loose {
+		ps, any := fn.Type().(*types.Signature).Params(), false
+		out := make([]string, len(c.Args))
+		for i, a := range c.Args {
+			if i < ps.Len() && t.through[ps.At(i)] {
+				out[i], any = "mut "+t.place(c, a), true
+			}
+		}
+		if any {
+			if sig.Variadic() {
+				return t.no(c, "variadic function that writes through a pointer")
+			}
+			for i, a := range c.Args {
+				if out[i] == "" {
+					out[i] = t.expr(a)
+				}
+			}
+			return strings.Join(out, ", ")
+		}
+	}
 	if !sig.Variadic() || c.Ellipsis.IsValid() {
 		return t.exprs(c.Args)
 	}
@@ -521,6 +554,21 @@ func (t *translator) target(fun ast.Expr) *types.Func {
 }
 
 func (t *translator) call(c *ast.CallExpr, multi bool) string {
+	saved, lift := t.pre, t.lift
+	t.pre, t.lift = nil, false
+	s := t.plainCall(c, multi)
+	if lift { // the call is the statement
+		for _, p := range t.pre {
+			t.line("%s", p)
+		}
+	} else if len(t.pre) > 0 {
+		s = t.withPre(c, t.pre, s)
+	}
+	t.pre = saved
+	return s
+}
+
+func (t *translator) plainCall(c *ast.CallExpr, multi bool) string {
 	if tv := t.info.Types[c.Fun]; tv.IsType() {
 		return t.convert(c, tv.Type, c.Args[0])
 	}
@@ -573,19 +621,47 @@ func (t *translator) call(c *ast.CallExpr, multi bool) string {
 			if t.loose && len(s.Index()) > 1 {
 				return t.no(c, "embedded field")
 			}
-			if r := s.Obj().Type().(*types.Signature).Recv(); r != nil && isPointer(r.Type()) {
+			if r := s.Obj().Type().(*types.Signature).Recv(); t.loose && r != nil && isPointer(r.Type()) {
 				return t.no(c, "pointer")
 			}
 			fn := s.Obj().(*types.Func).Origin()
 			if t.plainMethod(c, fn) {
 				recv := s.Recv()
 				for _, i := range s.Index()[:len(s.Index())-1] {
+					if e := ptrElem(recv); e != nil {
+						recv = e
+					}
 					recv = recv.Underlying().(*types.Struct).Field(i).Type()
 				}
-				args := strings.TrimSuffix(t.expr(sel.X)+t.path(c, s.Recv(), s.Index())+", "+t.args(c, sig), ", ")
+				on, byPtr := t.path(c, s.Recv(), s.Index()), ptrElem(fn.Type().(*types.Signature).Recv().Type()) != nil
+				switch v := t.boxedVar(sel.X); {
+				case byPtr && ptrElem(recv) == nil && (v == nil || on != ""):
+					return t.no(c, "address of a field or element")
+				case byPtr && v != nil && ptrElem(recv) == nil:
+					on = t.name(v)
+				case byPtr && t.writesThrough(fn):
+					on = t.place(c, sel.X) + on
+				case !byPtr && ptrElem(recv) != nil:
+					on = t.expr(sel.X) + on + ".V"
+				default:
+					on = t.expr(sel.X) + on
+				}
+				if byPtr && t.writesThrough(fn) {
+					on = "mut " + on
+				}
+				if e := ptrElem(recv); e != nil {
+					recv = e
+				}
+				args := strings.TrimSuffix(on+", "+t.args(c, sig), ", ")
 				return t.plainName(fn) + t.typeArgs(c, recv.(*types.Named).TypeArgs()) + "(" + t.withVars(c, fn, args) + ")"
 			}
-			return t.expr(sel.X) + t.path(c, s.Recv(), s.Index()) + "." + t.method(fn) + "(" + t.withVars(c, fn, t.args(c, sig)) + ")"
+			on := ""
+			if !t.loose && t.writesThrough(fn) {
+				on = t.place(c, sel.X)
+			} else {
+				on = t.base(sel.X)
+			}
+			return on + t.path(c, s.Recv(), s.Index()) + "." + t.method(fn) + "(" + t.withVars(c, fn, t.args(c, sig)) + ")"
 		} else if s != nil && s.Kind() == types.MethodExpr {
 			if m := t.methodCall(c, sel, s); m != nil {
 				return t.call(m, multi)
@@ -611,6 +687,9 @@ func (t *translator) call(c *ast.CallExpr, multi bool) string {
 // convert writes Go's T(x).
 func (t *translator) convert(n ast.Node, to types.Type, x ast.Expr) string {
 	from := t.info.TypeOf(x)
+	if isNil(from) && ptrElem(to) != nil && !t.loose {
+		return "func() " + t.typ(n, to) + " { return nil }()"
+	}
 	if _, ok := to.(*types.TypeParam); ok {
 		return t.no(n, "conversion to a type parameter")
 	}
@@ -666,8 +745,11 @@ func isBytes(ty types.Type) bool {
 func (t *translator) builtin(c *ast.CallExpr, name string) string {
 	switch name {
 	case "len", "cap":
-		switch t.info.TypeOf(c.Args[0]).Underlying().(type) {
+		switch noPtr(t.info.TypeOf(c.Args[0])).Underlying().(type) {
 		case *types.Slice, *types.Map, *types.Basic, *types.Array:
+			if ptrElem(t.info.TypeOf(c.Args[0])) != nil {
+				return name + "(" + t.expr(c.Args[0]) + ".V)"
+			}
 			return name + "(" + t.expr(c.Args[0]) + ")"
 		case *types.Chan:
 			if name == "cap" {
@@ -681,6 +763,9 @@ func (t *translator) builtin(c *ast.CallExpr, name string) string {
 		if c.Ellipsis.IsValid() {
 			if b, ok := t.info.TypeOf(c.Args[1]).Underlying().(*types.Basic); ok && b.Info()&types.IsString != 0 {
 				return t.no(c, "append of a string")
+			}
+			if _, ok := t.info.TypeOf(c.Args[1]).(*types.TypeParam); ok {
+				return t.no(c, "append to a type parameter")
 			}
 			if _, ok := t.info.TypeOf(c).(*types.TypeParam); ok {
 				return t.no(c, "append to a type parameter")
@@ -716,7 +801,15 @@ func (t *translator) builtin(c *ast.CallExpr, name string) string {
 		}
 		return t.no(c, "make of a type parameter")
 	case "new":
-		return t.no(c, "pointer")
+		if t.loose {
+			return t.no(c, "pointer")
+		}
+		elem := ptrElem(t.info.TypeOf(c))
+		t.cell(c, elem)
+		if !t.info.Types[c.Args[0]].IsType() { // new(x) of Go 1.26
+			return t.fresh(c, elem, t.expr(c.Args[0]))
+		}
+		return t.fresh(c, elem, t.zero(c, elem))
 	case "close":
 		return "chan_close(" + t.expr(c.Args[0]) + ")"
 	case "min", "max":

@@ -1,0 +1,22 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue45258.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type Fooer interface {
+    Foo() Barer
+}
+type Barer interface {
+    Bar() 
+}
+type v_impl1 struct {
+}
+func (r Ref[v_impl1]) Foo() Barer {
+    return r
+}
+func (v_r1 Ref[v_impl1]) Bar() {
+}
+func f1() {
+    var v_r2 Fooer = new(v_impl1{})
+    v_r2.Foo().Bar()
+}
+func main() {
+}

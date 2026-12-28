@@ -1,0 +1,18 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug199.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type S struct {
+    a []i64
+}
+func main() {
+    var n i64 = 0
+    var s Ref[S] = new(S{a: make([]i64, 10)})
+    s.a[f(mut n)] = 1
+}
+func f(mut n i64) i64 {
+    n = (n + 1)
+    if (n > 1) {
+        print_str("f twice" + "\n")
+        assert(false, "panic: fail")
+    }
+    return 0
+}

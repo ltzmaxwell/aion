@@ -1,0 +1,32 @@
+// Translated by src/go2ao from Go's test/typeparam/subdict.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type value[T any] struct {
+    val T
+}
+func (v value[v_T1]) test(def v_T1) bool {
+    return ((v.val == def))
+}
+func (v_v1 value[v_T2]) get(v_def1 v_T2) v_T2 {
+    var c value[i64] = value[i64]{}
+    if c.test(32) {
+        return v_def1
+    } else if v_v1.test(v_def1) {
+        return v_def1
+    } else {
+        return v_v1.val
+    }
+    assert(false, "unreachable")
+}
+func main() {
+    var s value[str] = value[str]{}
+    var go_t3 str = s.get("ab")
+    var go_t4 str = ""
+    var got str = go_t3
+    var want str = go_t4
+    if (got != want) {
+        _ = got
+        _ = want
+        print_str(("get() == " + "<go2ao: verb d>" + ", want " + "<go2ao: verb d>"))
+        assert(false, "panic")
+    }
+}

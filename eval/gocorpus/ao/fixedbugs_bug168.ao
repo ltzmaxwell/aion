@@ -1,0 +1,16 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug168.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var g Ref[go_Box[u8]] = new(go_Box[u8]{V: 123})
+    var f Ref[go_Box[u8]] = g
+    var b []u8 = make([]u8, 5)
+    b[0:1][0] = f.V
+    if (b[0] != 123) {
+        print_str("want 123 got" + " " + i64_to_str(b[0]) + "\n")
+        assert(false, "panic: fail")
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}

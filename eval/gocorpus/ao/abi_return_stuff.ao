@@ -1,0 +1,25 @@
+// Translated by src/go2ao from Go's test/abi/return_stuff.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func F(a Ref[go_Box[i64]], b Ref[go_Box[i64]], c Ref[go_Box[i64]]) i64 {
+    return ((a.V + b.V) + c.V)
+}
+func H(s str, t str) str {
+    return ((s + " ") + t)
+}
+func main() {
+    var go_t1 i64 = 1
+    var go_t2 i64 = 4
+    var go_t3 i64 = 16
+    var v_a1 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t1})
+    var v_b1 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t2})
+    var v_c1 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t3})
+    var x i64 = F(v_a1, v_b1, v_c1)
+    print_str(("x = " + i64_to_str(x) + "\n"))
+    var y str = H("Hello", "World!")
+    print_str("len(y) =" + " " + i64_to_str(len(y)) + "\n")
+    print_str("y =" + " " + y + "\n")
+}
+
+type go_Box[T any] struct {
+    V T
+}

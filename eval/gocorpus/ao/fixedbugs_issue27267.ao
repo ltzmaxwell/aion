@@ -1,0 +1,14 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue27267.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type E struct {
+    f func(E)
+}
+type S struct {
+    p Ref[S]
+}
+func main() {
+    var x E = E{f: func(go_t1 E) {
+    }}
+    _ = x
+}

@@ -1,0 +1,70 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue59367.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var b []u8 = make([]u8, 8)
+    var one Ref[go_Box[u8]] = new(go_Box[u8]{V: 1})
+    f16(one, b[:2])
+    if (b[1] != 1) {
+        print_str("2-byte value lost" + "\n")
+    }
+    v_f321(one, b[:4])
+    if (b[3] != 1) {
+        print_str("4-byte value lost" + "\n")
+    }
+    v_f641(one, b[:8])
+    if (b[7] != 1) {
+        print_str("8-byte value lost" + "\n")
+    }
+}
+func f16(p Ref[go_Box[u8]], v_b1 []u8) {
+    _ = v_b1[1]
+    var x u8 = p.V
+    var y u16 = u16(x)
+    v_b1[0] = u8(u16(i64(y) >> i64(8)))
+    v_b1[1] = u8(y)
+    nop()
+    v_b1[0] = u8(u16(i64(y) >> i64(8)))
+    v_b1[1] = u8(y)
+}
+func v_f321(v_p1 Ref[go_Box[u8]], v_b2 []u8) {
+    _ = v_b2[3]
+    var v_x1 u8 = v_p1.V
+    var v_y1 u32 = u32(v_x1)
+    v_b2[0] = u8(u32(i64(v_y1) >> i64(24)))
+    v_b2[1] = u8(u32(i64(v_y1) >> i64(16)))
+    v_b2[2] = u8(u32(i64(v_y1) >> i64(8)))
+    v_b2[3] = u8(v_y1)
+    nop()
+    v_b2[0] = u8(u32(i64(v_y1) >> i64(24)))
+    v_b2[1] = u8(u32(i64(v_y1) >> i64(16)))
+    v_b2[2] = u8(u32(i64(v_y1) >> i64(8)))
+    v_b2[3] = u8(v_y1)
+}
+func v_f641(v_p2 Ref[go_Box[u8]], v_b3 []u8) {
+    _ = v_b3[7]
+    var v_x2 u8 = v_p2.V
+    var v_y2 u64 = u64(v_x2)
+    v_b3[0] = u8(u64(u64(v_y2) >> u64(56)))
+    v_b3[1] = u8(u64(u64(v_y2) >> u64(48)))
+    v_b3[2] = u8(u64(u64(v_y2) >> u64(40)))
+    v_b3[3] = u8(u64(u64(v_y2) >> u64(32)))
+    v_b3[4] = u8(u64(u64(v_y2) >> u64(24)))
+    v_b3[5] = u8(u64(u64(v_y2) >> u64(16)))
+    v_b3[6] = u8(u64(u64(v_y2) >> u64(8)))
+    v_b3[7] = u8(v_y2)
+    nop()
+    v_b3[0] = u8(u64(u64(v_y2) >> u64(56)))
+    v_b3[1] = u8(u64(u64(v_y2) >> u64(48)))
+    v_b3[2] = u8(u64(u64(v_y2) >> u64(40)))
+    v_b3[3] = u8(u64(u64(v_y2) >> u64(32)))
+    v_b3[4] = u8(u64(u64(v_y2) >> u64(24)))
+    v_b3[5] = u8(u64(u64(v_y2) >> u64(16)))
+    v_b3[6] = u8(u64(u64(v_y2) >> u64(8)))
+    v_b3[7] = u8(v_y2)
+}
+func nop() {
+}
+
+type go_Box[T any] struct {
+    V T
+}

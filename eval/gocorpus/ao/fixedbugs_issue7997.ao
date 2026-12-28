@@ -1,0 +1,67 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue7997.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+func f(ch Chan[i64]) Ref[go_Box[i64]] {
+    let go_t1 Chan[i64] = ch
+    switch chan_select(0, go_t1) {
+    case 0:
+        var p1x Ref[go_Box[i64]] = new(go_Box[i64]{V: chan_recv(go_t1)})
+        return p1x
+    default:
+    }
+    let go_t2 Chan[i64] = ch
+    switch chan_select(0, go_t2) {
+    case 0:
+        var p1 Ref[go_Box[i64]] = new(go_Box[i64]{V: chan_recv(go_t2)})
+        return p1
+    default:
+    }
+    let go_t3 Chan[i64] = ch
+    let go_t4 Chan[i64] = ch
+    switch chan_select(0, go_t3, go_t4) {
+    case 0:
+        var p2 Ref[go_Box[i64]] = new(go_Box[i64]{V: chan_recv(go_t3)})
+        return p2
+    case 1:
+        var p3 Ref[go_Box[i64]] = new(go_Box[i64]{V: chan_recv(go_t4)})
+        return p3
+    default:
+    }
+    let go_t5 Chan[i64] = ch
+    switch chan_select(0, go_t5) {
+    case 0:
+        go_t6, go_t7 := chan_recv(go_t5)
+        var p4 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t6})
+        var ok bool = go_t7
+        if ok {
+            return p4
+        }
+    default:
+    }
+    let go_t8 Chan[i64] = ch
+    let go_t9 Chan[i64] = ch
+    switch chan_select(0, go_t8, go_t9) {
+    case 0:
+        go_t10, go_t11 := chan_recv(go_t8)
+        var p5 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t10})
+        var v_ok1 bool = go_t11
+        if v_ok1 {
+            return p5
+        }
+    case 1:
+        go_t12, go_t13 := chan_recv(go_t9)
+        var p6 Ref[go_Box[i64]] = new(go_Box[i64]{V: go_t12})
+        var v_ok2 bool = go_t13
+        if !(v_ok2) {
+            return p6
+        }
+    default:
+    }
+    return nil
+}
+func main() {
+}
+
+type go_Box[T any] struct {
+    V T
+}

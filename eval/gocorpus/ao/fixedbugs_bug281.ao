@@ -1,0 +1,40 @@
+// Translated by src/go2ao from Go's test/fixedbugs/bug281.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type Point struct {
+    X i64
+    Y i64
+}
+type Rect struct {
+    Min Point
+    Max Point
+}
+type Obj struct {
+    bbox Rect
+}
+func (p Point) Sub(q Point) Point {
+    return Point{X: (p.X - q.X), Y: (p.Y - q.Y)}
+}
+func (o Ref[Obj]) Bbox() Rect {
+    return o.bbox
+}
+func (v_o1 Ref[Obj]) Points() []Point {
+    return []Point{v_o1.bbox.Min, v_o1.bbox.Max}
+}
+func main() {
+    var x i64 = 0
+    var v_o2 Ref[Obj] = new(Obj{bbox: Rect{Min: Point{X: 800, Y: 0}, Max: Point{}}})
+    var v_p1 Point = Point{X: 800, Y: 300}
+    var v_q1 Point = v_p1.Sub(v_o2.Bbox().Min)
+    if ((v_q1.X != 0) || (v_q1.Y != 300)) {
+        print_str("BUG dot: " + " " + i64_to_str(v_q1.X) + " " + i64_to_str(v_q1.Y) + "\n")
+        return
+    }
+    v_q1 = v_p1.Sub(v_o2.Points()[0])
+    if ((v_q1.X != 0) || (v_q1.Y != 300)) {
+        print_str("BUG index const: " + " " + i64_to_str(v_q1.X) + " " + i64_to_str(v_q1.Y) + "\n")
+    }
+    v_q1 = v_p1.Sub(v_o2.Points()[x])
+    if ((v_q1.X != 0) || (v_q1.Y != 300)) {
+        print_str("BUG index var: " + " " + i64_to_str(v_q1.X) + " " + i64_to_str(v_q1.Y) + "\n")
+    }
+}

@@ -1,0 +1,19 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue11790.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+// Go only compiles this file.
+type T0 struct {
+    x i64
+}
+type T2 struct {
+    T0 Ref[T0]
+}
+func (go_t1 Ref[T0]) M0() {
+    print_str("M0" + "\n")
+}
+func main() {
+    var t0 Ref[T0] = new(T0{x: 42})
+    var t2 Ref[T2] = new(T2{T0: t0})
+    var q Ref[T2] = t2
+    print_str(i64_to_str(q.T0.x) + "\n")
+    q.T0.M0()
+}

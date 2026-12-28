@@ -1,0 +1,58 @@
+// Translated by src/go2ao from Go's test/ken/simparray.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var b []f32 = make([]f32, 10)
+    var a []f32 = make([]f32, 10)
+    var i i16 = 5
+    for (i < 10) {
+        a[i] = f32(i)
+        i = (i + 1)
+    }
+    var s1 f32 = 0.0
+    var v_i1 i64 = 5
+    for (v_i1 < 10) {
+        s1 = (s1 + a[v_i1])
+        v_i1 = (v_i1 + 1)
+    }
+    if (s1 != 35.0) {
+        _ = s1
+        print_str("<go2ao: a float or complex number>")
+        assert(false, "panic")
+    }
+    var v_i2 i16 = 5
+    for (v_i2 < 10) {
+        b[v_i2] = f32(v_i2)
+        v_i2 = (v_i2 + 1)
+    }
+    var s2 f32 = 0.0
+    var v_i3 i64 = 5
+    for (v_i3 < 10) {
+        s2 = (s2 + b[v_i3])
+        v_i3 = (v_i3 + 1)
+    }
+    if (s2 != 35.0) {
+        _ = s2
+        print_str("<go2ao: a float or complex number>")
+        assert(false, "panic")
+    }
+    var v_b1 Ref[go_Box[[]i64]] = new(go_Box[[]i64]{V: make([]i64, 100)})
+    var v_i4 i64 = 0
+    for (v_i4 < 100) {
+        v_b1.V[v_i4] = v_i4
+        v_i4 = (v_i4 + 1)
+    }
+    var s3 i64 = 0
+    var v_i5 i64 = 0
+    for (v_i5 < 100) {
+        s3 = (s3 + v_b1.V[v_i5])
+        v_i5 = (v_i5 + 1)
+    }
+    if (s3 != 4950) {
+        print_str(i64_to_str(s3))
+        assert(false, "panic")
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}

@@ -1,0 +1,162 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue39505b.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func main() {
+    var ff []func() = []func(){lt_f1, lt_f2, lt_f3, lt_f4, lt_f5, lt_f6, lt_f7, lt_f8, lt_f9, gt_f1, gt_f2, gt_f3, le_f1, le_f2, le_f3, ge_f1, ge_f2, ge_f3}
+    for _, go_t2 := range ff {
+        var f func() = go_t2
+        f()
+    }
+}
+func lt_f1() {
+    const c = 1
+    var a Ref[go_Box[i64]] = new(go_Box[i64]{V: 0})
+    var v Ref[go_Box[i64]] = a
+    if ((v.V - c) < len([]i64{})) {
+    } else {
+        assert(false, "panic: bad")
+    }
+}
+func lt_f2() {
+    const v_c1 = 10
+    var v_a1 Ref[go_Box[i64]] = new(go_Box[i64]{V: 0})
+    var v_v1 Ref[go_Box[i64]] = v_a1
+    if ((v_v1.V + v_c1) < len([]i64{})) {
+        assert(false, "panic: bad")
+    }
+}
+func lt_f3() {
+    const v_c2 = (-10)
+    var v_a2 Ref[go_Box[i64]] = new(go_Box[i64]{V: 0})
+    var v_v2 Ref[go_Box[i64]] = v_a2
+    if (((v_v2.V | 255) + v_c2) < len([]i64{})) {
+        assert(false, "panic: bad")
+    }
+}
+func lt_f4() {
+    const v_c3 = 10
+    var v_a3 Ref[go_Box[i64]] = new(go_Box[i64]{V: 0})
+    var v_v3 Ref[go_Box[i64]] = v_a3
+    if (((v_v3.V | 15) + v_c3) < len([]i64{})) {
+        assert(false, "panic: bad")
+    }
+}
+func lt_f5() {
+    const v_c4 i32 = 1
+    var v_a4 Ref[go_Box[i32]] = new(go_Box[i32]{V: 0})
+    var v_v4 Ref[go_Box[i32]] = v_a4
+    if ((v_v4.V - v_c4) < i32(len([]i32{}))) {
+    } else {
+        assert(false, "panic: bad")
+    }
+}
+func lt_f6() {
+    const v_c5 i32 = 10
+    var v_a5 Ref[go_Box[i32]] = new(go_Box[i32]{V: 0})
+    var v_v5 Ref[go_Box[i32]] = v_a5
+    if ((v_v5.V + v_c5) < i32(len([]i32{}))) {
+        assert(false, "panic: bad")
+    }
+}
+func lt_f7() {
+    const v_c6 i32 = -10
+    var v_a6 Ref[go_Box[i32]] = new(go_Box[i32]{V: 0})
+    var v_v6 Ref[go_Box[i32]] = v_a6
+    if ((i32(v_v6.V | 255) + v_c6) < i32(len([]i64{}))) {
+        assert(false, "panic: bad")
+    }
+}
+func lt_f8() {
+    const v_c7 i32 = 10
+    var v_a7 Ref[go_Box[i32]] = new(go_Box[i32]{V: 0})
+    var v_v7 Ref[go_Box[i32]] = v_a7
+    if ((i32(v_v7.V | 15) + v_c7) < i32(len([]i64{}))) {
+        assert(false, "panic: bad")
+    }
+}
+func lt_f9() {
+    const v_c8 i32 = -10
+    var v_a8 Ref[go_Box[i32]] = new(go_Box[i32]{V: 0})
+    var v_v8 Ref[go_Box[i32]] = v_a8
+    if ((i32(v_v8.V | 10) + v_c8) < i32(len([]i64{}))) {
+        assert(false, "panic: bad")
+    }
+}
+func gt_f1() {
+    const v_c9 = 1
+    var v_a9 Ref[go_Box[i64]] = new(go_Box[i64]{V: 0})
+    var v_v9 Ref[go_Box[i64]] = v_a9
+    if (len([]i64{}) > (v_v9.V - v_c9)) {
+    } else {
+        assert(false, "panic: bad")
+    }
+}
+func gt_f2() {
+    const v_c10 = 10
+    var v_a10 Ref[go_Box[i64]] = new(go_Box[i64]{V: 0})
+    var v_v10 Ref[go_Box[i64]] = v_a10
+    if (len([]i64{}) > ((v_v10.V | 15) + v_c10)) {
+        assert(false, "panic: bad")
+    }
+}
+func gt_f3() {
+    const v_c11 i32 = 10
+    var v_a11 Ref[go_Box[i32]] = new(go_Box[i32]{V: 0})
+    var v_v11 Ref[go_Box[i32]] = v_a11
+    if (i32(len([]i64{})) > (i32(v_v11.V | 15) + v_c11)) {
+        assert(false, "panic: bad")
+    }
+}
+func le_f1() {
+    const v_c12 = (-10)
+    var v_a12 Ref[go_Box[i64]] = new(go_Box[i64]{V: 0})
+    var v_v12 Ref[go_Box[i64]] = v_a12
+    if (((v_v12.V | 255) + v_c12) <= len([]i64{})) {
+        assert(false, "panic: bad")
+    }
+}
+func le_f2() {
+    const v_c13 = 15
+    var v_a13 Ref[go_Box[i64]] = new(go_Box[i64]{V: 0})
+    var v_v13 Ref[go_Box[i64]] = v_a13
+    if (((v_v13.V | 15) - v_c13) <= len([]i64{})) {
+    } else {
+        assert(false, "panic: bad")
+    }
+}
+func le_f3() {
+    const v_c14 i32 = -10
+    var v_a14 Ref[go_Box[i32]] = new(go_Box[i32]{V: 0})
+    var v_v14 Ref[go_Box[i32]] = v_a14
+    if ((i32(v_v14.V | 255) + v_c14) <= i32(len([]i64{}))) {
+        assert(false, "panic: bad")
+    }
+}
+func ge_f1() {
+    const v_c15 = (-10)
+    var v_a15 Ref[go_Box[i64]] = new(go_Box[i64]{V: 0})
+    var v_v15 Ref[go_Box[i64]] = v_a15
+    if (len([]i64{}) >= ((v_v15.V | 255) + v_c15)) {
+        assert(false, "panic: bad")
+    }
+}
+func ge_f2() {
+    const v_c16 i32 = 10
+    var v_a16 Ref[go_Box[i32]] = new(go_Box[i32]{V: 0})
+    var v_v16 Ref[go_Box[i32]] = v_a16
+    if (i32(len([]i64{})) >= (i32(v_v16.V | 15) + v_c16)) {
+        assert(false, "panic: bad")
+    }
+}
+func ge_f3() {
+    const v_c17 = (-10)
+    var v_a17 Ref[go_Box[i64]] = new(go_Box[i64]{V: 0})
+    var v_v17 Ref[go_Box[i64]] = v_a17
+    if (len([]i64{}) >= ((v_v17.V | 10) + v_c17)) {
+    } else {
+        assert(false, "panic: bad")
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}

@@ -1,0 +1,13 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue15902.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type T struct {
+    a u8
+    b []u8
+}
+func f(mut v_t1 Ref[T]) {
+    v_t1.b = make([]u8, 10)
+}
+func main() {
+    var t Ref[T] = new(T{b: make([]u8, 10)})
+    f(mut t)
+}

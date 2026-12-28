@@ -1,0 +1,63 @@
+// Translated by src/go2ao from Go's test/fixedbugs/issue21687.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+func ptrs() (i64, i64) {
+    var one Ref[go_Box[i64]] = new(go_Box[i64]{V: 1})
+    var two Ref[go_Box[i64]] = new(go_Box[i64]{V: 2})
+    var x Ref[go_Box[i64]] = one
+    x.V = (x.V + func() i64 {
+        x = two
+        return 0
+    }())
+    return one.V, two.V
+}
+func slices() (i64, i64) {
+    var v_one1 []i64 = []i64{1}
+    var v_two1 []i64 = []i64{2}
+    var v_x1 []i64 = v_one1
+    v_x1[0] = (v_x1[0] + func() i64 {
+        v_x1 = v_two1
+        return 0
+    }())
+    return v_one1[0], v_two1[0]
+}
+func maps() (i64, i64) {
+    var v_one2 Map[i64, i64] = func() Map[i64, i64] {
+        var go_t1 = make(Map[i64, i64])
+        map_set(mut go_t1, 0, 1)
+        return go_t1
+    }()
+    var v_two2 Map[i64, i64] = func() Map[i64, i64] {
+        var go_t2 = make(Map[i64, i64])
+        map_set(mut go_t2, 0, 2)
+        return go_t2
+    }()
+    var v_x2 Map[i64, i64] = v_one2
+    map_set(mut v_x2, 0, (map_get(v_x2, 0) + func() i64 {
+        v_x2 = v_two2
+        return 0
+    }()))
+    return map_get(v_one2, 0), map_get(v_two2, 0)
+}
+func main() {
+    var tests []func() (i64, i64) = []func() (i64, i64){ptrs, slices, maps}
+    var bad i64 = 0
+    for go_t3, go_t4 := range tests {
+        var i i64 = go_t3
+        var f func() (i64, i64) = go_t4
+        go_t5, go_t6 := f()
+        var a i64 = go_t5
+        var b i64 = go_t6
+        if ((a + b) != 3) {
+            print_str(i64_to_str(i) + " " + i64_to_str(a) + " " + i64_to_str(b) + "\n")
+            bad = (bad + 1)
+        }
+    }
+    if (bad != 0) {
+        print_str(i64_to_str(bad))
+        assert(false, "panic")
+    }
+}
+
+type go_Box[T any] struct {
+    V T
+}

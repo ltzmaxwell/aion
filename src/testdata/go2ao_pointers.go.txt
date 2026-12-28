@@ -1,0 +1,203 @@
+package main
+
+import "fmt"
+
+type point struct{ x, y int }
+
+type node struct {
+	val         int
+	left, right *node
+	at          point
+	seen        []int
+}
+
+func (n *node) insert(v int) *node {
+	if n == nil {
+		return &node{val: v}
+	}
+	if v < n.val {
+		n.left = n.left.insert(v)
+	} else {
+		n.right = n.right.insert(v)
+	}
+	return n
+}
+
+func (n *node) sum() int {
+	if n == nil {
+		return 0
+	}
+	return n.val + n.left.sum() + n.right.sum()
+}
+
+func (p *point) move(dx int)  { p.x += dx; p.y++ }
+func (p point) dist() int     { return p.x*p.x + p.y*p.y }
+func (p *point) self() *point { return p }
+
+type mover interface {
+	move(int)
+	dist() int
+}
+
+type count int
+
+func (c *count) add(n int) { *c += count(n) }
+func (c count) twice() int { return int(c) * 2 }
+
+type size struct{ w int }
+
+func (s *size) grow(n int) { s.w += n }
+func (s size) area() int   { return s.w * s.w }
+
+type outer struct {
+	*size
+	name string
+}
+
+var last *point
+var total int
+
+func remember(p *point)         { last = p }
+func bump(p *int, by int)       { *p += by }
+func swap(a, b *int)            { *a, *b = *b, *a }
+func fill(a *[3]int, v int)     { a[1] = v; (*a)[2] = v + 1 }
+func replace(p *point)          { *p = point{7, 8} }
+func fresh() *point             { p := point{1, 2}; return &p }
+func write(m map[string]*point) { m["a"].x = 40; m["a"].y += 2 }
+func each(ps []*point) {
+	for _, p := range ps {
+		p.x = -p.x
+	}
+}
+func local(p point) *point { p.x++; return &p }
+
+type stack[T any] struct {
+	top *item[T]
+	n   int
+}
+type item[T any] struct {
+	v    T
+	next *item[T]
+}
+
+func (s *stack[T]) push(v T) { s.top = &item[T]{v, s.top}; s.n++ }
+func (s *stack[T]) pop() T   { v := s.top.v; s.top = s.top.next; s.n--; return v }
+
+func (p point) say(n int) { fmt.Println("say", p.x, n) }
+
+func later(x int) {
+	n, p := 1, &point{x: x}
+	defer p.say(n)
+	defer p.move(n)
+	p.x = 8
+	n, p = 2, &point{70, 0}
+	defer p.say(n)
+	n = 3
+}
+
+func main() {
+	var root *node
+	for _, v := range []int{5, 2, 8, 1, 9} {
+		root = root.insert(v)
+	}
+	fmt.Println(root.sum(), root.left.val, root.right.right.val, root.left.right == nil)
+	root.left.at.x = 3
+	root.left.at.move(4)
+	root.seen = append(root.seen, 6)
+	root.seen[0]++
+	fmt.Println(root.left.at.dist(), root.seen[0])
+
+	a, b := 1, 2
+	swap(&a, &b)
+	bump(&a, 10)
+	pa := &a
+	*pa *= 2
+	pp := &pa
+	**pp += 1
+	*pp = &b
+	*pa = 77
+	fmt.Println(a, b, pa == &b, pa != &a)
+
+	p := point{1, 1}
+	q := p
+	p.move(2)
+	r := &p
+	r.move(5)
+	copied := *r
+	replace(r)
+	fmt.Println(p.x, p.y, q.x, copied.x, copied.dist(), r.dist())
+	fmt.Println(p.self() == r, fresh() == fresh(), fresh().y)
+	fresh().move(1)
+
+	var m mover = r
+	m.move(1)
+	fmt.Println(m.dist(), p.x)
+
+	var c count
+	c.add(3)
+	c.add(4)
+	pc := &c
+	pc.add(1)
+	fmt.Println(c.twice(), pc.twice(), int(*pc))
+
+	o := outer{&size{3}, "o"}
+	o.grow(1)
+	o.w++
+	o2 := o
+	o2.w += 100
+	fmt.Println(o.w, o.area(), o.name)
+
+	remember(r)
+	last.x = 9
+	bump(&total, 5)
+	total++
+	fmt.Println(p.x, total, last == r)
+
+	arr := [3]int{1, 1, 1}
+	old := arr
+	fill(&arr, 5)
+	s := 0
+	for i, v := range &arr {
+		s += i * v
+	}
+	fmt.Println(arr[0], arr[1], arr[2], old[2], s, len(&arr))
+
+	ps := map[string]*point{"a": {1, 2}}
+	write(ps)
+	list := []*point{ps["a"], r, {x: 6}}
+	each(list)
+	list[2].y = 5
+	fmt.Println(ps["a"].x, ps["a"].y, p.x, list[2].dist())
+	l := local(p)
+	fmt.Println(l.x, p.x)
+
+	var kept []*int
+	for i := 0; i < 3; i++ {
+		kept = append(kept, &i)
+	}
+	*kept[0] = 50
+	fmt.Println(*kept[0], *kept[1], *kept[2])
+
+	n := 0
+	add := func(d int) { bump(&n, d); n++ }
+	add(2)
+	add(3)
+	set := func(p *point) { p.y = 1000 }
+	set(r)
+	fmt.Println(n, p.y)
+
+	var st stack[string]
+	st.push("a")
+	st.push("b")
+	fmt.Println(st.pop(), st.n)
+	fmt.Println(st.pop(), st.top == nil)
+	w := new(int)
+	*w--
+	z := new(point)
+	z.x = *w
+	fmt.Println(*w, z.x, z.y)
+	d := point{1, 1}
+	defer later(d.x)
+	defer d.say(d.y)
+	d.move(4)
+}

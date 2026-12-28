@@ -1,0 +1,40 @@
+// Translated by src/go2ao from Go's test/ken/ptrfun.go.
+// Copyright The Go Authors; BSD licence in ../LICENSE.
+type C struct {
+    a i64
+    x func(Ref[C]) i64
+}
+func (this Ref[C]) f() i64 {
+    return this.a
+}
+func main() {
+    var v i64 = 0
+    var c Ref[C] = nil
+    c = new(C{})
+    c.a = 6
+    c.x = g
+    v = g(c)
+    if (v != 6) {
+        print_str(i64_to_str(v))
+        assert(false, "panic")
+    }
+    v = c.x(c)
+    if (v != 6) {
+        print_str(i64_to_str(v))
+        assert(false, "panic")
+    }
+    v = c.f()
+    if (v != 6) {
+        print_str(i64_to_str(v))
+        assert(false, "panic")
+    }
+}
+func g(p Ref[C]) i64 {
+    var v_v1 i64 = 0
+    v_v1 = p.a
+    if (v_v1 != 6) {
+        print_str(i64_to_str(v_v1))
+        assert(false, "panic")
+    }
+    return p.a
+}
