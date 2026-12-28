@@ -460,9 +460,32 @@ func (g *vipergen) forgetAfterIndirect(buf *bytes.Buffer, ind string) {
 	if g.inGhost || g.inSpec {
 		return
 	}
-	for _, r := range g.heldRefs(false) {
+	// An opened parameter is closed, forgotten whole and opened again: its rules still hold, its
+	// children stay with it, and so do the fields that no such call writes.
+	held := g.heldRefs(false)
+	var reopen []string
+	for _, r := range held {
+		perm := g.openRefPerm(r.vName)
+		if perm == "" {
+			continue
+		}
+		bundle := fmt.Sprintf("acc(%s(%s), %s)", viperRefInvName(r.sd.Name), r.vName, perm)
+		again := "unfold " + bundle
+		for _, f := range r.sd.Fields {
+			if g.indirectWrites[r.sd.Name][f.Name] {
+				continue
+			}
+			place, kept := r.vName+"."+viperHeapField(r.sd.Name, f.Name), g.freshTmp("kept")
+			fmt.Fprintf(buf, "%svar %s: %s\n%sif (%s != null) { %s := %s }\n", ind, kept, g.viperType(f.Type), ind, r.vName, kept, place)
+			again += fmt.Sprintf("; inhale %s == %s", place, kept)
+		}
+		fmt.Fprintf(buf, "%sif (%s != null) { fold %s }\n", ind, r.vName, bundle)
+		reopen = append(reopen, fmt.Sprintf("%sif (%s != null) { %s }\n", ind, r.vName, again))
+	}
+	for _, r := range held {
 		g.emitForget(buf, ind, r, "")
 	}
+	buf.WriteString(strings.Join(reopen, ""))
 }
 
 // loopHeldPerms handles a loop whose body may make an indirect call. It returns, per visible Ref,
@@ -484,6 +507,10 @@ func (g *vipergen) loopHeldPerms(buf *bytes.Buffer, ind string, s *WhileStmt, re
 			continue
 		}
 		unless += fmt.Sprintf(" || %%s == %s", r.vName)
+		if cl := g.openRefClause(r.vName, r.sd); cl != "" {
+			taken[r.vName] = []string{cl}
+			continue
+		}
 		var res []string
 		if g.refUsesPredicate(r.sd) {
 			res = append(res, viperRefInvName(r.sd.Name)+"("+r.vName+")")
@@ -511,4 +538,30 @@ func (g *vipergen) loopHeldPerms(buf *bytes.Buffer, ind string, s *WhileStmt, re
 			}
 		}
 	}
+}
+
+// openRefPerm is the share a function has of a parameter whose bundle it opened at its start (see
+// autoUnfolded), or "" for any other variable.
+func (g *vipergen) openRefPerm(vName string) string {
+	if g.curFn == nil {
+		return ""
+	}
+	for _, p := range g.curFn.Params {
+		if g.refUnfoldedInScope[p.Name] && g.scopes[0][p.Name].vName == vName {
+			if p.Mode == ModeMut {
+				return "write"
+			}
+			return "1/2"
+		}
+	}
+	return ""
+}
+
+// openRefClause says what a loop takes along of an opened parameter: all that its bundle holds.
+func (g *vipergen) openRefClause(vName string, sd *StructDecl) string {
+	perm := g.openRefPerm(vName)
+	if perm == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s != null ==> %s", vName, strings.Join(g.bundleParts(sd, vName, perm), " && "))
 }
