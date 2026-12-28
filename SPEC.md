@@ -432,7 +432,8 @@ A value that depends on `@secret` data must not reach output, a public variable 
 - **`aion.mod` directives:**
   - `module <name>` — module identifier
   - `aion <ver>` — language version marker
-  - `certs auto|manual` — automatic `.aion/certs/` dependency proof caching (default `auto`)
+  - `certs auto|manual` — automatic `.aion/certs/` dependency proof caching (default `auto`); a certificate found there is never taken without proving its package again
+  - Other remembered results (proofs, passed tests, built programs) are in `AION_CACHE_DIR`, or else in the user's own cache folder. They are never read from the project, which may come from somebody else: a relative `AION_CACHE_DIR`, or one inside the module, turns them off. `aionc store clean` removes them
   - `caps strict` — enables `--strict-caps` for all commands in the module
   - `replace <prefix> => <path>` (or `replace <prefix> <path>`) — local path mapping
   - `require <module> <ref> [git_url]` — pinned Git dependency; `mod get`/`mod tidy` fetch over https only unless `--allow-git-protocol file,ssh,http` is given, and run git without the user's git config, hooks or credential helpers

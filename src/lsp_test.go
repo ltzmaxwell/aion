@@ -438,6 +438,7 @@ func TestLSPRealPackageLLM(t *testing.T) {
 }
 
 func TestLSPViperCodeLensAndExecuteCommand(t *testing.T) {
+	t.Setenv("AION_CACHE_DIR", t.TempDir()) // the made-up answers below must not reach the real cache
 	origExec := viperExecFn
 	defer func() { viperExecFn = origExec }()
 

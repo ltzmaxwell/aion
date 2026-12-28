@@ -47,26 +47,28 @@ func aionCompilerFingerprint() string {
 	return compilerFPVal
 }
 
-// resolveCacheRoot finds the persistent cache directory for a path:
-// AION_CACHE_DIR -> <mod.Root>/.aion -> <UserCacheDir>/aion -> <TempDir>/aion_cache.
+// resolveCacheRoot returns where results are remembered, or "" for nowhere: AION_CACHE_DIR, else
+// <UserCacheDir>/aion. Results never live inside the project, because anyone who can supply
+// project files could then supply "proven", or a program that is not the one in the source.
 func resolveCacheRoot(hintPath string) string {
-	if env := strings.TrimSpace(os.Getenv("AION_CACHE_DIR")); env != "" {
-		return env
-	}
-	if hintPath != "" {
-		if mod, ok := findAionMod(hintPath); ok {
-			return filepath.Join(mod.Root, ".aion")
+	root := strings.TrimSpace(os.Getenv("AION_CACHE_DIR"))
+	if root == "" {
+		uc, err := os.UserCacheDir()
+		if err != nil || uc == "" {
+			return ""
 		}
+		root = filepath.Join(uc, "aion")
 	}
-	if cwd, err := os.Getwd(); err == nil {
-		if mod, ok := findAionMod(cwd); ok {
-			return filepath.Join(mod.Root, ".aion")
-		}
+	if !filepath.IsAbs(root) {
+		return "" // it would follow the current directory, often the project itself
 	}
-	if ucd, err := os.UserCacheDir(); err == nil && ucd != "" {
-		return filepath.Join(ucd, "aion")
+	if hintPath == "" {
+		hintPath = "."
 	}
-	return filepath.Join(os.TempDir(), "aion_cache")
+	if mod, ok := findAionMod(hintPath); ok && pathInside(root, mod.Root) {
+		return ""
+	}
+	return root
 }
 
 // IncStore is Aion's definition-addressed persistent cache for Tier-1 proofs,
