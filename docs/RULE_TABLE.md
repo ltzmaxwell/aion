@@ -300,6 +300,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | try-option | yes | - | silent | silent | yes | refused | refused |
 | try-defer | yes | - | - | - | - | - | - |
 | try-in-closure | yes | - | silent | silent | refused | refused | refused |
+| try-in-closure-anywhere | yes | - | silent | silent | refused | refused | refused |
+| coalesce-in-deferred-closure | yes | - | silent | silent | refused | refused | refused |
 | coalesce-lazy | yes | - | part | part | yes | refused | refused |
 | coalesce-chain | yes | - | silent | silent | yes | refused | refused |
 | try-order | yes | - | - | - | - | - | - |
@@ -384,6 +386,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | with-name-in-lent-closure-receiver-from-field | yes | - | silent | silent | refused | refused | refused |
 | closure-copies-the-ref-not-the-object | yes | - | silent | yes | refused | refused | refused |
 | with-name-in-kept-closure | yes | - | - | - | - | - | - |
+| lent-closure-beside-coalesce | yes | - | silent | silent | refused | refused | refused |
 | closure-mut-param-refused | yes | - | - | - | - | - | - |
 | scoped-changes-outer | yes | - | silent | silent | refused | refused | refused |
 | scoped-calls-mut-method | yes | - | silent | silent | refused | refused | refused |

@@ -218,12 +218,12 @@ func injectPrelude(f *File) *Diagnostic {
 
 func exprHasTryOrCoalesce(e Expr) bool {
 	found := false
-	visitExpr(e, func(in Expr) {
+	visitOwnExpr(e, func(in Expr) {
 		switch in.(type) {
 		case *TryExpr, *CoalesceExpr:
 			found = true
 		}
-	}, nil)
+	})
 	return found
 }
 
@@ -300,6 +300,28 @@ func validateTryPositions(f *File) *Diagnostic {
 
 	var checkExpr func(file string, e Expr)
 	var checkStmts func(file string, stmts []Stmt)
+	// forbidOwn is forbidExpr for code that runs: a closure in there is checked on its own.
+	forbidOwn := func(file string, e Expr, try, coalesce func(sp Span)) {
+		visitOwnExpr(e, func(in Expr) {
+			switch x := in.(type) {
+			case *TryExpr:
+				try(x.Span)
+			case *CoalesceExpr:
+				if coalesce != nil {
+					coalesce(x.Span)
+				}
+			case *FnLitExpr:
+				checkStmts(file, x.Body)
+			}
+		})
+	}
+	forbidIn := func(file string, e Expr, where string) {
+		forbidOwn(file, e, func(sp Span) {
+			bad(file, sp, fmt.Sprintf("`?` cannot be used inside %s", where), "evaluate the fallible call in a normal statement before "+where)
+		}, func(sp Span) {
+			bad(file, sp, fmt.Sprintf("`??` cannot be used inside %s", where), "evaluate the fallback expression in a normal statement before "+where)
+		})
+	}
 
 	checkExpr = func(file string, e Expr) {
 		if e == nil || fail != nil {
@@ -311,16 +333,13 @@ func validateTryPositions(f *File) *Diagnostic {
 		case *BinaryExpr:
 			checkExpr(file, x.Left)
 			if x.Op == "&&" || x.Op == "||" || x.Op == "==>" {
-				visitExpr(x.Right, func(in Expr) {
-					if tx, ok := in.(*TryExpr); ok {
-						bad(file, tx.Span, fmt.Sprintf("`?` is not allowed on the right-hand side of `%s`", x.Op),
-							"evaluate the `?` expression in a statement inside an `if` branch instead")
-					}
-					if cx, ok := in.(*CoalesceExpr); ok {
-						bad(file, cx.Span, fmt.Sprintf("`??` is not allowed on the right-hand side of `%s`", x.Op),
-							"bind the `??` expression in a variable before the condition")
-					}
-				}, nil)
+				forbidOwn(file, x.Right, func(sp Span) {
+					bad(file, sp, fmt.Sprintf("`?` is not allowed on the right-hand side of `%s`", x.Op),
+						"evaluate the `?` expression in a statement inside an `if` branch instead")
+				}, func(sp Span) {
+					bad(file, sp, fmt.Sprintf("`??` is not allowed on the right-hand side of `%s`", x.Op),
+						"bind the `??` expression in a variable before the condition")
+				})
 			} else {
 				checkExpr(file, x.Right)
 			}
@@ -362,7 +381,7 @@ func validateTryPositions(f *File) *Diagnostic {
 								checkExpr(file, r)
 							}
 						default:
-							forbidExpr(file, pe, "a `mut` argument place")
+							forbidIn(file, pe, "a `mut` argument place")
 						}
 					}
 					checkMutPlace(a.Expr)
@@ -376,12 +395,12 @@ func validateTryPositions(f *File) *Diagnostic {
 			checkExpr(file, x.Left)
 			// Right side of `??` is lazy; `?` on RHS is allowed only if evaluated inside the None branch,
 			// which we disallow for now so hoisting never eagerly evaluates the fallback.
-			visitExpr(x.Right, func(in Expr) {
+			visitOwnExpr(x.Right, func(in Expr) {
 				if tx, ok := in.(*TryExpr); ok {
 					bad(file, tx.Span, "`?` is not allowed on the right-hand side of `??`",
 						"match the Option explicitly when the fallback itself can fail")
 				}
-			}, nil)
+			})
 			checkExpr(file, x.Right)
 		case *FnLitExpr:
 			checkStmts(file, x.Body)
@@ -426,7 +445,7 @@ func validateTryPositions(f *File) *Diagnostic {
 				checkStmts(file, s.Then)
 				checkStmts(file, s.Else)
 			case *WhileStmt:
-				forbidExpr(file, s.Cond, "a loop condition")
+				forbidIn(file, s.Cond, "a loop condition")
 				for _, inv := range s.Invariants {
 					forbidExpr(file, inv.Expr, "a loop invariant")
 				}
@@ -443,7 +462,7 @@ func validateTryPositions(f *File) *Diagnostic {
 				checkExpr(file, s.Expr)
 				for _, sc := range s.Cases {
 					for _, v := range sc.Values {
-						forbidExpr(file, v, "a switch case expression")
+						forbidIn(file, v, "a switch case expression")
 					}
 					checkStmts(file, sc.Body)
 				}
@@ -454,11 +473,11 @@ func validateTryPositions(f *File) *Diagnostic {
 					forbidExpr(file, in, "a ghost block")
 				}, nil)
 			case *DeferStmt:
-				visitStmts([]Stmt{s.Stmt}, func(in Expr) {
-					forbidExpr(file, in, "a defer statement")
+				stmtExprs([]Stmt{s.Stmt}, func(in Expr) {
+					forbidIn(file, in, "a defer statement")
 				}, nil)
 			case *WithStmt:
-				forbidExpr(file, s.Target, "a `with` target")
+				forbidIn(file, s.Target, "a `with` target")
 				checkStmts(file, s.Body)
 			}
 		}
@@ -490,12 +509,12 @@ func hoistTryAndCoalesce(f *File) {
 	if !fileHasTryOrCoalesce(f) {
 		return
 	}
-	h := &tryHoister{taken: map[string]bool{}}
+	h := &tryHoister{taken: map[string]bool{}, fns: map[string]*FnDecl{}}
 	for _, nm := range typeNames(f) {
 		h.taken[nm] = true
 	}
 	for _, fn := range f.Funcs {
-		h.taken[fn.Name] = true
+		h.taken[fn.Name], h.fns[fn.Name] = true, fn
 		r := &nameResolver{}
 		r.push()
 		for i := range fn.Params {
@@ -515,6 +534,7 @@ func hoistTryAndCoalesce(f *File) {
 }
 
 type tryHoister struct {
+	fns       map[string]*FnDecl
 	taken     map[string]bool
 	exprTypes map[Expr]TypeRef // optional: populated during late lowering inside None arms (M3)
 	seq       int
@@ -593,6 +613,7 @@ func (h *tryHoister) stmt(st Stmt) []Stmt {
 		s.Then = h.block(s.Then)
 		s.Else = h.block(s.Else)
 	case *WhileStmt:
+		h.hoistClosuresInExpr(s.Cond)
 		s.Body = h.block(s.Body)
 	case *MatchStmt:
 		s.Expr = h.hoistSub(s.Expr, &pre)
@@ -602,12 +623,18 @@ func (h *tryHoister) stmt(st Stmt) []Stmt {
 	case *SwitchStmt:
 		s.Expr = h.hoistSub(s.Expr, &pre)
 		for i := range s.Cases {
+			for _, v := range s.Cases[i].Values {
+				h.hoistClosuresInExpr(v)
+			}
 			s.Cases[i].Body = h.block(s.Cases[i].Body)
 		}
 	case *RegionStmt:
 		s.Body = h.block(s.Body)
 	case *WithStmt:
+		h.hoistClosuresInExpr(s.Target)
 		s.Body = h.block(s.Body)
+	case *DeferStmt:
+		stmtExprs([]Stmt{s.Stmt}, h.hoistClosuresInExpr, nil)
 	}
 	return append(pre, st)
 }
@@ -648,6 +675,14 @@ func (h *tryHoister) isTrivialPure(e Expr) bool {
 		return (x.Op == "-" || x.Op == "+") && h.isTrivialPure(x.X)
 	}
 	return false
+}
+
+// lends reports whether argument i of callee goes to a `scoped func` parameter.
+func (h *tryHoister) lends(callee string, i int) bool {
+	if fn := h.fns[callee]; fn != nil && fn.Recv == nil {
+		return i < len(fn.Params) && fn.Params[i].Type.Scoped
+	}
+	return strings.Contains(callee, ".") && methodsLend(h.fns, callee, i)
 }
 
 func (h *tryHoister) recordExprType(id *IdentExpr, orig Expr) {
@@ -833,6 +868,9 @@ func (h *tryHoister) hoistSub(e Expr, pre *[]Stmt) Expr {
 			}
 			x.Args[i].Expr = h.hoistSub(x.Args[i].Expr, pre)
 			if i < lastTry {
+				if lit, ok := x.Args[i].Expr.(*FnLitExpr); ok && h.lends(x.Callee, i) {
+					lit.Scoped = true // it still cannot outlive the call, so it may use a `with` name
+				}
 				x.Args[i].Expr = h.forceTempIfComplex(x.Args[i].Expr, pre)
 			}
 		}
@@ -851,8 +889,9 @@ func lowerTry(f *File) *Diagnostic {
 	for _, nm := range typeNames(f) {
 		taken[nm] = true
 	}
+	fns := map[string]*FnDecl{}
 	for _, fn := range f.Funcs {
-		taken[fn.Name] = true
+		taken[fn.Name], fns[fn.Name] = true, fn
 		r := &nameResolver{}
 		r.push()
 		for i := range fn.Params {
@@ -868,7 +907,7 @@ func lowerTry(f *File) *Diagnostic {
 		enums:   map[string]*EnumDecl{},
 		structs: map[string]*StructDecl{},
 		taken:   taken,
-		hoister: &tryHoister{taken: taken, exprTypes: f.ExprTypes},
+		hoister: &tryHoister{taken: taken, fns: fns, exprTypes: f.ExprTypes},
 	}
 	for _, ed := range f.Enums {
 		if len(ed.TypeParams) == 0 {
@@ -1150,50 +1189,58 @@ func (lt *tryLowerer) lowerBlockTop(stmts []Stmt, retEd *EnumDecl, file string, 
 }
 
 func (lt *tryLowerer) lowerNested(st Stmt, retEd *EnumDecl, file string) {
+	closures := func(e Expr) { lt.lowerClosuresInExpr(e, file) }
 	switch s := st.(type) {
 	case *VarDeclStmt:
-		lt.lowerClosuresInExpr(s.Init, file)
+		closures(s.Init)
 	case *MultiVarDeclStmt:
-		lt.lowerClosuresInExpr(s.Init, file)
+		closures(s.Init)
 	case *MultiAssignStmt:
-		lt.lowerClosuresInExpr(s.Init, file)
+		closures(s.Init)
 	case *AssignStmt:
-		lt.lowerClosuresInExpr(s.Value, file)
+		closures(s.Value)
 	case *FieldAssignStmt:
-		lt.lowerClosuresInExpr(s.Value, file)
+		closures(s.Value)
 	case *IndexAssignStmt:
-		lt.lowerClosuresInExpr(s.Index, file)
+		closures(s.Index)
 		for _, r := range s.Rest {
-			lt.lowerClosuresInExpr(r, file)
+			closures(r)
 		}
-		lt.lowerClosuresInExpr(s.Value, file)
+		closures(s.Value)
 	case *ReturnStmt:
-		lt.lowerClosuresInExpr(s.Value, file)
+		closures(s.Value)
 		for _, v := range s.Values {
-			lt.lowerClosuresInExpr(v, file)
+			closures(v)
 		}
 	case *ExprStmt:
-		lt.lowerClosuresInExpr(s.Expr, file)
+		closures(s.Expr)
 	case *IfStmt:
-		lt.lowerClosuresInExpr(s.Cond, file)
+		closures(s.Cond)
 		s.Then = lt.lowerBlock(s.Then, retEd, file)
 		s.Else = lt.lowerBlock(s.Else, retEd, file)
 	case *WhileStmt:
+		closures(s.Cond)
 		s.Body = lt.lowerBlock(s.Body, retEd, file)
 	case *MatchStmt:
-		lt.lowerClosuresInExpr(s.Expr, file)
+		closures(s.Expr)
 		for i := range s.Arms {
 			s.Arms[i].Body = lt.lowerBlock(s.Arms[i].Body, retEd, file)
 		}
 	case *SwitchStmt:
-		lt.lowerClosuresInExpr(s.Expr, file)
+		closures(s.Expr)
 		for i := range s.Cases {
+			for _, v := range s.Cases[i].Values {
+				closures(v)
+			}
 			s.Cases[i].Body = lt.lowerBlock(s.Cases[i].Body, retEd, file)
 		}
 	case *RegionStmt:
 		s.Body = lt.lowerBlock(s.Body, retEd, file)
 	case *WithStmt:
+		closures(s.Target)
 		s.Body = lt.lowerBlock(s.Body, retEd, file)
+	case *DeferStmt:
+		stmtExprs([]Stmt{s.Stmt}, closures, nil)
 	}
 }
 

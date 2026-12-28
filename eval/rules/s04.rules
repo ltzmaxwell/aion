@@ -992,6 +992,46 @@ func f(n i64) i64 {
 > f(4) = 3
 > f(5) = -1
 
+== try-in-closure-anywhere
+: The body of a closure in such a place is not part of it
+func odd(n i64) Option[i64] {
+    if n % 2 == 1 { return Option[i64].Some(n) }
+    return Option[i64].None
+}
+func f(n i64) i64 {
+    var t i64 = 0
+    if true && func() i64 { return odd(n) ?? 5 }() == 5 { t = 1 }
+    for t < func() i64 { return odd(n) ?? 4 }() { t++ }
+    switch t {
+    case func() i64 { return odd(n) ?? 4 }():
+        t += 10
+    }
+    return odd(n + 1) ?? func() i64 { return (odd(n) ?? 100) + t }()
+}
+> f(3) = 16
+> f(5) = 20
+> f(2) = 3
+
+== coalesce-in-deferred-closure
+: The body of a closure in such a place is not part of it
+func odd(n i64) Option[i64] {
+    if n % 2 == 1 { return Option[i64].Some(n) }
+    return Option[i64].None
+}
+func f(n i64) i64 {
+    var log []i64 = []i64{}
+    func() {
+        defer func() {
+            x := odd(n) ?? 7
+            push(mut log, x)
+        }()
+        push(mut log, 1)
+    }()
+    return log[0] * 10 + log[1]
+}
+> f(3) = 13
+> f(2) = 17
+
 == coalesce-lazy
 : **`o ?? d`** is `v` when
 func odd(n i64) Option[i64] {

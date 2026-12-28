@@ -705,7 +705,25 @@ func visitExpr(e Expr, f func(Expr), fs func(Stmt)) {
 		return
 	}
 	f(e)
-	sub := func(x Expr) { visitExpr(x, f, fs) }
+	if fl, ok := e.(*FnLitExpr); ok {
+		visitStmts(fl.Body, f, fs)
+		return
+	}
+	exprParts(e, func(x Expr) { visitExpr(x, f, fs) })
+}
+
+// visitOwnExpr is visitExpr that stays out of the bodies of closures: a `?` or
+// `??` in there belongs to the closure, not to the place where it stands.
+func visitOwnExpr(e Expr, f func(Expr)) {
+	if e == nil {
+		return
+	}
+	f(e)
+	exprParts(e, func(x Expr) { visitOwnExpr(x, f) })
+}
+
+// exprParts calls sub on the expressions directly below e; a closure has none.
+func exprParts(e Expr, sub func(Expr)) {
 	switch ex := e.(type) {
 	case *UnaryExpr:
 		sub(ex.X)
@@ -740,14 +758,16 @@ func visitExpr(e Expr, f func(Expr), fs func(Stmt)) {
 		sub(ex.Collection)
 		sub(ex.Where)
 		sub(ex.Body)
-	case *FnLitExpr:
-		visitStmts(ex.Body, f, fs)
 	}
 }
 
 // visitStmts walks every statement and expression below stmts in source order.
 func visitStmts(stmts []Stmt, f func(Expr), fs func(Stmt)) {
-	sub := func(x Expr) { visitExpr(x, f, fs) }
+	stmtExprs(stmts, func(x Expr) { visitExpr(x, f, fs) }, fs)
+}
+
+// stmtExprs calls sub on each expression that stands in stmts, not on the ones below it.
+func stmtExprs(stmts []Stmt, sub func(Expr), fs func(Stmt)) {
 	for _, st := range stmts {
 		if st == nil {
 			continue
@@ -781,8 +801,8 @@ func visitStmts(stmts []Stmt, f func(Expr), fs func(Stmt)) {
 			sub(s.Expr)
 		case *IfStmt:
 			sub(s.Cond)
-			visitStmts(s.Then, f, fs)
-			visitStmts(s.Else, f, fs)
+			stmtExprs(s.Then, sub, fs)
+			stmtExprs(s.Else, sub, fs)
 		case *WhileStmt:
 			sub(s.Cond)
 			for _, c := range s.Invariants {
@@ -791,11 +811,11 @@ func visitStmts(stmts []Stmt, f func(Expr), fs func(Stmt)) {
 			for _, c := range s.Decreases {
 				sub(c.Expr)
 			}
-			visitStmts(s.Body, f, fs)
+			stmtExprs(s.Body, sub, fs)
 		case *MatchStmt:
 			sub(s.Expr)
 			for _, arm := range s.Arms {
-				visitStmts(arm.Body, f, fs)
+				stmtExprs(arm.Body, sub, fs)
 			}
 		case *SwitchStmt:
 			sub(s.Expr)
@@ -803,17 +823,17 @@ func visitStmts(stmts []Stmt, f func(Expr), fs func(Stmt)) {
 				for _, v := range sc.Values {
 					sub(v)
 				}
-				visitStmts(sc.Body, f, fs)
+				stmtExprs(sc.Body, sub, fs)
 			}
 		case *RegionStmt:
-			visitStmts(s.Body, f, fs)
+			stmtExprs(s.Body, sub, fs)
 		case *GhostBlockStmt:
-			visitStmts(s.Body, f, fs)
+			stmtExprs(s.Body, sub, fs)
 		case *DeferStmt:
-			visitStmts([]Stmt{s.Stmt}, f, fs)
+			stmtExprs([]Stmt{s.Stmt}, sub, fs)
 		case *WithStmt:
 			sub(s.Target)
-			visitStmts(s.Body, f, fs)
+			stmtExprs(s.Body, sub, fs)
 		}
 	}
 }

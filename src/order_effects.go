@@ -450,12 +450,17 @@ func (o *orderer) lentParam(x *CallExpr, i int) bool {
 	if member == "" {
 		return false
 	}
-	short, found := x.Callee[strings.LastIndexByte(x.Callee, '.'):], false
-	for nm, fn := range o.fns {
+	return methodsLend(o.fns, x.Callee, i)
+}
+
+// methodsLend reports whether every method that callee could name has a `scoped func` parameter i.
+func methodsLend(fns map[string]*FnDecl, callee string, i int) (found bool) {
+	short := callee[strings.LastIndexByte(callee, '.'):]
+	for nm, fn := range fns {
 		if fn.Recv == nil || !strings.HasSuffix(nm, short) {
 			continue
 		}
-		if !lent(fn, i+1) {
+		if i+1 >= len(fn.Params) || !fn.Params[i+1].Type.Scoped {
 			return false
 		}
 		found = true
