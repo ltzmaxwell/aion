@@ -217,7 +217,7 @@ Supported assignment targets (binding MUST be mutable `var` or `mut` param, othe
 - **`o ?? d`** is `v` when the `Option[T]` `o` is `Some(v)`, and `d` when it is `None`; `d` is computed only then, and must fit `T` (§4.3). A `Result` on the left is refused, since its error would be lost.
   - `a ?? b ?? 0` is `a ?? (b ?? 0)`. Every other operator but `==>` binds tighter: `a ?? 1 + 2` is `a ?? (1 + 2)`, and `a ?? 1 == 2` is `a ?? (1 == 2)`.
 - Both keep the order of §3.5: what stands to the left is computed before, what stands to the right after, or not at all when `?` returns.
-- **Not allowed** (`E200_TYPE_ERROR`): in a contract, `invariant`, `decreases`, `proof_assert` or ghost code, in a loop condition, a `case` value, a `defer` or a `with` target, to the right of `&&`, `||` or `==>`, and a `?` to the right of `??`. Compute the value in a statement before.
+- **Not allowed** (`E200_TYPE_ERROR`): in a contract, `invariant`, `decreases`, `proof_assert` or ghost code, in a loop condition, a `case` value, a `defer` or a `with` target, to the right of `&&`, `||` or `==>`, and a `?` to the right of `??`. Compute the value in a statement before. The body of a closure in such a place is not part of it, except in contracts and ghost code.
 
 ---
 

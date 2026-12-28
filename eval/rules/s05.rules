@@ -636,6 +636,27 @@ func main() i64 {
 }
 > refused E105_SCOPED_ESCAPE
 
+== lent-closure-beside-coalesce
+: `scoped func(...)` parameters accept stack-allocated callbacks
+type T struct { N i64 }
+func apply(g scoped func(i64) i64, k i64) i64 { return g(k) }
+func (t T) Use(g scoped func(i64) i64, k i64) i64 { return g(k) + t.N }
+func f(n i64) i64 {
+    var xs []i64 = []i64{n, 2}
+    var o Option[i64] = Option[i64].None
+    if n > 1 { o = Option[i64].Some(n) }
+    t := T{N: 100}
+    var sum i64 = 0
+    with mut w := xs[0] {
+        w = func(x i64) i64 { return w + x }(o ?? 7)
+        w += apply(func(x i64) i64 { return w * x }, o ?? 2)
+        sum = o ?? t.Use(func(x i64) i64 { return w + x }, o ?? 1)
+    }
+    return sum
+}
+> f(1) = 125
+> f(2) = 2
+
 == closure-mut-param-refused
 : A closure's own parameters cannot be `mut` or `move`
 func main() i64 {
