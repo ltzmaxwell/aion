@@ -90,6 +90,10 @@ func parseFile(path, src string) (*File, *Diagnostic) {
 			}
 			impName := filepath.Base(pathTok.Text)
 			p.imports[impName] = true
+			if i := slices.IndexFunc(f.Imports, func(m Import) bool { return m.Name == impName }); i >= 0 {
+				return nil, p.fail(pathTok.Span, "E307_PKG_INVALID", fmt.Sprintf(
+					"package %q is already imported on line %d", impName, f.Imports[i].PathSpan.Line))
+			}
 			f.Imports = append(f.Imports, Import{Path: pathTok.Text, Name: impName, Span: kw.Span, PathSpan: pathTok.Span})
 			if !group {
 				break

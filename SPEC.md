@@ -427,6 +427,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
   - Module-prefixed paths resolve via `aion.mod` `replace <prefix> => <path>`; the part below a `std/`, `replace` or module prefix may not contain `.` or `..` segments (`E307_PKG_INVALID`).
   - Code of a fetched module (in the package cache) resolves imports only inside its own snapshot or to locked packages: absolute imports, paths leaving the snapshot (also via symlinks) and its own `replace` directives are refused or ignored.
   - Cyclic imports are rejected with `E307_PKG_CYCLE`.
+  - One file may import a package name only once (`E307_PKG_INVALID`), as in Go.
 - **Names of another package:** Functions, constants and types of an imported package are written with the package name: `pkg.Fn(...)`, `pkg.Const`, `pkg.Type`, `pkg.Type{...}`, `pkg.Enum.Case`. The last word of the import path is the package name. A type of another package without it is rejected (`E318_TYPE_NEEDS_PACKAGE`).
   - Two packages in one program may define types with the same name; they are different types. A package cannot give its own type the name of a package it uses (`E312_TYPE_NAME_CLASH`).
   - `Option[T]`, `Result[T, E]`, `Unit` and `Weak[T]` are built in and need no import. `result.Option` and `result.Result` of `std/result` are the same types. A package may define its own type with one of these names; there the bare name means its own type, and the program is rejected (`E312_TYPE_NAME_CLASH`) when a package it imports uses the built-in one. The same holds for its own function named `Weak`.
