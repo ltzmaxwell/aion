@@ -3677,6 +3677,7 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			g.tempSeq++
 			envVar := fmt.Sprintf("_senv_%d", g.tempSeq)
 			var inits []string
+			var rcFields []rcTemp
 			for _, capInfo := range ex.Captures {
 				v := g.find(capInfo.Name)
 				if v == nil {
@@ -3688,10 +3689,21 @@ func (g *cgen) exprText(e Expr) (string, string) {
 					src = v.addr()
 				} else {
 					g.captureRule(ex, v)
+					cty := g.valTy(capInfo.Ty)
+					if g.isManagedRC(cty) {
+						rcFields = append(rcFields, rcTemp{name: envVar + "." + cIdent(capInfo.Name), ty: cty})
+					}
 				}
 				inits = append(inits, fmt.Sprintf(".%s = %s", cIdent(capInfo.Name), src))
 			}
 			fmt.Fprintf(&g.stmtPre, "AionClosEnv_%d %s = { %s };\n", cid, envVar, strings.Join(inits, ", "))
+			for _, rf := range rcFields {
+				fmt.Fprintf(&g.stmtPre, "%s;\n", g.rcInc(rf.name, rf.ty))
+				if len(g.scopes) > 0 {
+					sc := g.scopes[len(g.scopes)-1]
+					sc.ownedRC = append(sc.ownedRC, rf)
+				}
+			}
 			return fmt.Sprintf("((%s){ aion_clos_fn_%d, (void*)&%s, NULL, NULL })", cname, cid, envVar), fnTy
 		}
 		var cargs []string
@@ -4450,13 +4462,15 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		g.tempSeq++
 		vtmp := fmt.Sprintf("_mv_%d", g.tempSeq)
 		fmt.Fprintf(&g.stmtPre, "int64_t %s = %s;\n", vtmp, g.val(vc, vct, "i64"))
-		var mc string
-		if addr, ty, ok := g.lvalueAddr(ex.Args[0].Expr); ok && ty == "idmap" {
+		var mc, addr, ty string
+		var ok bool
+		near := g.collectAround(func() { addr, ty, ok = g.lvalueAddr(ex.Args[0].Expr) })
+		if ok && ty == "idmap" {
 			mc = fmt.Sprintf("AionIdMap_cow(%s)", addr)
 		} else {
 			mc, _ = argv(0)
 		}
-		return fmt.Sprintf("AionIdMap_put(%s, %s, aion_ref_%s_dec_void, %s)", mc, ktmp, strings.TrimPrefix(kct, "ref:"), vtmp), "i64"
+		return g.afterBuiltin(ex, fmt.Sprintf("AionIdMap_put(%s, %s, aion_ref_%s_dec_void, %s)", mc, ktmp, strings.TrimPrefix(kct, "ref:"), vtmp), near), "i64"
 	case "make_map_str_i64":
 		return g.hoistTemp("AionMapStrI64_new()", "map:str:i64"), "map:str:i64"
 	case "make_map_str_str":

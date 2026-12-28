@@ -2376,9 +2376,6 @@ func (g *gnogen) call(ex *CallExpr) string {
 				return g.emitIntCast(e, s, kind, "u64") // Go refuses uint64(-1)
 			}
 			sum := fmt.Sprintf("(%s %s %s)", bits(ex.Args[0].Expr), op, bits(ex.Args[1].Expr))
-			if g.exprValKind(ex.Args[0].Expr) == "u64" {
-				return sum
-			}
 			return "int64" + sum
 		}
 	case "len":
@@ -2934,11 +2931,6 @@ func (g *gnogen) exprType(e Expr) TypeRef {
 				return g.exprType(ex.Args[0].Expr)
 			}
 		case "wrap_add", "wrap_sub", "wrap_mul":
-			if len(ex.Args) >= 1 {
-				if g.exprValKind(ex.Args[0].Expr) == "u64" {
-					return TypeRef{Name: "u64"}
-				}
-			}
 			return TypeRef{Name: "i64"}
 		case "old":
 			if len(ex.Args) == 1 {

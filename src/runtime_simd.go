@@ -681,7 +681,7 @@ static inline AionI32x4 aion_simd_mul_i32x4(AionI32x4 a, AionI32x4 b) {
 
 static inline int64_t aion_simd_hsum_i32x4(AionI32x4 v) {
 #ifdef AION_SIMD_NEON
-    return (int64_t)vaddvq_s32(v);
+    return (int64_t)vaddlvq_s32(v);
 #else
     int32_t tmp[4];
     aion_simd_raw_store_i32x4(tmp, v);

@@ -2979,7 +2979,7 @@ func (c *Checker) collectClosureCaptures(fl *FnLitExpr, outer map[string]*varInf
 	}
 	var caps []CaptureInfo
 	for _, nm := range names {
-		caps = append(caps, CaptureInfo{Name: nm, Ty: outer[nm].ty, ByRef: mutated[nm]})
+		caps = append(caps, CaptureInfo{Name: nm, Ty: outer[nm].ty, ByRef: mutated[nm], MutRef: outer[nm].isMutRefParam})
 	}
 	return caps
 }
@@ -2994,12 +2994,16 @@ func (c *Checker) checkDeferStmtValid(st Stmt) *Diagnostic {
 		if found != nil || name == "" || name == "_" {
 			return
 		}
-		if vi, ok := c.vars[name]; ok && vi.scopeDepth > 1 {
+		if vi, ok := c.vars[name]; ok && (vi.scopeDepth > 1 || vi.scopedProj) {
+			msg := fmt.Sprintf("defer statement cannot reference block-scoped variable %q declared inside a nested block", name)
+			if vi.scopedProj {
+				msg = fmt.Sprintf("defer statement cannot reference `with` projection %q, which ends before the function returns", name)
+			}
 			found = &Diagnostic{
 				ErrorCode:     "E200_TYPE_ERROR",
 				File:          c.file,
 				Span:          sp,
-				Message:       fmt.Sprintf("defer statement cannot reference block-scoped variable %q declared inside a nested block", name),
+				Message:       msg,
 				SuggestedEdit: fmt.Sprintf("declare %q in function top-level scope so it remains in scope when defer runs on return", name),
 			}
 		}
@@ -4004,7 +4008,14 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if rootVar != nil && rootVar.scopeDepth < projDepth {
 			projDepth = rootVar.scopeDepth
 		}
-		wv := &varInfo{ty: boundTy, mutable: s.IsMut, scopedProj: true, projRoot: root, scopeDepth: projDepth}
+		wv := &varInfo{
+			ty:            boundTy,
+			mutable:       s.IsMut,
+			isMutRefParam: s.IsMut && boundTy.Name == "Ref",
+			scopedProj:    true,
+			projRoot:      root,
+			scopeDepth:    projDepth,
+		}
 		wv.capturesCap = !isMutex && targetTy.CapCapture
 		if _, direct := s.Target.(*IdentExpr); direct && rootVar != nil {
 			wv.capFixed = rootVar.capFixed
