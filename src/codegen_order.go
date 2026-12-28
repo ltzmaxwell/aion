@@ -756,7 +756,7 @@ func (g *cgen) pinBuiltinArgs(ex *CallExpr) func() {
 
 // resetOrder starts the per-function facts for a function or closure body.
 func (g *cgen) resetOrder(params []Param, body []Stmt) {
-	g.pins, g.fxMemo, g.refCaptured = nil, nil, refCapturedNames(body)
+	g.pins, g.fxMemo, g.refCaptured, g.cowKnownUnique = nil, nil, refCapturedNames(body), nil
 	g.localNames = runtimeDecls(body)
 	for _, p := range params {
 		g.localNames[p.Name] = true

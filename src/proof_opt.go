@@ -40,6 +40,8 @@ type ProofElisionStats struct {
 	StructRulesKept   int `json:"struct_rules_kept,omitempty"`
 	SimdElided        int `json:"simd_elided,omitempty"`
 	SimdKept          int `json:"simd_kept,omitempty"`
+	CowElided         int `json:"cow_elided,omitempty"`
+	CowKept           int `json:"cow_kept,omitempty"`
 }
 
 func (s ProofElisionStats) TotalElided() int {
@@ -103,6 +105,9 @@ func formatElisionReport(stats ProofElisionStats, asJSON bool) string {
 	}
 	if n := stats.SimdElided + stats.SimdKept; n > 0 {
 		extra += fmt.Sprintf(" simd=%d/%d", stats.SimdElided, n)
+	}
+	if n := stats.CowElided + stats.CowKept; n > 0 {
+		extra += fmt.Sprintf(" cow=%d/%d", stats.CowElided, n)
 	}
 	return fmt.Sprintf("proof_opt: bounds=%d/%d overflow=%d/%d divmod=%d/%d invariants=%d/%d%s (total_elided=%d)",
 		stats.BoundsElided, stats.BoundsElided+stats.BoundsKept,

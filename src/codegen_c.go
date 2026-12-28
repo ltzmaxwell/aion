@@ -828,9 +828,11 @@ type cgen struct {
 	cnames         map[string]int   // times each name was declared in the C function being emitted
 	paramVars      map[string]*cvar // parameters of the function being emitted
 	alwaysGhost    map[string]bool
-	refCaptured    map[string]bool // variables a closure of this function holds by reference
-	localNames     map[string]bool // every parameter and local of the function
-	pins           map[Expr]cval   // operands already evaluated in source order
+	refCaptured     map[string]bool // variables a closure of this function holds by reference
+	localNames      map[string]bool // every parameter and local of the function
+	pins            map[Expr]cval   // operands already evaluated in source order
+	usesConcurrency bool            // true if unit uses Spawn/Chan/Mutex/threads
+	cowKnownUnique  map[string]bool // slice vars provably unique (rc==1, non-null, non-mmap) at current point
 	fxMemo         map[Expr]cfx    // per function
 	ioFns          map[string]bool // functions that do I/O, locking or an unknown call
 	wrFns          map[string]bool // functions that may change memory reached through a Ref
@@ -1125,9 +1127,10 @@ func genCSplit(f *File) (string, string, error) {
 		funcs:    make(map[string]*FnDecl),
 		elisions: f.Elisions,
 		meaning:  m,
-		mainPath: f.Path,
-		rules:    rulesOf(f),
-		sandbox:  f.Sandbox,
+		mainPath:        f.Path,
+		rules:           rulesOf(f),
+		sandbox:         f.Sandbox,
+		usesConcurrency: unitUsesConcurrency(f),
 	}
 	var concreteStructs []*StructDecl
 	for _, sd := range f.Structs {
@@ -2603,6 +2606,9 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	g.preSnapshotRCs = nil
 	g.cnames, g.paramVars, g.alwaysGhost = nil, nil, alwaysGhostVars(fn)
 	g.resetOrder(fn.Params, fn.Body)
+	if !noProofOptFlag {
+		g.cowKnownUnique = computeUniqueLocalSlices(fn)
+	}
 	g.fnRules = g.rules.of(fn)
 	g.scanDefers(fn.Body)
 	fm := g.meaning.Fns[fn]
@@ -2962,14 +2968,23 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				}
 				// Sequence index and value evaluation strictly BEFORE CoW on the target slice
 				// so mutating `s.Base` inside `s.Index` or `s.Value` cannot UAF the CoW handle.
+				cowExpr := fmt.Sprintf("%s_cow(%s)", cType(bt), addr)
+				if !noProofOptFlag && g.cowKnownUnique[s.Base] {
+					cowExpr = g.find(s.Base).ref()
+					if g.elisions != nil {
+						g.elisions.Stats.CowElided++
+					}
+				} else if g.elisions != nil {
+					g.elisions.Stats.CowKept++
+				}
 				if bt == "slice:u8" {
 					g.flushPre(indent)
-					fmt.Fprintf(buf, "%s{ int64_t _ix = %s; uint8_t _iv = (uint8_t)%s; AionSliceU8%s(AionSliceU8_cow(%s), _ix, _iv); }\n", indent, idx, g.val(vc, vt, "i64"), setFn, addr)
+					fmt.Fprintf(buf, "%s{ int64_t _ix = %s; uint8_t _iv = (uint8_t)%s; AionSliceU8%s(%s, _ix, _iv); }\n", indent, idx, g.val(vc, vt, "i64"), setFn, cowExpr)
 				} else {
 					et := g.sliceElemValTy(bt)
 					vcv := g.coerce(vc, vt, et)
 					g.flushPre(indent)
-					fmt.Fprintf(buf, "%s{ int64_t _ix = %s; %s _iv = %s; %s%s(%s_cow(%s), _ix, _iv); }\n", indent, idx, cType(et), vcv, cType(bt), setFn, cType(bt), addr)
+					fmt.Fprintf(buf, "%s{ int64_t _ix = %s; %s _iv = %s; %s%s(%s, _ix, _iv); }\n", indent, idx, cType(et), vcv, cType(bt), setFn, cowExpr)
 				}
 				g.flushTemps(indent)
 				break
@@ -3024,17 +3039,33 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				fmt.Fprintf(buf, "%sif (!(%s)) %s;\n", indent, g.val(ic, it, it), formatCheckFailC(pair[0].Kind, pair[0].Span.Line))
 				g.flushTemps(indent)
 			}
+			hoistedCows := g.loopCowHoistTargets(s)
 			c, t := g.expr(s.Cond)
-			if len(g.stmtTemps) > 0 || g.stmtPre.Len() > 0 {
+			condC := g.val(c, t, t)
+			doWhileHoist := len(hoistedCows) > 0 && len(g.stmtTemps) == 0 && g.stmtPre.Len() == 0 && g.exprIsNonTrappingForLICM(s.Cond)
+			loopIndent := indent
+			if doWhileHoist {
+				fmt.Fprintf(buf, "%sif (%s) {\n", indent, condC)
+				for _, nm := range hoistedCows {
+					v := g.find(nm)
+					fmt.Fprintf(buf, "%s    (void)%s_cow(%s);\n", indent, cType(v.ty), v.addr())
+					if g.cowKnownUnique == nil {
+						g.cowKnownUnique = map[string]bool{}
+					}
+					g.cowKnownUnique[nm] = true
+				}
+				fmt.Fprintf(buf, "%s    do {\n", indent)
+				loopIndent = indent + "    "
+			} else if len(g.stmtTemps) > 0 || g.stmtPre.Len() > 0 {
 				fmt.Fprintf(buf, "%swhile (1) {\n", indent)
 				g.flushPre(indent + "    ")
 				g.tempSeq++
 				cv := fmt.Sprintf("_wcond_%d", g.tempSeq)
-				fmt.Fprintf(buf, "%s    int %s = (%s) ? 1 : 0;\n", indent, cv, g.val(c, t, t))
+				fmt.Fprintf(buf, "%s    int %s = (%s) ? 1 : 0;\n", indent, cv, condC)
 				g.flushTemps(indent + "    ")
 				fmt.Fprintf(buf, "%s    if (!%s) break;\n", indent, cv)
 			} else {
-				fmt.Fprintf(buf, "%swhile (%s) {\n", indent, g.val(c, t, t))
+				fmt.Fprintf(buf, "%swhile (%s) {\n", indent, condC)
 			}
 			g.openLoopDefers(s)
 			g.tempSeq++
@@ -3043,11 +3074,11 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			contTarget := &ctrlTarget{scopeIdx: len(g.scopes), label: fmt.Sprintf("__aion_cont_%d", loopID)}
 			g.breakTargets = append(g.breakTargets, breakTarget)
 			g.contTargets = append(g.contTargets, contTarget)
-			g.block(s.Body, indent+"    ", arena, true)
+			g.block(s.Body, loopIndent+"    ", arena, true)
 			g.breakTargets = g.breakTargets[:len(g.breakTargets)-1]
 			g.contTargets = g.contTargets[:len(g.contTargets)-1]
 			if contTarget.used {
-				fmt.Fprintf(buf, "%s    %s: ;\n", indent, contTarget.label)
+				fmt.Fprintf(buf, "%s    %s: ;\n", loopIndent, contTarget.label)
 			}
 			for invIdx, inv := range s.Invariants {
 				k := invKey{stmt: s, idx: invIdx}
@@ -3069,14 +3100,22 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 					g.elisions.Stats.InvariantsKept++
 				}
 				ic, it := g.expr(inv.Expr)
-				g.flushPre(indent + "    ")
-				fmt.Fprintf(buf, "%s    if (!(%s)) %s;\n", indent, g.val(ic, it, it), formatCheckFailC(pair[1].Kind, pair[1].Span.Line))
-				g.flushTemps(indent + "    ")
+				g.flushPre(loopIndent + "    ")
+				fmt.Fprintf(buf, "%s    if (!(%s)) %s;\n", loopIndent, g.val(ic, it, it), formatCheckFailC(pair[1].Kind, pair[1].Span.Line))
+				g.flushTemps(loopIndent + "    ")
 			}
 			if bl, ok := s.Cond.(*BoolLitExpr); ok && bl.Val && !g.stmtsNeedTrace(s.Body) {
-				fmt.Fprintf(buf, "#if defined(__GNUC__) || defined(__clang__)\n%s    __asm__ volatile(\"\");\n#endif\n", indent)
+				fmt.Fprintf(buf, "#if defined(__GNUC__) || defined(__clang__)\n%s    __asm__ volatile(\"\");\n#endif\n", loopIndent)
 			}
-			fmt.Fprintf(buf, "%s}\n", indent)
+			if doWhileHoist {
+				fmt.Fprintf(buf, "%s} while (%s);\n", loopIndent, condC)
+				fmt.Fprintf(buf, "%s}\n", indent)
+				for _, nm := range hoistedCows {
+					delete(g.cowKnownUnique, nm)
+				}
+			} else {
+				fmt.Fprintf(buf, "%s}\n", indent)
+			}
 			if breakTarget.used {
 				fmt.Fprintf(buf, "%s%s: ;\n", indent, breakTarget.label)
 			}
