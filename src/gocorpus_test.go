@@ -35,6 +35,7 @@ var decidedStops = map[string]string{
 var decidedResults = map[string]string{
 	"complit.go":              "§5.1: objects that refer to each other in a ring are never freed",
 	"fixedbugs/issue18906.go": "§5.3: a slice of an array is a copy",
+	"fixedbugs/issue21687.go": "§3.5: `x.f += v` reads `x.f` before `v`, and §4.3: finds `x` after it",
 	"ken/slicearray.go":       "§2.2: a slice has the capacity of its own storage",
 	"ken/sliceslice.go":       "§2.2: a slice has the capacity of its own storage",
 }
@@ -293,8 +294,8 @@ func TestDifferencesFromGo(t *testing.T) {
 		t.Fatal(err)
 	}
 	blocks := regexp.MustCompile("(?s)```(go|aion)\n(.*?) // prints ([^\n]*)\n```").FindAllStringSubmatch(string(raw), -1)
-	if len(blocks) != 10 || strings.Count(string(raw), "```") != 2*len(blocks) {
-		t.Fatalf("found %d examples that end in `// prints …`, want 10", len(blocks))
+	if len(blocks) != 12 || strings.Count(string(raw), "```") != 2*len(blocks) {
+		t.Fatalf("found %d examples that end in `// prints …`, want 12", len(blocks))
 	}
 	for i, b := range blocks {
 		lang, body, want := b[1], b[2], b[3]

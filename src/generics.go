@@ -533,6 +533,9 @@ func (m *monomorphizer) rewriteType(tr TypeRef, env map[string]TypeRef) TypeRef 
 			rewArgs[i] = m.rewriteType(ta, env)
 		}
 		base := stripPkgPrefix(tr.Name)
+		if m.structTemplates[base] == nil && resultsTemplate(base) != nil {
+			m.structTemplates[base] = resultsTemplate(base)
+		}
 		if sd, ok := m.structTemplates[base]; ok {
 			cname := m.instantiateStruct(sd, rewArgs, tr.Span)
 			return TypeRef{Name: cname, Span: tr.Span}
@@ -552,6 +555,7 @@ func (m *monomorphizer) instantiateStruct(tmpl *StructDecl, args []TypeRef, sp S
 		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic struct %q expects %d type arg(s), got %d", tmpl.Name, len(tmpl.TypeParams), len(args)))
 		return tmpl.Name
 	}
+	m.refuseResults(tmpl.Name, args, sp)
 	cname := mangleInstanceName(tmpl.Name, args)
 	if _, exists := m.concreteStructs[cname]; exists {
 		return cname
@@ -648,7 +652,11 @@ func storeCopyText(cname, name string, args []TypeRef) {
 	for i, a := range args {
 		in[i] = writtenType(a)
 	}
-	copyTexts.Store(cname, sourceNames(name)+"["+strings.Join(in, ", ")+"]")
+	text := sourceNames(name) + "[" + strings.Join(in, ", ") + "]"
+	if strings.HasPrefix(name, resultsName) {
+		text = resultsText(args)
+	}
+	copyTexts.Store(cname, text)
 }
 
 func (m *monomorphizer) instantiateMethod(tmpl *FnDecl, concreteStruct string, env map[string]TypeRef, sp Span) string {
@@ -677,6 +685,7 @@ func (m *monomorphizer) instantiateEnum(tmpl *EnumDecl, args []TypeRef, sp Span)
 		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic enum %q expects %d type arg(s), got %d", tmpl.Name, len(tmpl.TypeParams), len(args)))
 		return tmpl.Name
 	}
+	m.refuseResults(tmpl.Name, args, sp)
 	cname := mangleInstanceName(tmpl.Name, args)
 	if _, exists := m.concreteEnums[cname]; exists {
 		return cname
@@ -728,6 +737,7 @@ func (m *monomorphizer) instantiateFn(tmpl *FnDecl, args []TypeRef, sp Span) str
 		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic function %q expects %d type arg(s), got %d", tmpl.Name, len(tmpl.TypeParams), len(args)))
 		return tmpl.Name
 	}
+	m.refuseResults(tmpl.Name, args, sp)
 	cname := mangleInstanceName(tmpl.Name, args)
 	if _, exists := m.concreteFuncs[cname]; exists {
 		return cname
@@ -860,6 +870,13 @@ func (m *monomorphizer) rewriteStmts(stmts []Stmt, env map[string]TypeRef, vars 
 								}
 							}
 						}
+					}
+				}
+			}
+			if ty, ok := m.inferExprType(s.Init, vars); ok {
+				for i, rt := range resultsOf(m.concreteStructs, ty) {
+					if i < len(s.Names) && s.Names[i] != "_" {
+						vars[s.Names[i]] = rt
 					}
 				}
 			}
@@ -1479,6 +1496,9 @@ func (m *monomorphizer) inferExprType(e Expr, vars map[string]TypeRef) (TypeRef,
 		}
 		if fn, ok := m.concreteFuncs[ex.Name]; ok {
 			rt := fn.RetType
+			if len(fn.RetTypes) > 1 {
+				rt = resultsType(fn.RetTypes, Span{})
+			}
 			ty := TypeRef{Name: "Func", FnRet: &rt}
 			for _, p := range fn.Params {
 				ty.FnParams = append(ty.FnParams, p.Type)

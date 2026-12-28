@@ -249,7 +249,7 @@ ddd1.go:52	not translated: variadic function
 ddd1.go:53	not translated: call with ...
 ddd1.go:55	not translated: mistakes that need each other
 ddd1.go:56	not translated: call with ...
-ddd1.go:58	not translated: pointer
+ddd1.go:58	not translated: address of a variable
 ddd1.go:59	not translated: mistakes that need each other
 ddd1.go:60	not translated: array
 ddd1.go:61	not translated: array
@@ -962,29 +962,29 @@ fixedbugs/issue4264.go:16	not translated: built-in println
 fixedbugs/issue42944.go	not tried, its first line is: errorcheck -0 -live
 fixedbugs/issue43167.go:13	not translated: import
 fixedbugs/issue43384.go:40	not translated: pointer
-fixedbugs/issue43384.go:41	not translated: pointer
-fixedbugs/issue43384.go:42	not translated: pointer
+fixedbugs/issue43384.go:41	not translated: address of a variable
+fixedbugs/issue43384.go:42	not translated: address of a variable
 fixedbugs/issue43384.go:46	not translated: pointer
-fixedbugs/issue43384.go:47	not translated: pointer
-fixedbugs/issue43384.go:48	not translated: pointer
+fixedbugs/issue43384.go:47	not translated: address of a variable
+fixedbugs/issue43384.go:48	not translated: address of a variable
 fixedbugs/issue43384.go:55	not translated: pointer
-fixedbugs/issue43384.go:56	not translated: pointer
-fixedbugs/issue43384.go:57	not translated: pointer
+fixedbugs/issue43384.go:56	not translated: address of a variable
+fixedbugs/issue43384.go:57	not translated: address of a variable
 fixedbugs/issue43384.go:61	not translated: pointer
-fixedbugs/issue43384.go:62	not translated: pointer
-fixedbugs/issue43384.go:63	not translated: pointer
+fixedbugs/issue43384.go:62	not translated: address of a variable
+fixedbugs/issue43384.go:63	not translated: address of a variable
 fixedbugs/issue43384.go:96	not translated: pointer
-fixedbugs/issue43384.go:97	not translated: pointer
-fixedbugs/issue43384.go:98	not translated: pointer
+fixedbugs/issue43384.go:97	not translated: address of a variable
+fixedbugs/issue43384.go:98	not translated: address of a variable
 fixedbugs/issue43384.go:102	not translated: pointer
-fixedbugs/issue43384.go:103	not translated: pointer
-fixedbugs/issue43384.go:104	not translated: pointer
+fixedbugs/issue43384.go:103	not translated: address of a variable
+fixedbugs/issue43384.go:104	not translated: address of a variable
 fixedbugs/issue43384.go:111	not translated: pointer
-fixedbugs/issue43384.go:112	not translated: pointer
-fixedbugs/issue43384.go:113	not translated: pointer
+fixedbugs/issue43384.go:112	not translated: address of a variable
+fixedbugs/issue43384.go:113	not translated: address of a variable
 fixedbugs/issue43384.go:117	not translated: pointer
-fixedbugs/issue43384.go:118	not translated: pointer
-fixedbugs/issue43384.go:119	not translated: pointer
+fixedbugs/issue43384.go:118	not translated: address of a variable
+fixedbugs/issue43384.go:119	not translated: address of a variable
 fixedbugs/issue43428.go:17	not translated: method used as a value
 fixedbugs/issue43428.go:18	not translated: method used as a value
 fixedbugs/issue43428.go:19	not translated: method used as a value
@@ -1000,7 +1000,7 @@ fixedbugs/issue4405.go:14	not translated: syntax error
 fixedbugs/issue4429.go:15	not translated: pointer
 fixedbugs/issue44432.go	not tried, its first line is: errorcheck -d=panic
 fixedbugs/issue4452.go:12	not translated: array
-fixedbugs/issue4458.go:19	not translated: pointer
+fixedbugs/issue4458.go:19	not translated: address of a variable
 fixedbugs/issue4463.go:22	not translated: complex number
 fixedbugs/issue4463.go:26	not translated: pointer
 fixedbugs/issue4463.go:28	not translated: package unsafe
@@ -1279,11 +1279,11 @@ fixedbugs/issue8385.go:41	not translated: method used as a value
 fixedbugs/issue8501.go:16	not translated: built-in complex
 fixedbugs/issue8501.go:17	not translated: built-in complex
 fixedbugs/issue8507.go:12	not translated: embedded field
-fixedbugs/issue8836.go:22	not translated: pointer
-fixedbugs/issue9017.go:47	not translated: pointer
-fixedbugs/issue9017.go:50	not translated: pointer
-fixedbugs/issue9017.go:53	not translated: pointer
-fixedbugs/issue9017.go:56	not translated: pointer
+fixedbugs/issue8836.go:22	not translated: address of a variable
+fixedbugs/issue9017.go:47	not translated: address of a variable
+fixedbugs/issue9017.go:50	not translated: address of a variable
+fixedbugs/issue9017.go:53	not translated: address of a variable
+fixedbugs/issue9017.go:56	not translated: address of a variable
 fixedbugs/issue9036.go:21	not translated: syntax error
 fixedbugs/issue9036.go:22	not translated: syntax error
 fixedbugs/issue9083.go:18	not translated: size for a map
@@ -1348,7 +1348,7 @@ func1.go:17	not translated: named result
 func3.go:16	not translated: syntax error
 func3.go:17	not translated: syntax error
 func3.go:18	not translated: syntax error
-func4.go:15	not translated: pointer
+func4.go:15	not translated: address of a variable
 funcdup.go:10	not translated: named result
 funcdup.go:12	not translated: named result
 funcdup.go:15	not translated: the mistake is lost in translation
@@ -1460,11 +1460,11 @@ inline_sync.go	not tried, its first line is: errorcheck -0 -m
 inline_variadic.go	not tried, its first line is: errorcheck -0 -m
 interface/assertinline.go	not tried, its first line is: errorcheck -0 -d=typeassert
 interface/embed2.go:33	not translated: empty or constraint interface
-interface/embed2.go:51	not translated: pointer
-interface/embed2.go:57	not translated: pointer
-interface/embed2.go:61	not translated: pointer
-interface/embed2.go:65	not translated: pointer
-interface/embed2.go:69	not translated: pointer
+interface/embed2.go:51	not translated: address of a variable
+interface/embed2.go:57	not translated: address of a variable
+interface/embed2.go:61	not translated: address of a variable
+interface/embed2.go:65	not translated: address of a variable
+interface/embed2.go:69	not translated: address of a variable
 interface/explicit.go:41	not translated: empty or constraint interface
 interface/explicit.go:46	not translated: pointer
 interface/explicit.go:47	not translated: pointer
@@ -1548,8 +1548,8 @@ method2.go:19	not translated: pointer
 method2.go:24	not translated: empty or constraint interface
 method2.go:25	not translated: empty or constraint interface
 method2.go:31	not translated: pointer
-method2.go:36	not translated: pointer
-method2.go:37	not translated: pointer
+method2.go:36	not translated: address of a variable
+method2.go:37	not translated: address of a variable
 method2.go:41	not translated: pointer
 method6.go:21	not translated: embedded field
 named1.go:57	not translated: named type that is not a struct or interface
@@ -1768,7 +1768,7 @@ typeswitch3.go:54	not translated: type switch
 uintptrescapes2.go	not tried, its first line is: errorcheck -0 -l -m -live
 uintptrkeepalive.go	not tried, its first line is: errorcheck -std
 undef.go:43	not translated: interface without a name
-used.go:54	not translated: pointer
+used.go:54	not translated: address of a variable
 used.go:66	not translated: assignment of several values
 used.go:67	not translated: method used as a value
 used.go:68	not translated: method used as a value
@@ -1816,7 +1816,7 @@ wasmexport2.go:74	not translated: found by another part of the Go compiler
 wasmexport2.go:77	not translated: found by another part of the Go compiler
 wasmexport2.go:89	not translated: found by another part of the Go compiler
 wasmexport2.go:92	not translated: found by another part of the Go compiler
-weak.go:20	not translated: pointer
+weak.go:20	not translated: address of a variable
 writebarrier.go	not tried, its first line is: errorcheck -0 -l -d=wb
 
 == alias.go:23
@@ -2126,7 +2126,7 @@ func main() {
 
 == cmp6.go:66
 Go: invalid operation: t3 == t3 (struct containing []int cannot be compared)
-Aion: refused E200_TYPE_ERROR: operator == does not apply to T3 and T3
+Aion: refused E200_TYPE_ERROR: operator == does not apply to T3: field T3.z is []i64, which has no `==`; compare the other fields
 type T3 struct {
     z []i64
 }
@@ -7832,7 +7832,7 @@ func main() {
 Go: a redeclared in this block
 Aion: refused E200_TYPE_ERROR: duplicate variable declaration "a" in the same block (previously declared at line 3)
 func f1() {
-    for go_t1, go_t2 := range []i64{} {
+    for go_t1, go_t2 := range ([]i64{}) {
         var a i64 = go_t1
         _ = a
         var a i64 = go_t2
@@ -7851,7 +7851,7 @@ func main() {
 Go: a redeclared in this block
 Aion: refused E200_TYPE_ERROR: duplicate variable declaration "a" in the same block (previously declared at line 3)
 func f2() {
-    for go_t1, go_t2 := range []i64{} {
+    for go_t1, go_t2 := range ([]i64{}) {
         var a i64 = go_t1
         _ = a
         var a i64 = go_t2

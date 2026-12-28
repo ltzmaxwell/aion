@@ -804,6 +804,8 @@ type cgen struct {
 	sandbox        *SandboxPolicy    // the unit's sandbox policy, nil outside sandbox mode
 	structs        map[string]*StructDecl
 	keyCmps        map[string]bool // structs with a written key order, see keyCmp
+	eqs            map[string]bool // structs with a written `==`, see structEq
+	eqFns          bytes.Buffer    // the C functions for it
 	enums          map[string]*EnumDecl
 	ifaces         map[string]*InterfaceDecl
 	funcs          map[string]*FnDecl
@@ -1281,6 +1283,7 @@ func genCSplit(f *File) (string, string, error) {
 	for _, ed := range orderedEnums {
 		g.emitEnumHelpers(&out, ed)
 	}
+	eqAt := out.Len()
 	for _, id := range f.Interfaces {
 		g.emitIfaceVTable(&out, id)
 	}
@@ -1388,7 +1391,7 @@ func genCSplit(f *File) (string, string, error) {
     return (int)code;
 }
 `, simInitCall, mainCall, simShutdownCall)
-	tailBytes := out.Bytes()
+	tailBytes := slices.Insert(out.Bytes(), eqAt, g.eqFns.Bytes()...)
 	needCrypto := bytes.Contains(tailBytes, []byte("aion_ed25519_")) || bytes.Contains(tailBytes, []byte("aion_csprng_bytes"))
 	needGPU := targetMetalFlag || bytes.Contains(tailBytes, []byte("aion_cap_gpu_")) || bytes.Contains(tailBytes, []byte("aion_cap_os_gpu("))
 	needSimd := bytes.Contains(tailBytes, []byte("aion_simd_")) || bytes.Contains(tailBytes, []byte("AionU8x")) || bytes.Contains(tailBytes, []byte("AionF32x4")) || bytes.Contains(tailBytes, []byte("AionI32x4"))
@@ -4188,6 +4191,9 @@ func (g *cgen) exprText(e Expr) (string, string) {
 				rc = "(" + rc + ").fn"
 			}
 			return fmt.Sprintf("((%s) %s (%s))", lc, ex.Op, rc), "bool"
+		}
+		if strings.HasPrefix(lt, "struct:") && lt == rt && (ex.Op == "==" || ex.Op == "!=") {
+			return fmt.Sprintf("(%s(%s, %s) %s 1)", g.structEq(lt), lc, rc, ex.Op), "bool"
 		}
 		if lt == "str" && rt == "str" {
 			switch ex.Op {

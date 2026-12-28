@@ -58,6 +58,8 @@ type Checker struct {
 	resolvedCalls       map[*CallExpr]*FnDecl
 	// wholeCall is the call whose result is taken whole: a statement, or the source of `a, b :=`.
 	wholeCall *CallExpr
+	// methodNames is filled by mayUseFuncValue.
+	methodNames map[string]bool
 	// loops and breakable count the loops, and loops or switches, around the current statement.
 	loops, breakable int
 	// lenient is set while an imported body is walked only to record closure captures.
@@ -270,6 +272,31 @@ func (c *Checker) badMapKey(t TypeRef, field string) string {
 	return ""
 }
 
+// noEquality says why two values of type t cannot be compared with `==`, or "". Structs are equal
+// when all their fields are, as in Go.
+func (c *Checker) noEquality(t TypeRef, field string) string {
+	sd := c.structs[t.Name]
+	switch {
+	case isNumType(t.Name), t.Name == "bool", t.Name == "str", t.Name == "Ref", t.Name == "Chan", t.Name == "Mutex":
+		return ""
+	case sd == nil || sd.WeakOf != nil:
+		if field == "" {
+			return "compare the parts instead"
+		}
+		return fmt.Sprintf("field %s is %s, which has no `==`; compare the other fields", field, formatTypeRefShort(t))
+	}
+	for _, f := range sd.Fields {
+		at := plainTypeName(t.Name) + "." + f.Name
+		if f.Secret {
+			return fmt.Sprintf("field %s is `@secret`, and comparing would reveal it", at)
+		}
+		if why := c.noEquality(f.Type, at); why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
 func (c *Checker) mapIndexType(ex *IndexExpr, m TypeRef) (TypeRef, *Diagnostic) {
 	ty, err := c.checkExpr(ex.Index)
 	if err != nil {
@@ -300,6 +327,17 @@ func (c *Checker) unaryType(ex *UnaryExpr, ty TypeRef) (TypeRef, *Diagnostic) {
 		return ty, c.typeHint(hint, ex.Span, "operator %s does not apply to %s", ex.Op, formatTypeRefShort(c.exprTypes[ex.X]))
 	}
 	return ty, nil
+}
+
+// orderStrings writes `a < b` of two strings as `str_cmp(a, b) < 0`, which every output knows.
+func (c *Checker) orderStrings(ex *BinaryExpr) {
+	call := &CallExpr{Callee: "str_cmp", Span: ex.Span, EndSpan: ex.Span, Args: []CallArg{
+		{Expr: ex.Left, Span: ex.Left.exprSpan()}, {Expr: ex.Right, Span: ex.Right.exprSpan()}}}
+	ex.Left, ex.Right = call, &IntLitExpr{Span: ex.Span}
+	if c.exprTypes != nil {
+		c.exprTypes[ex.Left] = TypeRef{Name: "i64", Span: ex.Span}
+		c.exprTypes[ex.Right] = TypeRef{Name: "i64", Span: ex.Span}
+	}
 }
 
 // binaryType gives the result type of `l op r`, refusing operands the operator has no meaning for.
@@ -338,12 +376,12 @@ func (c *Checker) binaryType(ex *BinaryExpr, lt, rt TypeRef) (TypeRef, *Diagnost
 		}
 		return boolTy, nil
 	case "<", "<=", ">", ">=":
+		if l == "str" && r == "str" {
+			c.orderStrings(ex)
+			return boolTy, nil
+		}
 		if !nums {
-			hint := ""
-			if l == "str" && r == "str" {
-				hint = "compare the order of strings with `str_cmp(a, b) < 0`"
-			}
-			return boolTy, bad(hint)
+			return boolTy, bad("")
 		}
 		return boolTy, mixed()
 	case "==", "!=":
@@ -355,6 +393,10 @@ func (c *Checker) binaryType(ex *BinaryExpr, lt, rt TypeRef) (TypeRef, *Diagnost
 			c.noteNil(ex.Left, rt)
 			c.noteNil(ex.Right, lt)
 		case l == r && (l == "Ref" || l == "Chan" || l == "Mutex") && lt.DType == rt.DType:
+		case l == r && c.structs[l] != nil:
+			if why := c.noEquality(lt, ""); why != "" {
+				return boolTy, c.typeErr(ex.Span, "operator %s does not apply to %s: %s", ex.Op, formatTypeRefShort(lt), why)
+			}
 		case isCapType(l) && l == r:
 		case l == "bool" && isNumType(r), r == "bool" && isNumType(l):
 			return boolTy, bad("a bool is not a number: write `b` for `b == 1`, and `!b` for `b == 0`")
@@ -1386,6 +1428,8 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 func checkFileRaw(f *File, strictCaps bool) *Diagnostic {
 	f.ExprTypes = make(map[Expr]TypeRef)
 	f.ResolvedCalls = make(map[*CallExpr]*FnDecl)
+	f.methodValues = make(map[Expr]methodValue)
+	f.packedCalls = make(map[Expr]int)
 	c := &Checker{
 		unit:          f,
 		file:          f.Path,
@@ -2031,10 +2075,10 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		return nil
 	}
 	if fn.Imported {
-		if !c.unit.readImported && !fnHasClosure(fn.Body) && !stmtsHaveTry(fn.Body) {
+		if !c.unit.readImported && !fnHasClosure(fn.Body) && !stmtsHaveTry(fn.Body) && !c.mayUseFuncValue(fn) {
 			return nil
 		}
-		// Closures need their captures, `?` and `??` the types of their values, emit-gno every call.
+		// Closures need their captures, methods as values their type, `?` and `??` the types of their values, emit-gno every call.
 		prevStrict := c.strictCaps
 		prevPol := c.sandbox
 		c.strictCaps = false
@@ -3598,6 +3642,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				return err
 			}
 		}
+		if strings.HasPrefix(s.Name, "res"+shadowMark) {
+			c.wholeCall, _ = s.Init.(*CallExpr)
+		}
 		ty, err := c.checkExpr(s.Init)
 		c.inGhost = prevGhost
 		if err != nil {
@@ -3689,7 +3736,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		}
 		c.wholeCall, _ = s.Init.(*CallExpr)
 		c.multiInit = s.Init
-		_, err := c.checkExpr(s.Init)
+		ity, err := c.checkExpr(s.Init)
 		c.multiInit = nil
 		if err != nil {
 			return err
@@ -3709,6 +3756,11 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		} else if im := c.ifaceMethod(ce); im != nil {
 			retTypes = im.RetTypes
 			retCap = c.paramsHaveCap(im.Params)
+		}
+		if rets := resultsOf(c.structs, ity); rets != nil {
+			retTypes = rets
+			c.unit.packedCalls[s.Init] = len(rets)
+			retCap = retCap || ity.CapCapture
 		}
 		if len(retTypes) != len(s.Names) {
 			return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: s.Span,
@@ -3735,7 +3787,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		}
 		c.wholeCall, _ = s.Init.(*CallExpr)
 		c.multiInit = s.Init
-		_, err := c.checkExpr(s.Init)
+		ity, err := c.checkExpr(s.Init)
 		c.multiInit = nil
 		if err != nil {
 			return err
@@ -3755,6 +3807,11 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		} else if im := c.ifaceMethod(ce); im != nil {
 			retTypes = im.RetTypes
 			retCap = c.paramsHaveCap(im.Params)
+		}
+		if rets := resultsOf(c.structs, ity); rets != nil {
+			retTypes = rets
+			c.unit.packedCalls[s.Init] = len(rets)
+			retCap = retCap || ity.CapCapture
 		}
 		if len(retTypes) != len(s.Names) {
 			return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: s.Span,
@@ -4294,6 +4351,8 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		}
 		if len(c.cur.RetTypes) > 1 {
 			c.wholeCall, _ = s.Value.(*CallExpr)
+		} else if resultsOf(c.structs, c.cur.RetType) != nil {
+			c.wholeCall, _ = s.Value.(*CallExpr) // of a function that this compiler wrote
 		}
 		vty, err := c.checkExpr(s.Value)
 		if err != nil {
@@ -4822,6 +4881,10 @@ func (c *Checker) checkReturnCount(s *ReturnStmt) *Diagnostic {
 			} else if im := c.ifaceMethod(ce); im != nil {
 				rets = im.RetTypes
 			}
+			if in := resultsOf(c.structs, c.exprTypes[s.Value]); in != nil {
+				rets = in
+				c.unit.packedCalls[s.Value] = len(in)
+			}
 			if len(rets) == want {
 				for i, rt := range rets {
 					if err := c.checkStore(nil, rt, c.cur.RetTypes[i], s.Span, "return statement"); err != nil {
@@ -4841,7 +4904,15 @@ func (c *Checker) checkReturnCount(s *ReturnStmt) *Diagnostic {
 }
 
 func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
+	ce, call := e.(*CallExpr)
+	whole := call && c.wholeCall == ce
 	ty, err := c.checkExprInner(e)
+	if call && !whole && err == nil {
+		if n := len(resultsOf(c.structs, ty)); n > 0 {
+			name := sourceNames(ce.Callee)
+			err = c.typeErr(ce.Span, "%s returns %d values; take them with `a, b := %s(...)`", name, n, name)
+		}
+	}
 	if err == nil && idmapInContainer(ty) {
 		return TypeRef{}, c.idmapContainerErr(ty)
 	}
@@ -5067,6 +5138,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		}
 		sd, ok := c.structs[sn]
 		if !ok {
+			if mt, err := c.methodAsValue(ex, ty); mt.Name != "" || err != nil {
+				return mt, err
+			}
 			return TypeRef{}, &Diagnostic{
 				ErrorCode: "E200_TYPE_ERROR",
 				File:      c.file,
@@ -5081,6 +5155,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				}
 				return capMarked(fld.Type, c.typeContainsCap(ty, nil)), nil
 			}
+		}
+		if mt, err := c.methodAsValue(ex, ty); mt.Name != "" || err != nil {
+			return mt, err
 		}
 		return TypeRef{}, withNearName(&Diagnostic{
 			ErrorCode: "E200_TYPE_ERROR",
@@ -5492,6 +5569,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				}
 				c.noteRef(fn, fn.Name, ex.Span)
 				rt := fn.RetType
+				if len(fn.RetTypes) > 1 {
+					rt = c.funcAsValue(ex, fn)
+				}
 				return TypeRef{Name: "Func", Scoped: false, FnParams: ptypes, FnRet: &rt, Span: ex.Span}, nil
 			}
 			return TypeRef{}, &Diagnostic{

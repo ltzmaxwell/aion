@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -86,6 +87,34 @@ func viperTypeIdent(name string) string {
 
 func viperADTCtor(structName string) string {
 	return "T_" + viperSanitizeRaw(structName) + "_mk"
+}
+
+// structEq compares two structs: field by field when one is a float, for which `==` is fEq.
+func (g *vipergen) structEq(l, r, name string) string {
+	if !g.hasFloat(name) {
+		return fmt.Sprintf("((%s) == (%s))", l, r)
+	}
+	g.needFloat = true
+	var same []string
+	for _, f := range g.structs[name].Fields {
+		at := viperADTField(name, f.Name)
+		fl, fr := fmt.Sprintf("(%s).%s", l, at), fmt.Sprintf("(%s).%s", r, at)
+		switch {
+		case isViperFloatType(f.Type.Name):
+			same = append(same, fmt.Sprintf("fEq(%s, %s)", fl, fr))
+		case g.structs[f.Type.Name] != nil:
+			same = append(same, g.structEq(fl, fr, f.Type.Name))
+		default:
+			same = append(same, fmt.Sprintf("(%s == %s)", fl, fr))
+		}
+	}
+	return "(" + strings.Join(same, " && ") + ")"
+}
+
+func (g *vipergen) hasFloat(name string) bool {
+	return slices.ContainsFunc(g.structs[name].Fields, func(f StructField) bool {
+		return isViperFloatType(f.Type.Name) || g.structs[f.Type.Name] != nil && g.hasFloat(f.Type.Name)
+	})
 }
 
 func viperADTField(structName, fieldName string) string {

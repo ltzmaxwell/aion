@@ -11,6 +11,11 @@ func checkAndLowerEx(f *File, strictCaps bool) *Diagnostic {
 	if d := checkFileRaw(f, strictCaps); d != nil {
 		return d
 	}
+	if values, calls := lowerMethodValues(f), unpackResults(f); values || calls {
+		if d := checkFileRaw(f, strictCaps); d != nil {
+			return d
+		}
+	}
 	if d := checkErrorsRead(f); d != nil {
 		return d
 	}

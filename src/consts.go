@@ -299,10 +299,7 @@ func evalConstBinary(op string, l, r constVal, b *constBudget) (constVal, string
 			}
 			return constVal{kind: ckStr, sval: l.sval + r.sval}, ""
 		}
-		if op == "==" || op == "!=" {
-			return compare(strings.Compare(l.sval, r.sval))
-		}
-		return constVal{}, mismatch
+		return compare(strings.Compare(l.sval, r.sval))
 	case l.kind == ckBool && r.kind == ckBool:
 		switch op {
 		case "&&":

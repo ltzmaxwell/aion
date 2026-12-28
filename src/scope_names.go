@@ -172,6 +172,9 @@ func messageText(s string) string {
 
 // writtenType is t as the source writes it.
 func writtenType(t TypeRef) string {
+	if strings.HasPrefix(t.Name, resultsName) && len(t.TypeArgs) > 0 {
+		return resultsText(t.TypeArgs)
+	}
 	in := func(i int) string { return writtenType(*t.Inner[i]) }
 	switch {
 	case t.Name == "Slice" && len(t.Inner) == 1:

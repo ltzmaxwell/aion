@@ -948,3 +948,76 @@ func f(share bool) i64 {
 }
 > f(false) = 6
 > f(true) stops "exclusivity violation: aliased Ref[T] in call to"
+
+== method-value
+: A method without a call, `x.m`, is a function value.
+type C struct { n i64 }
+func (c C) add(k i64) i64 { return c.n + k }
+func call(g func(i64) i64, v i64) i64 { return g(v) }
+func f(a i64) i64 {
+    c := C{n: a}
+    return call(c.add, 2)
+}
+> f(5) = 7
+
+== method-value-copies
+: It keeps a copy of `x` from that moment, as in Go (for a `Ref`, the same object).
+type C struct { n i64 }
+func (c C) get() i64 { return c.n }
+func (c Ref[C]) load() i64 { return c.n }
+func f(a i64) i64 {
+    var c = C{n: a}
+    g := c.get
+    c.n = 9
+    var r = new(C{n: a})
+    h := r.load
+    r.n = 3
+    return g() * 10 + h()
+}
+> f(5) = 53
+
+== method-value-changes-receiver
+: Refused (`E200_TYPE_ERROR`): a method that changes a receiver that is not a `Ref`, one with a `mut` or `move` parameter
+type C struct { n i64 }
+func (mut c C) inc() { c.n += 1 }
+func main() i64 {
+    var c = C{n: 1}
+    g := c.inc
+    g()
+    return c.n
+}
+> refused E200_TYPE_ERROR
+
+== method-value-mut-parameter
+: one with a `mut` or `move` parameter
+type C struct { n i64 }
+func (c C) out(mut x i64) { x = c.n }
+func main() i64 {
+    c := C{n: 1}
+    g := c.out
+    return 0
+}
+> refused E200_TYPE_ERROR
+
+== method-value-of-a-temporary-ref
+: when `x` has a `Ref` or an interface inside, an `x` that is not the name of a variable
+type C struct { n i64 }
+func (c Ref[C]) load() i64 { return c.n }
+func mk() Ref[C] { return new(C{n: 1}) }
+func main() i64 {
+    g := mk().load
+    return g()
+}
+> refused E200_TYPE_ERROR
+
+== method-value-of-a-ref-that-changes
+: Such a variable may not change while the function value can still run (`E320_CLOSURE_COPY_CHANGED`).
+type C struct { n i64 }
+func (c Ref[C]) load() i64 { return c.n }
+func main() i64 {
+    var r = new(C{n: 1})
+    g := r.load
+    r = new(C{n: 2})
+    return g()
+}
+> refused E320_CLOSURE_COPY_CHANGED

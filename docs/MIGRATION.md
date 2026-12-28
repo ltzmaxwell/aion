@@ -42,7 +42,7 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | `missing return` | return on every path, or end with `assert(false)` |
 | `... is also a built-in function` | rename your function |
 | `map keys must be str, bool, an integer or a struct of those` | use one of these as the key |
-| `unknown escape \q` | allowed: `\n` `\r` `\t` `\"` `\\` |
+| `unknown escape \q` | the escapes of Go are allowed (SPEC §1.2) |
 | `expected ',' or ')'` | commas between parameters are no longer optional |
 | `unknown type`, `duplicate function`, `expects 1 argument(s), got 2` | real mistakes that `check` used to miss |
 | `main takes nothing or one OS value ...` | `func main()`, `func main(os OS)`, with no result or `i64` |
@@ -102,6 +102,7 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | `url` | a wrong port or host is an error; `host_port()` gives `[::1]` with brackets; `URL` has a new field `raw_path` |
 | `toml` | duplicate keys, `[[t]]` and text after a value are errors |
 | `encoding/json`, `strconv` | `as_i64`, `parse_float`, `parse_hex` report a number that does not fit |
+| `strconv` | `FormatInt` and `FormatUint` with a base that is not 2 to 36 stop the program, as in Go; they gave `""` |
 | `encoding/pem` | text on the BEGIN line is refused |
 | `regexp` | lazy repeats (`a+?`), flags, `\p` and unknown escapes are errors |
 | `template` | a block without its end is an error |

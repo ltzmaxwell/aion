@@ -150,7 +150,7 @@ func isBuiltinType(name string) bool {
 		"Unit", "Option", "Result", "Weak":
 		return true
 	}
-	return isNumType(name) || isCapType(name)
+	return isNumType(name) || isCapType(name) || strings.HasPrefix(name, resultsName)
 }
 
 // plainTypeName is T for `pkg.T` and for its last name.

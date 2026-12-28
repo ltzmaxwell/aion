@@ -935,6 +935,33 @@ func (g *cgen) keyCmp(out *bytes.Buffer, kt string) string {
 	return fn
 }
 
+// structEq names the C function that says whether two structs are equal: 1 when all fields are.
+func (g *cgen) structEq(ty string) string {
+	name := strings.TrimPrefix(ty, "struct:")
+	fn := "aion_eq_" + name
+	if g.eqs[name] {
+		return fn
+	}
+	if g.eqs == nil {
+		g.eqs = map[string]bool{}
+	}
+	g.eqs[name] = true
+	same := "1"
+	for _, f := range g.structs[name].Fields {
+		c, ft := cIdent(f.Name), g.valTy(f.Type)
+		switch {
+		case ft == "str":
+			same += fmt.Sprintf(" && aion_str_eq_s(a.%s, b.%s)", c, c)
+		case strings.HasPrefix(ft, "struct:"):
+			same += fmt.Sprintf(" && %s(a.%s, b.%s)", g.structEq(ft), c, c)
+		default:
+			same += fmt.Sprintf(" && a.%s == b.%s", c, c)
+		}
+	}
+	fmt.Fprintf(&g.eqFns, "static int %s(AionStruct_%s a, AionStruct_%s b) {\n    (void)a; (void)b;\n    return %s;\n}\n", fn, name, name, same)
+	return fn
+}
+
 func (g *cgen) emitFnSigType(out *bytes.Buffer, sigTy string) {
 	ps, rt := parseFnSig(sigTy)
 	cname := fnCType(sigTy)
@@ -1155,6 +1182,8 @@ func (g *cgen) emitSwitch(s *SwitchStmt, indent, arena string) {
 					return fmt.Sprintf("aion_str_eq_s(%s, %s) != 0", swVar, vc)
 				} else if isNumTy(swTy) && isNumTy(vt) && swTy != vt {
 					return g.compare("==", s.Expr, swVar, swTy, v, vc, vt)
+				} else if strings.HasPrefix(swTy, "struct:") {
+					return fmt.Sprintf("%s(%s, %s)", g.structEq(swTy), swVar, vc)
 				}
 				return fmt.Sprintf("%s == %s", swVar, g.val(vc, vt, swTy))
 			})+")")
