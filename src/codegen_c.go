@@ -944,8 +944,8 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 		storeRoot = resolveCacheRoot(hintPath)
 	}
 
-	// Content-addressed native build cache under `AION_CACHE_DIR`, `<mod.Root>/.aion/build`,
-	// or `<UserCacheDir>/aion/build`. Always bypassed in sandbox mode or debug (-g) builds,
+	// Content-addressed native build cache under `AION_CACHE_DIR` or `<UserCacheDir>/aion/build`,
+	// never in the project (resolveCacheRoot). Always bypassed in sandbox mode or debug (-g) builds,
 	// and for --c-src.
 	cachePath := ""
 	if storeRoot != "" && len(cSources) == 0 {
