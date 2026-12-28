@@ -2,9 +2,100 @@ package unicode
 
 import "std/utf8"
 
-// Certified zero-GC `std/unicode`: Unicode rune classification, case folding
-// (ASCII, Latin-1 Supplement, Greek, Cyrillic), CJK/symbol ranges, and
-// UTF-8-aware string utilities (0 Perceus RC leaks).
+// Certified zero-GC `std/unicode`: rune classes and letter case as in Go's package `unicode`
+// (the tables are in tables.ao), and UTF-8-aware string utilities (0 Perceus RC leaks).
+
+// digit_at gives the value of the lower-case hex digit of s at i.
+func digit_at(s str, i i64) i64
+    requires i >= 0 && i < len(s)
+    ensures result >= 0 && result <= 15
+{
+    c := str_byte(s, i)
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    if c >= 48 && c <= 57 {
+        return c - 48
+    }
+    return 0
+}
+
+// hex_at reads the five hex digits of s at i.
+func hex_at(s str, i i64) i64
+    requires i >= 0 && len(s) >= 5 && i <= len(s) - 5
+    ensures result >= 0 && result <= 0xFFFFF
+{
+    high := digit_at(s, i) * 4096 + digit_at(s, i + 1) * 256
+    return (high + digit_at(s, i + 2) * 16 + digit_at(s, i + 3)) * 16 + digit_at(s, i + 4)
+}
+
+func midpoint(lo i64, hi i64) i64
+    requires lo >= 0 && lo < hi
+    ensures result >= lo && result < hi
+{
+    half := (hi - lo) / 2
+    return lo + half
+}
+
+// kind gives the class of r, one of the letters that tables.ao explains, but never A or B.
+func kind(r i64) i64 {
+    table := KINDS
+    if r < 0 || r > 0x10FFFF || len(table) != KIND_COUNT * 6 {
+        return 45
+    }
+    var lo i64 = 0
+    var hi i64 = KIND_COUNT
+    for hi - lo > 1
+        invariant lo >= 0 && lo <= hi && lo < KIND_COUNT && hi <= KIND_COUNT
+    {
+        mid := midpoint(lo, hi)
+        if hex_at(table, mid * 6) <= r {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    k := str_byte(table, lo * 6 + 5)
+    if k != 65 && k != 66 {
+        return k
+    }
+    if ((r - hex_at(table, lo * 6)) % 2 == 0) == (k == 65) {
+        return 85
+    }
+    return 76
+}
+
+// change_case gives the upper (at 10) or lower (at 15) case of r.
+func change_case(r i64, at i64) i64
+    requires r >= 0 && at >= 10 && at <= 15
+{
+    table := CASES
+    if r > 0x10FFFF || len(table) != CASE_COUNT * 20 {
+        return r
+    }
+    var lo i64 = 0
+    var hi i64 = CASE_COUNT
+    for lo < hi
+        invariant lo >= 0 && hi <= CASE_COUNT
+    {
+        mid := midpoint(lo, hi)
+        first := hex_at(table, mid * 20)
+        if r < first {
+            hi = mid
+        } else if r > hex_at(table, mid * 20 + 5) {
+            lo = mid + 1
+        } else if hex_at(table, mid * 20 + 10) == 0xFFFFF {
+            pair := r - (r - first) % 2
+            if at == 10 {
+                return pair
+            }
+            return pair + 1
+        } else {
+            return r + hex_at(table, mid * 20 + at) - 0x80000
+        }
+    }
+    return r
+}
 
 func IsASCIIRune(r i64) bool
     ensures !result || (r >= 0 && r <= 127)
@@ -21,66 +112,29 @@ func IsDigit(r i64) bool
     if r >= 48 && r <= 57 {
         return true
     }
-    // Fullwidth digits U+FF10..U+FF19
-    if r >= 0xFF10 && r <= 0xFF19 {
-        return true
-    }
-    return false
+    return r > 127 && kind(r) == 68
 }
 
 func IsUpper(r i64) bool {
-    if r >= 65 && r <= 90 {
-        return true
+    if r <= 127 {
+        return r >= 65 && r <= 90
     }
-    // Latin-1 uppercase U+00C0..U+00D6, U+00D8..U+00DE
-    if (r >= 0x00C0 && r <= 0x00D6) || (r >= 0x00D8 && r <= 0x00DE) {
-        return true
-    }
-    // Greek uppercase U+0391..U+03A1, U+03A3..U+03AB
-    if (r >= 0x0391 && r <= 0x03A1) || (r >= 0x03A3 && r <= 0x03AB) {
-        return true
-    }
-    // Cyrillic uppercase U+0410..U+042F
-    if r >= 0x0410 && r <= 0x042F {
-        return true
-    }
-    return false
+    return kind(r) == 85
 }
 
 func IsLower(r i64) bool {
-    if r >= 97 && r <= 122 {
-        return true
+    if r <= 127 {
+        return r >= 97 && r <= 122
     }
-    // Latin-1 lowercase U+00DF..U+00F6, U+00F8..U+00FF
-    if (r >= 0x00DF && r <= 0x00F6) || (r >= 0x00F8 && r <= 0x00FF) {
-        return true
-    }
-    // Greek lowercase U+03B1..U+03C1, U+03C3..U+03CB
-    if (r >= 0x03B1 && r <= 0x03C1) || (r >= 0x03C3 && r <= 0x03CB) {
-        return true
-    }
-    // Cyrillic lowercase U+0430..U+044F
-    if r >= 0x0430 && r <= 0x044F {
-        return true
-    }
-    return false
+    return kind(r) == 76
 }
 
 func IsLetter(r i64) bool {
-    if IsUpper(r) || IsLower(r) {
-        return true
+    if r <= 127 {
+        return (r >= 65 && r <= 90) || (r >= 97 && r <= 122)
     }
-    // CJK Unified Ideographs, Hiragana, Katakana, Hangul Syllables
-    if r >= 0x4E00 && r <= 0x9FFF {
-        return true
-    }
-    if r >= 0x3040 && r <= 0x30FF {
-        return true
-    }
-    if r >= 0xAC00 && r <= 0xD7A3 {
-        return true
-    }
-    return false
+    k := kind(r)
+    return k == 85 || k == 76 || k == 79
 }
 
 func IsSpace(r i64) bool {
@@ -108,53 +162,42 @@ func IsControl(r i64) bool {
 }
 
 func IsPunct(r i64) bool {
-    if (r >= 33 && r <= 47) || (r >= 58 && r <= 64) || (r >= 91 && r <= 96) || (r >= 123 && r <= 126) {
-        return true
-    }
-    // General punctuation U+2010..U+2027, CJK punctuation U+3001..U+3003
-    if (r >= 0x2010 && r <= 0x2027) || (r >= 0x3001 && r <= 0x3003) {
-        return true
-    }
-    return false
+    return kind(r) == 80
 }
 
 func IsPrint(r i64) bool {
-    if r < 32 || IsControl(r) {
-        return false
+    if r <= 126 {
+        return r >= 32
     }
-    return utf8.ValidRune(r)
+    return kind(r) != 45
 }
 
 func ToLowerRune(r i64) i64 {
-    if r >= 65 && r <= 90 {
-        return r + 32
+    if r <= 127 {
+        if r >= 65 && r <= 90 {
+            return r + 32
+        }
+        return r
     }
-    if (r >= 0x00C0 && r <= 0x00D6) || (r >= 0x00D8 && r <= 0x00DE) {
-        return r + 32
-    }
-    if (r >= 0x0391 && r <= 0x03A1) || (r >= 0x03A3 && r <= 0x03AB) {
-        return r + 32
-    }
-    if r >= 0x0410 && r <= 0x042F {
-        return r + 32
-    }
-    return r
+    return change_case(r, 15)
 }
 
 func ToUpperRune(r i64) i64 {
-    if r >= 97 && r <= 122 {
-        return r - 32
+    if r <= 127 {
+        if r >= 97 && r <= 122 {
+            return r - 32
+        }
+        return r
     }
-    if (r >= 0x00E0 && r <= 0x00F6) || (r >= 0x00F8 && r <= 0x00FE) {
-        return r - 32
+    return change_case(r, 10)
+}
+
+// Fold gives the same rune for two runes that differ only in case, and for no others.
+func Fold(r i64) i64 {
+    if r == 0x130 || r == 0x131 {
+        return r
     }
-    if (r >= 0x03B1 && r <= 0x03C1) || (r >= 0x03C3 && r <= 0x03CB) {
-        return r - 32
-    }
-    if r >= 0x0430 && r <= 0x044F {
-        return r - 32
-    }
-    return r
+    return ToLowerRune(ToUpperRune(r))
 }
 
 func ToLowerUTF8(s str) str {
@@ -200,42 +243,22 @@ func ToUpperUTF8(s str) str {
 }
 
 func TrimSpaceUTF8(s str) str {
-    raw := str_to_bytes(s)
-    var n i64 = len(raw)
     var lo i64 = 0
-    for lo < n
+    for lo < len(s)
         invariant lo >= 0
     {
-        r, w := utf8.DecodeRuneAt(raw, lo)
-        if w <= 0 {
-            break
-        }
-        if w > n - lo || !IsSpace(r) {
+        r, w := utf8.DecodeRuneInStringAt(s, lo)
+        if w <= 0 || w > len(s) - lo || !IsSpace(r) {
             break
         }
         lo = lo + w
     }
-    var hi i64 = n
+    var hi i64 = len(s)
     for hi > lo
-        invariant hi <= n
+        invariant lo >= 0
     {
-        // Slice prefix [lo..hi] to check last rune
-        var pre []u8 = make([]u8, 0)
-        var j i64 = lo
-        for j < hi
-            invariant j >= 0
-        {
-            push(mut pre, raw[j])
-            j++
-        }
-        if len(pre) > 9223372036854775807 {
-            break
-        }
-        r, w := utf8.DecodeLastRune(pre)
-        if w <= 0 {
-            break
-        }
-        if w > hi - lo || !IsSpace(r) {
+        r, w := utf8.DecodeLastRuneInStringAt(s, hi)
+        if w <= 0 || w > hi || !IsSpace(r) {
             break
         }
         hi = hi - w

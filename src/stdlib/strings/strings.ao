@@ -1,5 +1,8 @@
 package strings
 
+import "std/unicode"
+import "std/utf8"
+
 // Certified pure-Aion `std/strings` package (M46, zero-GC Perceus RC, 0 leaks).
 
 func slice_bounds_ok(n i64, lo i64, hi i64) i64
@@ -88,50 +91,51 @@ func TrimSuffix(s str, suffix str) str {
     return s
 }
 
-func is_ascii_space(b i64) bool {
-    return b == 32 || b == 9 || b == 10 || b == 13
+func is_ascii(s str) bool {
+    var i i64 = 0
+    for i < len(s)
+        invariant i >= 0
+    {
+        if str_byte(s, i) > 127 {
+            return false
+        }
+        i++
+    }
+    return true
 }
 
 func TrimSpace(s str) str {
-    var lo i64 = 0
-    var hi i64 = len(s)
-    for lo < hi && is_ascii_space(str_byte(s, lo)) {
-        lo++
-    }
-    for hi > lo && is_ascii_space(str_byte(s, hi - 1)) {
-        hi--
-    }
-    return str_slice(s, lo, hi)
+    return TrimRightSpace(TrimLeftSpace(s))
 }
 
 func ToLower(s str) str {
+    if !is_ascii(s) {
+        return unicode.ToLowerUTF8(s)
+    }
     bs := str_to_bytes(s)
     var out []u8 = make([]u8, 0)
-    var i i64 = 0
-    for i < len(bs) {
-        b := bs[i]
+    for _, b := range bs {
         if b >= 65 && b <= 90 {
             push(mut out, b + 32)
         } else {
             push(mut out, b)
         }
-        i++
     }
     return bytes_to_str(out)
 }
 
 func ToUpper(s str) str {
+    if !is_ascii(s) {
+        return unicode.ToUpperUTF8(s)
+    }
     bs := str_to_bytes(s)
     var out []u8 = make([]u8, 0)
-    var i i64 = 0
-    for i < len(bs) {
-        b := bs[i]
+    for _, b := range bs {
         if b >= 97 && b <= 122 {
             push(mut out, b - 32)
         } else {
             push(mut out, b)
         }
-        i++
     }
     return bytes_to_str(out)
 }
@@ -179,17 +183,34 @@ func matches_at(s str, sub str, at i64) bool
     return true
 }
 
+// explode splits s after every rune.
+func explode(s str) []str {
+    var parts []str = make([]str, 0)
+    var i i64 = 0
+    for i < len(s)
+        invariant i >= 0
+    {
+        _, w := utf8.DecodeRuneInStringAt(s, i)
+        if w <= 0 || w > len(s) - i {
+            break
+        }
+        push(mut parts, str_slice(s, i, i + w))
+        i = i + w
+    }
+    return parts
+}
+
 func Split(s str, sep str) []str {
+    if len(sep) == 0 {
+        return explode(s)
+    }
     var parts []str = make([]str, 0)
     var start i64 = 0
     var i i64 = 0
     for i < len(s)
         invariant i >= 0
     {
-        if len(sep) == 0 {
-            push(mut parts, str_slice(s, i, i + 1))
-            i++
-        } else if matches_at(s, sep, i) {
+        if matches_at(s, sep, i) {
             push(mut parts, str_slice(s, start, i))
             i = i + len(sep)
             start = i
@@ -197,9 +218,7 @@ func Split(s str, sep str) []str {
             i++
         }
     }
-    if len(sep) > 0 {
-        push(mut parts, str_slice(s, start, len(s)))
-    }
+    push(mut parts, str_slice(s, start, len(s)))
     return parts
 }
 
@@ -218,10 +237,11 @@ func Join(parts []str, sep str) str {
 
 func Count(s str, sub str) i64 {
     if len(sub) == 0 {
-        if len(s) >= 9223372036854775807 {
-            return 9223372036854775807
+        runes := utf8.RuneCountInString(s)
+        if runes == 9223372036854775807 {
+            return runes
         }
-        return len(s) + 1
+        return runes + 1
     }
     var n i64 = 0
     var i i64 = 0
@@ -241,14 +261,14 @@ func Count(s str, sub str) i64 {
 }
 
 func ReplaceAll(s str, old str, rep str) str {
-    if len(old) == 0 {
-        return s
-    }
     parts := Split(s, old)
-    if len(parts) <= 9223372036854775807 {
+    if len(old) > 0 {
         return Join(parts, rep)
     }
-    return s
+    if len(s) == 0 {
+        return rep
+    }
+    return rep + Join(parts, rep) + rep
 }
 
 // --- M67 Go `strings` parity additions ---
@@ -320,22 +340,28 @@ func LastIndex(s str, sub str) i64 {
 }
 
 func IndexAny(s str, chars str) i64 {
-    var n i64 = len(s)
-    var nc i64 = len(chars)
-    if nc == 0 {
-        return -1
-    }
     var i i64 = 0
-    for i < n {
-        var b i64 = str_byte(s, i)
+    for i < len(s)
+        invariant i >= 0
+    {
+        r, w := utf8.DecodeRuneInStringAt(s, i)
         var j i64 = 0
-        for j < nc {
-            if str_byte(chars, j) == b {
+        for j < len(chars)
+            invariant j >= 0
+        {
+            c, cw := utf8.DecodeRuneInStringAt(chars, j)
+            if c == r {
                 return i
             }
-            j++
+            if cw <= 0 || cw > len(chars) - j {
+                break
+            }
+            j = j + cw
         }
-        i++
+        if w <= 0 || w > len(s) - i {
+            break
+        }
+        i = i + w
     }
     return -1
 }
@@ -364,60 +390,52 @@ func CutSuffix(s str, suffix str) (str, bool) {
 
 func TrimLeftSpace(s str) str {
     var lo i64 = 0
-    var n i64 = len(s)
-    for lo < n && is_ascii_space(str_byte(s, lo)) {
-        lo++
+    for lo < len(s)
+        invariant lo >= 0
+    {
+        r, w := utf8.DecodeRuneInStringAt(s, lo)
+        if w <= 0 || w > len(s) - lo || !unicode.IsSpace(r) {
+            break
+        }
+        lo = lo + w
     }
-    return str_slice(s, lo, n)
+    return str_slice(s, lo, len(s))
 }
 
 func TrimRightSpace(s str) str {
     var hi i64 = len(s)
-    for hi > 0 && is_ascii_space(str_byte(s, hi - 1)) {
-        hi = hi - 1
+    for hi > 0
+        invariant hi <= len(s)
+    {
+        r, w := utf8.DecodeLastRuneInStringAt(s, hi)
+        if w <= 0 || w > hi || !unicode.IsSpace(r) {
+            break
+        }
+        hi = hi - w
     }
     return str_slice(s, 0, hi)
 }
 
 func Fields(s str) []str {
-    var out []str = make([]str, 0)
-    var n i64 = len(s)
-    var i i64 = 0
-    for i < n {
-        for i < n && is_ascii_space(str_byte(s, i)) {
-            i++
-        }
-        if i >= n {
-            break
-        }
-        var start i64 = i
-        for i < n && !is_ascii_space(str_byte(s, i)) {
-            i++
-        }
-        push(mut out, str_slice(s, start, i))
-    }
-    return out
+    return unicode.FieldsUTF8(s)
 }
 
 func EqualFold(a str, b str) bool {
-    var na i64 = len(a)
-    if na != len(b) {
-        return false
-    }
     var i i64 = 0
-    for i < na {
-        var ca i64 = str_byte(a, i)
-        var cb i64 = str_byte(b, i)
-        if ca >= 65 && ca <= 90 {
-            ca = ca + 32
-        }
-        if cb >= 65 && cb <= 90 {
-            cb = cb + 32
-        }
-        if ca != cb {
+    var j i64 = 0
+    for i < len(a) && j < len(b)
+        invariant i >= 0 && j >= 0
+    {
+        r, w := utf8.DecodeRuneInStringAt(a, i)
+        q, v := utf8.DecodeRuneInStringAt(b, j)
+        if w <= 0 || w > len(a) - i || v <= 0 || v > len(b) - j {
             return false
         }
-        i++
+        if r != q && unicode.Fold(r) != unicode.Fold(q) {
+            return false
+        }
+        i = i + w
+        j = j + v
     }
-    return true
+    return i == len(a) && j == len(b)
 }
