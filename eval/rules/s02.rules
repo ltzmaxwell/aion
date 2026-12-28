@@ -529,6 +529,40 @@ func f(a i64) i64 {
 }
 > f(2) = 26
 
+== type-args-function
+: Type arguments after a name that is not generic are refused
+func g(x i64) i64 { return x + 1 }
+func main() i64 { return g[str](3) }
+> refused E200_TYPE_ERROR "\"g\" is not generic"
+
+== type-args-builtin
+func main() i64 { return len[str]("ab") }
+> refused E200_TYPE_ERROR "\"len\" is not generic"
+
+== type-args-struct
+type P struct { A i64 }
+func main() i64 { return P[str]{A: 1}.A }
+> refused E200_TYPE_ERROR "\"P\" is not generic"
+
+== type-args-enum
+type E enum { A, B(i64) }
+func main() i64 {
+    e := E[str].B(1)
+    match e { A => { return 0 } B(n) => { return n } }
+}
+> refused E200_TYPE_ERROR "\"E\" is not generic"
+
+== type-args-variant
+func main() i64 {
+    match Option[i64].Some(1) { Some[i64](n) => { return n } None => { return 0 } }
+}
+> refused E200_TYPE_ERROR "\"Some\" is not generic"
+
+== type-args-constant
+const K = i64[str](3)
+func main() i64 { return K }
+> refused E200_TYPE_ERROR "\"i64\" is not generic"
+
 == recursive-value-refused
 : Direct infinite-size value cycles
 type A struct { b B }

@@ -83,7 +83,7 @@ Canonical syntax uses `func`, `:=` / `var`, `for`, `move`, and `pure func`. Olde
 - **Concurrency Primitives (`Chan[T]`, `Mutex[T]`):** Typed object-capability handles backed by checked generational runtime tables. Their element type `T` MUST be `Send` (`E112_THREAD_UNSAFE_CAPTURE`).
   - `chan_send(ch, v)` gives 0, or -1 when the channel is closed. `chan_try_send(ch, v)` does not wait: 1 is sent, 0 full, -1 closed.
 - **Function Values (`func(P...) R` and `scoped func(P...) R`):** First-class closures. Escaping `func(...)` closures are Perceus-RC heap-allocated; `scoped func(...)` closures are stack-allocated and statically barred from escaping (`E105_SCOPED_ESCAPE`). Both may be `nil`, also the zero value, and may be compared with `nil` only; calling `nil` traps (`"nil function value call"`).
-- **Compile-Time Generics:** Functions, structs, and enums support type parameters (`[T, U]` with optional `any`/`comparable` markers) and integer const parameters (`[const N i64]`). Generics are monomorphized at compile time with zero boxing overhead.
+- **Compile-Time Generics:** Functions, structs, and enums support type parameters (`[T, U]` with optional `any`/`comparable` markers) and integer const parameters (`[const N i64]`). Generics are monomorphized at compile time with zero boxing overhead. Type arguments after a name that is not generic are refused (`E200_TYPE_ERROR`): `f[str](3)`, `P[str]{A: 1}`, `len[str](s)`.
 - **Recursive Value Cycle Rejection:** Direct infinite-size value cycles across structs and enums (e.g., `type A struct { next A }`) are rejected statically with `E200_TYPE_ERROR`. Recursive structures MUST use heap indirection (`Ref[T]` or `[]T`).
 
 ### §2.3 `@derive(Json, Debug)`

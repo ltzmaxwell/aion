@@ -480,6 +480,9 @@ func evalConst(e Expr, env map[string]constVal, iotaVal int64, b *constBudget) (
 		v, msg := evalConstBinary(ex.Op, lv, rv, b)
 		return carryStop(v, msg, failed)
 	case *CallExpr:
+		if len(ex.TypeArgs) > 0 {
+			return constVal{}, notGenericText(ex.Callee, ex.TypeArgs)
+		}
 		if len(ex.Args) == 1 && isNumType(ex.Callee) {
 			sub, failed := evalConst(ex.Args[0].Expr, env, iotaVal, b)
 			if failed != "" && !sub.stops {

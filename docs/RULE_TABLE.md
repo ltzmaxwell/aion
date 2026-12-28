@@ -96,6 +96,12 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | function-value | yes | - | silent | silent | refused | refused | refused |
 | generic-types | yes | - | silent | silent | yes | refused | refused |
 | generic-const | yes | - | silent | silent | yes | refused | refused |
+| type-args-function | yes | - | - | - | - | - | - |
+| type-args-builtin | yes | - | - | - | - | - | - |
+| type-args-struct | yes | - | - | - | - | - | - |
+| type-args-enum | yes | - | - | - | - | - | - |
+| type-args-variant | yes | - | - | - | - | - | - |
+| type-args-constant | yes | - | - | - | - | - | - |
 | recursive-value-refused | yes | - | - | - | - | - | - |
 | recursive-by-slice | yes | - | silent | yes | yes | refused | refused |
 | string-index-negative | yes | - | part | yes | yes | refused | refused |
