@@ -546,7 +546,15 @@ func (g *cgen) exprIsNonTrappingForLICM(e Expr) bool {
 		}
 		return g.exprIsNonTrappingForLICM(ex.X)
 	case *BinaryExpr:
-		if am := g.meaning.Arith[ex]; am != nil && am.Mode == ArithChecked && !am.AllChecksProven() {
+		am := g.meaning.Arith[ex]
+		if am == nil {
+			// String concatenation (`+` on `str`) has no Arith meaning entry and allocates on the heap;
+			// disallow any arithmetic operator lacking lowered Arith metadata so peak memory cannot shift.
+			switch ex.Op {
+			case "+", "-", "*", "/", "%":
+				return false
+			}
+		} else if am.Mode == ArithChecked && !am.AllChecksProven() {
 			return false
 		}
 		return g.exprIsNonTrappingForLICM(ex.Left) && g.exprIsNonTrappingForLICM(ex.Right)
@@ -591,7 +599,13 @@ func (g *cgen) exprIsNonTrappingForLICM(e Expr) bool {
 // produces a pure non-RC scalar/SIMD value (cannot allocate or alias an RC handle).
 func (g *cgen) exprIsNonRCLocalInit(e Expr) bool {
 	switch ex := e.(type) {
-	case *IntLitExpr, *FloatLitExpr, *BoolLitExpr, *BinaryExpr, *UnaryExpr:
+	case *IntLitExpr, *FloatLitExpr, *BoolLitExpr, *UnaryExpr:
+		return true
+	case *BinaryExpr:
+		// Reject string concatenation (`+` with no Arith entry), which yields an RC-managed `str`.
+		if ex.Op == "+" && g.meaning.Arith[ex] == nil {
+			return false
+		}
 		return true
 	case *CallExpr:
 		switch ex.Callee {

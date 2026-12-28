@@ -299,3 +299,67 @@ func main() i64 {
 		t.Fatalf("Phase 4b lifetime/temp/sibling-mut test failed: err=%v out=%q (want 149)", errLife, outLife)
 	}
 }
+
+// Claude Gate C4 re-review counterexample: string `+` allocates a heap temporary (`t + t`)
+// even when wrapped in `len(t + t)`. Hoisting Slice_cow(&s) before `len(t + t)` would raise
+// peak memory under `--max-mem-mb`, causing a false OOM. Verify loop CoW hoisting refuses it.
+func TestPhase4a_NoHoistOverStringConcatTemp(t *testing.T) {
+	src := `package main
+func touch_after_concat(t str, mut s []u8) i64
+	requires len(s) >= 1
+{
+	var total i64 = 0
+	var i i64 = 0
+	while i < 1
+		invariant i >= 0 && i <= 1 && len(s) >= 1
+	{
+		n := len(t + t)
+		s[0] = u8(1)
+		total = wrap_add(total, n)
+		i = i + 1
+	}
+	return total
+}
+func main() i64 {
+	var t str = "abcd"
+	var s []u8 = make([]u8, 4)
+	var orig []u8 = s
+	r := touch_after_concat(t, mut s)
+	if r != 8 || i64(s[0]) != 1 || i64(orig[0]) != 0 {
+		return 99
+	}
+	print_i64(r)
+	return 0
+}
+`
+	prev := noProofOptFlag
+	noProofOptFlag = false
+	defer func() { noProofOptFlag = prev }()
+
+	f, pd := parseFile("cow_str_concat.ao", src)
+	if pd != nil {
+		t.Fatalf("parse: %s", pd.Message)
+	}
+	if cd := checkAndLower(f); cd != nil {
+		t.Fatalf("check: %s", cd.Message)
+	}
+	if _, prd := proveFile(f); prd != nil {
+		t.Fatalf("prove: %s", prd.Message)
+	}
+	cCode, err := genC(f)
+	if err != nil {
+		t.Fatalf("genC: %v", err)
+	}
+	idx := strings.LastIndex(cCode, "aion_fn_touch_after_concat(")
+	if idx < 0 {
+		t.Fatalf("missing aion_fn_touch_after_concat in generated C")
+	}
+	body := cCode[idx:]
+	if strings.Contains(body, "AionSliceU8_set_nocow") || strings.Contains(body, "(void)AionSliceU8_cow") {
+		t.Fatalf("MUST NOT hoist Slice_cow over string concat temporary `len(t + t)`; got:\n%s", body)
+	}
+	out, err := compileAndRunR4(t, src, true)
+	if err != nil || strings.TrimSpace(out) != "8" {
+		t.Fatalf("runtime check failed: err=%v out=%q (want 8)", err, out)
+	}
+}

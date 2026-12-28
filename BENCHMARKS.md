@@ -113,7 +113,7 @@ python3 scripts/bench_compare.py --smoke           # Fast CI parity check (~15s)
 ### Where Rust, C11, and Go Still Win Today (Known Bottlenecks)
 1. **Branchy integer-overflow-checked clearing loops (`01_clearing_p99`):** Unique-slice CoW elision (`7/7` CoW sites elided) cut Aion from `28.26 ms` (`--no-proof-opt`) to **`17.87 ms`** (beating Go `22.42 ms` by 20%), while Rust (`10.12 ms`, release wrapping arithmetic) and C11 (`10.01 ms`) remain **~1.77× faster** because Aion keeps trapping overflow checks on unproven account balances (`a_src.balance + amt`, `a_src.nonce + 1`, `total_fees + fee`).
 2. **Per-node recursive `Ref[T]` allocation & RC (`02_tree_arena`):** Pure read-only `Ref[T]` traversal fast paths (`src/ref_opt.go`) cut Aion from `51.40 ms` (`--no-proof-opt`) to **`37.62 ms`** (beating Go `44.18 ms` by 15% with 5.1× lower RSS), while Rust (`27.59 ms`) and C11 (`23.46 ms`) remain **~1.36–1.60× faster** due to Perceus RC updates during `make_tree` node construction and drop.
-3. **Sorted-map / string micro-workloads (`05_json_map`):** Go (`4.17 ms`), Rust (`4.29 ms`), and C11 (`4.50 ms`) remain slightly ahead of Aion default (`5.14 ms`), though Aion keeps lower Peak RSS than Rust and 3.2× lower RSS than Go.
+3. **Sorted-map / string micro-workloads (`05_json_map`):** Go (`4.17 ms`), Rust (`4.29 ms`), C11 (`4.50 ms`), and Aion `--no-proof-opt` (`4.14 ms`) are currently faster than Aion default (`5.14 ms` — an unexplained ~1 ms slowdown on this short 4–5 ms workload that still needs profiling), though Aion keeps lower Peak RSS than Rust and 3.2× lower RSS than Go.
 
 ---
 
