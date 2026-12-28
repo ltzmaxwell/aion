@@ -46,9 +46,8 @@ func Translate(name string, src []byte) (out string, err error) {
 	if err != nil {
 		return "", err
 	}
-	tr := &translator{fset: fset, names: map[types.Object]string{}, used: map[string]bool{}, helpers: map[string]string{}, assigned: map[types.Object]bool{}, elems: map[types.Object]bool{}, open: map[types.Type]bool{}}
-	tr.info = &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
-		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
+	tr := newTranslator(fset, &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}})
 	for _, im := range f.Imports {
 		if p, _ := strconv.Unquote(im.Path.Value); p == "C" || strings.HasPrefix(p, ".") {
 			return "", &Unsupported{Feature: "import of C or of a folder", Line: fset.Position(im.Pos()).Line}
@@ -70,7 +69,13 @@ func Translate(name string, src []byte) (out string, err error) {
 	return tr.file(f), nil
 }
 
+func newTranslator(fset *token.FileSet, info *types.Info) *translator {
+	return &translator{fset: fset, info: info, names: map[types.Object]string{}, used: map[string]bool{}, helpers: map[string]string{},
+		assigned: map[types.Object]bool{}, elems: map[types.Object]bool{}, open: map[types.Type]bool{}}
+}
+
 type translator struct {
+	loose    bool // the program has a mistake, which must stay: see loose.go
 	fset     *token.FileSet
 	info     *types.Info
 	pkg      *types.Package
@@ -86,6 +91,8 @@ type translator struct {
 	tmp      int
 	fn       *funcCtx
 	vars     []*ast.GenDecl // variables of the package
+	varsIn   *ast.FuncDecl  // loose: the function that gets them
+	hasMain  bool           // loose: main is written already
 	loops    []func()       // what `continue` runs first in each open loop
 }
 
@@ -190,6 +197,9 @@ func (t *translator) typ(n ast.Node, ty types.Type) string {
 		case *types.Struct, *types.Interface:
 			return t.name(ty.Obj())
 		default: // `type T int` has no Aion form; without methods T and int act the same
+			if t.loose {
+				return t.no(n, "named type that is not a struct or interface")
+			}
 			if ty.NumMethods() > 0 {
 				return t.no(n, "methods on a named basic type")
 			}
@@ -320,7 +330,11 @@ func (t *translator) file(f *ast.File) string {
 		}
 		return true
 	})
-	t.packageVars(f)
+	if t.loose {
+		t.looseVars(f)
+	} else {
+		t.packageVars(f)
+	}
 	for _, d := range f.Decls {
 		switch d := d.(type) {
 		case *ast.GenDecl:
@@ -328,6 +342,9 @@ func (t *translator) file(f *ast.File) string {
 		case *ast.FuncDecl:
 			t.funcDecl(d)
 		}
+	}
+	if t.loose && !t.hasMain && t.pkg.Scope().Lookup("main") == nil {
+		t.line("func main() {\n}")
 	}
 	var b strings.Builder
 	b.WriteString(t.types.String())
@@ -398,6 +415,10 @@ func (t *translator) obj(id *ast.Ident) types.Object {
 }
 
 func (t *translator) genDecl(d *ast.GenDecl, top bool) {
+	if t.loose {
+		t.looseDecl(d, top)
+		return
+	}
 	for i, s := range d.Specs {
 		switch s := s.(type) {
 		case *ast.TypeSpec:
@@ -561,6 +582,10 @@ func (t *translator) funcDecl(d *ast.FuncDecl) {
 	}
 	if d.Body == nil {
 		t.no(d, "function without a body")
+	}
+	if t.loose {
+		t.looseFunc(d)
+		return
 	}
 	obj := t.info.Defs[d.Name].(*types.Func)
 	sig := obj.Type().(*types.Signature)

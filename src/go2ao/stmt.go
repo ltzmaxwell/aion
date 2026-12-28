@@ -24,6 +24,9 @@ func (t *translator) block(list []ast.Stmt) {
 }
 
 func (t *translator) stmt(s ast.Stmt) {
+	if t.loose && t.looseStmt(s) {
+		return
+	}
 	switch s := s.(type) {
 	case nil, *ast.EmptyStmt:
 	case *ast.BlockStmt:
