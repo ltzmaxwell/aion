@@ -119,6 +119,9 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | nil-interface-call | yes | - | part | refused | yes | refused | refused |
 | nil-ref-behind-interface | yes | - | part | part | differs | refused | refused |
 | nil-func-call | yes | - | part | part | refused | refused | refused |
+| channel-without-room | yes | - | silent | silent | refused | refused | refused |
+| channel-waits-alone | yes | - | part | refused | refused | refused | refused |
+| channel-negative-room | yes | - | part | part | refused | refused | refused |
 | mutex-nil | yes | - | part | part | refused | refused | refused |
 | simd-load-bounds | yes | - | part | part | refused | refused | refused |
 | simd-load-str-bounds | yes | - | part | part | refused | refused | refused |
@@ -352,6 +355,9 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | with-locks-owner | yes | - | - | - | - | - | - |
 | with-ref-lock | yes | - | part | part | refused | refused | refused |
 | with-ref-read-lock | yes | - | yes | part | refused | refused | refused |
+| ref-argument-held-for-reading | yes | - | part | part | differs | refused | refused |
+| ref-argument-of-a-function-value | yes | - | silent | silent | refused | refused | refused |
+| ref-argument-held-exclusively | yes | - | part | part | differs | refused | refused |
 | region-escape | yes | - | silent | silent | yes | refused | refused |
 | region-return | yes | - | yes | yes | yes | refused | refused |
 | closure-captures-value | yes | - | silent | silent | refused | refused | refused |
@@ -389,6 +395,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | call-aliased-ref | yes | - | part | part | yes | refused | refused |
 | call-aliased-ref-field | yes | - | part | part | refused | refused | refused |
 
+- ref-argument-held-for-reading, gno: Gno output keeps no borrow state (SPEC §5.5), so f(true) gives 9 there
+- ref-argument-held-exclusively, gno: Gno output keeps no borrow state (SPEC §5.5), so f(true) gives 1 there
 
 ## §6
 
@@ -439,6 +447,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | rule-with-mut | yes | - | part | yes | refused | refused | refused |
 | rule-mut-field | yes | - | part | part | refused | refused | refused |
 | rule-ref-field | yes | - | yes | yes | yes | refused | refused |
+| rule-ref-defer | yes | - | yes | yes | yes | refused | refused |
 | rule-assumed-for-parameters | yes | - | yes | yes | yes | refused | refused |
 | rule-exact-arithmetic | yes | - | yes | yes | yes | refused | yes |
 | proof-assert-false | yes | - | - | - | - | - | - |

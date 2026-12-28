@@ -4503,7 +4503,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	}
 	if strings.HasPrefix(ex.Callee, "make_chan:") {
 		cht := madeTy("chan:", "make_chan:")
-		capExpr := "1LL"
+		capExpr := "0LL"
 		if len(ex.Args) >= 1 {
 			cc, ct := argv(0)
 			capExpr = g.val(cc, ct, "i64")

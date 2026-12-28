@@ -108,6 +108,8 @@ These stops live in `codegen_c.go`, `runtime_sys.go`, and `runtime_threads.go` t
 | `"invalid or already-joined thread handle"` | `runtime_threads.go:546` | Tested by `s05.rules:520` (`thread-joined-twice`). |
 | `"thread_spawn failed"` / `"sandbox violation: more than %d threads at once"` (`exit(98)`) | `runtime_threads.go:528-529, 538` | OS thread creation failure / sandbox thread limit (`sandbox_test.go`). |
 | `Mutex` / `Chan` invalid handle (`aion_fail(kind)`) | `runtime_threads.go:282, 287, 314, 319` | Generational handle table guards (`runtime_threads.go`). |
+| `"negative channel capacity"` | `codegen_closures.go` | Checked by Viper; refused in `nopanic`; `s02.rules` (`channel-negative-room`). |
+| `"deadlock: a channel waits and no other thread runs"` | `runtime_threads.go` | **left out** by Viper; refused in `nopanic`; `s02.rules` (`channel-waits-alone`). |
 | `"args_get: index out of bounds"` | `codegen_c.go:732` | Ambient CLI builtin (`eval/tests/`). |
 | `"file_len: open failed"` / `"file_read_bytes: open/seek failed"` / `"file_read_bytes: short read"` / `"file_append_line: open failed"` | `codegen_c.go:743`, `runtime_sys.go:291, 294, 637` | Ambient file I/O builtins (forbidden in `--strict-caps` / sandbox). |
 | `"sandbox violation: signal trapping denied"` / `"sandbox violation: env capability denied"` | `runtime_sys.go:683, 697, 711` | Sandbox runtime defense-in-depth (`sandbox_test.go`). |
