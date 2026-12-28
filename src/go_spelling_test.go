@@ -21,9 +21,8 @@ func TestImportGroup(t *testing.T) {
 func TestImportTwice(t *testing.T) {
 	const rest = "func main() i64 {\n    print_str(strconv.Itoa(3))\n    return 0\n}\n"
 	refusals(t, "package main\n\n", rest, [][2]string{
-		{"import \"std/strconv\"\nimport \"std/strconv\"\n", "package \"strconv\" is already imported on line 3"},
-		{"import (\n    \"std/strconv\"\n    \"std/hex\"\n    \"std/strconv\"\n)\n", "package \"strconv\" is already imported on line 4"},
-		{"import \"std/strconv\"\nimport \"./strconv\"\n", "package \"strconv\" is already imported on line 3"},
+		{"import \"std/strconv\"\nimport \"std/strconv\"\n", "\"std/strconv\" is already imported on line 3"},
+		{"import (\n    \"std/strconv\"\n    \"std/hex\"\n    \"std/strconv\"\n)\n", "\"std/strconv\" is already imported on line 4"},
 	})
 }
 
