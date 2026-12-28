@@ -58,7 +58,7 @@ func run_m78(o OS) Result[Unit, errors.Error] {
 
     // Verify File satisfies std/io.Reader via io.ReadAll!
     var rf2 Ref[fs.File] = fs.Open(root, "sub/stream.txt")?
-    all_bytes := io.ReadAll(mut rf2)?
+    all_bytes := io.ReadAll(rf2)?
     assert(bytes_to_str(all_bytes) == "hello world", "io.ReadAll on File")
     rf2.Close()?
 

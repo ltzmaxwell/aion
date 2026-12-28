@@ -4182,11 +4182,16 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			}
 		}
 		if (lt == "nil" || rt == "nil") && (ex.Op == "==" || ex.Op == "!=") {
-			if strings.HasPrefix(lt, "fn:") {
-				lc = "(" + lc + ").fn"
-			} else if strings.HasPrefix(rt, "fn:") {
-				rc = "(" + rc + ").fn"
+			part := func(c, t string) string {
+				switch {
+				case strings.HasPrefix(t, "fn:"):
+					return "(" + c + ").fn"
+				case strings.HasPrefix(t, "iface:"):
+					return "(" + c + ").vt"
+				}
+				return c
 			}
+			lc, rc = part(lc, lt), part(rc, rt)
 			return fmt.Sprintf("((%s) %s (%s))", lc, ex.Op, rc), "bool"
 		}
 		if lt == "str" && rt == "str" {

@@ -1004,7 +1004,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			enss = append(enss, "_res >= 0")
 		}
 		if name == "chan_try_send" {
-			enss = append(enss, "-1 <= _res && _res <= 1") // closed, full, sent
+			enss = append(enss, "-1 <= _res && _res <= 1") // nil channel, full, sent
 		}
 		g.ensureStub(viperStubDecl{
 			name:    sname,

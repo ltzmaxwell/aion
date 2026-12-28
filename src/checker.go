@@ -351,7 +351,7 @@ func (c *Checker) binaryType(ex *BinaryExpr, lt, rt TypeRef) (TypeRef, *Diagnost
 		case nums, l == "str" && r == "str", l == "bool" && r == "bool":
 		case l == "nil" && r == "nil":
 			return boolTy, bad("a `nil` needs a typed value on the other side")
-		case l == "nil" && c.nullable(rt), r == "nil" && c.nullable(lt):
+		case l == "nil" && (c.nullable(rt) || c.ifaces[r] != nil), r == "nil" && (c.nullable(lt) || c.ifaces[l] != nil):
 			c.noteNil(ex.Left, rt)
 			c.noteNil(ex.Right, lt)
 		case l == r && (l == "Ref" || l == "Chan" || l == "Mutex") && lt.DType == rt.DType:
@@ -5769,6 +5769,11 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 
 		for i, arg := range args {
 			effMode := arg.Mode
+			if arg.Mode == ModeMut {
+				if err := c.checkMutWanted(ex.Callee, arg, i, params, ifaceCall != nil || calleeFn != nil); err != nil {
+					return TypeRef{}, err
+				}
+			}
 			if i < len(params) {
 				if params[i].Mode == ModeMut {
 					effMode = ModeMut
@@ -6675,6 +6680,27 @@ func (c *Checker) checkMutArg(arg CallArg, got TypeRef, p Param, isRecv bool) *D
 	}
 	d := c.typeErr(arg.Span, "`mut` parameter %q is %s, so the argument must be too, not %s", p.Name, formatTypeRefShort(p.Type), formatTypeRefShort(got))
 	d.SuggestedEdit = fmt.Sprintf("copy the value into a `var` of type %s, pass that, then copy it back", formatTypeRefShort(p.Type))
+	return d
+}
+
+// checkMutWanted refuses `mut x` for a parameter that is not `mut`: the call could not change x.
+func (c *Checker) checkMutWanted(callee string, arg CallArg, i int, params []Param, declared bool) *Diagnostic {
+	name := ""
+	vi := c.vars[callee]
+	switch {
+	case c.lenient:
+		return nil
+	case vi != nil && vi.ty.Name == "Func":
+	case declared:
+		if i >= len(params) || params[i].Mode == ModeMut {
+			return nil
+		}
+		name = fmt.Sprintf(" %q", params[i].Name)
+	case !isBuiltinName(callee) || i == 0 && (callee == "idmap_put" || builtinEffect(callee) == builtinMutates):
+		return nil
+	}
+	d := c.typeErr(arg.Span, "%s takes parameter%s by value and cannot change the variable, so `mut` is wrong here", callee, name)
+	d.SuggestedEdit = "leave out `mut`, or make the parameter `mut`"
 	return d
 }
 
