@@ -152,7 +152,7 @@ func (p *mprog) answer(seed int64, n int) *randomCase {
 	}
 	p.dropPromises(func(c *mexpr) bool { return m.broken[c] && c.n == nil })
 	c := &randomCase{seed: seed, n: n, p: p, worked: map[*mexpr]bool{}}
-	c.rule = langRule{at: "random", name: fmt.Sprint("seed-", seed), known: map[string]string{}, code: useEverything(p.text())}
+	c.rule = langRule{at: "random", name: fmt.Sprint("seed-", seed), known: map[string]string{}, gnoHolds: true, code: useEverything(p.text())}
 	stops, seen := 0, map[string]bool{}
 	for _, in := range inputs {
 		m := &machine{}
@@ -160,6 +160,7 @@ func (p *mprog) answer(seed int64, n int) *randomCase {
 		for e := range m.worked {
 			c.worked[e] = true
 		}
+		c.rule.rings = c.rule.rings || m.ring()
 		var w ruleWant
 		for i, v := range in {
 			w.args = append(w.args, mlit(f.ps[i].t, v))
@@ -201,7 +202,7 @@ func (p *mprog) dropPromises(bad func(*mexpr) bool) (dropped bool) {
 	for _, fn := range p.fns {
 		fn.requires, fn.ensures = keep(fn.requires), keep(fn.ensures)
 		eachStmt(fn.body, func(s *mstmt) {
-			if s.op == "for" {
+			if s.op == "for" || s.op == "range" {
 				s.e = append(s.e[:1:1], keep(s.e[1:])...)
 			}
 		})
@@ -339,6 +340,7 @@ type randomBench struct {
 	lean  string
 	viper bool
 	gno   bool
+	rules bool // the structs have rules, so the program with all checks says what is right
 	mu    sync.Mutex
 	tally map[string]int
 }
@@ -365,8 +367,15 @@ func (rb *randomBench) ask(cases []*randomCase, only string) (faults []randomFau
 		all[i] = b
 		_ = os.MkdirAll(b.dir, 0o755)
 		ok, wrong := cases[i].allowed(b.dir)
+		if rb.rules && !ok {
+			wrong = "" // a rule that is always broken is refused
+		}
 		if strings.Contains(wrong, "E320_CLOSURE_COPY_CHANGED") { // the language refuses these on purpose
 			rb.count(saysCopied)
+			return
+		}
+		if strings.Contains(wrong, "E102_MUT_ALIAS the loop body changes") { // and a closure replaces the list
+			rb.count("refused: a loop changes and replaces its list")
 			return
 		}
 		if wrong != "" {
@@ -376,10 +385,10 @@ func (rb *randomBench) ask(cases []*randomCase, only string) (faults []randomFau
 			rb.count("refused by the checker or the prover")
 			return
 		}
-		if b.ok = true; use("run") || use("prover") {
+		if b.ok = true; !rb.rules && (use("run") || use("prover")) {
 			cases[i].known(b)
 		}
-		if b.ok && use("prover") {
+		if b.ok && !rb.rules && use("prover") {
 			b.says["prover"] = b.prover()
 		}
 		if b.ok && (use("smt") || use("lean")) {
@@ -422,7 +431,13 @@ func (rb *randomBench) ask(cases []*randomCase, only string) (faults []randomFau
 	}
 	if len(good) > 0 {
 		if use("run") {
-			group("run", good, func(h *ruleHall) { h.runAll(rb.cc) })
+			group("run", good, func(h *ruleHall) {
+				h.learn = rb.rules
+				h.runAll(rb.cc)
+				for ; h.learned > 0; h.learned-- {
+					rb.count("stops at a struct rule")
+				}
+			})
 		}
 		if rb.gno && use("gno") {
 			group("gno", good, func(h *ruleHall) { h.askGno() })

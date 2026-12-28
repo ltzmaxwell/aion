@@ -840,3 +840,28 @@ func main() i64 {
 		})
 	}
 }
+
+// The closure stands to the right of a `??` that is not its own.
+func TestCoalesceInAClosureRightOfAnother(t *testing.T) {
+	runsWith(t, `package main
+
+func k(o Option[i64]) i64 {
+    if (o ?? 0) == 0 || func(x i64) i64 {
+        return Option[i64].None ?? x
+    }(5) <= 0 {
+        return 1
+    }
+    s := "abcdef"
+    print_str(s[(o ?? 0) : func() i64 {
+        return o ?? 6
+    }() + 2])
+    return 2
+}
+
+func main() i64 {
+    print_i64(k(Option[i64].Some(3)))
+    print_i64(k(Option[i64].None))
+    return 0
+}
+`, "de21")
+}

@@ -525,6 +525,7 @@ func isClauseLine(l string) bool {
 }
 
 const fuzzDriver = `
+static volatile int64_t aion_case_allocs = 0;
 
 int main(int argc, char** argv) {
     int from = atoi(argv[1]), n = atoi(argv[2]);
@@ -539,8 +540,13 @@ int main(int argc, char** argv) {
         aion_diff_active = 1;
         int trapped = sigsetjmp(aion_diff_jmp, 1);
         if (trapped == 0) {
+            aion_case_allocs = aion_live_allocs;
             int64_t v = aion_fn_run_case((int64_t)i);
-            printf("%d:%lld\n", i, (long long)v);
+            if (aion_live_allocs != aion_case_allocs) {
+                printf("%d:%lld LEAK %lld\n", i, (long long)v, (long long)(aion_live_allocs - aion_case_allocs));
+            } else {
+                printf("%d:%lld\n", i, (long long)v);
+            }
         } else if (trapped == 1) {
             printf("%d:TRAP %s\n", i, aion_fuzz_msg);
         } else {
@@ -567,6 +573,9 @@ func buildFuzzC(cc, dir, name, csrc string) (string, error) {
 		return "", err
 	}
 	args := []string{"-O1", "-w", "-fno-inline", "-std=gnu11", "-ffp-contract=off", cPath, "-o", bin, "-lm"}
+	if os.Getenv("AION_FUZZ_SANITIZE") != "" { // also finds memory used after it is free
+		args = append(args, "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-g")
+	}
 	if out, err := exec.Command(cc, args...).CombinedOutput(); err != nil {
 		return "", fmt.Errorf("cc: %v\n%.2000s", err, out)
 	}
