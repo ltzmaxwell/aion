@@ -2,6 +2,8 @@ package main
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -362,4 +364,208 @@ func main() i64 {
 	if err != nil || strings.TrimSpace(out) != "8" {
 		t.Fatalf("runtime check failed: err=%v out=%q (want 8)", err, out)
 	}
+}
+
+// Claude Gate C4 item #3: Real runtime guard mutation self-test for Phase 4 (`cow_opt.go` and `ref_opt.go`).
+// Proves that weakening or removing each key Phase 4 soundness guard produces an observable runtime
+// divergence (corruption, missed exclusivity trap, or ASan heap-use-after-free) caught by our oracles.
+func TestPhase4_GuardMutationSelfTest(t *testing.T) {
+	cc, err := findCCompiler()
+	if err != nil {
+		t.Fatalf("findCCompiler: %v", err)
+	}
+	prev := noProofOptFlag
+	noProofOptFlag = false
+	defer func() { noProofOptFlag = prev }()
+
+	compileAndRunC := func(name, cCode string, asan bool) (string, error) {
+		td := t.TempDir()
+		cPath := filepath.Join(td, name+".c")
+		binPath := filepath.Join(td, name)
+		if err := os.WriteFile(cPath, []byte(cCode), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"-O2", "-std=c11", "-ffp-contract=off", "-o", binPath, cPath, "-lm"}
+		if asan {
+			args = append([]string{"-fsanitize=address,undefined", "-fno-omit-frame-pointer"}, args...)
+		}
+		cmd := exec.Command(cc, args...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("cc %s failed: %v\n%s", name, err, string(out))
+		}
+		run := exec.Command(binPath)
+		run.Env = append(os.Environ(), "AION_CHECK_LEAKS=1")
+		out, err := run.CombinedOutput()
+		return string(out), err
+	}
+
+	genOptC := func(name, src string) string {
+		f, pd := parseFile(name+".ao", src)
+		if pd != nil {
+			t.Fatalf("parse %s: %s", name, pd.Message)
+		}
+		if cd := checkAndLower(f); cd != nil {
+			t.Fatalf("check %s: %s", name, cd.Message)
+		}
+		if _, prd := proveFile(f); prd != nil {
+			t.Fatalf("prove %s: %s", name, prd.Message)
+		}
+		cCode, err := genC(f)
+		if err != nil {
+			t.Fatalf("genC %s: %v", name, err)
+		}
+		return cCode
+	}
+
+	// Mutant P4-1 (cow_opt.go unique-local alias guard): removing CoW on an aliased local corrupts `orig[0]`.
+	srcAlias := `package main
+func main() i64 {
+	var s []i64 = make([]i64, 4)
+	s[0] = 1
+	var orig []i64 = s
+	s[0] = 9
+	print_i64(orig[0])
+	return 0
+}
+`
+	cAlias := genOptC("p4_m1", srcAlias)
+	if !strings.Contains(cAlias, "AionSliceI64_set(") && !strings.Contains(cAlias, "AionSliceI64_cow(") {
+		t.Fatalf("P4-1 baseline must retain CoW on aliased slice")
+	}
+	baseOut1, baseErr1 := compileAndRunC("p4_m1_base", cAlias, false)
+	if baseErr1 != nil || strings.TrimSpace(baseOut1) != "1" {
+		t.Fatalf("P4-1 baseline failed: err=%v out=%q", baseErr1, baseOut1)
+	}
+	mutAlias := strings.ReplaceAll(cAlias, "AionSliceI64_set(&v_s,", "AionSliceI64_set_nocow(&v_s,")
+	mutAlias = strings.ReplaceAll(mutAlias, "AionSliceI64_set_unchecked(&v_s,", "AionSliceI64_set_nocow_unchecked(&v_s,")
+	mutAlias = strings.ReplaceAll(mutAlias, "AionSliceI64_cow(&v_s)", "v_s")
+	if mutAlias == cAlias {
+		t.Fatalf("P4-1 failed to inject CoW mutation into generated C")
+	}
+	mutOut1, _ := compileAndRunC("p4_m1_mut", mutAlias, false)
+	if strings.TrimSpace(mutOut1) == "1" {
+		t.Fatalf("P4-1 mutant SURVIVED: removing alias CoW guard still printed 1")
+	}
+
+	// Mutant P4-2 (cow_opt.go LICM defer-aliasing guard): hoisting CoW / forcing nocow in a loop
+	// with `defer` aliasing (`defer dst[0] = 9; defer q = dst`) corrupts `b[0]` from 1 to 9!
+	srcDefer := `package main
+func f(mut dst []i64, mut q []i64) i64 {
+	defer dst[0] = 9
+	defer q = dst
+	var i i64 = 0
+	while i < 1 {
+		dst[0] = 1
+		return 0
+	}
+	return 0
+}
+func main() i64 {
+	var a []i64 = make([]i64, 1)
+	var b []i64 = make([]i64, 1)
+	_ = f(mut a, mut b)
+	print_i64(b[0])
+	return 0
+}
+`
+	cDefer := genOptC("p4_m2", srcDefer)
+	baseOut2, baseErr2 := compileAndRunC("p4_m2_base", cDefer, false)
+	if baseErr2 != nil || strings.TrimSpace(baseOut2) != "1" {
+		t.Fatalf("P4-2 baseline failed: err=%v out=%q", baseErr2, baseOut2)
+	}
+	mutDefer := strings.ReplaceAll(cDefer, "AionSliceI64_set(v_dst,", "AionSliceI64_set_nocow(v_dst,")
+	mutDefer = strings.ReplaceAll(mutDefer, "AionSliceI64_set_unchecked(v_dst,", "AionSliceI64_set_nocow_unchecked(v_dst,")
+	mutDefer = strings.ReplaceAll(mutDefer, "AionSliceI64_cow(v_dst)", "(*v_dst)")
+	if mutDefer == cDefer {
+		t.Fatalf("P4-2 failed to inject nocow mutation")
+	}
+	mutOut2, _ := compileAndRunC("p4_m2_mut", mutDefer, false)
+	if strings.TrimSpace(mutOut2) == "1" {
+		t.Fatalf("P4-2 mutant SURVIVED: forcing nocow in defer-aliased loop still printed 1")
+	}
+
+	// Mutant P4-3 (ref_opt.go `aion_ref_check_readable` guard): stripping the read-only exclusivity
+	// check on pure Ref[T] fast-path calls causes a mutably borrowed child to succeed instead of trapping.
+	srcExcl := `package main
+type Node struct {
+	v i64
+	l Ref[Node]
+}
+func sum_nodes(n Ref[Node]) i64 {
+	if is_nil(n) { return 0 }
+	return wrap_add(n.v, sum_nodes(n.l))
+}
+func main() i64 {
+	var leaf Ref[Node] = new(Node{v: 10, l: nil})
+	var root Ref[Node] = new(Node{v: 1, l: leaf})
+	with mut lm := leaf {
+		_ = sum_nodes(root)
+		lm.v = 20
+	}
+	return 0
+}
+`
+	cExcl := genOptC("p4_m3", srcExcl)
+	if !strings.Contains(cExcl, "aion_ref_check_readable(") {
+		t.Fatalf("P4-3 baseline must emit aion_ref_check_readable on pure Ref fast path")
+	}
+	baseOut3, baseErr3 := compileAndRunC("p4_m3_base", cExcl, false)
+	if baseErr3 == nil || !strings.Contains(strings.ToLower(baseOut3), "exclusivity") {
+		t.Fatalf("P4-3 baseline must trap on exclusivity: err=%v out=%q", baseErr3, baseOut3)
+	}
+	sumIdx := strings.Index(cExcl, "static int64_t aion_fn_sum_nodes(")
+	if sumIdx < 0 {
+		t.Fatalf("P4-3 missing aion_fn_sum_nodes definition")
+	}
+	mutExcl := cExcl[:sumIdx] + strings.ReplaceAll(cExcl[sumIdx:], "aion_ref_check_readable(", "(void)(")
+	mutOut3, mutErr3 := compileAndRunC("p4_m3_mut", mutExcl, false)
+	if mutErr3 != nil && strings.Contains(strings.ToLower(mutOut3), "exclusivity") {
+		t.Fatalf("P4-3 mutant SURVIVED: stripping aion_ref_check_readable still trapped on exclusivity")
+	}
+
+	// Mutant P4-4 (ref_opt.go sibling-mutating-arg retain guard): dropping the retain on `root.l`
+	// when `clear_child(mut root)` frees `root.l` before `read2` runs triggers ASan heap-use-after-free.
+	srcUAF := `package main
+type Node struct {
+	v i64
+	l Ref[Node]
+}
+func read2(n Ref[Node], extra i64) i64 {
+	if is_nil(n) { return extra }
+	return wrap_add(n.v, extra)
+}
+func clear_child(mut p Ref[Node]) i64 {
+	p.l = nil
+	return 7
+}
+func main() i64 {
+	var root Ref[Node] = new(Node{v: 1, l: new(Node{v: 100, l: nil})})
+	print_i64(read2(root.l, clear_child(mut root)))
+	return 0
+}
+`
+	cUAF := genOptC("p4_m4", srcUAF)
+	baseOut4, baseErr4 := compileAndRunC("p4_m4_base", cUAF, true)
+	if baseErr4 != nil || strings.TrimSpace(baseOut4) != "107" {
+		t.Fatalf("P4-4 baseline failed under ASan: err=%v out=%q", baseErr4, baseOut4)
+	}
+	// Strip the `AionStruct_Node_inc` on the sibling-mutated call arg inside `aion_fn_main`.
+	mainIdx := strings.Index(cUAF, "int64_t aion_main(")
+	if mainIdx < 0 {
+		t.Fatalf("P4-4 missing aion_main")
+	}
+	mainBody := cUAF[mainIdx:]
+	if !strings.Contains(mainBody, "aion_ref_Node_inc(") {
+		t.Fatalf("P4-4 baseline main must retain root.l across clear_child(mut root); main:\n%s", mainBody)
+	}
+	mutMainBody := strings.Replace(mainBody, "aion_ref_Node_inc(", "(void)(", 1)
+	mutMainBody = strings.Replace(mutMainBody, "aion_ref_Node_dec(", "(void)(", 1)
+	mutUAF := cUAF[:mainIdx] + mutMainBody
+	mutOut4, mutErr4 := compileAndRunC("p4_m4_mut", mutUAF, true)
+	if mutErr4 == nil {
+		t.Fatalf("P4-4 mutant SURVIVED under ASan: removing sibling-mut retain did not trigger UAF (out=%q)", mutOut4)
+	}
+
+	t.Logf("Phase 4 Guard Mutation Self-Test PASS: all 4 real Phase 4 guard mutants caught (alias_cow=%q!=1, defer_cow=%q!=1, excl_trap_lost=%v, sibling_uaf_caught=%v)",
+		strings.TrimSpace(mutOut1), strings.TrimSpace(mutOut2), mutErr3 == nil, mutErr4 != nil)
 }
