@@ -111,6 +111,47 @@ func f(a i64) bool {
 > f(0) = true
 > f(1) = false
 
+== string-byte-escapes
+: one byte as `\xNN` or `\NNN` (octal), and one character as `\uNNNN` or `\UNNNNNNNN`
+func f(a i64) i64 {
+    s := "\x00\xff\101\u00e9\U0001F600\a\b\v"
+    if a == 12 { return len(s) }
+    return str_byte(s, a)
+}
+> f(0) = 0
+> f(1) = 255
+> f(2) = 65
+> f(3) = 195
+> f(4) = 169
+> f(5) = 240
+> f(9) = 7
+> f(11) = 11
+> f(12) = 12
+
+== string-escape-too-big
+: any other escape is rejected
+func main() i64 { return len("\ud800") }
+> refused E001_PARSE_ERROR "wrong number in the escape \\u in string literal"
+
+== back-quotes
+: it has no escapes and may go over several lines
+func f(a i64) i64 {
+    s := `a\n"
+ b`
+    if a < 0 { return len(s) }
+    return str_byte(s, a)
+}
+> f(-1) = 7
+> f(1) = 92
+> f(3) = 34
+> f(4) = 10
+> f(5) = 32
+
+== back-quotes-not-closed
+: Text in back quotes
+func main() i64 { return len(`a) }
+> refused E001_PARSE_ERROR "string literal in back quotes is not closed"
+
 == string-escapes
 : supporting escapes
 func f(i i64) i64 {

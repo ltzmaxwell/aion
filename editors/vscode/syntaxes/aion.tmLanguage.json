@@ -5,6 +5,7 @@
   "patterns": [
     { "include": "#comments" },
     { "include": "#strings" },
+    { "include": "#rawstrings" },
     { "include": "#chars" },
     { "include": "#annotations" },
     { "include": "#declarations" },
@@ -36,6 +37,11 @@
           "match": "\\\\."
         }
       ]
+    },
+    "rawstrings": {
+      "name": "string.quoted.other.aion",
+      "begin": "`",
+      "end": "`"
     },
     "chars": {
       "name": "string.quoted.single.aion",

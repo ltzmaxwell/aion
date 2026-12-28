@@ -305,7 +305,7 @@ fixedbugs/bug338.go	compiles
 fixedbugs/bug339.go	not translated: interface without a name
 fixedbugs/bug341.go	same, nothing checked
 fixedbugs/bug343.go	not translated: interface without a name
-fixedbugs/bug346.go	refused E001_PARSE_ERROR: expected =, got "("
+fixedbugs/bug346.go	same
 fixedbugs/bug347.go	not translated: nil channel
 fixedbugs/bug348.go	not translated: package runtime
 fixedbugs/bug352.go	not translated: address of an element
@@ -581,7 +581,7 @@ fixedbugs/issue21253.go	not translated: embedded field with a method of an inter
 fixedbugs/issue21317.go	not translated: package io/ioutil
 fixedbugs/issue21576.go	not translated: package io/ioutil
 fixedbugs/issue21655.go	compiles
-fixedbugs/issue21687.go	refused E001_PARSE_ERROR: expected =, got "("
+fixedbugs/issue21687.go	differs, SPEC §3.5: `x.f += v` reads `x.f` before `v`, and §4.3: finds `x` after it
 fixedbugs/issue21808.go	same
 fixedbugs/issue21879.go	not translated: package runtime
 fixedbugs/issue21887.go	same
@@ -1343,7 +1343,7 @@ typeparam/genembed2.go	not translated: type sync.Mutex
 typeparam/graph.go	not translated: package variable in a method of an interface
 typeparam/ifaceconv.go	not translated: empty or constraint interface
 typeparam/importtest.go	compiles
-typeparam/index.go	refused E200_TYPE_ERROR: operator == does not apply to obj2 and obj2
+typeparam/index.go	same
 typeparam/index2.go	not translated: index of interface{[]int64 | [5]int64}
 typeparam/interfacearg.go	not translated: empty or constraint interface
 typeparam/issue23536.go	not translated: conversion of a type parameter
@@ -1361,7 +1361,7 @@ typeparam/issue46591.go	not translated: interface without a name
 typeparam/issue47258.go	not translated: type complex64
 typeparam/issue47272.go	not translated: text of a value that is not a number, string or bool
 typeparam/issue47514.go	same, nothing checked
-typeparam/issue47514b.go	refused E001_PARSE_ERROR: expected ',' or ')', got "("
+typeparam/issue47514b.go	same, nothing checked
 typeparam/issue47631.go	compiles
 typeparam/issue47676.go	same, nothing checked
 typeparam/issue47684.go	same, nothing checked
@@ -1402,7 +1402,7 @@ typeparam/issue48276b.go	not translated: interface without a name
 typeparam/issue48317.go	not translated: package encoding/json
 typeparam/issue48318.go	not translated: package encoding/xml
 typeparam/issue48344.go	not translated: interface with type parameters
-typeparam/issue48424.go	refused E200_TYPE_ERROR: operator < does not apply to str and str
+typeparam/issue48424.go	same
 typeparam/issue48453.go	not translated: make of a type parameter
 typeparam/issue48537.go	not translated: array
 typeparam/issue48538.go	not translated: array
@@ -1490,7 +1490,7 @@ typeparam/mdempsky/5.go	not translated: interface without a name
 typeparam/mdempsky/6.go	not translated: interface with type parameters
 typeparam/mdempsky/9.go	not translated: pointer to a type parameter
 typeparam/metrics.go	not translated: type sync.Mutex
-typeparam/min.go	refused E200_TYPE_ERROR: operator < does not apply to str and str
+typeparam/min.go	same
 typeparam/nested.go	not translated: type reflect.Type
 typeparam/ordered.go	not translated: package sort
 typeparam/orderedmap.go	not translated: address of a field
@@ -1499,7 +1499,7 @@ typeparam/sets.go	not translated: struct type without a name
 typeparam/settable.go	not translated: address of an element
 typeparam/shape1.go	not translated: interface with a named basic type in it
 typeparam/slices.go	not translated: zero value of a type parameter
-typeparam/smallest.go	refused E200_TYPE_ERROR: operator < does not apply to str and str
+typeparam/smallest.go	same
 typeparam/smoketest.go	not translated: expression *ast.IndexListExpr
 typeparam/stringable.go	not translated: interface with a named basic type in it
 typeparam/stringer.go	not translated: interface with a named basic type in it

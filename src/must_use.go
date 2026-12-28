@@ -77,6 +77,9 @@ func (c *Checker) errorText(ty TypeRef) string {
 		for _, a := range src.TypeArgs {
 			args = append(args, c.errorText(a))
 		}
+		if resultsTemplate(src.Name) != nil {
+			return "(" + strings.Join(args, ", ") + ")"
+		}
 		return sourceNames(src.Name) + "[" + strings.Join(args, ", ") + "]"
 	}
 	if ty.DType != "" {

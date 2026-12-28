@@ -28,6 +28,10 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | literal-too-small | yes | - | - | - | - | - | - |
 | float-forms | yes | - | silent | silent | yes | refused | refused |
 | float-default-f32 | yes | - | silent | silent | yes | refused | refused |
+| string-byte-escapes | yes | - | part | yes | yes | refused | refused |
+| string-escape-too-big | yes | - | - | - | - | - | - |
+| back-quotes | yes | - | part | yes | yes | refused | refused |
+| back-quotes-not-closed | yes | - | - | - | - | - | - |
 | string-escapes | yes | - | silent | yes | yes | refused | refused |
 | byte-literals | yes | - | yes | yes | yes | refused | refused |
 | booleans | yes | yes | part | yes | yes | yes | yes |
@@ -60,6 +64,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | param-range-known | yes | yes | silent | yes | yes | yes | yes |
 | f32-precision | yes | - | silent | silent | yes | refused | refused |
 | str-cmp-sign | yes | - | silent | silent | yes | refused | refused |
+| str-order | yes | - | silent | silent | yes | refused | refused |
 | bool-values | yes | yes | silent | yes | yes | yes | yes |
 | number-as-condition | yes | - | - | - | - | - | - |
 | number-as-loop-condition | yes | - | - | - | - | - | - |
@@ -164,6 +169,10 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | derive-generic-from-json-no-type | yes | - | - | - | - | - | - |
 | derive-generic-own-function | yes | - | - | - | - | - | - |
 | derive-generic-expression | yes | - | - | - | - | - | - |
+| function-type-several-results | yes | - | silent | silent | refused | refused | refused |
+| function-type-several-results-one-value | yes | - | - | - | - | - | - |
+| function-type-several-results-type-parameter | yes | - | - | - | - | - | - |
+| function-type-several-results-promise | yes | - | silent | yes | refused | refused | refused |
 
 - nil-ref-behind-interface, gno: f(2) stops with Gno's own message, and only because get reads a field
 
@@ -236,6 +245,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | function-named-init | yes | - | - | - | - | - | - |
 | method-named-init | yes | - | - | - | - | - | - |
 | package-line-optional | yes | - | - | - | - | - | - |
+| import-group | yes | - | - | - | - | - | - |
+| import-group-one-line | yes | - | - | - | - | - | - |
 | no-globals | yes | - | - | - | - | - | - |
 | every-path-returns | yes | - | yes | yes | yes | yes | yes |
 | path-ends-in-assert | yes | - | yes | yes | yes | refused | refused |
@@ -339,6 +350,15 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | unused-parameter | yes | - | - | - | - | - | - |
 | unused-in-a-generic | yes | - | - | - | - | - | - |
 | unused-comes-last | yes | - | - | - | - | - | - |
+| struct-equal | yes | - | silent | silent | yes | refused | refused |
+| struct-equal-nan | yes | - | silent | silent | yes | refused | refused |
+| struct-equal-refs | yes | - | silent | yes | yes | refused | refused |
+| struct-equal-field-without | yes | - | - | - | - | - | - |
+| struct-equal-secret | yes | - | - | - | - | - | - |
+| several-values | yes | - | yes | yes | yes | yes | refused |
+| several-values-outer-name | yes | - | yes | yes | yes | yes | yes |
+| several-values-count | yes | - | - | - | - | - | - |
+| several-values-assigned | yes | - | - | - | - | - | - |
 
 
 ## §5
@@ -417,6 +437,12 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | with-ref-double-lock | yes | - | part | part | refused | refused | refused |
 | call-aliased-ref | yes | - | part | part | yes | refused | refused |
 | call-aliased-ref-field | yes | - | part | part | refused | refused | refused |
+| method-value | yes | - | silent | silent | refused | refused | refused |
+| method-value-copies | yes | - | silent | silent | refused | refused | refused |
+| method-value-changes-receiver | yes | - | - | - | - | - | - |
+| method-value-mut-parameter | yes | - | - | - | - | - | - |
+| method-value-of-a-temporary-ref | yes | - | - | - | - | - | - |
+| method-value-of-a-ref-that-changes | yes | - | - | - | - | - | - |
 
 - ref-argument-held-for-reading, gno: Gno output keeps no borrow state (SPEC §5.5), so f(true) gives 9 there
 - ref-argument-held-exclusively, gno: Gno output keeps no borrow state (SPEC §5.5), so f(true) gives 1 there

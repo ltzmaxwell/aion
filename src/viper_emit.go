@@ -3878,10 +3878,11 @@ func (g *vipergen) autoSoundLoopInvariants(ws *WhileStmt, visible []viperVarEntr
 }
 
 func (g *vipergen) emitSwitchStmt(buf *bytes.Buffer, s *SwitchStmt, ind string) {
-	var scrut string
+	var scrut, sv string
+	var sty TypeRef
 	hasScrut := s.Expr != nil
 	if hasScrut {
-		sv, sty := g.evalExpr(buf, ind, s.Expr)
+		sv, sty = g.evalExpr(buf, ind, s.Expr)
 		vt := g.viperType(sty)
 		if vt == "" {
 			vt = "Int"
@@ -3924,7 +3925,15 @@ func (g *vipergen) emitSwitchStmt(buf *bytes.Buffer, s *SwitchStmt, ind string) 
 		for _, v := range c.Values {
 			vv, vty := g.evalExpr(buf, curInd, v)
 			if hasScrut {
-				conds = append(conds, fmt.Sprintf("(%s == %s)", scrut, vv))
+				same := g.compareStructs(&BinaryExpr{Op: "=="}, scrut, vv, sty)
+				if isViperFloatType(sty.Name) || isViperFloatType(vty.Name) {
+					g.needFloat = true
+					same, _, _ = viperFloatBinary("==", scrut, sty.Name, vv, vty.Name)
+				}
+				if same == "" {
+					same = fmt.Sprintf("(%s == %s)", scrut, vv)
+				}
+				conds = append(conds, same)
 			} else {
 				conds = append(conds, g.ensureBoolExpr(vv, vty))
 			}
@@ -4847,6 +4856,18 @@ func (g *vipergen) nilTest(buf *bytes.Buffer, ind string, ex *BinaryExpr, v stri
 	return ""
 }
 
+// compareStructs is `l == r` or `l != r` of two structs, else "".
+func (g *vipergen) compareStructs(ex *BinaryExpr, l, r string, ty TypeRef) string {
+	if g.structs[ty.Name] == nil || ex.Op != "==" && ex.Op != "!=" {
+		return ""
+	}
+	eq := g.structEq(l, r, ty.Name)
+	if ex.Op == "!=" {
+		return "(!" + eq + ")"
+	}
+	return eq
+}
+
 func (g *vipergen) evalBinaryExpr(buf *bytes.Buffer, ind string, ex *BinaryExpr) (string, TypeRef) {
 	// Short-circuit logical operators (SPEC.md §3.5): guard RHS checks under LHS outcome!
 	if ex.Op == "&&" || ex.Op == "||" || ex.Op == "==>" {
@@ -4919,6 +4940,10 @@ func (g *vipergen) evalBinaryExpr(buf *bytes.Buffer, ind string, ex *BinaryExpr)
 			return res, TypeRef{Name: ty}
 		}
 		return g.refuseExpr("float operator " + ex.Op), TypeRef{Name: "bool"}
+	}
+
+	if t := g.compareStructs(ex, lv, rv, lty); t != "" {
+		return t, TypeRef{Name: "bool"}
 	}
 
 	// Comparisons over ints / bools / Refs / ADTs
@@ -5629,6 +5654,9 @@ func (g *vipergen) specExpr(e Expr) string {
 			if res, _, ok := viperFloatBinary(ex.Op, l, lty.Name, r, rty.Name); ok {
 				return res
 			}
+		}
+		if t := g.compareStructs(ex, l, r, lty); t != "" {
+			return t
 		}
 		switch ex.Op {
 		case "+":

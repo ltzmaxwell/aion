@@ -39,6 +39,25 @@ func f(a i64) i64 {
 > f(1) = 1
 > f(2) = 0
 
+== str-order
+: `a < b`, `<=`, `>` and `>=` compare the same way
+const LESS = "B" < "a" && !("b" <= "a")
+func before(s str, t str) bool { return s < t }
+func f(a i64) i64 {
+    s := i64_to_str(a)
+    if !LESS { return 0 }
+    if before(s, "5") { return 1 }
+    if s <= "5" { return 2 }
+    if s + "x" >= "7x" { return 3 }
+    if "6" > s { return 4 }
+    return 5
+}
+> f(10) = 1
+> f(5) = 2
+> f(7) = 3
+> f(50) = 4
+> f(6) = 5
+
 == bool-values
 : Logical operators and conditions
 func f(a bool, b bool) bool {
@@ -1262,3 +1281,53 @@ func main() i64 {
 func mk() W { return W{X: G[i64]{A: 2}} }
 > prints "G{A: 1}W{X: G{A: 2}}"
 
+
+== function-type-several-results
+: A function type and a closure may have several results, `func(i64) (i64, str)`.
+func divmod(a i64, b i64) (i64, i64) { return a / b, a % b }
+func swap(g func(i64, i64) (i64, i64)) func(i64, i64) (i64, i64) {
+    return func(a i64, b i64) (i64, i64) {
+        x, y := g(a, b)
+        return y, x
+    }
+}
+func pass(g func(i64, i64) (i64, i64), a i64) (i64, i64) { return g(a, 10) }
+func f(a i64) i64 {
+    var x i64 = 0
+    var y i64 = 0
+    x, y = pass(divmod, a)
+    z, _ := pass(swap(divmod), a)
+    return x * 100 + y * 10 + z
+}
+> f(57) = 577
+
+== function-type-several-results-one-value
+: using them as one value, or for a type parameter, is refused (`E200_TYPE_ERROR`)
+func divmod(a i64, b i64) (i64, i64) { return a / b, a % b }
+func main() i64 {
+    g := divmod
+    x := g(7, 2)
+    return 0
+}
+> refused E200_TYPE_ERROR
+
+== function-type-several-results-type-parameter
+: using them as one value, or for a type parameter, is refused (`E200_TYPE_ERROR`)
+func divmod(a i64, b i64) (i64, i64) { return a / b, a % b }
+func call[T](g func(i64, i64) T) T { return g(7, 2) }
+func main() i64 {
+    a, b := call(divmod)
+    return 0
+}
+> refused E200_TYPE_ERROR
+
+== function-type-several-results-promise
+: In an `ensures` they are `r0`, `r1`, and so on.
+func f(a i64) i64 {
+    if a < 1 || a > 99 { return 0 }
+    g := func(x i64) (i64, i64) requires x > 0 && x < 100 ensures r0 > x && r1 == 1 { return x + 1, 1 }
+    b, c := g(a)
+    assert(b > a && c == 1)
+    return b * c
+}
+> f(5) = 6

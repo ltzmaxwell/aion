@@ -23,6 +23,7 @@ type Parser struct {
 	fnStart                int          // the token that opens the body of the current function
 	closures               []*FnLitExpr // those of the current function so far
 	inLoop                 int          // loops and closures of the current function around this point
+	litRet                 TypeRef      // what the closure around this point returns
 	pending                []Stmt       // temporaries the current statement needs declared before it
 }
 
@@ -78,13 +79,28 @@ func parseFile(path, src string) (*File, *Diagnostic) {
 	}
 	for p.peek().Kind == TokIdent && p.peek().Text == "import" {
 		kw := p.next()
-		pathTok, err := p.expectKind(TokString, "import path")
-		if err != nil {
-			return nil, err
+		group := p.peek().Kind == TokLParen
+		if group {
+			p.next()
 		}
-		impName := filepath.Base(pathTok.Text)
-		p.imports[impName] = true
-		f.Imports = append(f.Imports, Import{Path: pathTok.Text, Name: impName, Span: kw.Span, PathSpan: pathTok.Span})
+		for !group || p.peek().Kind != TokRParen {
+			pathTok, err := p.expectKind(TokString, "import path")
+			if err != nil {
+				return nil, err
+			}
+			impName := filepath.Base(pathTok.Text)
+			p.imports[impName] = true
+			f.Imports = append(f.Imports, Import{Path: pathTok.Text, Name: impName, Span: kw.Span, PathSpan: pathTok.Span})
+			if !group {
+				break
+			}
+			if next := p.peek(); next.Kind == TokString && next.Span.Line == p.prevLine() {
+				return nil, p.fail(next.Span, "E001_PARSE_ERROR", "write each import path on its own line")
+			}
+		}
+		if group {
+			p.next()
+		}
 	}
 
 	for p.peek().Kind != TokEOF {
@@ -235,7 +251,7 @@ func (p *Parser) prevLine() int {
 	if p.pos == 0 {
 		return 0
 	}
-	return p.toks[p.pos-1].Span.Line
+	return max(p.toks[p.pos-1].Span.Line, p.toks[p.pos-1].EndLine)
 }
 
 // listSep consumes the comma between two list items; only the last item may go without one.
@@ -1138,6 +1154,17 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 				return TypeRef{}, err
 			}
 			fnRet = &rt
+		} else if p.peek().Span.Line == p.prevLine() && p.peek().Kind == TokLParen {
+			prevAllow := p.allowFuncTypeContracts
+			p.allowFuncTypeContracts = false
+			rt, err := p.parseResultTypes()
+			p.allowFuncTypeContracts = prevAllow
+			if err != nil {
+				return TypeRef{}, err
+			}
+			if !isVoid(rt) {
+				fnRet = &rt
+			}
 		} else if p.peek().Span.Line == p.prevLine() && (p.peek().Kind == TokLBracket ||
 			(p.peek().Kind == TokIdent && p.peek().Text == "func" && p.peekAt(1).Kind == TokLParen) ||
 			(p.peek().Kind == TokIdent && !isReturnStopKeyword(p.peek().Text) && p.peek().Text != "requires" && p.peek().Text != "ensures")) {
@@ -1161,6 +1188,9 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 				cexpr, err := p.parseClause(ckw.Text)
 				if err != nil {
 					return TypeRef{}, err
+				}
+				if fnRet != nil {
+					cexpr = p.resultNames(cexpr, *fnRet)
 				}
 				fnContracts = append(fnContracts, Contract{Kind: ckw.Text, Expr: cexpr, Span: ckw.Span})
 			}
@@ -1293,6 +1323,47 @@ func (p *Parser) appendStmt(list []Stmt) ([]Stmt, *Diagnostic) {
 		}
 	}
 	return append(append(list, p.pending...), st), nil
+}
+
+// declareEach reads the rest of `a, b := x, y`, whose first value began at token from. It gives one
+// declaration for each name; a value that a later one could change or hide waits in a helper variable.
+func (p *Parser) declareEach(names []string, spans []Span, val Expr, from int) (Stmt, *Diagnostic) {
+	vals, starts := []Expr{val}, []int{from}
+	for p.peek().Kind == TokComma {
+		p.next()
+		starts = append(starts, p.pos)
+		v, err := p.parseExpr()
+		if err != nil {
+			return nil, err
+		}
+		vals = append(vals, v)
+	}
+	if len(vals) != len(names) {
+		return nil, p.fail(spans[0], "E200_TYPE_ERROR", fmt.Sprintf("%d names but %d values", len(names), len(vals)))
+	}
+	later := func(i int) bool {
+		return i+1 < len(starts) && slices.ContainsFunc(p.toks[starts[i+1]:p.pos], func(t Token) bool {
+			return t.Kind == TokIdent && t.Text == names[i]
+		})
+	}
+	var waiting []Stmt
+	for i, nm := range names {
+		sp := spans[i]
+		if nm == "_" {
+			p.pending = append(p.pending, &AssignStmt{Name: nm, Value: vals[i], Span: sp})
+			continue
+		}
+		p.bind(nm)
+		if later(i) {
+			waiting = append(waiting, &VarDeclStmt{Name: nm, Init: p.hoist(vals[i]), Span: sp, NameSpan: sp})
+			continue
+		}
+		p.pending = append(p.pending, &VarDeclStmt{Name: nm, Init: vals[i], Span: sp, NameSpan: sp})
+	}
+	all := append(p.pending, waiting...)
+	last := len(all) - 1
+	p.pending = all[:last]
+	return all[last], nil
 }
 
 // unusedName changes name until the source has no word like it.
@@ -1625,9 +1696,17 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 					}
 					vals = append(vals, v2)
 				}
-				return &ReturnStmt{Values: vals, Span: t.Span}, nil
+				ret := &ReturnStmt{Values: vals, Span: t.Span}
+				if resultsTemplate(p.litRet.Name) != nil {
+					return ret, p.packResults(ret, p.litRet)
+				}
+				return ret, nil
 			}
-			return &ReturnStmt{Value: val, Span: t.Span}, nil
+			ret := &ReturnStmt{Value: val, Span: t.Span}
+			if resultsTemplate(p.litRet.Name) != nil {
+				return ret, p.packResults(ret, p.litRet)
+			}
+			return ret, nil
 
 		case "if":
 			p.next()
@@ -1955,9 +2034,13 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 				break
 			}
 			op := p.next()
+			from := p.pos
 			val, err := p.parseExpr()
 			if err != nil {
 				return nil, err
+			}
+			if op.Kind == TokColonAssign && p.peek().Kind == TokComma {
+				return p.declareEach(names, nameSpans, val, from)
 			}
 			if op.Kind == TokColonAssign {
 				return &MultiVarDeclStmt{Mutable: false, Names: names, NameSpans: nameSpans, Init: val, Span: t.Span}, nil
@@ -2329,6 +2412,12 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				if err != nil {
 					return nil, err
 				}
+			} else if p.peek().Kind == TokLParen {
+				var err *Diagnostic
+				rty, err = p.parseResultTypes()
+				if err != nil {
+					return nil, err
+				}
 			} else if p.peek().Kind != TokLBrace && !isContractKeywordStart(p.peek()) {
 				var err *Diagnostic
 				rty, err = p.parseType()
@@ -2347,11 +2436,12 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				if err != nil {
 					return nil, err
 				}
-				litContracts = append(litContracts, Contract{Kind: ckw.Text, Expr: cexpr, Span: ckw.Span})
+				litContracts = append(litContracts, Contract{Kind: ckw.Text, Expr: p.resultNames(cexpr, rty), Span: ckw.Span})
 			}
-			p.inLoop++
+			outer := p.litRet
+			p.inLoop, p.litRet = p.inLoop+1, rty
 			body, err := p.parseBlock()
-			p.inLoop--
+			p.inLoop, p.litRet = p.inLoop-1, outer
 			p.endScope(scope)
 			if err != nil {
 				return nil, err

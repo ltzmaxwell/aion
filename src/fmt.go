@@ -128,6 +128,17 @@ func lexForFmt(src string) []fmtTok {
 			toks = append(toks, fmtTok{Kind: fTokString, Raw: src[start:i], Line: line})
 			continue
 		}
+		if ch == '`' {
+			end := strings.IndexByte(src[i+1:], '`')
+			raw := src[i:]
+			if end >= 0 {
+				raw = src[i : i+end+2]
+			}
+			toks = append(toks, fmtTok{Kind: fTokString, Raw: strings.ReplaceAll(raw, "\r", ""), Line: line})
+			line += strings.Count(raw, "\n")
+			i += len(raw)
+			continue
+		}
 		// Char literal (preserve exact raw text)
 		if ch == '\'' {
 			start := i
@@ -218,7 +229,7 @@ func isContractKeyword(s string) bool {
 
 func isSpaceBeforeLParenKeyword(s string) bool {
 	switch s {
-	case "if", "for", "while", "return", "switch", "match", "case", "const",
+	case "if", "for", "while", "return", "switch", "match", "case", "const", "import",
 		"requires", "ensures", "invariant", "decreases", "preserves",
 		"mut", "move", "borrow", "sink", "else", "in", "defer":
 		return true
@@ -374,6 +385,9 @@ func skipFmtType(toks []fmtTok, i int) int {
 		if i = closing(i + 1); i < len(toks) && (toks[i].Kind == fTokIdent || toks[i].Raw == "[") {
 			return skipFmtType(toks, i)
 		}
+		if i < len(toks) && toks[i].Raw == "(" { // several results
+			return closing(i)
+		}
 		return i
 	}
 	for i++; i+1 < len(toks) && toks[i].Raw == "."; {
@@ -397,6 +411,22 @@ func insideParens(lineToks []fmtTok, i int) bool {
 		}
 	}
 	return depth > 0
+}
+
+// closesFuncParams tells whether the `)` at i ends the parameters of `func(…)`.
+func closesFuncParams(toks []fmtTok, i int) bool {
+	depth := 0
+	for ; i > 0; i-- {
+		switch toks[i].Raw {
+		case ")":
+			depth++
+		case "(":
+			if depth--; depth == 0 {
+				return toks[i-1].Raw == "func"
+			}
+		}
+	}
+	return false
 }
 
 func isStructLitLBrace(lineToks []fmtTok, lbraceIdx int, isCaseLine bool) bool {
@@ -544,6 +574,9 @@ func shouldSpaceBetween(lineToks []fmtTok, pi, ci int, braceDepth int, stack []b
 			return true
 		}
 		if p.Raw == ")" {
+			if closesFuncParams(lineToks, pi) {
+				return true
+			}
 			first := lineToks[0].Raw
 			if first == "func" || first == "fn" || first == "pure" || first == "extern" || first == "@" || braceDepth == 1 {
 				// Multi-return signature `func divmod(a i64, b i64) (i64, i64)` or interface method `m() (i64, Error)`

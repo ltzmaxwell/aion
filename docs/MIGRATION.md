@@ -45,7 +45,7 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | `missing return` | return on every path, or end with `assert(false)` |
 | `... is also a built-in function` | rename your function |
 | `map keys must be str, bool, an integer or a struct of those` | use one of these as the key |
-| `unknown escape \q` | allowed: `\n` `\r` `\t` `\"` `\\` |
+| `unknown escape \q` | the escapes of Go are allowed (SPEC §1.2) |
 | `expected ',' or ')'` | commas between parameters are no longer optional |
 | `unknown type`, `duplicate function`, `expects 1 argument(s), got 2` | real mistakes that `check` used to miss |
 | `main takes nothing or one OS value ...` | `func main()`, `func main(os OS)`, with no result or `i64` |

@@ -90,6 +90,23 @@ Write the type: `var x f64 = 0.1`.
 
 Go picks a new order each time, so a correct Go program does not notice.
 
+### Everything is computed from left to right, also a variable before a call (SPEC §3.5)
+
+Go's rules leave open whether `n` is read before or after a call that changes it; its compiler reads it after.
+Aion always reads it first, so the change is lost. `x.f += v` means `x.f = x.f + v` in the same way.
+
+```go
+n := 10
+n += func() int { n = 15; return 1 }()
+fmt.Print(n) // prints 16
+```
+```aion
+var n = 10
+n += func() i64 { n = 15
+    return 1 }()
+print_i64(n) // prints 11
+```
+
 ### `std/regexp` takes the longest match, and works on bytes
 
 | Pattern and text | Go | Aion |
@@ -118,17 +135,15 @@ You cannot miss these, so this is only a list of what to write.
 | :--- | :--- |
 | `int`, `string`, `byte`, `float64`, `map[K]V`, `*T` | `i64`, `str`, `u8`, `f64`, `Map[K, V]`, `Ref[T]` |
 | `var x int` | `var x i64 = 0` |
-| `var a, b = 1, 2`; `a, b = b, a` | one variable at a time |
+| `var a, b = 1, 2`; `a, b = b, a` | one variable at a time; `a, b := 1, 2` is accepted |
 | `for i := 0; i < n; i++ { … }`; `for range n` | `var i = 0`, then `for i < n { …; i += 1 }` |
 | `if x := f(); x > 0 { … }` | `x := f()` on the line before |
 | `m[k]`, `v, ok := m[k]`, `m[k] = v`, `delete(m, k)` | `map_get(m, k)`, `map_has(m, k)`, `map_set(mut m, k, v)`, `map_del(mut m, k)` |
-| `[]byte(s)`, `string(b)`, `s < t` | `str_to_bytes(s)`, `bytes_to_str(b)`, `str_cmp(s, t) < 0` |
+| `[]byte(s)`, `string(b)` | `str_to_bytes(s)`, `bytes_to_str(b)` |
 | `x &^ y`, `^x` | `x & (-1 - y)`, `-1 - x` for signed integers |
 | `func f() (n int, err error)` | `func f() Result[i64, str]`: results have no names |
-| a function type with several results | return a struct |
-| `f := x.m`, a method as a value | `f := func(n i64) i64 { return x.m(n) }` |
+| `f := x.m`, where `m` changes `x` | `f := func(n i64) i64 { return x.m(n) }` |
 | `var a A = b`, both interfaces | make the `A` from the value of its own type |
-| `"\x00"`, `"\u00e9"`, text in back quotes | a string knows only `\n \r \t \" \\`; for other bytes use `bytes_to_str` of a `[]u8` |
 | `chan int`, `c <- v`, `<-c`, `v, ok := <-c`, `close(c)`, `len(c)` | `Chan[i64]`, `chan_send(c, v)`, `chan_recv(c)`, `v, ok := chan_recv(c)`, `chan_close(c)`, `chan_len(c)` |
 | `go f(x)` | `_ = thread_spawn(func() i64 { … })` with `f(x)` and `return 0` in it; the closure may not use a variable that changes |
 | `select` with receives; with one send and `default` | `switch chan_select(-1, a, b) { case 0: … }`, 0 instead of -1 with `default`; `chan_try_send(c, v)` |

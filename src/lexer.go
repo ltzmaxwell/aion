@@ -76,6 +76,8 @@ type Token struct {
 	Kind TokenKind
 	Text string
 	Span Span
+	// EndLine is the last line of a string in back quotes, else 0.
+	EndLine int
 }
 
 func lex(src string) []Token {
@@ -201,28 +203,53 @@ func lex(src string) []Token {
 			continue
 		}
 
-		// String literal (supports \n, \r, \t, \", \\ escapes)
+		// Text in back quotes stands for itself, also over several lines. As in Go, a '\r' is dropped.
+		if ch == '`' {
+			end := strings.IndexByte(src[i+1:], '`')
+			if end < 0 {
+				bad(startLine, startCol, "string literal in back quotes is not closed")
+				for i < n {
+					advance()
+				}
+				continue
+			}
+			text := strings.ReplaceAll(src[i+1:i+1+end], "\r", "")
+			for k := 0; k < end+2; k++ {
+				advance()
+			}
+			tok := Token{Kind: TokString, Text: text, EndLine: line, Span: Span{Line: startLine, Col: startCol, EndCol: col}}
+			if line != startLine {
+				tok.Span.EndCol = startCol + 1
+			}
+			toks = append(toks, tok)
+			continue
+		}
+
+		// String literal, with the escapes that Go has
 		if ch == '"' {
 			advance()
 			var sb []byte
 			for i < n && src[i] != '"' && src[i] != '\n' {
 				if src[i] == '\\' && i+1 < n && src[i+1] != '\n' {
-					escLine, escCol := line, col
-					advance()
-					esc := advance()
-					switch esc {
-					case 'n':
-						sb = append(sb, '\n')
-					case 'r':
-						sb = append(sb, '\r')
-					case 't':
-						sb = append(sb, '\t')
-					case '"':
-						sb = append(sb, '"')
-					case '\\':
-						sb = append(sb, '\\')
-					default:
-						bad(escLine, escCol, "unknown escape \\%c in string literal", esc)
+					r, wide, rest, err := strconv.UnquoteChar(src[i:], '"')
+					if err != nil {
+						what := "unknown escape"
+						if strings.IndexByte("xuU01234567", src[i+1]) >= 0 {
+							what = "wrong number in the escape"
+						}
+						esc, _ := utf8.DecodeRuneInString(src[i+1:])
+						bad(line, col, "%s \\%c in string literal", what, esc)
+						advance()
+						advance()
+						continue
+					}
+					if wide {
+						sb = utf8.AppendRune(sb, r)
+					} else {
+						sb = append(sb, byte(r))
+					}
+					for i < n-len(rest) {
+						advance()
 					}
 					continue
 				}

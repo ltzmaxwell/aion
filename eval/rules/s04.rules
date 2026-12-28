@@ -27,6 +27,21 @@ func main() i64 {
 }
 > prints "1"
 
+== import-group
+: or `import ( … )` with one path on each line
+import () // rules have no libraries: TestImportGroup has the rest
+func main() i64 {
+    print_i64(1)
+    return 0
+}
+> prints "1"
+
+== import-group-one-line
+: one path on each line
+import ("std/strings" "std/strconv")
+func main() i64 { return 0 }
+> refused E001_PARSE_ERROR "write each import path on its own line"
+
 == no-globals
 : no mutable package-level global variables
 var g i64 = 1
@@ -1346,3 +1361,99 @@ func main() i64 {
     return "a"
 }
 > refused E200_TYPE_ERROR "str"
+
+== struct-equal
+: two structs are equal when all their fields are
+type In struct { s str, ok bool }
+type P struct { x i64, in In }
+func same(a P, b P) bool { return a == b }
+func f(a i64) i64 {
+    p := P{x: a, in: In{s: "s" + i64_to_str(a), ok: a > 2}}
+    if same(p, P{x: 1, in: In{s: "s1", ok: false}}) { return 1 }
+    if p != (P{x: 3, in: In{s: "s3", ok: true}}) { return 2 }
+    switch p.in {
+    case In{s: "s", ok: true}, In{s: "s3", ok: true}: return 3
+    }
+    return 4
+}
+> f(1) = 1
+> f(2) = 2
+> f(3) = 3
+
+== struct-equal-nan
+: two structs are equal when all their fields are
+type P struct { x f64 }
+func f(a i64) bool {
+    z := f64(a)
+    p := P{x: z / z}
+    return p == p
+}
+> f(1) = true
+> f(0) = false
+
+== struct-equal-refs
+: two structs are equal when all their fields are
+type N struct { v i64 }
+type P struct { r Ref[N] }
+func f(a i64) bool {
+    r := new(N{v: a})
+    s := new(N{v: 1})
+    if (P{r: r}) != (P{r: r}) { return false }
+    return P{r: r} == P{r: s}
+}
+> f(1) = false
+
+== struct-equal-field-without
+: A field that has no `==`
+type In struct { xs []i64 }
+type P struct { x i64, in In }
+func main() {
+    print_bool(P{x: 1} == P{x: 1})
+}
+> refused E200_TYPE_ERROR "operator == does not apply to P: field In.xs is []i64, which has no `==`"
+
+== struct-equal-secret
+: or that is `@secret` refuses the comparison
+type P struct { @secret key i64 }
+func same(a P, b P) bool { return a == b }
+func main() {}
+> refused E200_TYPE_ERROR "field P.key is `@secret`"
+
+== several-values
+: declares one name for each value
+func f(a i64) i64 {
+    x, _, y := a + 1, a, 10
+    return x * y
+}
+> f(4) = 50
+
+== several-values-outer-name
+: The values are computed from left to right before a name is declared
+func f(a i64) i64 {
+    b := 10
+    if a > 0 {
+        b, a := a, b
+        return b - a
+    }
+    return b
+}
+> f(4) = -6
+> f(0) = 10
+
+== several-values-count
+: another count
+func main() {
+    a, b := 1, 2, 3
+    print_i64(a + b)
+}
+> refused E200_TYPE_ERROR "2 names but 3 values"
+
+== several-values-assigned
+: `a, b = b, a` is not accepted
+func main() {
+    var a = 1
+    var b = 2
+    a, b = b, a
+    print_i64(a - b)
+}
+> refused E001_PARSE_ERROR ""
