@@ -1,14 +1,30 @@
 #!/usr/bin/env bash
-# Whole-package 100% native Viper Silicon verification across Aion's core stdlib.
-# ZERO `--viper-fn` filtering: EVERY function in every listed package is verified
-# with overflow=true, vacuity=true, strict_ai=true, status=proven, unknown=0,
-# fully_proven=true, zero unsafe/runtime-checked/skipped/unlisted-assumed functions,
-# and every transitive `std/*` dependency is linked via its Viper-certified `--dep-cert`.
+# Whole-package native Viper verification of every concrete function across 47 core stdlib packages.
+# ZERO `--viper-fn` filtering: every concrete function in every listed package is verified
+# with overflow=true, vacuity=true, strict_ai=true, status=proven, unknown=0, dropped=0,
+# zero unsafe/trusted_nopanic/unproven_calls/hidden_promises/unlisted-assumed functions,
+# and every transitive `std/*` dependency is linked via its verified `--dep-cert`.
+# Uninstantiated generic templates (verified at concrete call-site monomorphization) are reported explicitly.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 AIONC="${AIONC:-$ROOT/bin/aionc}"
 EXTRA_FLAGS=("$@")
+
+EXPECTED_BACKEND="silicon"
+for ((idx=0; idx<${#EXTRA_FLAGS[@]}; idx++)); do
+    arg="${EXTRA_FLAGS[$idx]}"
+    case "$arg" in
+        --viper-backend=*)
+            EXPECTED_BACKEND="${arg#--viper-backend=}"
+            ;;
+        --viper-backend)
+            if (( idx + 1 < ${#EXTRA_FLAGS[@]} )); then
+                EXPECTED_BACKEND="${EXTRA_FLAGS[$((idx + 1))]}"
+            fi
+            ;;
+    esac
+done
 
 if [ ! -x "$AIONC" ]; then
     echo "error: $AIONC not found (run \`make build\` first)" >&2
@@ -89,15 +105,30 @@ verify_cert_zero_gap() {
     local pkg="$1"
     local pkg_dir="$2"
     local cert_file="$3"
-    shift 3
-    python3 - "$pkg" "$pkg_dir" "$cert_file" "$@" <<'PY'
+    local expected_backend="$4"
+    local certs_dir="$5"
+    shift 5
+    python3 - "$pkg" "$pkg_dir" "$cert_file" "$expected_backend" "$certs_dir" "$@" <<'PY'
 import glob, json, os, re, sys
 
 pkg = sys.argv[1]
 pkg_dir = sys.argv[2]
 cert_path = sys.argv[3]
-dep_pkgs = sys.argv[4:]
-allowed_dep_prefixes = tuple(d.split("/")[-1] + "." for d in dep_pkgs)
+expected_backend = sys.argv[4]
+certs_dir = sys.argv[5]
+dep_pkgs = sys.argv[6:]
+
+# Collect the exact set of verified functions exported by the declared `--dep-cert` dependencies.
+allowed_dep_fns = set()
+for dep in dep_pkgs:
+    safe = dep.replace("/", "__")
+    dpath = os.path.join(certs_dir, f"{safe}.cert.json")
+    with open(dpath, "r", encoding="utf-8") as dfh:
+        dc = json.load(dfh)
+    short = dep.split("/")[-1]
+    dts = dc.get("trust_summary") or {}
+    for fn in (dts.get("proven_fns") or []):
+        allowed_dep_fns.add(f"{short}.{fn}")
 
 # Discover generic template function/method names declared in non-test .ao files of this package.
 # Uninstantiated generic templates are verified at concrete call-site monomorphization, so Aion
@@ -130,6 +161,8 @@ if pi.get("obligations_unknown", -1) != 0:
     errs.append(f"obligations_unknown={pi.get('obligations_unknown')!r}")
 
 vp = pi.get("viper") or {}
+if vp.get("backend") != expected_backend:
+    errs.append(f"viper.backend={vp.get('backend')!r} (expected {expected_backend!r})")
 if vp.get("verdict") != "verified":
     errs.append(f"viper.verdict={vp.get('verdict')!r}")
 if vp.get("check_overflow") is not True:
@@ -138,9 +171,8 @@ if vp.get("vacuity") is not True:
     errs.append(f"viper.vacuity={vp.get('vacuity')!r}")
 if vp.get("strict_ai") is not True:
     errs.append(f"viper.strict_ai={vp.get('strict_ai')!r}")
-
-if vp.get("skipped_fns"):
-    errs.append(f"viper.skipped_fns={vp.get('skipped_fns')!r} (expected empty)")
+if (vp.get("dropped") or 0) != 0:
+    errs.append(f"viper.dropped={vp.get('dropped')!r} (expected 0)")
 
 ts = c.get("trust_summary") or {}
 for field in ("unsafe_fns", "trusted_nopanic", "unproven_calls", "hidden_promises"):
@@ -157,8 +189,8 @@ if len(rc_fns) == 0 and c.get("fully_proven") is not True:
 
 proven_fns = ts.get("proven_fns") or []
 verified_fns = vp.get("verified_fns") or []
-if len(proven_fns) == 0 and len(rc_fns) == 0:
-    errs.append("package has zero proven and zero generic functions")
+if len(proven_fns) == 0:
+    errs.append("package has zero proven concrete functions")
 if set(proven_fns) != set(verified_fns):
     missing = sorted(set(proven_fns) - set(verified_fns))
     extra = sorted(set(verified_fns) - set(proven_fns))
@@ -166,21 +198,24 @@ if set(proven_fns) != set(verified_fns):
 
 assumed_fns = ts.get("assumed_fns") or []
 for af in assumed_fns:
-    if not allowed_dep_prefixes or not af.startswith(allowed_dep_prefixes):
-        errs.append(f"unlisted assumed function {af!r} (allowed dep prefixes: {allowed_dep_prefixes})")
+    if af not in allowed_dep_fns:
+        errs.append(f"assumed function {af!r} is not in any imported dep-cert proven_fns")
 
 if errs:
-    sys.stderr.write(f"ZERO-GAP GATE FAILED for std/{pkg}:\n")
+    sys.stderr.write(f"CERT GATE FAILED for std/{pkg}:\n")
     for e in errs:
         sys.stderr.write(f"  - {e}\n")
     sys.exit(1)
+
+if rc_fns:
+    print(f"uninstantiated_generics={len(rc_fns)}({','.join(sorted(rc_fns))})")
 PY
 }
 
 total=0
 passed=0
 
-echo "=== Whole-Package Native Viper Silicon Verification (${#PKGS[@]} stdlib packages, ZERO --viper-fn filtering, zero-gap gate) ==="
+echo "=== Whole-Package Native Viper (${EXPECTED_BACKEND}) Verification (${#PKGS[@]} stdlib packages, ZERO --viper-fn filtering, every concrete fn verified) ==="
 for pkg in "${PKGS[@]}"; do
     total=$((total + 1))
     pkg_dir="$ROOT/src/stdlib/$pkg"
@@ -212,10 +247,14 @@ for pkg in "${PKGS[@]}"; do
         --viper ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
         --emit-cert "$out_cert" \
         --report "$pkg_dir")"
-    verify_cert_zero_gap "$pkg" "$pkg_dir" "$out_cert" ${dep_pkgs[@]+"${dep_pkgs[@]}"}
+    gen_note="$(verify_cert_zero_gap "$pkg" "$pkg_dir" "$out_cert" "$EXPECTED_BACKEND" "$TMP_CERTS" ${dep_pkgs[@]+"${dep_pkgs[@]}"})"
     first_line="$(printf '%s\n' "$out" | head -n 1)"
-    printf "  [PASS %02d/%02d] std/%-16s %s\n" "$total" "${#PKGS[@]}" "$pkg" "$first_line"
+    if [ -n "$gen_note" ]; then
+        printf "  [PASS %02d/%02d] std/%-16s %s %s\n" "$total" "${#PKGS[@]}" "$pkg" "$first_line" "$gen_note"
+    else
+        printf "  [PASS %02d/%02d] std/%-16s %s\n" "$total" "${#PKGS[@]}" "$pkg" "$first_line"
+    fi
     passed=$((passed + 1))
 done
 
-echo "=== ALL $passed/$total CORE STDLIB PACKAGES 100% WHOLE-PACKAGE SILICON VERIFIED (ZERO-GAP GATE PASS) ==="
+echo "=== ALL $passed/$total CORE STDLIB PACKAGES CONCRETE-FUNCTION (${EXPECTED_BACKEND}) VERIFIED (CERT GATE PASS) ==="

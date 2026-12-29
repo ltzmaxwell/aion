@@ -2344,7 +2344,9 @@ func (g *vipergen) isRecursiveStruct(name string) bool {
 
 // emitRecursiveStructWFDomain emits a sound inductive well-formedness predicate `wf_T_<S>`
 // for a self-recursive ADT struct so arbitrary-depth `Slice[S]` / `Map[K, S]` extractions
-// preserve field type bounds without finite unrolling loss.
+// preserve pure machine/type bounds without finite unrolling loss.
+// User `struct invariant` rules are deliberately EXCLUDED from `wf_T_<S>` and emitted as
+// separate `inv_<S>(...)` clauses so `sharedClauses` can drop broken invariants safely.
 func (g *vipergen) emitRecursiveStructWFDomain(buf *bytes.Buffer, sd *StructDecl) {
 	tId := viperTypeIdent(sd.Name)
 	ctor := viperADTCtor(sd.Name)
@@ -2354,10 +2356,7 @@ func (g *vipergen) emitRecursiveStructWFDomain(buf *bytes.Buffer, sd *StructDecl
 		var parts []string
 		for i, fld := range sd.Fields {
 			fe := exprForField(i, fld)
-			parts = append(parts, g.valueTypeBoundsClausesSeen(fld.Type, fe, map[string]bool{})...)
-		}
-		if len(sd.Invariants) > 0 {
-			parts = append(parts, fmt.Sprintf("%s(%s)", viperStructInvFn(sd.Name), exprForField(-1, StructField{})))
+			parts = append(parts, g.valueTypeBoundsClausesOpts(fld.Type, fe, map[string]bool{}, false)...)
 		}
 		if len(parts) == 0 {
 			return []string{"true"}
@@ -2400,10 +2399,14 @@ func (g *vipergen) emitRecursiveStructWFDomain(buf *bytes.Buffer, sd *StructDecl
 }
 
 func (g *vipergen) valueTypeBoundsClauses(t TypeRef, expr string) []string {
-	return g.valueTypeBoundsClausesSeen(t, expr, map[string]bool{})
+	return g.valueTypeBoundsClausesOpts(t, expr, map[string]bool{}, true)
 }
 
 func (g *vipergen) valueTypeBoundsClausesSeen(t TypeRef, expr string, seen map[string]bool) []string {
+	return g.valueTypeBoundsClausesOpts(t, expr, seen, true)
+}
+
+func (g *vipergen) valueTypeBoundsClausesOpts(t TypeRef, expr string, seen map[string]bool, includeInvs bool) []string {
 	var out []string
 	if wp := viperIntWidthPred(t.Name); wp != "" {
 		out = append(out, fmt.Sprintf("%s(%s)", wp, expr))
@@ -2423,6 +2426,9 @@ func (g *vipergen) valueTypeBoundsClausesSeen(t TypeRef, expr string, seen map[s
 		} else if elemSD, ok := g.structs[t.DType]; ok {
 			if g.isRecursiveStruct(elemSD.Name) {
 				out = append(out, fmt.Sprintf("(forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| ==> wf_%s(%s[__ti]))", expr, expr, viperTypeIdent(elemSD.Name), expr))
+				if includeInvs && len(elemSD.Invariants) > 0 {
+					out = append(out, fmt.Sprintf("(forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| ==> %s(%s[__ti]))", expr, expr, viperStructInvFn(elemSD.Name), expr))
+				}
 				return out
 			}
 			for _, fld := range elemSD.Fields {
@@ -2478,6 +2484,9 @@ func (g *vipergen) valueTypeBoundsClausesSeen(t TypeRef, expr string, seen map[s
 		} else if elemSD, ok := g.structs[vTy.Name]; ok {
 			if g.isRecursiveStruct(elemSD.Name) {
 				out = append(out, fmt.Sprintf("(forall __mk: %s :: { %s[__mk] } (__mk in domain(%s)) ==> wf_%s(%s[__mk]))", vk, expr, expr, viperTypeIdent(elemSD.Name), expr))
+				if includeInvs && len(elemSD.Invariants) > 0 {
+					out = append(out, fmt.Sprintf("(forall __mk: %s :: { %s[__mk] } (__mk in domain(%s)) ==> %s(%s[__mk]))", vk, expr, expr, viperStructInvFn(elemSD.Name), expr))
+				}
 				return out
 			}
 			for _, fld := range elemSD.Fields {
@@ -2486,7 +2495,7 @@ func (g *vipergen) valueTypeBoundsClausesSeen(t TypeRef, expr string, seen map[s
 					out = append(out, fmt.Sprintf("(forall __mk: %s :: { %s } (__mk in domain(%s)) ==> %s(%s))", vk, fe, expr, wp, fe))
 				}
 			}
-			if len(elemSD.Invariants) > 0 {
+			if includeInvs && len(elemSD.Invariants) > 0 {
 				out = append(out, fmt.Sprintf("(forall __mk: %s :: { %s[__mk] } (__mk in domain(%s)) ==> %s(%s[__mk]))", vk, expr, expr, viperStructInvFn(elemSD.Name), expr))
 			}
 		}
@@ -2495,6 +2504,9 @@ func (g *vipergen) valueTypeBoundsClausesSeen(t TypeRef, expr string, seen map[s
 	if sd, ok := g.structs[t.Name]; ok {
 		if g.isRecursiveStruct(sd.Name) {
 			out = append(out, fmt.Sprintf("wf_%s(%s)", viperTypeIdent(sd.Name), expr))
+			if includeInvs && len(sd.Invariants) > 0 {
+				out = append(out, fmt.Sprintf("%s(%s)", viperStructInvFn(sd.Name), expr))
+			}
 			return out
 		}
 		if seen["S:"+sd.Name] {
@@ -2509,14 +2521,14 @@ func (g *vipergen) valueTypeBoundsClausesSeen(t TypeRef, expr string, seen map[s
 			} else if fld.Type.Name == "str" {
 				out = append(out, fmt.Sprintf("(forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| ==> inU8(%s[__ti]))", fe, fe, fe))
 			} else if fld.Type.Name == "Slice" || fld.Type.Name == "Map" {
-				out = append(out, g.valueTypeBoundsClausesSeen(fld.Type, fe, seen)...)
+				out = append(out, g.valueTypeBoundsClausesOpts(fld.Type, fe, seen, includeInvs)...)
 			} else if _, isSub := g.structs[fld.Type.Name]; isSub {
-				out = append(out, g.valueTypeBoundsClausesSeen(fld.Type, fe, seen)...)
+				out = append(out, g.valueTypeBoundsClausesOpts(fld.Type, fe, seen, includeInvs)...)
 			} else if _, isEnum := g.enums[fld.Type.Name]; isEnum {
-				out = append(out, g.valueTypeBoundsClausesSeen(fld.Type, fe, seen)...)
+				out = append(out, g.valueTypeBoundsClausesOpts(fld.Type, fe, seen, includeInvs)...)
 			}
 		}
-		if len(sd.Invariants) > 0 {
+		if includeInvs && len(sd.Invariants) > 0 {
 			out = append(out, fmt.Sprintf("%s(%s)", viperStructInvFn(sd.Name), expr))
 		}
 		return out
@@ -2533,7 +2545,7 @@ func (g *vipergen) valueTypeBoundsClausesSeen(t TypeRef, expr string, seen map[s
 			}
 			ctor := viperEnumCtor(ed.Name, v.Name)
 			pe := fmt.Sprintf("%s.%s", expr, viperEnumPayload(ed.Name, v.Name))
-			for _, sub := range g.valueTypeBoundsClausesSeen(v.Type, pe, seen) {
+			for _, sub := range g.valueTypeBoundsClausesOpts(v.Type, pe, seen, includeInvs) {
 				out = append(out, fmt.Sprintf("(%s.is%s ==> %s)", expr, ctor, sub))
 			}
 		}

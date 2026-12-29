@@ -712,10 +712,6 @@ func append_newline(mut out []u8, indent str, level i64) {
 func append_value(mut out []u8, v JsonVal, indent str, level i64)
     requires level >= 0 && level <= MAX_DEPTH
 {
-    if level >= MAX_DEPTH {
-        append_str(mut out, "null")
-        return
-    }
     if v.Kind == KIND_BOOL {
         if v.b {
             append_str(mut out, "true")
@@ -735,6 +731,10 @@ func append_value(mut out []u8, v JsonVal, indent str, level i64)
     } else if v.Kind == KIND_STRING {
         append_escaped(mut out, v.s)
     } else if v.Kind == KIND_ARRAY {
+        if level >= MAX_DEPTH {
+            append_str(mut out, "null")
+            return
+        }
         n := len(v.Arr)
         push(mut out, u8(91))
         var i i64 = 0
@@ -751,6 +751,10 @@ func append_value(mut out []u8, v JsonVal, indent str, level i64)
         }
         push(mut out, u8(93))
     } else if v.Kind == KIND_OBJECT {
+        if level >= MAX_DEPTH {
+            append_str(mut out, "null")
+            return
+        }
         ks := map_keys(v.Obj)
         n := len(ks)
         push(mut out, u8(123))
@@ -777,10 +781,14 @@ func append_value(mut out []u8, v JsonVal, indent str, level i64)
     }
 }
 
+// Stringify serializes v as compact JSON. Hand-built containers nested deeper than MAX_DEPTH (128)
+// are truncated to `null`; any document accepted by Parse round-trips intact.
 func Stringify(v JsonVal) str {
     return StringifyIndent(v, "")
 }
 
+// StringifyIndent serializes v with indentation. Hand-built containers nested deeper than MAX_DEPTH
+// (128) are truncated to `null`; any document accepted by Parse round-trips intact.
 func StringifyIndent(v JsonVal, indent str) str {
     var out []u8 = make([]u8, 0)
     append_value(mut out, v, indent, 0)

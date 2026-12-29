@@ -304,3 +304,45 @@ func call_bad(n i64) i64
 		}
 	}
 }
+
+// TestViperRecursiveStructWFExcludesStructInvariant verifies that the inductive
+// well-formedness domain `WF_T_<S>` emitted for recursive structs encodes pure type
+// bounds only and never smuggles `inv_<S>` back into `sharedClauses` / by-ref closure havoc.
+func TestViperRecursiveStructWFExcludesStructInvariant(t *testing.T) {
+	badSrc := `package rec_inv_clos_bad
+
+type Node struct {
+	val i64
+	kids []Node
+} invariant (n) n.val >= 0
+
+func bad_closure() i64
+	ensures result >= 0
+{
+	var n Node = Node{val: 1, kids: make([]Node, 0)}
+	f := func() {
+		n.val = -1
+	}
+	f()
+	return n.val
+}
+`
+	bInfo, bDiag, vpr := runLiveSiliconSrc(t, "rec_inv_clos_bad.ao", badSrc)
+	start := strings.Index(vpr, "domain WF_T_Node {")
+	if start < 0 {
+		t.Fatalf("expected domain WF_T_Node in emitted Viper:\n%s", vpr)
+	}
+	end := strings.Index(vpr[start:], "\n}\n")
+	if end < 0 {
+		t.Fatalf("unterminated domain WF_T_Node in emitted Viper")
+	}
+	wfBlock := vpr[start : start+end]
+	if strings.Contains(wfBlock, "inv_Node") || strings.Contains(wfBlock, "inv_T_Node") {
+		t.Fatalf("WF_T_Node must NOT reference struct invariant inv_Node:\n%s", wfBlock)
+	}
+	if hasLiveNativeSilicon(t) {
+		if bDiag == nil || (bInfo != nil && bInfo.Verdict == "verified") {
+			t.Fatalf("expected live Silicon to reject broken recursive-struct invariant after by-ref closure write, got info=%+v\n--- VPR ---\n%s", bInfo, vpr)
+		}
+	}
+}
