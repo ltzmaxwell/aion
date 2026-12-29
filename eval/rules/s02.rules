@@ -447,7 +447,7 @@ func main() i64 { return get(A{n: 1}) }
 > refused E200_TYPE_ERROR
 
 == interface-from-another-interface
-: A value of one interface cannot become a value of another
+: Interface-to-Interface Upcasting
 type Big interface {
     size() i64
     name() i64
@@ -456,12 +456,43 @@ type Sized interface { size() i64 }
 type A struct { n i64 }
 func (a A) size() i64 { return a.n }
 func (a A) name() i64 { return 1 }
-func main() i64 {
-    var b Big = A{n: 1}
+func f(x i64) i64 {
+    var b Big = A{n: x}
     var s Sized = b
     return s.size()
 }
+> f(5) = 5
+
+== interface-upcast-nil
+: preserves `nil` (`nil` `B` becomes `nil` `A`)
+type Big interface { size() i64; name() i64 }
+type Sized interface { size() i64 }
+func f(x i64) i64 {
+    var b Big = nil
+    var s Sized = b
+    if s == nil { return x }
+    return -1
+}
+> f(7) = 7
+
+== interface-upcast-missing-method
+: missing methods fail with `E209_MISSING_METHOD`
+type Small interface { size() i64 }
+type Big interface { size() i64; name() i64 }
+func bad(s Small) Big { return s }
+func main() i64 { return 0 }
 > refused E209_MISSING_METHOD
+
+== interface-upcast-contract-refused
+: Liskov behavioral contract refinement
+type A interface { read(n i64) i64 }
+type B interface {
+    read(n i64) i64
+        requires n > 0
+}
+func bad(b B) A { return b }
+func main() i64 { return 0 }
+> refused E301_CONTRACT_VIOLATION
 
 == ref-shares
 : Perceus-RC heap-allocated struct pointers

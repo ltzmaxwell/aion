@@ -422,7 +422,22 @@ type Loose interface {
 func run[T: PureSafe](c T) i64 { return c.calc(1) }
 func use(j Loose) i64 { return run[Loose](j) }
 func main() i64 { return 0 }`,
-			wantCode: "E209_MISSING_METHOD",
+			wantCode: "E106_IMPURE_EFFECT",
+		},
+		{
+			name: "iface_arg_pure_missing_nopanic_C4",
+			src: `package main
+type PureSafe interface {
+	@pure calc(x i64) i64
+		nopanic
+}
+type PureOnly interface {
+	@pure calc(x i64) i64
+}
+func run[T: PureSafe](c T) i64 { return c.calc(1) }
+func use(j PureOnly) i64 { return run[PureOnly](j) }
+func main() i64 { return 0 }`,
+			wantCode: "E314_NOPANIC_UNPROVEN",
 		},
 		{
 			name: "reserved_bound_interface_name_rejected",

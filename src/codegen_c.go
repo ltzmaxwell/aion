@@ -52,6 +52,7 @@ type cgen struct {
 	eqFns          bytes.Buffer    // the C functions for it
 	enums          map[string]*EnumDecl
 	ifaces         map[string]*InterfaceDecl
+	ifaceList      []*InterfaceDecl
 	funcs          map[string]*FnDecl
 	buf            *bytes.Buffer
 	fn             *FnDecl
@@ -367,7 +368,8 @@ func genCSplit(f *File) (string, string, error) {
 	g := &cgen{
 		structs:  make(map[string]*StructDecl),
 		enums:    make(map[string]*EnumDecl),
-		ifaces:   make(map[string]*InterfaceDecl),
+		ifaces:    make(map[string]*InterfaceDecl),
+		ifaceList: f.Interfaces,
 		funcs:    make(map[string]*FnDecl),
 		elisions: f.Elisions,
 		meaning:  m,
@@ -592,6 +594,15 @@ func genCSplit(f *File) (string, string, error) {
 	}
 	out.WriteString("\n")
 	g.emitRuleFns(&out, orderedStructs, orderedEnums, customArrays, true)
+	// Forward-declare all concrete vtables before definitions so interface-to-interface
+	// static vtable projection pointers (`as_<Sup>`) work regardless of declaration order.
+	for _, id := range f.Interfaces {
+		for _, sd := range concreteStructs {
+			if g.willEmitIfaceImpl(id, sd, reach) {
+				fmt.Fprintf(&out, "static const AionVTable_%s aion_vt_%s_%s;\n", id.Name, id.Name, sd.Name)
+			}
+		}
+	}
 	// Emit concrete-type vtable trampolines & boxing helpers for every (interface, struct) pair.
 	for _, id := range f.Interfaces {
 		for _, sd := range concreteStructs {
@@ -1346,6 +1357,49 @@ func (g *cgen) implementsIface(structName string, id *InterfaceDecl) bool {
 	return true
 }
 
+func (g *cgen) ifaceUpcastsTo(sub, sup *InterfaceDecl) bool {
+	if sub == nil || sup == nil || sub.Name == sup.Name {
+		return false
+	}
+	for _, m := range sup.Methods {
+		if !isPublic(m.Name) && sub.Pkg != sup.Pkg {
+			return false
+		}
+		sm := sub.method(m.Name)
+		if sm == nil || len(sm.Params) != len(m.Params) {
+			return false
+		}
+		if len(sm.RetTypes) != len(m.RetTypes) || !typeRefExactEqual(sm.RetType, m.RetType) {
+			return false
+		}
+		for i := range m.RetTypes {
+			if !typeRefExactEqual(sm.RetTypes[i], m.RetTypes[i]) {
+				return false
+			}
+		}
+		for i, p := range m.Params {
+			sp := sm.Params[i]
+			if sp.Mode != p.Mode || !typeRefExactEqual(sp.Type, p.Type) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (g *cgen) willEmitIfaceImpl(id *InterfaceDecl, sd *StructDecl, reach map[string]bool) bool {
+	if !g.implementsIface(sd.Name, id) {
+		return false
+	}
+	for _, m := range id.Methods {
+		mfn := g.findIfaceMethod(sd.Name, m.Name)
+		if mfn == nil || !reach[mfn.Name] {
+			return false
+		}
+	}
+	return true
+}
+
 func (g *cgen) emitIfaceFwd(out *bytes.Buffer, id *InterfaceDecl) {
 	fmt.Fprintf(out, "typedef struct AionVTable_%s AionVTable_%s;\n", id.Name, id.Name)
 	fmt.Fprintf(out, "typedef struct {\n    void* self;\n    const AionVTable_%s* vt;\n} AionIface_%s;\n", id.Name, id.Name)
@@ -1383,20 +1437,26 @@ func (g *cgen) emitIfaceVTable(out *bytes.Buffer, id *InterfaceDecl) {
 		}
 		fmt.Fprintf(out, "    %s (*m_%s)(%s);\n", g.ifaceRetC(id.Name, m), m.Name, strings.Join(ps, ", "))
 	}
+	for _, sup := range g.ifaceList {
+		if g.ifaceUpcastsTo(id, sup) {
+			fmt.Fprintf(out, "    const AionVTable_%s* as_%s;\n", sup.Name, sup.Name)
+		}
+	}
 	fmt.Fprintf(out, "};\n")
 	fmt.Fprintf(out, "static inline void aion_iface_%s_inc(AionIface_%s x) {\n    if (x.self != NULL && x.vt != NULL) x.vt->inc(x.self);\n}\n", id.Name, id.Name)
-	fmt.Fprintf(out, "static inline void aion_iface_%s_dec(AionIface_%s x) {\n    if (x.self != NULL && x.vt != NULL) x.vt->dec(x.self);\n}\n\n", id.Name, id.Name)
+	fmt.Fprintf(out, "static inline void aion_iface_%s_dec(AionIface_%s x) {\n    if (x.self != NULL && x.vt != NULL) x.vt->dec(x.self);\n}\n", id.Name, id.Name)
+	for _, sup := range g.ifaceList {
+		if g.ifaceUpcastsTo(id, sup) {
+			fmt.Fprintf(out, "static inline AionIface_%s aion_iface_%s_from_iface_%s(AionIface_%s x) {\n    if (x.vt == NULL) return (AionIface_%s){0};\n    if (x.self != NULL) x.vt->inc(x.self);\n    return (AionIface_%s){ x.self, x.vt->as_%s };\n}\n",
+				sup.Name, sup.Name, id.Name, id.Name, sup.Name, sup.Name, sup.Name)
+		}
+	}
+	out.WriteString("\n")
 }
 
 func (g *cgen) emitIfaceImpl(out *bytes.Buffer, id *InterfaceDecl, sd *StructDecl, reach map[string]bool) {
-	if !g.implementsIface(sd.Name, id) {
+	if !g.willEmitIfaceImpl(id, sd, reach) {
 		return
-	}
-	for _, m := range id.Methods {
-		mfn := g.findIfaceMethod(sd.Name, m.Name)
-		if mfn == nil || !reach[mfn.Name] {
-			return
-		}
 	}
 	fmt.Fprintf(out, "static void aion_tramp_%s_%s_inc(void* _p) { aion_ref_%s_inc((AionStruct_%s*)_p); }\n", id.Name, sd.Name, sd.Name, sd.Name)
 	fmt.Fprintf(out, "static void aion_tramp_%s_%s_dec(void* _p) { aion_ref_%s_dec((AionStruct_%s*)_p); }\n", id.Name, sd.Name, sd.Name, sd.Name)
@@ -1439,6 +1499,15 @@ func (g *cgen) emitIfaceImpl(out *bytes.Buffer, id *InterfaceDecl, sd *StructDec
 		fmt.Fprintf(out, "static %s %s(%s) { %saion_ref_borrow_%s(_p); %s _r = %s(%s); aion_ref_release_%s(_p); return %s; }\n",
 			retCT, tname, strings.Join(ps, ", "), nilStop, lock, gotCT, cFuncName(mfn.Name), strings.Join(callArgs, ", "), lock, result)
 		entries = append(entries, tname)
+	}
+	for _, sup := range g.ifaceList {
+		if g.ifaceUpcastsTo(id, sup) {
+			if g.willEmitIfaceImpl(sup, sd, reach) {
+				entries = append(entries, fmt.Sprintf("&aion_vt_%s_%s", sup.Name, sd.Name))
+			} else {
+				entries = append(entries, "NULL")
+			}
+		}
 	}
 	fmt.Fprintf(out, "static const AionVTable_%s aion_vt_%s_%s = { %s };\n", id.Name, id.Name, sd.Name, strings.Join(entries, ", "))
 	fmt.Fprintf(out, "static inline AionIface_%s aion_iface_%s_from_%s(AionStruct_%s v) { return (AionIface_%s){ (void*)aion_ref_%s_new(v), &aion_vt_%s_%s }; }\n", id.Name, id.Name, sd.Name, sd.Name, id.Name, sd.Name, id.Name, sd.Name)

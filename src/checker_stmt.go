@@ -783,14 +783,79 @@ func (c *Checker) checkIfaceSatisfied(concrete TypeRef, ifaceName string, sp Spa
 	if concrete.Name == "Ref" {
 		sn = concrete.DType
 	}
-	if c.ifaces[sn] != nil && len(id.Methods) > 0 {
-		return &Diagnostic{
-			ErrorCode:     "E209_MISSING_METHOD",
-			File:          c.file,
-			Span:          sp,
-			Message:       fmt.Sprintf("a value of interface %q cannot become a value of interface %q", sn, ifaceName),
-			SuggestedEdit: fmt.Sprintf("make the %s from the value of its own type, or take a %s here", ifaceName, sn),
+	if sub := c.ifaces[sn]; sub != nil {
+		for _, m := range id.Methods {
+			sm := sub.method(m.Name)
+			// A private method counts only for an interface of the same package.
+			if !isPublic(m.Name) && (sm == nil || sub.Pkg != id.Pkg) {
+				if err := c.checkIfaceMethodVisible(id, m.Name, sp); err != nil {
+					return err
+				}
+				sm = nil
+			}
+			if sm == nil || len(sm.Params) != len(m.Params) {
+				return &Diagnostic{
+					ErrorCode:     "E209_MISSING_METHOD",
+					File:          c.file,
+					Span:          sp,
+					Message:       fmt.Sprintf("interface %q cannot upcast to interface %q: missing method %q", sn, ifaceName, m.Name),
+					SuggestedEdit: fmt.Sprintf("add `%s(...)` to interface `%s`, or take `%s` directly", m.Name, sn, sn),
+				}
+			}
+			for i, mp := range m.Params {
+				sparam := sm.Params[i]
+				if sparam.Mode != mp.Mode || !typeRefExactEqual(sparam.Type, mp.Type) {
+					return &Diagnostic{
+						ErrorCode:     "E200_TYPE_ERROR",
+						File:          c.file,
+						Span:          sp,
+						Message:       fmt.Sprintf("interface %q method %q does not match interface %q: parameter %d expects %s, got %s", sn, m.Name, ifaceName, i+1, formatParamType(mp.Type), formatParamType(sparam.Type)),
+						SuggestedEdit: fmt.Sprintf("match parameter %d of `%s.%s` to `%s`", i+1, sn, m.Name, formatTypeRefShort(mp.Type)),
+					}
+				}
+			}
+			if !typeRefExactEqual(sm.RetType, m.RetType) || len(sm.RetTypes) != len(m.RetTypes) {
+				return &Diagnostic{
+					ErrorCode:     "E200_TYPE_ERROR",
+					File:          c.file,
+					Span:          sp,
+					Message:       fmt.Sprintf("interface %q method %q does not match interface %q: return type expects %s, got %s", sn, m.Name, ifaceName, formatTypeRefShort(m.RetType), formatTypeRefShort(sm.RetType)),
+					SuggestedEdit: fmt.Sprintf("match return type of `%s.%s` to `%s`", sn, m.Name, formatTypeRefShort(m.RetType)),
+				}
+			}
+			for i := range m.RetTypes {
+				if !typeRefExactEqual(sm.RetTypes[i], m.RetTypes[i]) {
+					return &Diagnostic{
+						ErrorCode: "E200_TYPE_ERROR",
+						File:      c.file,
+						Span:      sp,
+						Message:   fmt.Sprintf("interface %q method %q does not match interface %q: return value %d expects %s, got %s", sn, m.Name, ifaceName, i+1, formatTypeRefShort(m.RetTypes[i]), formatTypeRefShort(sm.RetTypes[i])),
+					}
+				}
+			}
+			if m.Pure && !sm.Pure {
+				return &Diagnostic{
+					ErrorCode:     "E106_IMPURE_EFFECT",
+					File:          c.file,
+					Span:          sp,
+					Message:       fmt.Sprintf("interface %q method %q must be @pure to upcast to interface %q", sn, m.Name, ifaceName),
+					SuggestedEdit: fmt.Sprintf("annotate `%s.%s` with `@pure`", sn, m.Name),
+				}
+			}
+			if m.NoPanic && !sm.NoPanic {
+				return &Diagnostic{
+					ErrorCode:     "E314_NOPANIC_UNPROVEN",
+					File:          c.file,
+					Span:          sp,
+					Message:       fmt.Sprintf("interface %q method %q must declare `nopanic` to upcast to interface %q", sn, m.Name, ifaceName),
+					SuggestedEdit: fmt.Sprintf("add `nopanic` to `%s.%s`", sn, m.Name),
+				}
+			}
 		}
+		if c.unit != nil && !c.lenient {
+			c.recordIfaceRefinements(c.unit, concrete, id, fmt.Sprintf("interface upcast %s -> %s", sourceType(sn), sourceType(ifaceName)), sp)
+		}
+		return nil
 	}
 	for _, m := range id.Methods {
 		mfn := c.findMethod(sn, m.Name)

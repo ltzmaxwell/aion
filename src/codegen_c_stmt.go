@@ -1080,9 +1080,16 @@ func (g *cgen) coerce(c, t, want string) string {
 			g.fail(Span{}, "type %s does not implement %s: a method is missing or its signature differs", sn, iname)
 			return "0"
 		}
+		if id := g.ifaces[iname]; id != nil && base == "iface" && !g.ifaceUpcastsTo(g.ifaces[sn], id) {
+			g.fail(Span{}, "interface %s cannot upcast to %s: a method is missing or its signature differs", sn, iname)
+			return "0"
+		}
 		switch {
 		case t == "nil":
 			return fmt.Sprintf("((AionIface_%s){0})", iname)
+		case strings.HasPrefix(t, "iface:"):
+			sn := strings.TrimPrefix(t, "iface:")
+			return g.hoistTemp(fmt.Sprintf("aion_iface_%s_from_iface_%s(%s)", iname, sn, c), want)
 		case strings.HasPrefix(t, "struct:"):
 			sn := strings.TrimPrefix(t, "struct:")
 			return g.hoistTemp(fmt.Sprintf("aion_iface_%s_from_%s(%s)", iname, sn, c), want)

@@ -245,7 +245,7 @@ fixedbugs/bug244.go	same
 fixedbugs/bug245.go	not translated: function without a body
 fixedbugs/bug246.go	not translated: type Pointer
 fixedbugs/bug247.go	not translated: interface without a name
-fixedbugs/bug250.go	refused E209_MISSING_METHOD: a value of interface "I2" cannot become a value of interface "I1"
+fixedbugs/bug250.go	compiles
 fixedbugs/bug253.go	same
 fixedbugs/bug254.go	same
 fixedbugs/bug257.go	not translated: package crypto/md5

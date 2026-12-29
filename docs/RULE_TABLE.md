@@ -100,7 +100,10 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | interface-calls-own-method | yes | - | silent | silent | yes | refused | refused |
 | interface-several-results | yes | - | silent | silent | yes | refused | refused |
 | interface-wrong-signature | yes | - | - | - | - | - | - |
-| interface-from-another-interface | yes | - | - | - | - | - | - |
+| interface-from-another-interface | yes | - | silent | silent | yes | refused | refused |
+| interface-upcast-nil | yes | - | silent | silent | yes | refused | refused |
+| interface-upcast-missing-method | yes | - | - | - | - | - | - |
+| interface-upcast-contract-refused | yes | - | - | - | - | - | - |
 | ref-shares | yes | - | silent | yes | yes | refused | refused |
 | ref-nil | yes | - | part | yes | yes | refused | refused |
 | ref-write-nil | yes | - | yes | yes | yes | refused | refused |
