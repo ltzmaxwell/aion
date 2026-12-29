@@ -107,6 +107,12 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | interface-upcast-nil | yes | - | silent | silent | yes | refused | refused |
 | interface-upcast-missing-method | yes | - | - | - | - | - | - |
 | interface-upcast-contract-refused | yes | - | - | - | - | - | - |
+| interface-plain-mut-refused | yes | - | - | - | - | - | - |
+| interface-plain-ref-recv-refused | yes | - | - | - | - | - | - |
+| interface-ref-mut-accepted | yes | - | silent | silent | yes | refused | refused |
+| interface-plain-unrelated-mut-accepted | yes | - | silent | silent | yes | refused | refused |
+| interface-non-struct-refused | yes | - | - | - | - | - | - |
+| interface-duplicate-t-and-ref-method | yes | - | - | - | - | - | - |
 | ref-shares | yes | - | silent | yes | yes | refused | refused |
 | ref-nil | yes | - | part | yes | yes | refused | refused |
 | ref-write-nil | yes | - | yes | yes | yes | refused | refused |
@@ -478,6 +484,10 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | with-ref-double-lock | yes | - | part | part | refused | refused | refused |
 | call-aliased-ref | yes | - | part | part | yes | refused | refused |
 | call-aliased-ref-field | yes | - | part | part | refused | refused | refused |
+| ref-method-to-mut-interface-lock | yes | - | part | refused | differs | refused | refused |
+| ref-param-to-mut-interface-lock | yes | - | part | part | differs | refused | refused |
+| mut-method-copy-in-out-two-fields | yes | - | silent | silent | yes | refused | refused |
+| mut-method-copy-back-before-try | yes | - | silent | silent | yes | refused | refused |
 | method-value | yes | - | silent | silent | refused | refused | refused |
 | method-value-copies | yes | - | silent | silent | refused | refused | refused |
 | method-value-changes-receiver | yes | - | - | - | - | - | - |
@@ -487,6 +497,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 
 - ref-argument-held-for-reading, gno: Gno output keeps no borrow state (SPEC §5.5), so f(true) gives 9 there
 - ref-argument-held-exclusively, gno: Gno output keeps no borrow state (SPEC §5.5), so f(true) gives 1 there
+- ref-method-to-mut-interface-lock, gno: emit-gno keeps no Ref borrow state
+- ref-param-to-mut-interface-lock, gno: emit-gno keeps no Ref borrow state
 
 ## §6
 

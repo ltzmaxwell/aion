@@ -1032,6 +1032,100 @@ func f(share bool) i64 {
 > f(false) = 6
 > f(true) stops "exclusivity violation: aliased Ref[T] in call to"
 
+== ref-method-to-mut-interface-lock
+type Swapper interface { swap() }
+type H struct { n i64 }
+func (h mut H) swap() { h.n = wrap_add(h.n, 1) }
+func run(s Swapper) { s.swap() }
+func (h Ref[H]) sort() { run(h) }
+func f(do_lock bool) i64 {
+    var r = new(H{n: 0})
+    if do_lock {
+        r.sort()
+    } else {
+        run(r)
+    }
+    return r.n
+}
+> f(false) = 1
+> f(true) stops "exclusivity violation: Ref[T] is already borrowed"
+~ gno: emit-gno keeps no Ref borrow state
+
+== ref-param-to-mut-interface-lock
+type Swapper interface { swap() }
+type H struct { n i64 }
+func (h mut H) swap() { h.n = wrap_add(h.n, 1) }
+func run(s Swapper) { s.swap() }
+func process(mut h Ref[H]) { run(h) }
+func f(do_lock bool) i64 {
+    var r = new(H{n: 0})
+    if do_lock {
+        process(mut r)
+    } else {
+        run(r)
+    }
+    return r.n
+}
+> f(false) = 1
+> f(true) stops "exclusivity violation: Ref[T] is already borrowed"
+~ gno: emit-gno keeps no Ref borrow state
+
+== mut-method-copy-in-out-two-fields
+type Swapper interface { swap(i i64, j i64) }
+type H struct {
+    xs []i64
+    n i64
+}
+func (h mut H) swap(i i64, j i64) {
+    var xs = h.xs
+    if i >= 0 && j >= 0 && i < len(xs) && j < len(xs) {
+        t := xs[i]
+        xs[i] = xs[j]
+        xs[j] = t
+        h.xs = xs
+        h.n = wrap_add(h.n, 1)
+    }
+}
+func run(s Swapper) { s.swap(0, 1) }
+func (h mut H) sort() {
+    r := new(h)
+    run(r)
+    h.xs = r.xs
+    h.n = r.n
+}
+func f(a i64) i64 {
+    var h = H{xs: []i64{a, 1}, n: 0}
+    h.sort()
+    return wrap_add(wrap_mul(h.xs[0], 10), h.n)
+}
+> f(3) = 11
+
+== mut-method-copy-back-before-try
+type Stepper interface { step() Result[i64, i64] }
+type H struct { n i64 }
+func (h mut H) step() Result[i64, i64] {
+    h.n = wrap_add(h.n, 1)
+    return Result[i64, i64].Err(9)
+}
+func run(s Stepper) Result[i64, i64] { return s.step() }
+func (h mut H) go_step() Result[i64, i64] {
+    r := new(h)
+    res := run(r)
+    h.n = r.n
+    k := res?
+    return Result[i64, i64].Ok(k)
+}
+func f(a i64) i64 {
+    var h = H{n: a}
+    match h.go_step() {
+        Ok(_) => { }
+        Err(_) => { }
+    }
+    return h.n
+}
+> f(0) = 1
+> f(5) = 6
+
 == method-value
 : A method without a call, `x.m`, is a function value.
 type C struct { n i64 }

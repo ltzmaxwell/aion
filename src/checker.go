@@ -502,7 +502,7 @@ func (c *Checker) checkStore(e Expr, got, want TypeRef, sp Span, where string) *
 		d.SuggestedEdit = fmt.Sprintf("write the conversion out: `%s(...)`", want.Name)
 		return d
 	}
-	if err := c.checkIfaceSatisfied(got, want.Name, sp); err != nil {
+	if err := c.checkIfaceSatisfied(e, got, want.Name, sp); err != nil {
 		return err
 	}
 	c.noteStore(e, got, want, sp)

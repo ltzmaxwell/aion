@@ -120,7 +120,7 @@ func TestClosureCopyChanged(t *testing.T) {
 		"g := func() i64 { return v }\nif v > 5 { v = 2 } else { print_i64(g()) }",
 		"w := func() i64 { v = v + 1 return v }\nprint_i64(w())\nv = 5\nprint_i64(w())",
 		"var r = new(C{N: 1})\ng := func() i64 { return r.N }\nr.N = 2\nprint_i64(g())",
-		"var x I = C{N: 1}\ng := func() i64 { return x.Get() }\nx.Up()\nprint_i64(g())",
+		"var x I = new(C{N: 1})\ng := func() i64 { return x.Get() }\nx.Up()\nprint_i64(g())",
 		"defer print_i64(ap(func() i64 { return v }))\nv = 2",
 		"g := old_of(mut v)\nv = 2\nprint_i64(g())",
 		"mk := func() func() i64 { old := v\nreturn func() i64 { return old } }\ng := mk()\nv = 2\nprint_i64(g())",

@@ -343,6 +343,33 @@ func main() {
 func go_eq_S(a S, b S) bool {
     return true && (a.a == b.a)
 }`},
+		{"method_ref_to_mut_iface", `
+type Swapper interface { Swap() }
+type H struct { n int }
+func (h *H) Swap() { h.n = h.n + 1 }
+func run(s Swapper) { s.Swap() }
+func (h *H) Sort() { run(h) }
+func main() { h := &H{}; h.Sort() }`, `
+type Swapper interface {
+    Swap() 
+}
+type H struct {
+    n i64
+}
+func (h mut Ref[H]) Swap() {
+    h.n = (h.n + 1)
+}
+func run(go_t2 Swapper) {
+    var s Swapper = go_t2
+    s.Swap()
+}
+func (v_h1 Ref[H]) Sort() {
+    run(v_h1)
+}
+func main() {
+    var v_h2 Ref[H] = new(H{})
+    v_h2.Sort()
+}`},
 	} {
 		got, err := Translate("x.go", []byte("package main\n"+c.src+"\n"))
 		if want := strings.TrimPrefix(c.want, "\n") + "\n"; err != nil || got != want {

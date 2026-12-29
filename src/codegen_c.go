@@ -60,6 +60,7 @@ type cgen struct {
 	usePre         bool
 	inEnsures      bool
 	traceActive    bool
+	curStmtSpan    Span
 	err            error
 	stmtPre        bytes.Buffer
 	stmtTemps      []rcTemp
@@ -1635,7 +1636,9 @@ func (g *cgen) emitIfaceImpl(out *bytes.Buffer, id *InterfaceDecl, sd *StructDec
 		}
 	}
 	fmt.Fprintf(out, "static const AionVTable_%s aion_vt_%s_%s = { %s };\n", id.Name, id.Name, sd.Name, strings.Join(entries, ", "))
-	fmt.Fprintf(out, "static inline AionIface_%s aion_iface_%s_from_%s(AionStruct_%s v) { return (AionIface_%s){ (void*)aion_ref_%s_new(v), &aion_vt_%s_%s }; }\n", id.Name, id.Name, sd.Name, sd.Name, id.Name, sd.Name, id.Name, sd.Name)
+	if mfn, _ := ifaceNeedsRef(g.funcs, sd.Name, id); mfn == nil {
+		fmt.Fprintf(out, "static inline AionIface_%s aion_iface_%s_from_%s(AionStruct_%s v) { return (AionIface_%s){ (void*)aion_ref_%s_new(v), &aion_vt_%s_%s }; }\n", id.Name, id.Name, sd.Name, sd.Name, id.Name, sd.Name, id.Name, sd.Name)
+	}
 	fmt.Fprintf(out, "static inline AionIface_%s aion_iface_%s_from_Ref_%s(AionStruct_%s* p) { aion_ref_%s_inc(p); return (AionIface_%s){ (void*)p, &aion_vt_%s_%s }; }\n\n", id.Name, id.Name, sd.Name, sd.Name, sd.Name, id.Name, id.Name, sd.Name)
 }
 
@@ -1968,7 +1971,14 @@ func cType(ty string) string {
 
 func (g *cgen) fail(sp Span, format string, a ...any) {
 	if g.err == nil {
-		g.err = fmt.Errorf("%d:%d: codegen: %s", sp.Line, sp.Col, fmt.Sprintf(format, a...))
+		if sp.Line == 0 && g.curStmtSpan.Line > 0 {
+			sp = g.curStmtSpan
+		}
+		msg := fmt.Sprintf(format, a...)
+		if g.fn != nil && g.fn.File != "" && g.fn.File != g.mainPath {
+			msg = fmt.Sprintf("%s: %s", g.fn.File, msg)
+		}
+		g.err = fmt.Errorf("%d:%d: codegen: %s", sp.Line, sp.Col, msg)
 	}
 }
 
