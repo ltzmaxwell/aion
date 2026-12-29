@@ -1,0 +1,4886 @@
+package html
+
+// HTML5 named character references generated from Go 1.26.5 src/html/entity.go
+// (Copyright The Go Authors, BSD-3-Clause; see NOTICE).
+
+func ent_U_A(name str) (i64, i64) {
+    switch name {
+    case "AElig":
+        return 198, 0
+    case "AElig;":
+        return 198, 0
+    case "AMP":
+        return 38, 0
+    case "AMP;":
+        return 38, 0
+    case "Aacute":
+        return 193, 0
+    case "Aacute;":
+        return 193, 0
+    case "Abreve;":
+        return 258, 0
+    case "Acirc":
+        return 194, 0
+    case "Acirc;":
+        return 194, 0
+    case "Acy;":
+        return 1040, 0
+    case "Afr;":
+        return 120068, 0
+    case "Agrave":
+        return 192, 0
+    case "Agrave;":
+        return 192, 0
+    case "Alpha;":
+        return 913, 0
+    case "Amacr;":
+        return 256, 0
+    case "And;":
+        return 10835, 0
+    case "Aogon;":
+        return 260, 0
+    case "Aopf;":
+        return 120120, 0
+    case "ApplyFunction;":
+        return 8289, 0
+    case "Aring":
+        return 197, 0
+    case "Aring;":
+        return 197, 0
+    case "Ascr;":
+        return 119964, 0
+    case "Assign;":
+        return 8788, 0
+    case "Atilde":
+        return 195, 0
+    case "Atilde;":
+        return 195, 0
+    case "Auml":
+        return 196, 0
+    case "Auml;":
+        return 196, 0
+    }
+    return 0, 0
+}
+
+func ent_U_B(name str) (i64, i64) {
+    switch name {
+    case "Backslash;":
+        return 8726, 0
+    case "Barv;":
+        return 10983, 0
+    case "Barwed;":
+        return 8966, 0
+    case "Bcy;":
+        return 1041, 0
+    case "Because;":
+        return 8757, 0
+    case "Bernoullis;":
+        return 8492, 0
+    case "Beta;":
+        return 914, 0
+    case "Bfr;":
+        return 120069, 0
+    case "Bopf;":
+        return 120121, 0
+    case "Breve;":
+        return 728, 0
+    case "Bscr;":
+        return 8492, 0
+    case "Bumpeq;":
+        return 8782, 0
+    }
+    return 0, 0
+}
+
+func ent_U_C(name str) (i64, i64) {
+    switch name {
+    case "CHcy;":
+        return 1063, 0
+    case "COPY":
+        return 169, 0
+    case "COPY;":
+        return 169, 0
+    case "Cacute;":
+        return 262, 0
+    case "Cap;":
+        return 8914, 0
+    case "CapitalDifferentialD;":
+        return 8517, 0
+    case "Cayleys;":
+        return 8493, 0
+    case "Ccaron;":
+        return 268, 0
+    case "Ccedil":
+        return 199, 0
+    case "Ccedil;":
+        return 199, 0
+    case "Ccirc;":
+        return 264, 0
+    case "Cconint;":
+        return 8752, 0
+    case "Cdot;":
+        return 266, 0
+    case "Cedilla;":
+        return 184, 0
+    case "CenterDot;":
+        return 183, 0
+    case "Cfr;":
+        return 8493, 0
+    case "Chi;":
+        return 935, 0
+    case "CircleDot;":
+        return 8857, 0
+    case "CircleMinus;":
+        return 8854, 0
+    case "CirclePlus;":
+        return 8853, 0
+    case "CircleTimes;":
+        return 8855, 0
+    case "ClockwiseContourIntegral;":
+        return 8754, 0
+    case "CloseCurlyDoubleQuote;":
+        return 8221, 0
+    case "CloseCurlyQuote;":
+        return 8217, 0
+    case "Colon;":
+        return 8759, 0
+    case "Colone;":
+        return 10868, 0
+    case "Congruent;":
+        return 8801, 0
+    case "Conint;":
+        return 8751, 0
+    case "ContourIntegral;":
+        return 8750, 0
+    case "Copf;":
+        return 8450, 0
+    case "Coproduct;":
+        return 8720, 0
+    case "CounterClockwiseContourIntegral;":
+        return 8755, 0
+    case "Cross;":
+        return 10799, 0
+    case "Cscr;":
+        return 119966, 0
+    case "Cup;":
+        return 8915, 0
+    case "CupCap;":
+        return 8781, 0
+    }
+    return 0, 0
+}
+
+func ent_U_D(name str) (i64, i64) {
+    switch name {
+    case "DD;":
+        return 8517, 0
+    case "DDotrahd;":
+        return 10513, 0
+    case "DJcy;":
+        return 1026, 0
+    case "DScy;":
+        return 1029, 0
+    case "DZcy;":
+        return 1039, 0
+    case "Dagger;":
+        return 8225, 0
+    case "Darr;":
+        return 8609, 0
+    case "Dashv;":
+        return 10980, 0
+    case "Dcaron;":
+        return 270, 0
+    case "Dcy;":
+        return 1044, 0
+    case "Del;":
+        return 8711, 0
+    case "Delta;":
+        return 916, 0
+    case "Dfr;":
+        return 120071, 0
+    case "DiacriticalAcute;":
+        return 180, 0
+    case "DiacriticalDot;":
+        return 729, 0
+    case "DiacriticalDoubleAcute;":
+        return 733, 0
+    case "DiacriticalGrave;":
+        return 96, 0
+    case "DiacriticalTilde;":
+        return 732, 0
+    case "Diamond;":
+        return 8900, 0
+    case "DifferentialD;":
+        return 8518, 0
+    case "Dopf;":
+        return 120123, 0
+    case "Dot;":
+        return 168, 0
+    case "DotDot;":
+        return 8412, 0
+    case "DotEqual;":
+        return 8784, 0
+    case "DoubleContourIntegral;":
+        return 8751, 0
+    case "DoubleDot;":
+        return 168, 0
+    case "DoubleDownArrow;":
+        return 8659, 0
+    case "DoubleLeftArrow;":
+        return 8656, 0
+    case "DoubleLeftRightArrow;":
+        return 8660, 0
+    case "DoubleLeftTee;":
+        return 10980, 0
+    case "DoubleLongLeftArrow;":
+        return 10232, 0
+    case "DoubleLongLeftRightArrow;":
+        return 10234, 0
+    case "DoubleLongRightArrow;":
+        return 10233, 0
+    case "DoubleRightArrow;":
+        return 8658, 0
+    case "DoubleRightTee;":
+        return 8872, 0
+    case "DoubleUpArrow;":
+        return 8657, 0
+    case "DoubleUpDownArrow;":
+        return 8661, 0
+    case "DoubleVerticalBar;":
+        return 8741, 0
+    case "DownArrow;":
+        return 8595, 0
+    case "DownArrowBar;":
+        return 10515, 0
+    case "DownArrowUpArrow;":
+        return 8693, 0
+    case "DownBreve;":
+        return 785, 0
+    case "DownLeftRightVector;":
+        return 10576, 0
+    case "DownLeftTeeVector;":
+        return 10590, 0
+    case "DownLeftVector;":
+        return 8637, 0
+    case "DownLeftVectorBar;":
+        return 10582, 0
+    case "DownRightTeeVector;":
+        return 10591, 0
+    case "DownRightVector;":
+        return 8641, 0
+    case "DownRightVectorBar;":
+        return 10583, 0
+    case "DownTee;":
+        return 8868, 0
+    case "DownTeeArrow;":
+        return 8615, 0
+    case "Downarrow;":
+        return 8659, 0
+    case "Dscr;":
+        return 119967, 0
+    case "Dstrok;":
+        return 272, 0
+    }
+    return 0, 0
+}
+
+func ent_U_E(name str) (i64, i64) {
+    switch name {
+    case "ENG;":
+        return 330, 0
+    case "ETH":
+        return 208, 0
+    case "ETH;":
+        return 208, 0
+    case "Eacute":
+        return 201, 0
+    case "Eacute;":
+        return 201, 0
+    case "Ecaron;":
+        return 282, 0
+    case "Ecirc":
+        return 202, 0
+    case "Ecirc;":
+        return 202, 0
+    case "Ecy;":
+        return 1069, 0
+    case "Edot;":
+        return 278, 0
+    case "Efr;":
+        return 120072, 0
+    case "Egrave":
+        return 200, 0
+    case "Egrave;":
+        return 200, 0
+    case "Element;":
+        return 8712, 0
+    case "Emacr;":
+        return 274, 0
+    case "EmptySmallSquare;":
+        return 9723, 0
+    case "EmptyVerySmallSquare;":
+        return 9643, 0
+    case "Eogon;":
+        return 280, 0
+    case "Eopf;":
+        return 120124, 0
+    case "Epsilon;":
+        return 917, 0
+    case "Equal;":
+        return 10869, 0
+    case "EqualTilde;":
+        return 8770, 0
+    case "Equilibrium;":
+        return 8652, 0
+    case "Escr;":
+        return 8496, 0
+    case "Esim;":
+        return 10867, 0
+    case "Eta;":
+        return 919, 0
+    case "Euml":
+        return 203, 0
+    case "Euml;":
+        return 203, 0
+    case "Exists;":
+        return 8707, 0
+    case "ExponentialE;":
+        return 8519, 0
+    }
+    return 0, 0
+}
+
+func ent_U_F(name str) (i64, i64) {
+    switch name {
+    case "Fcy;":
+        return 1060, 0
+    case "Ffr;":
+        return 120073, 0
+    case "FilledSmallSquare;":
+        return 9724, 0
+    case "FilledVerySmallSquare;":
+        return 9642, 0
+    case "Fopf;":
+        return 120125, 0
+    case "ForAll;":
+        return 8704, 0
+    case "Fouriertrf;":
+        return 8497, 0
+    case "Fscr;":
+        return 8497, 0
+    }
+    return 0, 0
+}
+
+func ent_U_G(name str) (i64, i64) {
+    switch name {
+    case "GJcy;":
+        return 1027, 0
+    case "GT":
+        return 62, 0
+    case "GT;":
+        return 62, 0
+    case "Gamma;":
+        return 915, 0
+    case "Gammad;":
+        return 988, 0
+    case "Gbreve;":
+        return 286, 0
+    case "Gcedil;":
+        return 290, 0
+    case "Gcirc;":
+        return 284, 0
+    case "Gcy;":
+        return 1043, 0
+    case "Gdot;":
+        return 288, 0
+    case "Gfr;":
+        return 120074, 0
+    case "Gg;":
+        return 8921, 0
+    case "Gopf;":
+        return 120126, 0
+    case "GreaterEqual;":
+        return 8805, 0
+    case "GreaterEqualLess;":
+        return 8923, 0
+    case "GreaterFullEqual;":
+        return 8807, 0
+    case "GreaterGreater;":
+        return 10914, 0
+    case "GreaterLess;":
+        return 8823, 0
+    case "GreaterSlantEqual;":
+        return 10878, 0
+    case "GreaterTilde;":
+        return 8819, 0
+    case "Gscr;":
+        return 119970, 0
+    case "Gt;":
+        return 8811, 0
+    }
+    return 0, 0
+}
+
+func ent_U_H(name str) (i64, i64) {
+    switch name {
+    case "HARDcy;":
+        return 1066, 0
+    case "Hacek;":
+        return 711, 0
+    case "Hat;":
+        return 94, 0
+    case "Hcirc;":
+        return 292, 0
+    case "Hfr;":
+        return 8460, 0
+    case "HilbertSpace;":
+        return 8459, 0
+    case "Hopf;":
+        return 8461, 0
+    case "HorizontalLine;":
+        return 9472, 0
+    case "Hscr;":
+        return 8459, 0
+    case "Hstrok;":
+        return 294, 0
+    case "HumpDownHump;":
+        return 8782, 0
+    case "HumpEqual;":
+        return 8783, 0
+    }
+    return 0, 0
+}
+
+func ent_U_I(name str) (i64, i64) {
+    switch name {
+    case "IEcy;":
+        return 1045, 0
+    case "IJlig;":
+        return 306, 0
+    case "IOcy;":
+        return 1025, 0
+    case "Iacute":
+        return 205, 0
+    case "Iacute;":
+        return 205, 0
+    case "Icirc":
+        return 206, 0
+    case "Icirc;":
+        return 206, 0
+    case "Icy;":
+        return 1048, 0
+    case "Idot;":
+        return 304, 0
+    case "Ifr;":
+        return 8465, 0
+    case "Igrave":
+        return 204, 0
+    case "Igrave;":
+        return 204, 0
+    case "Im;":
+        return 8465, 0
+    case "Imacr;":
+        return 298, 0
+    case "ImaginaryI;":
+        return 8520, 0
+    case "Implies;":
+        return 8658, 0
+    case "Int;":
+        return 8748, 0
+    case "Integral;":
+        return 8747, 0
+    case "Intersection;":
+        return 8898, 0
+    case "InvisibleComma;":
+        return 8291, 0
+    case "InvisibleTimes;":
+        return 8290, 0
+    case "Iogon;":
+        return 302, 0
+    case "Iopf;":
+        return 120128, 0
+    case "Iota;":
+        return 921, 0
+    case "Iscr;":
+        return 8464, 0
+    case "Itilde;":
+        return 296, 0
+    case "Iukcy;":
+        return 1030, 0
+    case "Iuml":
+        return 207, 0
+    case "Iuml;":
+        return 207, 0
+    }
+    return 0, 0
+}
+
+func ent_U_J(name str) (i64, i64) {
+    switch name {
+    case "Jcirc;":
+        return 308, 0
+    case "Jcy;":
+        return 1049, 0
+    case "Jfr;":
+        return 120077, 0
+    case "Jopf;":
+        return 120129, 0
+    case "Jscr;":
+        return 119973, 0
+    case "Jsercy;":
+        return 1032, 0
+    case "Jukcy;":
+        return 1028, 0
+    }
+    return 0, 0
+}
+
+func ent_U_K(name str) (i64, i64) {
+    switch name {
+    case "KHcy;":
+        return 1061, 0
+    case "KJcy;":
+        return 1036, 0
+    case "Kappa;":
+        return 922, 0
+    case "Kcedil;":
+        return 310, 0
+    case "Kcy;":
+        return 1050, 0
+    case "Kfr;":
+        return 120078, 0
+    case "Kopf;":
+        return 120130, 0
+    case "Kscr;":
+        return 119974, 0
+    }
+    return 0, 0
+}
+
+func ent_U_L(name str) (i64, i64) {
+    switch name {
+    case "LJcy;":
+        return 1033, 0
+    case "LT":
+        return 60, 0
+    case "LT;":
+        return 60, 0
+    case "Lacute;":
+        return 313, 0
+    case "Lambda;":
+        return 923, 0
+    case "Lang;":
+        return 10218, 0
+    case "Laplacetrf;":
+        return 8466, 0
+    case "Larr;":
+        return 8606, 0
+    case "Lcaron;":
+        return 317, 0
+    case "Lcedil;":
+        return 315, 0
+    case "Lcy;":
+        return 1051, 0
+    case "LeftAngleBracket;":
+        return 10216, 0
+    case "LeftArrow;":
+        return 8592, 0
+    case "LeftArrowBar;":
+        return 8676, 0
+    case "LeftArrowRightArrow;":
+        return 8646, 0
+    case "LeftCeiling;":
+        return 8968, 0
+    case "LeftDoubleBracket;":
+        return 10214, 0
+    case "LeftDownTeeVector;":
+        return 10593, 0
+    case "LeftDownVector;":
+        return 8643, 0
+    case "LeftDownVectorBar;":
+        return 10585, 0
+    case "LeftFloor;":
+        return 8970, 0
+    case "LeftRightArrow;":
+        return 8596, 0
+    case "LeftRightVector;":
+        return 10574, 0
+    case "LeftTee;":
+        return 8867, 0
+    case "LeftTeeArrow;":
+        return 8612, 0
+    case "LeftTeeVector;":
+        return 10586, 0
+    case "LeftTriangle;":
+        return 8882, 0
+    case "LeftTriangleBar;":
+        return 10703, 0
+    case "LeftTriangleEqual;":
+        return 8884, 0
+    case "LeftUpDownVector;":
+        return 10577, 0
+    case "LeftUpTeeVector;":
+        return 10592, 0
+    case "LeftUpVector;":
+        return 8639, 0
+    case "LeftUpVectorBar;":
+        return 10584, 0
+    case "LeftVector;":
+        return 8636, 0
+    case "LeftVectorBar;":
+        return 10578, 0
+    case "Leftarrow;":
+        return 8656, 0
+    case "Leftrightarrow;":
+        return 8660, 0
+    case "LessEqualGreater;":
+        return 8922, 0
+    case "LessFullEqual;":
+        return 8806, 0
+    case "LessGreater;":
+        return 8822, 0
+    case "LessLess;":
+        return 10913, 0
+    case "LessSlantEqual;":
+        return 10877, 0
+    case "LessTilde;":
+        return 8818, 0
+    case "Lfr;":
+        return 120079, 0
+    case "Ll;":
+        return 8920, 0
+    case "Lleftarrow;":
+        return 8666, 0
+    case "Lmidot;":
+        return 319, 0
+    case "LongLeftArrow;":
+        return 10229, 0
+    case "LongLeftRightArrow;":
+        return 10231, 0
+    case "LongRightArrow;":
+        return 10230, 0
+    case "Longleftarrow;":
+        return 10232, 0
+    case "Longleftrightarrow;":
+        return 10234, 0
+    case "Longrightarrow;":
+        return 10233, 0
+    case "Lopf;":
+        return 120131, 0
+    case "LowerLeftArrow;":
+        return 8601, 0
+    case "LowerRightArrow;":
+        return 8600, 0
+    case "Lscr;":
+        return 8466, 0
+    case "Lsh;":
+        return 8624, 0
+    case "Lstrok;":
+        return 321, 0
+    case "Lt;":
+        return 8810, 0
+    }
+    return 0, 0
+}
+
+func ent_U_M(name str) (i64, i64) {
+    switch name {
+    case "Map;":
+        return 10501, 0
+    case "Mcy;":
+        return 1052, 0
+    case "MediumSpace;":
+        return 8287, 0
+    case "Mellintrf;":
+        return 8499, 0
+    case "Mfr;":
+        return 120080, 0
+    case "MinusPlus;":
+        return 8723, 0
+    case "Mopf;":
+        return 120132, 0
+    case "Mscr;":
+        return 8499, 0
+    case "Mu;":
+        return 924, 0
+    }
+    return 0, 0
+}
+
+func ent_U_N(name str) (i64, i64) {
+    switch name {
+    case "NJcy;":
+        return 1034, 0
+    case "Nacute;":
+        return 323, 0
+    case "Ncaron;":
+        return 327, 0
+    case "Ncedil;":
+        return 325, 0
+    case "Ncy;":
+        return 1053, 0
+    case "NegativeMediumSpace;":
+        return 8203, 0
+    case "NegativeThickSpace;":
+        return 8203, 0
+    case "NegativeThinSpace;":
+        return 8203, 0
+    case "NegativeVeryThinSpace;":
+        return 8203, 0
+    case "NestedGreaterGreater;":
+        return 8811, 0
+    case "NestedLessLess;":
+        return 8810, 0
+    case "NewLine;":
+        return 10, 0
+    case "Nfr;":
+        return 120081, 0
+    case "NoBreak;":
+        return 8288, 0
+    case "NonBreakingSpace;":
+        return 160, 0
+    case "Nopf;":
+        return 8469, 0
+    case "Not;":
+        return 10988, 0
+    case "NotCongruent;":
+        return 8802, 0
+    case "NotCupCap;":
+        return 8813, 0
+    case "NotDoubleVerticalBar;":
+        return 8742, 0
+    case "NotElement;":
+        return 8713, 0
+    case "NotEqual;":
+        return 8800, 0
+    case "NotEqualTilde;":
+        return 8770, 824
+    case "NotExists;":
+        return 8708, 0
+    case "NotGreater;":
+        return 8815, 0
+    case "NotGreaterEqual;":
+        return 8817, 0
+    case "NotGreaterFullEqual;":
+        return 8807, 824
+    case "NotGreaterGreater;":
+        return 8811, 824
+    case "NotGreaterLess;":
+        return 8825, 0
+    case "NotGreaterSlantEqual;":
+        return 10878, 824
+    case "NotGreaterTilde;":
+        return 8821, 0
+    case "NotHumpDownHump;":
+        return 8782, 824
+    case "NotHumpEqual;":
+        return 8783, 824
+    case "NotLeftTriangle;":
+        return 8938, 0
+    case "NotLeftTriangleBar;":
+        return 10703, 824
+    case "NotLeftTriangleEqual;":
+        return 8940, 0
+    case "NotLess;":
+        return 8814, 0
+    case "NotLessEqual;":
+        return 8816, 0
+    case "NotLessGreater;":
+        return 8824, 0
+    case "NotLessLess;":
+        return 8810, 824
+    case "NotLessSlantEqual;":
+        return 10877, 824
+    case "NotLessTilde;":
+        return 8820, 0
+    case "NotNestedGreaterGreater;":
+        return 10914, 824
+    case "NotNestedLessLess;":
+        return 10913, 824
+    case "NotPrecedes;":
+        return 8832, 0
+    case "NotPrecedesEqual;":
+        return 10927, 824
+    case "NotPrecedesSlantEqual;":
+        return 8928, 0
+    case "NotReverseElement;":
+        return 8716, 0
+    case "NotRightTriangle;":
+        return 8939, 0
+    case "NotRightTriangleBar;":
+        return 10704, 824
+    case "NotRightTriangleEqual;":
+        return 8941, 0
+    case "NotSquareSubset;":
+        return 8847, 824
+    case "NotSquareSubsetEqual;":
+        return 8930, 0
+    case "NotSquareSuperset;":
+        return 8848, 824
+    case "NotSquareSupersetEqual;":
+        return 8931, 0
+    case "NotSubset;":
+        return 8834, 8402
+    case "NotSubsetEqual;":
+        return 8840, 0
+    case "NotSucceeds;":
+        return 8833, 0
+    case "NotSucceedsEqual;":
+        return 10928, 824
+    case "NotSucceedsSlantEqual;":
+        return 8929, 0
+    case "NotSucceedsTilde;":
+        return 8831, 824
+    case "NotSuperset;":
+        return 8835, 8402
+    case "NotSupersetEqual;":
+        return 8841, 0
+    case "NotTilde;":
+        return 8769, 0
+    case "NotTildeEqual;":
+        return 8772, 0
+    case "NotTildeFullEqual;":
+        return 8775, 0
+    case "NotTildeTilde;":
+        return 8777, 0
+    case "NotVerticalBar;":
+        return 8740, 0
+    case "Nscr;":
+        return 119977, 0
+    case "Ntilde":
+        return 209, 0
+    case "Ntilde;":
+        return 209, 0
+    case "Nu;":
+        return 925, 0
+    }
+    return 0, 0
+}
+
+func ent_U_O(name str) (i64, i64) {
+    switch name {
+    case "OElig;":
+        return 338, 0
+    case "Oacute":
+        return 211, 0
+    case "Oacute;":
+        return 211, 0
+    case "Ocirc":
+        return 212, 0
+    case "Ocirc;":
+        return 212, 0
+    case "Ocy;":
+        return 1054, 0
+    case "Odblac;":
+        return 336, 0
+    case "Ofr;":
+        return 120082, 0
+    case "Ograve":
+        return 210, 0
+    case "Ograve;":
+        return 210, 0
+    case "Omacr;":
+        return 332, 0
+    case "Omega;":
+        return 937, 0
+    case "Omicron;":
+        return 927, 0
+    case "Oopf;":
+        return 120134, 0
+    case "OpenCurlyDoubleQuote;":
+        return 8220, 0
+    case "OpenCurlyQuote;":
+        return 8216, 0
+    case "Or;":
+        return 10836, 0
+    case "Oscr;":
+        return 119978, 0
+    case "Oslash":
+        return 216, 0
+    case "Oslash;":
+        return 216, 0
+    case "Otilde":
+        return 213, 0
+    case "Otilde;":
+        return 213, 0
+    case "Otimes;":
+        return 10807, 0
+    case "Ouml":
+        return 214, 0
+    case "Ouml;":
+        return 214, 0
+    case "OverBar;":
+        return 8254, 0
+    case "OverBrace;":
+        return 9182, 0
+    case "OverBracket;":
+        return 9140, 0
+    case "OverParenthesis;":
+        return 9180, 0
+    }
+    return 0, 0
+}
+
+func ent_U_P(name str) (i64, i64) {
+    switch name {
+    case "PartialD;":
+        return 8706, 0
+    case "Pcy;":
+        return 1055, 0
+    case "Pfr;":
+        return 120083, 0
+    case "Phi;":
+        return 934, 0
+    case "Pi;":
+        return 928, 0
+    case "PlusMinus;":
+        return 177, 0
+    case "Poincareplane;":
+        return 8460, 0
+    case "Popf;":
+        return 8473, 0
+    case "Pr;":
+        return 10939, 0
+    case "Precedes;":
+        return 8826, 0
+    case "PrecedesEqual;":
+        return 10927, 0
+    case "PrecedesSlantEqual;":
+        return 8828, 0
+    case "PrecedesTilde;":
+        return 8830, 0
+    case "Prime;":
+        return 8243, 0
+    case "Product;":
+        return 8719, 0
+    case "Proportion;":
+        return 8759, 0
+    case "Proportional;":
+        return 8733, 0
+    case "Pscr;":
+        return 119979, 0
+    case "Psi;":
+        return 936, 0
+    }
+    return 0, 0
+}
+
+func ent_U_Q(name str) (i64, i64) {
+    switch name {
+    case "QUOT":
+        return 34, 0
+    case "QUOT;":
+        return 34, 0
+    case "Qfr;":
+        return 120084, 0
+    case "Qopf;":
+        return 8474, 0
+    case "Qscr;":
+        return 119980, 0
+    }
+    return 0, 0
+}
+
+func ent_U_R(name str) (i64, i64) {
+    switch name {
+    case "RBarr;":
+        return 10512, 0
+    case "REG":
+        return 174, 0
+    case "REG;":
+        return 174, 0
+    case "Racute;":
+        return 340, 0
+    case "Rang;":
+        return 10219, 0
+    case "Rarr;":
+        return 8608, 0
+    case "Rarrtl;":
+        return 10518, 0
+    case "Rcaron;":
+        return 344, 0
+    case "Rcedil;":
+        return 342, 0
+    case "Rcy;":
+        return 1056, 0
+    case "Re;":
+        return 8476, 0
+    case "ReverseElement;":
+        return 8715, 0
+    case "ReverseEquilibrium;":
+        return 8651, 0
+    case "ReverseUpEquilibrium;":
+        return 10607, 0
+    case "Rfr;":
+        return 8476, 0
+    case "Rho;":
+        return 929, 0
+    case "RightAngleBracket;":
+        return 10217, 0
+    case "RightArrow;":
+        return 8594, 0
+    case "RightArrowBar;":
+        return 8677, 0
+    case "RightArrowLeftArrow;":
+        return 8644, 0
+    case "RightCeiling;":
+        return 8969, 0
+    case "RightDoubleBracket;":
+        return 10215, 0
+    case "RightDownTeeVector;":
+        return 10589, 0
+    case "RightDownVector;":
+        return 8642, 0
+    case "RightDownVectorBar;":
+        return 10581, 0
+    case "RightFloor;":
+        return 8971, 0
+    case "RightTee;":
+        return 8866, 0
+    case "RightTeeArrow;":
+        return 8614, 0
+    case "RightTeeVector;":
+        return 10587, 0
+    case "RightTriangle;":
+        return 8883, 0
+    case "RightTriangleBar;":
+        return 10704, 0
+    case "RightTriangleEqual;":
+        return 8885, 0
+    case "RightUpDownVector;":
+        return 10575, 0
+    case "RightUpTeeVector;":
+        return 10588, 0
+    case "RightUpVector;":
+        return 8638, 0
+    case "RightUpVectorBar;":
+        return 10580, 0
+    case "RightVector;":
+        return 8640, 0
+    case "RightVectorBar;":
+        return 10579, 0
+    case "Rightarrow;":
+        return 8658, 0
+    case "Ropf;":
+        return 8477, 0
+    case "RoundImplies;":
+        return 10608, 0
+    case "Rrightarrow;":
+        return 8667, 0
+    case "Rscr;":
+        return 8475, 0
+    case "Rsh;":
+        return 8625, 0
+    case "RuleDelayed;":
+        return 10740, 0
+    }
+    return 0, 0
+}
+
+func ent_U_S(name str) (i64, i64) {
+    switch name {
+    case "SHCHcy;":
+        return 1065, 0
+    case "SHcy;":
+        return 1064, 0
+    case "SOFTcy;":
+        return 1068, 0
+    case "Sacute;":
+        return 346, 0
+    case "Sc;":
+        return 10940, 0
+    case "Scaron;":
+        return 352, 0
+    case "Scedil;":
+        return 350, 0
+    case "Scirc;":
+        return 348, 0
+    case "Scy;":
+        return 1057, 0
+    case "Sfr;":
+        return 120086, 0
+    case "ShortDownArrow;":
+        return 8595, 0
+    case "ShortLeftArrow;":
+        return 8592, 0
+    case "ShortRightArrow;":
+        return 8594, 0
+    case "ShortUpArrow;":
+        return 8593, 0
+    case "Sigma;":
+        return 931, 0
+    case "SmallCircle;":
+        return 8728, 0
+    case "Sopf;":
+        return 120138, 0
+    case "Sqrt;":
+        return 8730, 0
+    case "Square;":
+        return 9633, 0
+    case "SquareIntersection;":
+        return 8851, 0
+    case "SquareSubset;":
+        return 8847, 0
+    case "SquareSubsetEqual;":
+        return 8849, 0
+    case "SquareSuperset;":
+        return 8848, 0
+    case "SquareSupersetEqual;":
+        return 8850, 0
+    case "SquareUnion;":
+        return 8852, 0
+    case "Sscr;":
+        return 119982, 0
+    case "Star;":
+        return 8902, 0
+    case "Sub;":
+        return 8912, 0
+    case "Subset;":
+        return 8912, 0
+    case "SubsetEqual;":
+        return 8838, 0
+    case "Succeeds;":
+        return 8827, 0
+    case "SucceedsEqual;":
+        return 10928, 0
+    case "SucceedsSlantEqual;":
+        return 8829, 0
+    case "SucceedsTilde;":
+        return 8831, 0
+    case "SuchThat;":
+        return 8715, 0
+    case "Sum;":
+        return 8721, 0
+    case "Sup;":
+        return 8913, 0
+    case "Superset;":
+        return 8835, 0
+    case "SupersetEqual;":
+        return 8839, 0
+    case "Supset;":
+        return 8913, 0
+    }
+    return 0, 0
+}
+
+func ent_U_T(name str) (i64, i64) {
+    switch name {
+    case "THORN":
+        return 222, 0
+    case "THORN;":
+        return 222, 0
+    case "TRADE;":
+        return 8482, 0
+    case "TSHcy;":
+        return 1035, 0
+    case "TScy;":
+        return 1062, 0
+    case "Tab;":
+        return 9, 0
+    case "Tau;":
+        return 932, 0
+    case "Tcaron;":
+        return 356, 0
+    case "Tcedil;":
+        return 354, 0
+    case "Tcy;":
+        return 1058, 0
+    case "Tfr;":
+        return 120087, 0
+    case "Therefore;":
+        return 8756, 0
+    case "Theta;":
+        return 920, 0
+    case "ThickSpace;":
+        return 8287, 8202
+    case "ThinSpace;":
+        return 8201, 0
+    case "Tilde;":
+        return 8764, 0
+    case "TildeEqual;":
+        return 8771, 0
+    case "TildeFullEqual;":
+        return 8773, 0
+    case "TildeTilde;":
+        return 8776, 0
+    case "Topf;":
+        return 120139, 0
+    case "TripleDot;":
+        return 8411, 0
+    case "Tscr;":
+        return 119983, 0
+    case "Tstrok;":
+        return 358, 0
+    }
+    return 0, 0
+}
+
+func ent_U_U(name str) (i64, i64) {
+    switch name {
+    case "Uacute":
+        return 218, 0
+    case "Uacute;":
+        return 218, 0
+    case "Uarr;":
+        return 8607, 0
+    case "Uarrocir;":
+        return 10569, 0
+    case "Ubrcy;":
+        return 1038, 0
+    case "Ubreve;":
+        return 364, 0
+    case "Ucirc":
+        return 219, 0
+    case "Ucirc;":
+        return 219, 0
+    case "Ucy;":
+        return 1059, 0
+    case "Udblac;":
+        return 368, 0
+    case "Ufr;":
+        return 120088, 0
+    case "Ugrave":
+        return 217, 0
+    case "Ugrave;":
+        return 217, 0
+    case "Umacr;":
+        return 362, 0
+    case "UnderBar;":
+        return 95, 0
+    case "UnderBrace;":
+        return 9183, 0
+    case "UnderBracket;":
+        return 9141, 0
+    case "UnderParenthesis;":
+        return 9181, 0
+    case "Union;":
+        return 8899, 0
+    case "UnionPlus;":
+        return 8846, 0
+    case "Uogon;":
+        return 370, 0
+    case "Uopf;":
+        return 120140, 0
+    case "UpArrow;":
+        return 8593, 0
+    case "UpArrowBar;":
+        return 10514, 0
+    case "UpArrowDownArrow;":
+        return 8645, 0
+    case "UpDownArrow;":
+        return 8597, 0
+    case "UpEquilibrium;":
+        return 10606, 0
+    case "UpTee;":
+        return 8869, 0
+    case "UpTeeArrow;":
+        return 8613, 0
+    case "Uparrow;":
+        return 8657, 0
+    case "Updownarrow;":
+        return 8661, 0
+    case "UpperLeftArrow;":
+        return 8598, 0
+    case "UpperRightArrow;":
+        return 8599, 0
+    case "Upsi;":
+        return 978, 0
+    case "Upsilon;":
+        return 933, 0
+    case "Uring;":
+        return 366, 0
+    case "Uscr;":
+        return 119984, 0
+    case "Utilde;":
+        return 360, 0
+    case "Uuml":
+        return 220, 0
+    case "Uuml;":
+        return 220, 0
+    }
+    return 0, 0
+}
+
+func ent_U_V(name str) (i64, i64) {
+    switch name {
+    case "VDash;":
+        return 8875, 0
+    case "Vbar;":
+        return 10987, 0
+    case "Vcy;":
+        return 1042, 0
+    case "Vdash;":
+        return 8873, 0
+    case "Vdashl;":
+        return 10982, 0
+    case "Vee;":
+        return 8897, 0
+    case "Verbar;":
+        return 8214, 0
+    case "Vert;":
+        return 8214, 0
+    case "VerticalBar;":
+        return 8739, 0
+    case "VerticalLine;":
+        return 124, 0
+    case "VerticalSeparator;":
+        return 10072, 0
+    case "VerticalTilde;":
+        return 8768, 0
+    case "VeryThinSpace;":
+        return 8202, 0
+    case "Vfr;":
+        return 120089, 0
+    case "Vopf;":
+        return 120141, 0
+    case "Vscr;":
+        return 119985, 0
+    case "Vvdash;":
+        return 8874, 0
+    }
+    return 0, 0
+}
+
+func ent_U_W(name str) (i64, i64) {
+    switch name {
+    case "Wcirc;":
+        return 372, 0
+    case "Wedge;":
+        return 8896, 0
+    case "Wfr;":
+        return 120090, 0
+    case "Wopf;":
+        return 120142, 0
+    case "Wscr;":
+        return 119986, 0
+    }
+    return 0, 0
+}
+
+func ent_U_X(name str) (i64, i64) {
+    switch name {
+    case "Xfr;":
+        return 120091, 0
+    case "Xi;":
+        return 926, 0
+    case "Xopf;":
+        return 120143, 0
+    case "Xscr;":
+        return 119987, 0
+    }
+    return 0, 0
+}
+
+func ent_U_Y(name str) (i64, i64) {
+    switch name {
+    case "YAcy;":
+        return 1071, 0
+    case "YIcy;":
+        return 1031, 0
+    case "YUcy;":
+        return 1070, 0
+    case "Yacute":
+        return 221, 0
+    case "Yacute;":
+        return 221, 0
+    case "Ycirc;":
+        return 374, 0
+    case "Ycy;":
+        return 1067, 0
+    case "Yfr;":
+        return 120092, 0
+    case "Yopf;":
+        return 120144, 0
+    case "Yscr;":
+        return 119988, 0
+    case "Yuml;":
+        return 376, 0
+    }
+    return 0, 0
+}
+
+func ent_U_Z(name str) (i64, i64) {
+    switch name {
+    case "ZHcy;":
+        return 1046, 0
+    case "Zacute;":
+        return 377, 0
+    case "Zcaron;":
+        return 381, 0
+    case "Zcy;":
+        return 1047, 0
+    case "Zdot;":
+        return 379, 0
+    case "ZeroWidthSpace;":
+        return 8203, 0
+    case "Zeta;":
+        return 918, 0
+    case "Zfr;":
+        return 8488, 0
+    case "Zopf;":
+        return 8484, 0
+    case "Zscr;":
+        return 119989, 0
+    }
+    return 0, 0
+}
+
+func ent_L_a(name str) (i64, i64) {
+    switch name {
+    case "aacute":
+        return 225, 0
+    case "aacute;":
+        return 225, 0
+    case "abreve;":
+        return 259, 0
+    case "ac;":
+        return 8766, 0
+    case "acE;":
+        return 8766, 819
+    case "acd;":
+        return 8767, 0
+    case "acirc":
+        return 226, 0
+    case "acirc;":
+        return 226, 0
+    case "acute":
+        return 180, 0
+    case "acute;":
+        return 180, 0
+    case "acy;":
+        return 1072, 0
+    case "aelig":
+        return 230, 0
+    case "aelig;":
+        return 230, 0
+    case "af;":
+        return 8289, 0
+    case "afr;":
+        return 120094, 0
+    case "agrave":
+        return 224, 0
+    case "agrave;":
+        return 224, 0
+    case "alefsym;":
+        return 8501, 0
+    case "aleph;":
+        return 8501, 0
+    case "alpha;":
+        return 945, 0
+    case "amacr;":
+        return 257, 0
+    case "amalg;":
+        return 10815, 0
+    case "amp":
+        return 38, 0
+    case "amp;":
+        return 38, 0
+    case "and;":
+        return 8743, 0
+    case "andand;":
+        return 10837, 0
+    case "andd;":
+        return 10844, 0
+    case "andslope;":
+        return 10840, 0
+    case "andv;":
+        return 10842, 0
+    case "ang;":
+        return 8736, 0
+    case "ange;":
+        return 10660, 0
+    case "angle;":
+        return 8736, 0
+    case "angmsd;":
+        return 8737, 0
+    case "angmsdaa;":
+        return 10664, 0
+    case "angmsdab;":
+        return 10665, 0
+    case "angmsdac;":
+        return 10666, 0
+    case "angmsdad;":
+        return 10667, 0
+    case "angmsdae;":
+        return 10668, 0
+    case "angmsdaf;":
+        return 10669, 0
+    case "angmsdag;":
+        return 10670, 0
+    case "angmsdah;":
+        return 10671, 0
+    case "angrt;":
+        return 8735, 0
+    case "angrtvb;":
+        return 8894, 0
+    case "angrtvbd;":
+        return 10653, 0
+    case "angsph;":
+        return 8738, 0
+    case "angst;":
+        return 197, 0
+    case "angzarr;":
+        return 9084, 0
+    case "aogon;":
+        return 261, 0
+    case "aopf;":
+        return 120146, 0
+    case "ap;":
+        return 8776, 0
+    case "apE;":
+        return 10864, 0
+    case "apacir;":
+        return 10863, 0
+    case "ape;":
+        return 8778, 0
+    case "apid;":
+        return 8779, 0
+    case "apos;":
+        return 39, 0
+    case "approx;":
+        return 8776, 0
+    case "approxeq;":
+        return 8778, 0
+    case "aring":
+        return 229, 0
+    case "aring;":
+        return 229, 0
+    case "ascr;":
+        return 119990, 0
+    case "ast;":
+        return 42, 0
+    case "asymp;":
+        return 8776, 0
+    case "asympeq;":
+        return 8781, 0
+    case "atilde":
+        return 227, 0
+    case "atilde;":
+        return 227, 0
+    case "auml":
+        return 228, 0
+    case "auml;":
+        return 228, 0
+    case "awconint;":
+        return 8755, 0
+    case "awint;":
+        return 10769, 0
+    }
+    return 0, 0
+}
+
+func ent_L_b(name str) (i64, i64) {
+    switch name {
+    case "bNot;":
+        return 10989, 0
+    case "backcong;":
+        return 8780, 0
+    case "backepsilon;":
+        return 1014, 0
+    case "backprime;":
+        return 8245, 0
+    case "backsim;":
+        return 8765, 0
+    case "backsimeq;":
+        return 8909, 0
+    case "barvee;":
+        return 8893, 0
+    case "barwed;":
+        return 8965, 0
+    case "barwedge;":
+        return 8965, 0
+    case "bbrk;":
+        return 9141, 0
+    case "bbrktbrk;":
+        return 9142, 0
+    case "bcong;":
+        return 8780, 0
+    case "bcy;":
+        return 1073, 0
+    case "bdquo;":
+        return 8222, 0
+    case "becaus;":
+        return 8757, 0
+    case "because;":
+        return 8757, 0
+    case "bemptyv;":
+        return 10672, 0
+    case "bepsi;":
+        return 1014, 0
+    case "bernou;":
+        return 8492, 0
+    case "beta;":
+        return 946, 0
+    case "beth;":
+        return 8502, 0
+    case "between;":
+        return 8812, 0
+    case "bfr;":
+        return 120095, 0
+    case "bigcap;":
+        return 8898, 0
+    case "bigcirc;":
+        return 9711, 0
+    case "bigcup;":
+        return 8899, 0
+    case "bigodot;":
+        return 10752, 0
+    case "bigoplus;":
+        return 10753, 0
+    case "bigotimes;":
+        return 10754, 0
+    case "bigsqcup;":
+        return 10758, 0
+    case "bigstar;":
+        return 9733, 0
+    case "bigtriangledown;":
+        return 9661, 0
+    case "bigtriangleup;":
+        return 9651, 0
+    case "biguplus;":
+        return 10756, 0
+    case "bigvee;":
+        return 8897, 0
+    case "bigwedge;":
+        return 8896, 0
+    case "bkarow;":
+        return 10509, 0
+    case "blacklozenge;":
+        return 10731, 0
+    case "blacksquare;":
+        return 9642, 0
+    case "blacktriangle;":
+        return 9652, 0
+    case "blacktriangledown;":
+        return 9662, 0
+    case "blacktriangleleft;":
+        return 9666, 0
+    case "blacktriangleright;":
+        return 9656, 0
+    case "blank;":
+        return 9251, 0
+    case "blk12;":
+        return 9618, 0
+    case "blk14;":
+        return 9617, 0
+    case "blk34;":
+        return 9619, 0
+    case "block;":
+        return 9608, 0
+    case "bne;":
+        return 61, 8421
+    case "bnequiv;":
+        return 8801, 8421
+    case "bnot;":
+        return 8976, 0
+    case "bopf;":
+        return 120147, 0
+    case "bot;":
+        return 8869, 0
+    case "bottom;":
+        return 8869, 0
+    case "bowtie;":
+        return 8904, 0
+    case "boxDL;":
+        return 9559, 0
+    case "boxDR;":
+        return 9556, 0
+    case "boxDl;":
+        return 9558, 0
+    case "boxDr;":
+        return 9555, 0
+    case "boxH;":
+        return 9552, 0
+    case "boxHD;":
+        return 9574, 0
+    case "boxHU;":
+        return 9577, 0
+    case "boxHd;":
+        return 9572, 0
+    case "boxHu;":
+        return 9575, 0
+    case "boxUL;":
+        return 9565, 0
+    case "boxUR;":
+        return 9562, 0
+    case "boxUl;":
+        return 9564, 0
+    case "boxUr;":
+        return 9561, 0
+    case "boxV;":
+        return 9553, 0
+    case "boxVH;":
+        return 9580, 0
+    case "boxVL;":
+        return 9571, 0
+    case "boxVR;":
+        return 9568, 0
+    case "boxVh;":
+        return 9579, 0
+    case "boxVl;":
+        return 9570, 0
+    case "boxVr;":
+        return 9567, 0
+    case "boxbox;":
+        return 10697, 0
+    case "boxdL;":
+        return 9557, 0
+    case "boxdR;":
+        return 9554, 0
+    case "boxdl;":
+        return 9488, 0
+    case "boxdr;":
+        return 9484, 0
+    case "boxh;":
+        return 9472, 0
+    case "boxhD;":
+        return 9573, 0
+    case "boxhU;":
+        return 9576, 0
+    case "boxhd;":
+        return 9516, 0
+    case "boxhu;":
+        return 9524, 0
+    case "boxminus;":
+        return 8863, 0
+    case "boxplus;":
+        return 8862, 0
+    case "boxtimes;":
+        return 8864, 0
+    case "boxuL;":
+        return 9563, 0
+    case "boxuR;":
+        return 9560, 0
+    case "boxul;":
+        return 9496, 0
+    case "boxur;":
+        return 9492, 0
+    case "boxv;":
+        return 9474, 0
+    case "boxvH;":
+        return 9578, 0
+    case "boxvL;":
+        return 9569, 0
+    case "boxvR;":
+        return 9566, 0
+    case "boxvh;":
+        return 9532, 0
+    case "boxvl;":
+        return 9508, 0
+    case "boxvr;":
+        return 9500, 0
+    case "bprime;":
+        return 8245, 0
+    case "breve;":
+        return 728, 0
+    case "brvbar":
+        return 166, 0
+    case "brvbar;":
+        return 166, 0
+    case "bscr;":
+        return 119991, 0
+    case "bsemi;":
+        return 8271, 0
+    case "bsim;":
+        return 8765, 0
+    case "bsime;":
+        return 8909, 0
+    case "bsol;":
+        return 92, 0
+    case "bsolb;":
+        return 10693, 0
+    case "bsolhsub;":
+        return 10184, 0
+    case "bull;":
+        return 8226, 0
+    case "bullet;":
+        return 8226, 0
+    case "bump;":
+        return 8782, 0
+    case "bumpE;":
+        return 10926, 0
+    case "bumpe;":
+        return 8783, 0
+    case "bumpeq;":
+        return 8783, 0
+    }
+    return 0, 0
+}
+
+func ent_L_c(name str) (i64, i64) {
+    switch name {
+    case "cacute;":
+        return 263, 0
+    case "cap;":
+        return 8745, 0
+    case "capand;":
+        return 10820, 0
+    case "capbrcup;":
+        return 10825, 0
+    case "capcap;":
+        return 10827, 0
+    case "capcup;":
+        return 10823, 0
+    case "capdot;":
+        return 10816, 0
+    case "caps;":
+        return 8745, 65024
+    case "caret;":
+        return 8257, 0
+    case "caron;":
+        return 711, 0
+    case "ccaps;":
+        return 10829, 0
+    case "ccaron;":
+        return 269, 0
+    case "ccedil":
+        return 231, 0
+    case "ccedil;":
+        return 231, 0
+    case "ccirc;":
+        return 265, 0
+    case "ccups;":
+        return 10828, 0
+    case "ccupssm;":
+        return 10832, 0
+    case "cdot;":
+        return 267, 0
+    case "cedil":
+        return 184, 0
+    case "cedil;":
+        return 184, 0
+    case "cemptyv;":
+        return 10674, 0
+    case "cent":
+        return 162, 0
+    case "cent;":
+        return 162, 0
+    case "centerdot;":
+        return 183, 0
+    case "cfr;":
+        return 120096, 0
+    case "chcy;":
+        return 1095, 0
+    case "check;":
+        return 10003, 0
+    case "checkmark;":
+        return 10003, 0
+    case "chi;":
+        return 967, 0
+    case "cir;":
+        return 9675, 0
+    case "cirE;":
+        return 10691, 0
+    case "circ;":
+        return 710, 0
+    case "circeq;":
+        return 8791, 0
+    case "circlearrowleft;":
+        return 8634, 0
+    case "circlearrowright;":
+        return 8635, 0
+    case "circledR;":
+        return 174, 0
+    case "circledS;":
+        return 9416, 0
+    case "circledast;":
+        return 8859, 0
+    case "circledcirc;":
+        return 8858, 0
+    case "circleddash;":
+        return 8861, 0
+    case "cire;":
+        return 8791, 0
+    case "cirfnint;":
+        return 10768, 0
+    case "cirmid;":
+        return 10991, 0
+    case "cirscir;":
+        return 10690, 0
+    case "clubs;":
+        return 9827, 0
+    case "clubsuit;":
+        return 9827, 0
+    case "colon;":
+        return 58, 0
+    case "colone;":
+        return 8788, 0
+    case "coloneq;":
+        return 8788, 0
+    case "comma;":
+        return 44, 0
+    case "commat;":
+        return 64, 0
+    case "comp;":
+        return 8705, 0
+    case "compfn;":
+        return 8728, 0
+    case "complement;":
+        return 8705, 0
+    case "complexes;":
+        return 8450, 0
+    case "cong;":
+        return 8773, 0
+    case "congdot;":
+        return 10861, 0
+    case "conint;":
+        return 8750, 0
+    case "copf;":
+        return 120148, 0
+    case "coprod;":
+        return 8720, 0
+    case "copy":
+        return 169, 0
+    case "copy;":
+        return 169, 0
+    case "copysr;":
+        return 8471, 0
+    case "crarr;":
+        return 8629, 0
+    case "cross;":
+        return 10007, 0
+    case "cscr;":
+        return 119992, 0
+    case "csub;":
+        return 10959, 0
+    case "csube;":
+        return 10961, 0
+    case "csup;":
+        return 10960, 0
+    case "csupe;":
+        return 10962, 0
+    case "ctdot;":
+        return 8943, 0
+    case "cudarrl;":
+        return 10552, 0
+    case "cudarrr;":
+        return 10549, 0
+    case "cuepr;":
+        return 8926, 0
+    case "cuesc;":
+        return 8927, 0
+    case "cularr;":
+        return 8630, 0
+    case "cularrp;":
+        return 10557, 0
+    case "cup;":
+        return 8746, 0
+    case "cupbrcap;":
+        return 10824, 0
+    case "cupcap;":
+        return 10822, 0
+    case "cupcup;":
+        return 10826, 0
+    case "cupdot;":
+        return 8845, 0
+    case "cupor;":
+        return 10821, 0
+    case "cups;":
+        return 8746, 65024
+    case "curarr;":
+        return 8631, 0
+    case "curarrm;":
+        return 10556, 0
+    case "curlyeqprec;":
+        return 8926, 0
+    case "curlyeqsucc;":
+        return 8927, 0
+    case "curlyvee;":
+        return 8910, 0
+    case "curlywedge;":
+        return 8911, 0
+    case "curren":
+        return 164, 0
+    case "curren;":
+        return 164, 0
+    case "curvearrowleft;":
+        return 8630, 0
+    case "curvearrowright;":
+        return 8631, 0
+    case "cuvee;":
+        return 8910, 0
+    case "cuwed;":
+        return 8911, 0
+    case "cwconint;":
+        return 8754, 0
+    case "cwint;":
+        return 8753, 0
+    case "cylcty;":
+        return 9005, 0
+    }
+    return 0, 0
+}
+
+func ent_L_d(name str) (i64, i64) {
+    switch name {
+    case "dArr;":
+        return 8659, 0
+    case "dHar;":
+        return 10597, 0
+    case "dagger;":
+        return 8224, 0
+    case "daleth;":
+        return 8504, 0
+    case "darr;":
+        return 8595, 0
+    case "dash;":
+        return 8208, 0
+    case "dashv;":
+        return 8867, 0
+    case "dbkarow;":
+        return 10511, 0
+    case "dblac;":
+        return 733, 0
+    case "dcaron;":
+        return 271, 0
+    case "dcy;":
+        return 1076, 0
+    case "dd;":
+        return 8518, 0
+    case "ddagger;":
+        return 8225, 0
+    case "ddarr;":
+        return 8650, 0
+    case "ddotseq;":
+        return 10871, 0
+    case "deg":
+        return 176, 0
+    case "deg;":
+        return 176, 0
+    case "delta;":
+        return 948, 0
+    case "demptyv;":
+        return 10673, 0
+    case "dfisht;":
+        return 10623, 0
+    case "dfr;":
+        return 120097, 0
+    case "dharl;":
+        return 8643, 0
+    case "dharr;":
+        return 8642, 0
+    case "diam;":
+        return 8900, 0
+    case "diamond;":
+        return 8900, 0
+    case "diamondsuit;":
+        return 9830, 0
+    case "diams;":
+        return 9830, 0
+    case "die;":
+        return 168, 0
+    case "digamma;":
+        return 989, 0
+    case "disin;":
+        return 8946, 0
+    case "div;":
+        return 247, 0
+    case "divide":
+        return 247, 0
+    case "divide;":
+        return 247, 0
+    case "divideontimes;":
+        return 8903, 0
+    case "divonx;":
+        return 8903, 0
+    case "djcy;":
+        return 1106, 0
+    case "dlcorn;":
+        return 8990, 0
+    case "dlcrop;":
+        return 8973, 0
+    case "dollar;":
+        return 36, 0
+    case "dopf;":
+        return 120149, 0
+    case "dot;":
+        return 729, 0
+    case "doteq;":
+        return 8784, 0
+    case "doteqdot;":
+        return 8785, 0
+    case "dotminus;":
+        return 8760, 0
+    case "dotplus;":
+        return 8724, 0
+    case "dotsquare;":
+        return 8865, 0
+    case "doublebarwedge;":
+        return 8966, 0
+    case "downarrow;":
+        return 8595, 0
+    case "downdownarrows;":
+        return 8650, 0
+    case "downharpoonleft;":
+        return 8643, 0
+    case "downharpoonright;":
+        return 8642, 0
+    case "drbkarow;":
+        return 10512, 0
+    case "drcorn;":
+        return 8991, 0
+    case "drcrop;":
+        return 8972, 0
+    case "dscr;":
+        return 119993, 0
+    case "dscy;":
+        return 1109, 0
+    case "dsol;":
+        return 10742, 0
+    case "dstrok;":
+        return 273, 0
+    case "dtdot;":
+        return 8945, 0
+    case "dtri;":
+        return 9663, 0
+    case "dtrif;":
+        return 9662, 0
+    case "duarr;":
+        return 8693, 0
+    case "duhar;":
+        return 10607, 0
+    case "dwangle;":
+        return 10662, 0
+    case "dzcy;":
+        return 1119, 0
+    case "dzigrarr;":
+        return 10239, 0
+    }
+    return 0, 0
+}
+
+func ent_L_e(name str) (i64, i64) {
+    switch name {
+    case "eDDot;":
+        return 10871, 0
+    case "eDot;":
+        return 8785, 0
+    case "eacute":
+        return 233, 0
+    case "eacute;":
+        return 233, 0
+    case "easter;":
+        return 10862, 0
+    case "ecaron;":
+        return 283, 0
+    case "ecir;":
+        return 8790, 0
+    case "ecirc":
+        return 234, 0
+    case "ecirc;":
+        return 234, 0
+    case "ecolon;":
+        return 8789, 0
+    case "ecy;":
+        return 1101, 0
+    case "edot;":
+        return 279, 0
+    case "ee;":
+        return 8519, 0
+    case "efDot;":
+        return 8786, 0
+    case "efr;":
+        return 120098, 0
+    case "eg;":
+        return 10906, 0
+    case "egrave":
+        return 232, 0
+    case "egrave;":
+        return 232, 0
+    case "egs;":
+        return 10902, 0
+    case "egsdot;":
+        return 10904, 0
+    case "el;":
+        return 10905, 0
+    case "elinters;":
+        return 9191, 0
+    case "ell;":
+        return 8467, 0
+    case "els;":
+        return 10901, 0
+    case "elsdot;":
+        return 10903, 0
+    case "emacr;":
+        return 275, 0
+    case "empty;":
+        return 8709, 0
+    case "emptyset;":
+        return 8709, 0
+    case "emptyv;":
+        return 8709, 0
+    case "emsp13;":
+        return 8196, 0
+    case "emsp14;":
+        return 8197, 0
+    case "emsp;":
+        return 8195, 0
+    case "eng;":
+        return 331, 0
+    case "ensp;":
+        return 8194, 0
+    case "eogon;":
+        return 281, 0
+    case "eopf;":
+        return 120150, 0
+    case "epar;":
+        return 8917, 0
+    case "eparsl;":
+        return 10723, 0
+    case "eplus;":
+        return 10865, 0
+    case "epsi;":
+        return 949, 0
+    case "epsilon;":
+        return 949, 0
+    case "epsiv;":
+        return 1013, 0
+    case "eqcirc;":
+        return 8790, 0
+    case "eqcolon;":
+        return 8789, 0
+    case "eqsim;":
+        return 8770, 0
+    case "eqslantgtr;":
+        return 10902, 0
+    case "eqslantless;":
+        return 10901, 0
+    case "equals;":
+        return 61, 0
+    case "equest;":
+        return 8799, 0
+    case "equiv;":
+        return 8801, 0
+    case "equivDD;":
+        return 10872, 0
+    case "eqvparsl;":
+        return 10725, 0
+    case "erDot;":
+        return 8787, 0
+    case "erarr;":
+        return 10609, 0
+    case "escr;":
+        return 8495, 0
+    case "esdot;":
+        return 8784, 0
+    case "esim;":
+        return 8770, 0
+    case "eta;":
+        return 951, 0
+    case "eth":
+        return 240, 0
+    case "eth;":
+        return 240, 0
+    case "euml":
+        return 235, 0
+    case "euml;":
+        return 235, 0
+    case "euro;":
+        return 8364, 0
+    case "excl;":
+        return 33, 0
+    case "exist;":
+        return 8707, 0
+    case "expectation;":
+        return 8496, 0
+    case "exponentiale;":
+        return 8519, 0
+    }
+    return 0, 0
+}
+
+func ent_L_f(name str) (i64, i64) {
+    switch name {
+    case "fallingdotseq;":
+        return 8786, 0
+    case "fcy;":
+        return 1092, 0
+    case "female;":
+        return 9792, 0
+    case "ffilig;":
+        return 64259, 0
+    case "fflig;":
+        return 64256, 0
+    case "ffllig;":
+        return 64260, 0
+    case "ffr;":
+        return 120099, 0
+    case "filig;":
+        return 64257, 0
+    case "fjlig;":
+        return 102, 106
+    case "flat;":
+        return 9837, 0
+    case "fllig;":
+        return 64258, 0
+    case "fltns;":
+        return 9649, 0
+    case "fnof;":
+        return 402, 0
+    case "fopf;":
+        return 120151, 0
+    case "forall;":
+        return 8704, 0
+    case "fork;":
+        return 8916, 0
+    case "forkv;":
+        return 10969, 0
+    case "fpartint;":
+        return 10765, 0
+    case "frac12":
+        return 189, 0
+    case "frac12;":
+        return 189, 0
+    case "frac13;":
+        return 8531, 0
+    case "frac14":
+        return 188, 0
+    case "frac14;":
+        return 188, 0
+    case "frac15;":
+        return 8533, 0
+    case "frac16;":
+        return 8537, 0
+    case "frac18;":
+        return 8539, 0
+    case "frac23;":
+        return 8532, 0
+    case "frac25;":
+        return 8534, 0
+    case "frac34":
+        return 190, 0
+    case "frac34;":
+        return 190, 0
+    case "frac35;":
+        return 8535, 0
+    case "frac38;":
+        return 8540, 0
+    case "frac45;":
+        return 8536, 0
+    case "frac56;":
+        return 8538, 0
+    case "frac58;":
+        return 8541, 0
+    case "frac78;":
+        return 8542, 0
+    case "frasl;":
+        return 8260, 0
+    case "frown;":
+        return 8994, 0
+    case "fscr;":
+        return 119995, 0
+    }
+    return 0, 0
+}
+
+func ent_L_g(name str) (i64, i64) {
+    switch name {
+    case "gE;":
+        return 8807, 0
+    case "gEl;":
+        return 10892, 0
+    case "gacute;":
+        return 501, 0
+    case "gamma;":
+        return 947, 0
+    case "gammad;":
+        return 989, 0
+    case "gap;":
+        return 10886, 0
+    case "gbreve;":
+        return 287, 0
+    case "gcirc;":
+        return 285, 0
+    case "gcy;":
+        return 1075, 0
+    case "gdot;":
+        return 289, 0
+    case "ge;":
+        return 8805, 0
+    case "gel;":
+        return 8923, 0
+    case "geq;":
+        return 8805, 0
+    case "geqq;":
+        return 8807, 0
+    case "geqslant;":
+        return 10878, 0
+    case "ges;":
+        return 10878, 0
+    case "gescc;":
+        return 10921, 0
+    case "gesdot;":
+        return 10880, 0
+    case "gesdoto;":
+        return 10882, 0
+    case "gesdotol;":
+        return 10884, 0
+    case "gesl;":
+        return 8923, 65024
+    case "gesles;":
+        return 10900, 0
+    case "gfr;":
+        return 120100, 0
+    case "gg;":
+        return 8811, 0
+    case "ggg;":
+        return 8921, 0
+    case "gimel;":
+        return 8503, 0
+    case "gjcy;":
+        return 1107, 0
+    case "gl;":
+        return 8823, 0
+    case "glE;":
+        return 10898, 0
+    case "gla;":
+        return 10917, 0
+    case "glj;":
+        return 10916, 0
+    case "gnE;":
+        return 8809, 0
+    case "gnap;":
+        return 10890, 0
+    case "gnapprox;":
+        return 10890, 0
+    case "gne;":
+        return 10888, 0
+    case "gneq;":
+        return 10888, 0
+    case "gneqq;":
+        return 8809, 0
+    case "gnsim;":
+        return 8935, 0
+    case "gopf;":
+        return 120152, 0
+    case "grave;":
+        return 96, 0
+    case "gscr;":
+        return 8458, 0
+    case "gsim;":
+        return 8819, 0
+    case "gsime;":
+        return 10894, 0
+    case "gsiml;":
+        return 10896, 0
+    case "gt":
+        return 62, 0
+    case "gt;":
+        return 62, 0
+    case "gtcc;":
+        return 10919, 0
+    case "gtcir;":
+        return 10874, 0
+    case "gtdot;":
+        return 8919, 0
+    case "gtlPar;":
+        return 10645, 0
+    case "gtquest;":
+        return 10876, 0
+    case "gtrapprox;":
+        return 10886, 0
+    case "gtrarr;":
+        return 10616, 0
+    case "gtrdot;":
+        return 8919, 0
+    case "gtreqless;":
+        return 8923, 0
+    case "gtreqqless;":
+        return 10892, 0
+    case "gtrless;":
+        return 8823, 0
+    case "gtrsim;":
+        return 8819, 0
+    case "gvertneqq;":
+        return 8809, 65024
+    case "gvnE;":
+        return 8809, 65024
+    }
+    return 0, 0
+}
+
+func ent_L_h(name str) (i64, i64) {
+    switch name {
+    case "hArr;":
+        return 8660, 0
+    case "hairsp;":
+        return 8202, 0
+    case "half;":
+        return 189, 0
+    case "hamilt;":
+        return 8459, 0
+    case "hardcy;":
+        return 1098, 0
+    case "harr;":
+        return 8596, 0
+    case "harrcir;":
+        return 10568, 0
+    case "harrw;":
+        return 8621, 0
+    case "hbar;":
+        return 8463, 0
+    case "hcirc;":
+        return 293, 0
+    case "hearts;":
+        return 9829, 0
+    case "heartsuit;":
+        return 9829, 0
+    case "hellip;":
+        return 8230, 0
+    case "hercon;":
+        return 8889, 0
+    case "hfr;":
+        return 120101, 0
+    case "hksearow;":
+        return 10533, 0
+    case "hkswarow;":
+        return 10534, 0
+    case "hoarr;":
+        return 8703, 0
+    case "homtht;":
+        return 8763, 0
+    case "hookleftarrow;":
+        return 8617, 0
+    case "hookrightarrow;":
+        return 8618, 0
+    case "hopf;":
+        return 120153, 0
+    case "horbar;":
+        return 8213, 0
+    case "hscr;":
+        return 119997, 0
+    case "hslash;":
+        return 8463, 0
+    case "hstrok;":
+        return 295, 0
+    case "hybull;":
+        return 8259, 0
+    case "hyphen;":
+        return 8208, 0
+    }
+    return 0, 0
+}
+
+func ent_L_i(name str) (i64, i64) {
+    switch name {
+    case "iacute":
+        return 237, 0
+    case "iacute;":
+        return 237, 0
+    case "ic;":
+        return 8291, 0
+    case "icirc":
+        return 238, 0
+    case "icirc;":
+        return 238, 0
+    case "icy;":
+        return 1080, 0
+    case "iecy;":
+        return 1077, 0
+    case "iexcl":
+        return 161, 0
+    case "iexcl;":
+        return 161, 0
+    case "iff;":
+        return 8660, 0
+    case "ifr;":
+        return 120102, 0
+    case "igrave":
+        return 236, 0
+    case "igrave;":
+        return 236, 0
+    case "ii;":
+        return 8520, 0
+    case "iiiint;":
+        return 10764, 0
+    case "iiint;":
+        return 8749, 0
+    case "iinfin;":
+        return 10716, 0
+    case "iiota;":
+        return 8489, 0
+    case "ijlig;":
+        return 307, 0
+    case "imacr;":
+        return 299, 0
+    case "image;":
+        return 8465, 0
+    case "imagline;":
+        return 8464, 0
+    case "imagpart;":
+        return 8465, 0
+    case "imath;":
+        return 305, 0
+    case "imof;":
+        return 8887, 0
+    case "imped;":
+        return 437, 0
+    case "in;":
+        return 8712, 0
+    case "incare;":
+        return 8453, 0
+    case "infin;":
+        return 8734, 0
+    case "infintie;":
+        return 10717, 0
+    case "inodot;":
+        return 305, 0
+    case "int;":
+        return 8747, 0
+    case "intcal;":
+        return 8890, 0
+    case "integers;":
+        return 8484, 0
+    case "intercal;":
+        return 8890, 0
+    case "intlarhk;":
+        return 10775, 0
+    case "intprod;":
+        return 10812, 0
+    case "iocy;":
+        return 1105, 0
+    case "iogon;":
+        return 303, 0
+    case "iopf;":
+        return 120154, 0
+    case "iota;":
+        return 953, 0
+    case "iprod;":
+        return 10812, 0
+    case "iquest":
+        return 191, 0
+    case "iquest;":
+        return 191, 0
+    case "iscr;":
+        return 119998, 0
+    case "isin;":
+        return 8712, 0
+    case "isinE;":
+        return 8953, 0
+    case "isindot;":
+        return 8949, 0
+    case "isins;":
+        return 8948, 0
+    case "isinsv;":
+        return 8947, 0
+    case "isinv;":
+        return 8712, 0
+    case "it;":
+        return 8290, 0
+    case "itilde;":
+        return 297, 0
+    case "iukcy;":
+        return 1110, 0
+    case "iuml":
+        return 239, 0
+    case "iuml;":
+        return 239, 0
+    }
+    return 0, 0
+}
+
+func ent_L_j(name str) (i64, i64) {
+    switch name {
+    case "jcirc;":
+        return 309, 0
+    case "jcy;":
+        return 1081, 0
+    case "jfr;":
+        return 120103, 0
+    case "jmath;":
+        return 567, 0
+    case "jopf;":
+        return 120155, 0
+    case "jscr;":
+        return 119999, 0
+    case "jsercy;":
+        return 1112, 0
+    case "jukcy;":
+        return 1108, 0
+    }
+    return 0, 0
+}
+
+func ent_L_k(name str) (i64, i64) {
+    switch name {
+    case "kappa;":
+        return 954, 0
+    case "kappav;":
+        return 1008, 0
+    case "kcedil;":
+        return 311, 0
+    case "kcy;":
+        return 1082, 0
+    case "kfr;":
+        return 120104, 0
+    case "kgreen;":
+        return 312, 0
+    case "khcy;":
+        return 1093, 0
+    case "kjcy;":
+        return 1116, 0
+    case "kopf;":
+        return 120156, 0
+    case "kscr;":
+        return 120000, 0
+    }
+    return 0, 0
+}
+
+func ent_L_l(name str) (i64, i64) {
+    switch name {
+    case "lAarr;":
+        return 8666, 0
+    case "lArr;":
+        return 8656, 0
+    case "lAtail;":
+        return 10523, 0
+    case "lBarr;":
+        return 10510, 0
+    case "lE;":
+        return 8806, 0
+    case "lEg;":
+        return 10891, 0
+    case "lHar;":
+        return 10594, 0
+    case "lacute;":
+        return 314, 0
+    case "laemptyv;":
+        return 10676, 0
+    case "lagran;":
+        return 8466, 0
+    case "lambda;":
+        return 955, 0
+    case "lang;":
+        return 10216, 0
+    case "langd;":
+        return 10641, 0
+    case "langle;":
+        return 10216, 0
+    case "lap;":
+        return 10885, 0
+    case "laquo":
+        return 171, 0
+    case "laquo;":
+        return 171, 0
+    case "larr;":
+        return 8592, 0
+    case "larrb;":
+        return 8676, 0
+    case "larrbfs;":
+        return 10527, 0
+    case "larrfs;":
+        return 10525, 0
+    case "larrhk;":
+        return 8617, 0
+    case "larrlp;":
+        return 8619, 0
+    case "larrpl;":
+        return 10553, 0
+    case "larrsim;":
+        return 10611, 0
+    case "larrtl;":
+        return 8610, 0
+    case "lat;":
+        return 10923, 0
+    case "latail;":
+        return 10521, 0
+    case "late;":
+        return 10925, 0
+    case "lates;":
+        return 10925, 65024
+    case "lbarr;":
+        return 10508, 0
+    case "lbbrk;":
+        return 10098, 0
+    case "lbrace;":
+        return 123, 0
+    case "lbrack;":
+        return 91, 0
+    case "lbrke;":
+        return 10635, 0
+    case "lbrksld;":
+        return 10639, 0
+    case "lbrkslu;":
+        return 10637, 0
+    case "lcaron;":
+        return 318, 0
+    case "lcedil;":
+        return 316, 0
+    case "lceil;":
+        return 8968, 0
+    case "lcub;":
+        return 123, 0
+    case "lcy;":
+        return 1083, 0
+    case "ldca;":
+        return 10550, 0
+    case "ldquo;":
+        return 8220, 0
+    case "ldquor;":
+        return 8222, 0
+    case "ldrdhar;":
+        return 10599, 0
+    case "ldrushar;":
+        return 10571, 0
+    case "ldsh;":
+        return 8626, 0
+    case "le;":
+        return 8804, 0
+    case "leftarrow;":
+        return 8592, 0
+    case "leftarrowtail;":
+        return 8610, 0
+    case "leftharpoondown;":
+        return 8637, 0
+    case "leftharpoonup;":
+        return 8636, 0
+    case "leftleftarrows;":
+        return 8647, 0
+    case "leftrightarrow;":
+        return 8596, 0
+    case "leftrightarrows;":
+        return 8646, 0
+    case "leftrightharpoons;":
+        return 8651, 0
+    case "leftrightsquigarrow;":
+        return 8621, 0
+    case "leftthreetimes;":
+        return 8907, 0
+    case "leg;":
+        return 8922, 0
+    case "leq;":
+        return 8804, 0
+    case "leqq;":
+        return 8806, 0
+    case "leqslant;":
+        return 10877, 0
+    case "les;":
+        return 10877, 0
+    case "lescc;":
+        return 10920, 0
+    case "lesdot;":
+        return 10879, 0
+    case "lesdoto;":
+        return 10881, 0
+    case "lesdotor;":
+        return 10883, 0
+    case "lesg;":
+        return 8922, 65024
+    case "lesges;":
+        return 10899, 0
+    case "lessapprox;":
+        return 10885, 0
+    case "lessdot;":
+        return 8918, 0
+    case "lesseqgtr;":
+        return 8922, 0
+    case "lesseqqgtr;":
+        return 10891, 0
+    case "lessgtr;":
+        return 8822, 0
+    case "lesssim;":
+        return 8818, 0
+    case "lfisht;":
+        return 10620, 0
+    case "lfloor;":
+        return 8970, 0
+    case "lfr;":
+        return 120105, 0
+    case "lg;":
+        return 8822, 0
+    case "lgE;":
+        return 10897, 0
+    case "lhard;":
+        return 8637, 0
+    case "lharu;":
+        return 8636, 0
+    case "lharul;":
+        return 10602, 0
+    case "lhblk;":
+        return 9604, 0
+    case "ljcy;":
+        return 1113, 0
+    case "ll;":
+        return 8810, 0
+    case "llarr;":
+        return 8647, 0
+    case "llcorner;":
+        return 8990, 0
+    case "llhard;":
+        return 10603, 0
+    case "lltri;":
+        return 9722, 0
+    case "lmidot;":
+        return 320, 0
+    case "lmoust;":
+        return 9136, 0
+    case "lmoustache;":
+        return 9136, 0
+    case "lnE;":
+        return 8808, 0
+    case "lnap;":
+        return 10889, 0
+    case "lnapprox;":
+        return 10889, 0
+    case "lne;":
+        return 10887, 0
+    case "lneq;":
+        return 10887, 0
+    case "lneqq;":
+        return 8808, 0
+    case "lnsim;":
+        return 8934, 0
+    case "loang;":
+        return 10220, 0
+    case "loarr;":
+        return 8701, 0
+    case "lobrk;":
+        return 10214, 0
+    case "longleftarrow;":
+        return 10229, 0
+    case "longleftrightarrow;":
+        return 10231, 0
+    case "longmapsto;":
+        return 10236, 0
+    case "longrightarrow;":
+        return 10230, 0
+    case "looparrowleft;":
+        return 8619, 0
+    case "looparrowright;":
+        return 8620, 0
+    case "lopar;":
+        return 10629, 0
+    case "lopf;":
+        return 120157, 0
+    case "loplus;":
+        return 10797, 0
+    case "lotimes;":
+        return 10804, 0
+    case "lowast;":
+        return 8727, 0
+    case "lowbar;":
+        return 95, 0
+    case "loz;":
+        return 9674, 0
+    case "lozenge;":
+        return 9674, 0
+    case "lozf;":
+        return 10731, 0
+    case "lpar;":
+        return 40, 0
+    case "lparlt;":
+        return 10643, 0
+    case "lrarr;":
+        return 8646, 0
+    case "lrcorner;":
+        return 8991, 0
+    case "lrhar;":
+        return 8651, 0
+    case "lrhard;":
+        return 10605, 0
+    case "lrm;":
+        return 8206, 0
+    case "lrtri;":
+        return 8895, 0
+    case "lsaquo;":
+        return 8249, 0
+    case "lscr;":
+        return 120001, 0
+    case "lsh;":
+        return 8624, 0
+    case "lsim;":
+        return 8818, 0
+    case "lsime;":
+        return 10893, 0
+    case "lsimg;":
+        return 10895, 0
+    case "lsqb;":
+        return 91, 0
+    case "lsquo;":
+        return 8216, 0
+    case "lsquor;":
+        return 8218, 0
+    case "lstrok;":
+        return 322, 0
+    case "lt":
+        return 60, 0
+    case "lt;":
+        return 60, 0
+    case "ltcc;":
+        return 10918, 0
+    case "ltcir;":
+        return 10873, 0
+    case "ltdot;":
+        return 8918, 0
+    case "lthree;":
+        return 8907, 0
+    case "ltimes;":
+        return 8905, 0
+    case "ltlarr;":
+        return 10614, 0
+    case "ltquest;":
+        return 10875, 0
+    case "ltrPar;":
+        return 10646, 0
+    case "ltri;":
+        return 9667, 0
+    case "ltrie;":
+        return 8884, 0
+    case "ltrif;":
+        return 9666, 0
+    case "lurdshar;":
+        return 10570, 0
+    case "luruhar;":
+        return 10598, 0
+    case "lvertneqq;":
+        return 8808, 65024
+    case "lvnE;":
+        return 8808, 65024
+    }
+    return 0, 0
+}
+
+func ent_L_m(name str) (i64, i64) {
+    switch name {
+    case "mDDot;":
+        return 8762, 0
+    case "macr":
+        return 175, 0
+    case "macr;":
+        return 175, 0
+    case "male;":
+        return 9794, 0
+    case "malt;":
+        return 10016, 0
+    case "maltese;":
+        return 10016, 0
+    case "map;":
+        return 8614, 0
+    case "mapsto;":
+        return 8614, 0
+    case "mapstodown;":
+        return 8615, 0
+    case "mapstoleft;":
+        return 8612, 0
+    case "mapstoup;":
+        return 8613, 0
+    case "marker;":
+        return 9646, 0
+    case "mcomma;":
+        return 10793, 0
+    case "mcy;":
+        return 1084, 0
+    case "mdash;":
+        return 8212, 0
+    case "measuredangle;":
+        return 8737, 0
+    case "mfr;":
+        return 120106, 0
+    case "mho;":
+        return 8487, 0
+    case "micro":
+        return 181, 0
+    case "micro;":
+        return 181, 0
+    case "mid;":
+        return 8739, 0
+    case "midast;":
+        return 42, 0
+    case "midcir;":
+        return 10992, 0
+    case "middot":
+        return 183, 0
+    case "middot;":
+        return 183, 0
+    case "minus;":
+        return 8722, 0
+    case "minusb;":
+        return 8863, 0
+    case "minusd;":
+        return 8760, 0
+    case "minusdu;":
+        return 10794, 0
+    case "mlcp;":
+        return 10971, 0
+    case "mldr;":
+        return 8230, 0
+    case "mnplus;":
+        return 8723, 0
+    case "models;":
+        return 8871, 0
+    case "mopf;":
+        return 120158, 0
+    case "mp;":
+        return 8723, 0
+    case "mscr;":
+        return 120002, 0
+    case "mstpos;":
+        return 8766, 0
+    case "mu;":
+        return 956, 0
+    case "multimap;":
+        return 8888, 0
+    case "mumap;":
+        return 8888, 0
+    }
+    return 0, 0
+}
+
+func ent_L_n(name str) (i64, i64) {
+    switch name {
+    case "nGg;":
+        return 8921, 824
+    case "nGtv;":
+        return 8811, 824
+    case "nLeftarrow;":
+        return 8653, 0
+    case "nLeftrightarrow;":
+        return 8654, 0
+    case "nLl;":
+        return 8920, 824
+    case "nLtv;":
+        return 8810, 824
+    case "nRightarrow;":
+        return 8655, 0
+    case "nVDash;":
+        return 8879, 0
+    case "nVdash;":
+        return 8878, 0
+    case "nabla;":
+        return 8711, 0
+    case "nacute;":
+        return 324, 0
+    case "nang;":
+        return 8736, 8402
+    case "nap;":
+        return 8777, 0
+    case "napE;":
+        return 10864, 824
+    case "napid;":
+        return 8779, 824
+    case "napos;":
+        return 329, 0
+    case "napprox;":
+        return 8777, 0
+    case "natur;":
+        return 9838, 0
+    case "natural;":
+        return 9838, 0
+    case "naturals;":
+        return 8469, 0
+    case "nbsp":
+        return 160, 0
+    case "nbsp;":
+        return 160, 0
+    case "nbump;":
+        return 8782, 824
+    case "nbumpe;":
+        return 8783, 824
+    case "ncap;":
+        return 10819, 0
+    case "ncaron;":
+        return 328, 0
+    case "ncedil;":
+        return 326, 0
+    case "ncong;":
+        return 8775, 0
+    case "ncongdot;":
+        return 10861, 824
+    case "ncup;":
+        return 10818, 0
+    case "ncy;":
+        return 1085, 0
+    case "ndash;":
+        return 8211, 0
+    case "ne;":
+        return 8800, 0
+    case "neArr;":
+        return 8663, 0
+    case "nearhk;":
+        return 10532, 0
+    case "nearr;":
+        return 8599, 0
+    case "nearrow;":
+        return 8599, 0
+    case "nedot;":
+        return 8784, 824
+    case "nequiv;":
+        return 8802, 0
+    case "nesear;":
+        return 10536, 0
+    case "nesim;":
+        return 8770, 824
+    case "nexist;":
+        return 8708, 0
+    case "nexists;":
+        return 8708, 0
+    case "nfr;":
+        return 120107, 0
+    case "ngE;":
+        return 8807, 824
+    case "nge;":
+        return 8817, 0
+    case "ngeq;":
+        return 8817, 0
+    case "ngeqq;":
+        return 8807, 824
+    case "ngeqslant;":
+        return 10878, 824
+    case "nges;":
+        return 10878, 824
+    case "ngsim;":
+        return 8821, 0
+    case "ngt;":
+        return 8815, 0
+    case "ngtr;":
+        return 8815, 0
+    case "nhArr;":
+        return 8654, 0
+    case "nharr;":
+        return 8622, 0
+    case "nhpar;":
+        return 10994, 0
+    case "ni;":
+        return 8715, 0
+    case "nis;":
+        return 8956, 0
+    case "nisd;":
+        return 8954, 0
+    case "niv;":
+        return 8715, 0
+    case "njcy;":
+        return 1114, 0
+    case "nlArr;":
+        return 8653, 0
+    case "nlE;":
+        return 8806, 824
+    case "nlarr;":
+        return 8602, 0
+    case "nldr;":
+        return 8229, 0
+    case "nle;":
+        return 8816, 0
+    case "nleftarrow;":
+        return 8602, 0
+    case "nleftrightarrow;":
+        return 8622, 0
+    case "nleq;":
+        return 8816, 0
+    case "nleqq;":
+        return 8806, 824
+    case "nleqslant;":
+        return 10877, 824
+    case "nles;":
+        return 10877, 824
+    case "nless;":
+        return 8814, 0
+    case "nlsim;":
+        return 8820, 0
+    case "nlt;":
+        return 8814, 0
+    case "nltri;":
+        return 8938, 0
+    case "nltrie;":
+        return 8940, 0
+    case "nmid;":
+        return 8740, 0
+    case "nopf;":
+        return 120159, 0
+    case "not":
+        return 172, 0
+    case "not;":
+        return 172, 0
+    case "notin;":
+        return 8713, 0
+    case "notinE;":
+        return 8953, 824
+    case "notindot;":
+        return 8949, 824
+    case "notinva;":
+        return 8713, 0
+    case "notinvb;":
+        return 8951, 0
+    case "notinvc;":
+        return 8950, 0
+    case "notni;":
+        return 8716, 0
+    case "notniva;":
+        return 8716, 0
+    case "notnivb;":
+        return 8958, 0
+    case "notnivc;":
+        return 8957, 0
+    case "npar;":
+        return 8742, 0
+    case "nparallel;":
+        return 8742, 0
+    case "nparsl;":
+        return 11005, 8421
+    case "npart;":
+        return 8706, 824
+    case "npolint;":
+        return 10772, 0
+    case "npr;":
+        return 8832, 0
+    case "nprcue;":
+        return 8928, 0
+    case "npre;":
+        return 10927, 824
+    case "nprec;":
+        return 8832, 0
+    case "npreceq;":
+        return 10927, 824
+    case "nrArr;":
+        return 8655, 0
+    case "nrarr;":
+        return 8603, 0
+    case "nrarrc;":
+        return 10547, 824
+    case "nrarrw;":
+        return 8605, 824
+    case "nrightarrow;":
+        return 8603, 0
+    case "nrtri;":
+        return 8939, 0
+    case "nrtrie;":
+        return 8941, 0
+    case "nsc;":
+        return 8833, 0
+    case "nsccue;":
+        return 8929, 0
+    case "nsce;":
+        return 10928, 824
+    case "nscr;":
+        return 120003, 0
+    case "nshortmid;":
+        return 8740, 0
+    case "nshortparallel;":
+        return 8742, 0
+    case "nsim;":
+        return 8769, 0
+    case "nsime;":
+        return 8772, 0
+    case "nsimeq;":
+        return 8772, 0
+    case "nsmid;":
+        return 8740, 0
+    case "nspar;":
+        return 8742, 0
+    case "nsqsube;":
+        return 8930, 0
+    case "nsqsupe;":
+        return 8931, 0
+    case "nsub;":
+        return 8836, 0
+    case "nsubE;":
+        return 10949, 824
+    case "nsube;":
+        return 8840, 0
+    case "nsubset;":
+        return 8834, 8402
+    case "nsubseteq;":
+        return 8840, 0
+    case "nsubseteqq;":
+        return 10949, 824
+    case "nsucc;":
+        return 8833, 0
+    case "nsucceq;":
+        return 10928, 824
+    case "nsup;":
+        return 8837, 0
+    case "nsupE;":
+        return 10950, 824
+    case "nsupe;":
+        return 8841, 0
+    case "nsupset;":
+        return 8835, 8402
+    case "nsupseteq;":
+        return 8841, 0
+    case "nsupseteqq;":
+        return 10950, 824
+    case "ntgl;":
+        return 8825, 0
+    case "ntilde":
+        return 241, 0
+    case "ntilde;":
+        return 241, 0
+    case "ntlg;":
+        return 8824, 0
+    case "ntriangleleft;":
+        return 8938, 0
+    case "ntrianglelefteq;":
+        return 8940, 0
+    case "ntriangleright;":
+        return 8939, 0
+    case "ntrianglerighteq;":
+        return 8941, 0
+    case "nu;":
+        return 957, 0
+    case "num;":
+        return 35, 0
+    case "numero;":
+        return 8470, 0
+    case "numsp;":
+        return 8199, 0
+    case "nvDash;":
+        return 8877, 0
+    case "nvHarr;":
+        return 10500, 0
+    case "nvap;":
+        return 8781, 8402
+    case "nvdash;":
+        return 8876, 0
+    case "nvge;":
+        return 8805, 8402
+    case "nvgt;":
+        return 62, 8402
+    case "nvinfin;":
+        return 10718, 0
+    case "nvlArr;":
+        return 10498, 0
+    case "nvle;":
+        return 8804, 8402
+    case "nvlt;":
+        return 60, 8402
+    case "nvltrie;":
+        return 8884, 8402
+    case "nvrArr;":
+        return 10499, 0
+    case "nvrtrie;":
+        return 8885, 8402
+    case "nvsim;":
+        return 8764, 8402
+    case "nwArr;":
+        return 8662, 0
+    case "nwarhk;":
+        return 10531, 0
+    case "nwarr;":
+        return 8598, 0
+    case "nwarrow;":
+        return 8598, 0
+    case "nwnear;":
+        return 10535, 0
+    }
+    return 0, 0
+}
+
+func ent_L_o(name str) (i64, i64) {
+    switch name {
+    case "oS;":
+        return 9416, 0
+    case "oacute":
+        return 243, 0
+    case "oacute;":
+        return 243, 0
+    case "oast;":
+        return 8859, 0
+    case "ocir;":
+        return 8858, 0
+    case "ocirc":
+        return 244, 0
+    case "ocirc;":
+        return 244, 0
+    case "ocy;":
+        return 1086, 0
+    case "odash;":
+        return 8861, 0
+    case "odblac;":
+        return 337, 0
+    case "odiv;":
+        return 10808, 0
+    case "odot;":
+        return 8857, 0
+    case "odsold;":
+        return 10684, 0
+    case "oelig;":
+        return 339, 0
+    case "ofcir;":
+        return 10687, 0
+    case "ofr;":
+        return 120108, 0
+    case "ogon;":
+        return 731, 0
+    case "ograve":
+        return 242, 0
+    case "ograve;":
+        return 242, 0
+    case "ogt;":
+        return 10689, 0
+    case "ohbar;":
+        return 10677, 0
+    case "ohm;":
+        return 937, 0
+    case "oint;":
+        return 8750, 0
+    case "olarr;":
+        return 8634, 0
+    case "olcir;":
+        return 10686, 0
+    case "olcross;":
+        return 10683, 0
+    case "oline;":
+        return 8254, 0
+    case "olt;":
+        return 10688, 0
+    case "omacr;":
+        return 333, 0
+    case "omega;":
+        return 969, 0
+    case "omicron;":
+        return 959, 0
+    case "omid;":
+        return 10678, 0
+    case "ominus;":
+        return 8854, 0
+    case "oopf;":
+        return 120160, 0
+    case "opar;":
+        return 10679, 0
+    case "operp;":
+        return 10681, 0
+    case "oplus;":
+        return 8853, 0
+    case "or;":
+        return 8744, 0
+    case "orarr;":
+        return 8635, 0
+    case "ord;":
+        return 10845, 0
+    case "order;":
+        return 8500, 0
+    case "orderof;":
+        return 8500, 0
+    case "ordf":
+        return 170, 0
+    case "ordf;":
+        return 170, 0
+    case "ordm":
+        return 186, 0
+    case "ordm;":
+        return 186, 0
+    case "origof;":
+        return 8886, 0
+    case "oror;":
+        return 10838, 0
+    case "orslope;":
+        return 10839, 0
+    case "orv;":
+        return 10843, 0
+    case "oscr;":
+        return 8500, 0
+    case "oslash":
+        return 248, 0
+    case "oslash;":
+        return 248, 0
+    case "osol;":
+        return 8856, 0
+    case "otilde":
+        return 245, 0
+    case "otilde;":
+        return 245, 0
+    case "otimes;":
+        return 8855, 0
+    case "otimesas;":
+        return 10806, 0
+    case "ouml":
+        return 246, 0
+    case "ouml;":
+        return 246, 0
+    case "ovbar;":
+        return 9021, 0
+    }
+    return 0, 0
+}
+
+func ent_L_p(name str) (i64, i64) {
+    switch name {
+    case "par;":
+        return 8741, 0
+    case "para":
+        return 182, 0
+    case "para;":
+        return 182, 0
+    case "parallel;":
+        return 8741, 0
+    case "parsim;":
+        return 10995, 0
+    case "parsl;":
+        return 11005, 0
+    case "part;":
+        return 8706, 0
+    case "pcy;":
+        return 1087, 0
+    case "percnt;":
+        return 37, 0
+    case "period;":
+        return 46, 0
+    case "permil;":
+        return 8240, 0
+    case "perp;":
+        return 8869, 0
+    case "pertenk;":
+        return 8241, 0
+    case "pfr;":
+        return 120109, 0
+    case "phi;":
+        return 966, 0
+    case "phiv;":
+        return 981, 0
+    case "phmmat;":
+        return 8499, 0
+    case "phone;":
+        return 9742, 0
+    case "pi;":
+        return 960, 0
+    case "pitchfork;":
+        return 8916, 0
+    case "piv;":
+        return 982, 0
+    case "planck;":
+        return 8463, 0
+    case "planckh;":
+        return 8462, 0
+    case "plankv;":
+        return 8463, 0
+    case "plus;":
+        return 43, 0
+    case "plusacir;":
+        return 10787, 0
+    case "plusb;":
+        return 8862, 0
+    case "pluscir;":
+        return 10786, 0
+    case "plusdo;":
+        return 8724, 0
+    case "plusdu;":
+        return 10789, 0
+    case "pluse;":
+        return 10866, 0
+    case "plusmn":
+        return 177, 0
+    case "plusmn;":
+        return 177, 0
+    case "plussim;":
+        return 10790, 0
+    case "plustwo;":
+        return 10791, 0
+    case "pm;":
+        return 177, 0
+    case "pointint;":
+        return 10773, 0
+    case "popf;":
+        return 120161, 0
+    case "pound":
+        return 163, 0
+    case "pound;":
+        return 163, 0
+    case "pr;":
+        return 8826, 0
+    case "prE;":
+        return 10931, 0
+    case "prap;":
+        return 10935, 0
+    case "prcue;":
+        return 8828, 0
+    case "pre;":
+        return 10927, 0
+    case "prec;":
+        return 8826, 0
+    case "precapprox;":
+        return 10935, 0
+    case "preccurlyeq;":
+        return 8828, 0
+    case "preceq;":
+        return 10927, 0
+    case "precnapprox;":
+        return 10937, 0
+    case "precneqq;":
+        return 10933, 0
+    case "precnsim;":
+        return 8936, 0
+    case "precsim;":
+        return 8830, 0
+    case "prime;":
+        return 8242, 0
+    case "primes;":
+        return 8473, 0
+    case "prnE;":
+        return 10933, 0
+    case "prnap;":
+        return 10937, 0
+    case "prnsim;":
+        return 8936, 0
+    case "prod;":
+        return 8719, 0
+    case "profalar;":
+        return 9006, 0
+    case "profline;":
+        return 8978, 0
+    case "profsurf;":
+        return 8979, 0
+    case "prop;":
+        return 8733, 0
+    case "propto;":
+        return 8733, 0
+    case "prsim;":
+        return 8830, 0
+    case "prurel;":
+        return 8880, 0
+    case "pscr;":
+        return 120005, 0
+    case "psi;":
+        return 968, 0
+    case "puncsp;":
+        return 8200, 0
+    }
+    return 0, 0
+}
+
+func ent_L_q(name str) (i64, i64) {
+    switch name {
+    case "qfr;":
+        return 120110, 0
+    case "qint;":
+        return 10764, 0
+    case "qopf;":
+        return 120162, 0
+    case "qprime;":
+        return 8279, 0
+    case "qscr;":
+        return 120006, 0
+    case "quaternions;":
+        return 8461, 0
+    case "quatint;":
+        return 10774, 0
+    case "quest;":
+        return 63, 0
+    case "questeq;":
+        return 8799, 0
+    case "quot":
+        return 34, 0
+    case "quot;":
+        return 34, 0
+    }
+    return 0, 0
+}
+
+func ent_L_r(name str) (i64, i64) {
+    switch name {
+    case "rAarr;":
+        return 8667, 0
+    case "rArr;":
+        return 8658, 0
+    case "rAtail;":
+        return 10524, 0
+    case "rBarr;":
+        return 10511, 0
+    case "rHar;":
+        return 10596, 0
+    case "race;":
+        return 8765, 817
+    case "racute;":
+        return 341, 0
+    case "radic;":
+        return 8730, 0
+    case "raemptyv;":
+        return 10675, 0
+    case "rang;":
+        return 10217, 0
+    case "rangd;":
+        return 10642, 0
+    case "range;":
+        return 10661, 0
+    case "rangle;":
+        return 10217, 0
+    case "raquo":
+        return 187, 0
+    case "raquo;":
+        return 187, 0
+    case "rarr;":
+        return 8594, 0
+    case "rarrap;":
+        return 10613, 0
+    case "rarrb;":
+        return 8677, 0
+    case "rarrbfs;":
+        return 10528, 0
+    case "rarrc;":
+        return 10547, 0
+    case "rarrfs;":
+        return 10526, 0
+    case "rarrhk;":
+        return 8618, 0
+    case "rarrlp;":
+        return 8620, 0
+    case "rarrpl;":
+        return 10565, 0
+    case "rarrsim;":
+        return 10612, 0
+    case "rarrtl;":
+        return 8611, 0
+    case "rarrw;":
+        return 8605, 0
+    case "ratail;":
+        return 10522, 0
+    case "ratio;":
+        return 8758, 0
+    case "rationals;":
+        return 8474, 0
+    case "rbarr;":
+        return 10509, 0
+    case "rbbrk;":
+        return 10099, 0
+    case "rbrace;":
+        return 125, 0
+    case "rbrack;":
+        return 93, 0
+    case "rbrke;":
+        return 10636, 0
+    case "rbrksld;":
+        return 10638, 0
+    case "rbrkslu;":
+        return 10640, 0
+    case "rcaron;":
+        return 345, 0
+    case "rcedil;":
+        return 343, 0
+    case "rceil;":
+        return 8969, 0
+    case "rcub;":
+        return 125, 0
+    case "rcy;":
+        return 1088, 0
+    case "rdca;":
+        return 10551, 0
+    case "rdldhar;":
+        return 10601, 0
+    case "rdquo;":
+        return 8221, 0
+    case "rdquor;":
+        return 8221, 0
+    case "rdsh;":
+        return 8627, 0
+    case "real;":
+        return 8476, 0
+    case "realine;":
+        return 8475, 0
+    case "realpart;":
+        return 8476, 0
+    case "reals;":
+        return 8477, 0
+    case "rect;":
+        return 9645, 0
+    case "reg":
+        return 174, 0
+    case "reg;":
+        return 174, 0
+    case "rfisht;":
+        return 10621, 0
+    case "rfloor;":
+        return 8971, 0
+    case "rfr;":
+        return 120111, 0
+    case "rhard;":
+        return 8641, 0
+    case "rharu;":
+        return 8640, 0
+    case "rharul;":
+        return 10604, 0
+    case "rho;":
+        return 961, 0
+    case "rhov;":
+        return 1009, 0
+    case "rightarrow;":
+        return 8594, 0
+    case "rightarrowtail;":
+        return 8611, 0
+    case "rightharpoondown;":
+        return 8641, 0
+    case "rightharpoonup;":
+        return 8640, 0
+    case "rightleftarrows;":
+        return 8644, 0
+    case "rightleftharpoons;":
+        return 8652, 0
+    case "rightrightarrows;":
+        return 8649, 0
+    case "rightsquigarrow;":
+        return 8605, 0
+    case "rightthreetimes;":
+        return 8908, 0
+    case "ring;":
+        return 730, 0
+    case "risingdotseq;":
+        return 8787, 0
+    case "rlarr;":
+        return 8644, 0
+    case "rlhar;":
+        return 8652, 0
+    case "rlm;":
+        return 8207, 0
+    case "rmoust;":
+        return 9137, 0
+    case "rmoustache;":
+        return 9137, 0
+    case "rnmid;":
+        return 10990, 0
+    case "roang;":
+        return 10221, 0
+    case "roarr;":
+        return 8702, 0
+    case "robrk;":
+        return 10215, 0
+    case "ropar;":
+        return 10630, 0
+    case "ropf;":
+        return 120163, 0
+    case "roplus;":
+        return 10798, 0
+    case "rotimes;":
+        return 10805, 0
+    case "rpar;":
+        return 41, 0
+    case "rpargt;":
+        return 10644, 0
+    case "rppolint;":
+        return 10770, 0
+    case "rrarr;":
+        return 8649, 0
+    case "rsaquo;":
+        return 8250, 0
+    case "rscr;":
+        return 120007, 0
+    case "rsh;":
+        return 8625, 0
+    case "rsqb;":
+        return 93, 0
+    case "rsquo;":
+        return 8217, 0
+    case "rsquor;":
+        return 8217, 0
+    case "rthree;":
+        return 8908, 0
+    case "rtimes;":
+        return 8906, 0
+    case "rtri;":
+        return 9657, 0
+    case "rtrie;":
+        return 8885, 0
+    case "rtrif;":
+        return 9656, 0
+    case "rtriltri;":
+        return 10702, 0
+    case "ruluhar;":
+        return 10600, 0
+    case "rx;":
+        return 8478, 0
+    }
+    return 0, 0
+}
+
+func ent_L_s(name str) (i64, i64) {
+    switch name {
+    case "sacute;":
+        return 347, 0
+    case "sbquo;":
+        return 8218, 0
+    case "sc;":
+        return 8827, 0
+    case "scE;":
+        return 10932, 0
+    case "scap;":
+        return 10936, 0
+    case "scaron;":
+        return 353, 0
+    case "sccue;":
+        return 8829, 0
+    case "sce;":
+        return 10928, 0
+    case "scedil;":
+        return 351, 0
+    case "scirc;":
+        return 349, 0
+    case "scnE;":
+        return 10934, 0
+    case "scnap;":
+        return 10938, 0
+    case "scnsim;":
+        return 8937, 0
+    case "scpolint;":
+        return 10771, 0
+    case "scsim;":
+        return 8831, 0
+    case "scy;":
+        return 1089, 0
+    case "sdot;":
+        return 8901, 0
+    case "sdotb;":
+        return 8865, 0
+    case "sdote;":
+        return 10854, 0
+    case "seArr;":
+        return 8664, 0
+    case "searhk;":
+        return 10533, 0
+    case "searr;":
+        return 8600, 0
+    case "searrow;":
+        return 8600, 0
+    case "sect":
+        return 167, 0
+    case "sect;":
+        return 167, 0
+    case "semi;":
+        return 59, 0
+    case "seswar;":
+        return 10537, 0
+    case "setminus;":
+        return 8726, 0
+    case "setmn;":
+        return 8726, 0
+    case "sext;":
+        return 10038, 0
+    case "sfr;":
+        return 120112, 0
+    case "sfrown;":
+        return 8994, 0
+    case "sharp;":
+        return 9839, 0
+    case "shchcy;":
+        return 1097, 0
+    case "shcy;":
+        return 1096, 0
+    case "shortmid;":
+        return 8739, 0
+    case "shortparallel;":
+        return 8741, 0
+    case "shy":
+        return 173, 0
+    case "shy;":
+        return 173, 0
+    case "sigma;":
+        return 963, 0
+    case "sigmaf;":
+        return 962, 0
+    case "sigmav;":
+        return 962, 0
+    case "sim;":
+        return 8764, 0
+    case "simdot;":
+        return 10858, 0
+    case "sime;":
+        return 8771, 0
+    case "simeq;":
+        return 8771, 0
+    case "simg;":
+        return 10910, 0
+    case "simgE;":
+        return 10912, 0
+    case "siml;":
+        return 10909, 0
+    case "simlE;":
+        return 10911, 0
+    case "simne;":
+        return 8774, 0
+    case "simplus;":
+        return 10788, 0
+    case "simrarr;":
+        return 10610, 0
+    case "slarr;":
+        return 8592, 0
+    case "smallsetminus;":
+        return 8726, 0
+    case "smashp;":
+        return 10803, 0
+    case "smeparsl;":
+        return 10724, 0
+    case "smid;":
+        return 8739, 0
+    case "smile;":
+        return 8995, 0
+    case "smt;":
+        return 10922, 0
+    case "smte;":
+        return 10924, 0
+    case "smtes;":
+        return 10924, 65024
+    case "softcy;":
+        return 1100, 0
+    case "sol;":
+        return 47, 0
+    case "solb;":
+        return 10692, 0
+    case "solbar;":
+        return 9023, 0
+    case "sopf;":
+        return 120164, 0
+    case "spades;":
+        return 9824, 0
+    case "spadesuit;":
+        return 9824, 0
+    case "spar;":
+        return 8741, 0
+    case "sqcap;":
+        return 8851, 0
+    case "sqcaps;":
+        return 8851, 65024
+    case "sqcup;":
+        return 8852, 0
+    case "sqcups;":
+        return 8852, 65024
+    case "sqsub;":
+        return 8847, 0
+    case "sqsube;":
+        return 8849, 0
+    case "sqsubset;":
+        return 8847, 0
+    case "sqsubseteq;":
+        return 8849, 0
+    case "sqsup;":
+        return 8848, 0
+    case "sqsupe;":
+        return 8850, 0
+    case "sqsupset;":
+        return 8848, 0
+    case "sqsupseteq;":
+        return 8850, 0
+    case "squ;":
+        return 9633, 0
+    case "square;":
+        return 9633, 0
+    case "squarf;":
+        return 9642, 0
+    case "squf;":
+        return 9642, 0
+    case "srarr;":
+        return 8594, 0
+    case "sscr;":
+        return 120008, 0
+    case "ssetmn;":
+        return 8726, 0
+    case "ssmile;":
+        return 8995, 0
+    case "sstarf;":
+        return 8902, 0
+    case "star;":
+        return 9734, 0
+    case "starf;":
+        return 9733, 0
+    case "straightepsilon;":
+        return 1013, 0
+    case "straightphi;":
+        return 981, 0
+    case "strns;":
+        return 175, 0
+    case "sub;":
+        return 8834, 0
+    case "subE;":
+        return 10949, 0
+    case "subdot;":
+        return 10941, 0
+    case "sube;":
+        return 8838, 0
+    case "subedot;":
+        return 10947, 0
+    case "submult;":
+        return 10945, 0
+    case "subnE;":
+        return 10955, 0
+    case "subne;":
+        return 8842, 0
+    case "subplus;":
+        return 10943, 0
+    case "subrarr;":
+        return 10617, 0
+    case "subset;":
+        return 8834, 0
+    case "subseteq;":
+        return 8838, 0
+    case "subseteqq;":
+        return 10949, 0
+    case "subsetneq;":
+        return 8842, 0
+    case "subsetneqq;":
+        return 10955, 0
+    case "subsim;":
+        return 10951, 0
+    case "subsub;":
+        return 10965, 0
+    case "subsup;":
+        return 10963, 0
+    case "succ;":
+        return 8827, 0
+    case "succapprox;":
+        return 10936, 0
+    case "succcurlyeq;":
+        return 8829, 0
+    case "succeq;":
+        return 10928, 0
+    case "succnapprox;":
+        return 10938, 0
+    case "succneqq;":
+        return 10934, 0
+    case "succnsim;":
+        return 8937, 0
+    case "succsim;":
+        return 8831, 0
+    case "sum;":
+        return 8721, 0
+    case "sung;":
+        return 9834, 0
+    case "sup1":
+        return 185, 0
+    case "sup1;":
+        return 185, 0
+    case "sup2":
+        return 178, 0
+    case "sup2;":
+        return 178, 0
+    case "sup3":
+        return 179, 0
+    case "sup3;":
+        return 179, 0
+    case "sup;":
+        return 8835, 0
+    case "supE;":
+        return 10950, 0
+    case "supdot;":
+        return 10942, 0
+    case "supdsub;":
+        return 10968, 0
+    case "supe;":
+        return 8839, 0
+    case "supedot;":
+        return 10948, 0
+    case "suphsol;":
+        return 10185, 0
+    case "suphsub;":
+        return 10967, 0
+    case "suplarr;":
+        return 10619, 0
+    case "supmult;":
+        return 10946, 0
+    case "supnE;":
+        return 10956, 0
+    case "supne;":
+        return 8843, 0
+    case "supplus;":
+        return 10944, 0
+    case "supset;":
+        return 8835, 0
+    case "supseteq;":
+        return 8839, 0
+    case "supseteqq;":
+        return 10950, 0
+    case "supsetneq;":
+        return 8843, 0
+    case "supsetneqq;":
+        return 10956, 0
+    case "supsim;":
+        return 10952, 0
+    case "supsub;":
+        return 10964, 0
+    case "supsup;":
+        return 10966, 0
+    case "swArr;":
+        return 8665, 0
+    case "swarhk;":
+        return 10534, 0
+    case "swarr;":
+        return 8601, 0
+    case "swarrow;":
+        return 8601, 0
+    case "swnwar;":
+        return 10538, 0
+    case "szlig":
+        return 223, 0
+    case "szlig;":
+        return 223, 0
+    }
+    return 0, 0
+}
+
+func ent_L_t(name str) (i64, i64) {
+    switch name {
+    case "target;":
+        return 8982, 0
+    case "tau;":
+        return 964, 0
+    case "tbrk;":
+        return 9140, 0
+    case "tcaron;":
+        return 357, 0
+    case "tcedil;":
+        return 355, 0
+    case "tcy;":
+        return 1090, 0
+    case "tdot;":
+        return 8411, 0
+    case "telrec;":
+        return 8981, 0
+    case "tfr;":
+        return 120113, 0
+    case "there4;":
+        return 8756, 0
+    case "therefore;":
+        return 8756, 0
+    case "theta;":
+        return 952, 0
+    case "thetasym;":
+        return 977, 0
+    case "thetav;":
+        return 977, 0
+    case "thickapprox;":
+        return 8776, 0
+    case "thicksim;":
+        return 8764, 0
+    case "thinsp;":
+        return 8201, 0
+    case "thkap;":
+        return 8776, 0
+    case "thksim;":
+        return 8764, 0
+    case "thorn":
+        return 254, 0
+    case "thorn;":
+        return 254, 0
+    case "tilde;":
+        return 732, 0
+    case "times":
+        return 215, 0
+    case "times;":
+        return 215, 0
+    case "timesb;":
+        return 8864, 0
+    case "timesbar;":
+        return 10801, 0
+    case "timesd;":
+        return 10800, 0
+    case "tint;":
+        return 8749, 0
+    case "toea;":
+        return 10536, 0
+    case "top;":
+        return 8868, 0
+    case "topbot;":
+        return 9014, 0
+    case "topcir;":
+        return 10993, 0
+    case "topf;":
+        return 120165, 0
+    case "topfork;":
+        return 10970, 0
+    case "tosa;":
+        return 10537, 0
+    case "tprime;":
+        return 8244, 0
+    case "trade;":
+        return 8482, 0
+    case "triangle;":
+        return 9653, 0
+    case "triangledown;":
+        return 9663, 0
+    case "triangleleft;":
+        return 9667, 0
+    case "trianglelefteq;":
+        return 8884, 0
+    case "triangleq;":
+        return 8796, 0
+    case "triangleright;":
+        return 9657, 0
+    case "trianglerighteq;":
+        return 8885, 0
+    case "tridot;":
+        return 9708, 0
+    case "trie;":
+        return 8796, 0
+    case "triminus;":
+        return 10810, 0
+    case "triplus;":
+        return 10809, 0
+    case "trisb;":
+        return 10701, 0
+    case "tritime;":
+        return 10811, 0
+    case "trpezium;":
+        return 9186, 0
+    case "tscr;":
+        return 120009, 0
+    case "tscy;":
+        return 1094, 0
+    case "tshcy;":
+        return 1115, 0
+    case "tstrok;":
+        return 359, 0
+    case "twixt;":
+        return 8812, 0
+    case "twoheadleftarrow;":
+        return 8606, 0
+    case "twoheadrightarrow;":
+        return 8608, 0
+    }
+    return 0, 0
+}
+
+func ent_L_u(name str) (i64, i64) {
+    switch name {
+    case "uArr;":
+        return 8657, 0
+    case "uHar;":
+        return 10595, 0
+    case "uacute":
+        return 250, 0
+    case "uacute;":
+        return 250, 0
+    case "uarr;":
+        return 8593, 0
+    case "ubrcy;":
+        return 1118, 0
+    case "ubreve;":
+        return 365, 0
+    case "ucirc":
+        return 251, 0
+    case "ucirc;":
+        return 251, 0
+    case "ucy;":
+        return 1091, 0
+    case "udarr;":
+        return 8645, 0
+    case "udblac;":
+        return 369, 0
+    case "udhar;":
+        return 10606, 0
+    case "ufisht;":
+        return 10622, 0
+    case "ufr;":
+        return 120114, 0
+    case "ugrave":
+        return 249, 0
+    case "ugrave;":
+        return 249, 0
+    case "uharl;":
+        return 8639, 0
+    case "uharr;":
+        return 8638, 0
+    case "uhblk;":
+        return 9600, 0
+    case "ulcorn;":
+        return 8988, 0
+    case "ulcorner;":
+        return 8988, 0
+    case "ulcrop;":
+        return 8975, 0
+    case "ultri;":
+        return 9720, 0
+    case "umacr;":
+        return 363, 0
+    case "uml":
+        return 168, 0
+    case "uml;":
+        return 168, 0
+    case "uogon;":
+        return 371, 0
+    case "uopf;":
+        return 120166, 0
+    case "uparrow;":
+        return 8593, 0
+    case "updownarrow;":
+        return 8597, 0
+    case "upharpoonleft;":
+        return 8639, 0
+    case "upharpoonright;":
+        return 8638, 0
+    case "uplus;":
+        return 8846, 0
+    case "upsi;":
+        return 965, 0
+    case "upsih;":
+        return 978, 0
+    case "upsilon;":
+        return 965, 0
+    case "upuparrows;":
+        return 8648, 0
+    case "urcorn;":
+        return 8989, 0
+    case "urcorner;":
+        return 8989, 0
+    case "urcrop;":
+        return 8974, 0
+    case "uring;":
+        return 367, 0
+    case "urtri;":
+        return 9721, 0
+    case "uscr;":
+        return 120010, 0
+    case "utdot;":
+        return 8944, 0
+    case "utilde;":
+        return 361, 0
+    case "utri;":
+        return 9653, 0
+    case "utrif;":
+        return 9652, 0
+    case "uuarr;":
+        return 8648, 0
+    case "uuml":
+        return 252, 0
+    case "uuml;":
+        return 252, 0
+    case "uwangle;":
+        return 10663, 0
+    }
+    return 0, 0
+}
+
+func ent_L_v(name str) (i64, i64) {
+    switch name {
+    case "vArr;":
+        return 8661, 0
+    case "vBar;":
+        return 10984, 0
+    case "vBarv;":
+        return 10985, 0
+    case "vDash;":
+        return 8872, 0
+    case "vangrt;":
+        return 10652, 0
+    case "varepsilon;":
+        return 1013, 0
+    case "varkappa;":
+        return 1008, 0
+    case "varnothing;":
+        return 8709, 0
+    case "varphi;":
+        return 981, 0
+    case "varpi;":
+        return 982, 0
+    case "varpropto;":
+        return 8733, 0
+    case "varr;":
+        return 8597, 0
+    case "varrho;":
+        return 1009, 0
+    case "varsigma;":
+        return 962, 0
+    case "varsubsetneq;":
+        return 8842, 65024
+    case "varsubsetneqq;":
+        return 10955, 65024
+    case "varsupsetneq;":
+        return 8843, 65024
+    case "varsupsetneqq;":
+        return 10956, 65024
+    case "vartheta;":
+        return 977, 0
+    case "vartriangleleft;":
+        return 8882, 0
+    case "vartriangleright;":
+        return 8883, 0
+    case "vcy;":
+        return 1074, 0
+    case "vdash;":
+        return 8866, 0
+    case "vee;":
+        return 8744, 0
+    case "veebar;":
+        return 8891, 0
+    case "veeeq;":
+        return 8794, 0
+    case "vellip;":
+        return 8942, 0
+    case "verbar;":
+        return 124, 0
+    case "vert;":
+        return 124, 0
+    case "vfr;":
+        return 120115, 0
+    case "vltri;":
+        return 8882, 0
+    case "vnsub;":
+        return 8834, 8402
+    case "vnsup;":
+        return 8835, 8402
+    case "vopf;":
+        return 120167, 0
+    case "vprop;":
+        return 8733, 0
+    case "vrtri;":
+        return 8883, 0
+    case "vscr;":
+        return 120011, 0
+    case "vsubnE;":
+        return 10955, 65024
+    case "vsubne;":
+        return 8842, 65024
+    case "vsupnE;":
+        return 10956, 65024
+    case "vsupne;":
+        return 8843, 65024
+    case "vzigzag;":
+        return 10650, 0
+    }
+    return 0, 0
+}
+
+func ent_L_w(name str) (i64, i64) {
+    switch name {
+    case "wcirc;":
+        return 373, 0
+    case "wedbar;":
+        return 10847, 0
+    case "wedge;":
+        return 8743, 0
+    case "wedgeq;":
+        return 8793, 0
+    case "weierp;":
+        return 8472, 0
+    case "wfr;":
+        return 120116, 0
+    case "wopf;":
+        return 120168, 0
+    case "wp;":
+        return 8472, 0
+    case "wr;":
+        return 8768, 0
+    case "wreath;":
+        return 8768, 0
+    case "wscr;":
+        return 120012, 0
+    }
+    return 0, 0
+}
+
+func ent_L_x(name str) (i64, i64) {
+    switch name {
+    case "xcap;":
+        return 8898, 0
+    case "xcirc;":
+        return 9711, 0
+    case "xcup;":
+        return 8899, 0
+    case "xdtri;":
+        return 9661, 0
+    case "xfr;":
+        return 120117, 0
+    case "xhArr;":
+        return 10234, 0
+    case "xharr;":
+        return 10231, 0
+    case "xi;":
+        return 958, 0
+    case "xlArr;":
+        return 10232, 0
+    case "xlarr;":
+        return 10229, 0
+    case "xmap;":
+        return 10236, 0
+    case "xnis;":
+        return 8955, 0
+    case "xodot;":
+        return 10752, 0
+    case "xopf;":
+        return 120169, 0
+    case "xoplus;":
+        return 10753, 0
+    case "xotime;":
+        return 10754, 0
+    case "xrArr;":
+        return 10233, 0
+    case "xrarr;":
+        return 10230, 0
+    case "xscr;":
+        return 120013, 0
+    case "xsqcup;":
+        return 10758, 0
+    case "xuplus;":
+        return 10756, 0
+    case "xutri;":
+        return 9651, 0
+    case "xvee;":
+        return 8897, 0
+    case "xwedge;":
+        return 8896, 0
+    }
+    return 0, 0
+}
+
+func ent_L_y(name str) (i64, i64) {
+    switch name {
+    case "yacute":
+        return 253, 0
+    case "yacute;":
+        return 253, 0
+    case "yacy;":
+        return 1103, 0
+    case "ycirc;":
+        return 375, 0
+    case "ycy;":
+        return 1099, 0
+    case "yen":
+        return 165, 0
+    case "yen;":
+        return 165, 0
+    case "yfr;":
+        return 120118, 0
+    case "yicy;":
+        return 1111, 0
+    case "yopf;":
+        return 120170, 0
+    case "yscr;":
+        return 120014, 0
+    case "yucy;":
+        return 1102, 0
+    case "yuml":
+        return 255, 0
+    case "yuml;":
+        return 255, 0
+    }
+    return 0, 0
+}
+
+func ent_L_z(name str) (i64, i64) {
+    switch name {
+    case "zacute;":
+        return 378, 0
+    case "zcaron;":
+        return 382, 0
+    case "zcy;":
+        return 1079, 0
+    case "zdot;":
+        return 380, 0
+    case "zeetrf;":
+        return 8488, 0
+    case "zeta;":
+        return 950, 0
+    case "zfr;":
+        return 120119, 0
+    case "zhcy;":
+        return 1078, 0
+    case "zigrarr;":
+        return 8669, 0
+    case "zopf;":
+        return 120171, 0
+    case "zscr;":
+        return 120015, 0
+    case "zwj;":
+        return 8205, 0
+    case "zwnj;":
+        return 8204, 0
+    }
+    return 0, 0
+}
+
+func lookup_entity(name str) (i64, i64) {
+    if len(name) == 0 { return 0, 0 }
+    b := str_byte(name, 0)
+    switch b {
+    case 65:
+        return ent_U_A(name)
+    case 66:
+        return ent_U_B(name)
+    case 67:
+        return ent_U_C(name)
+    case 68:
+        return ent_U_D(name)
+    case 69:
+        return ent_U_E(name)
+    case 70:
+        return ent_U_F(name)
+    case 71:
+        return ent_U_G(name)
+    case 72:
+        return ent_U_H(name)
+    case 73:
+        return ent_U_I(name)
+    case 74:
+        return ent_U_J(name)
+    case 75:
+        return ent_U_K(name)
+    case 76:
+        return ent_U_L(name)
+    case 77:
+        return ent_U_M(name)
+    case 78:
+        return ent_U_N(name)
+    case 79:
+        return ent_U_O(name)
+    case 80:
+        return ent_U_P(name)
+    case 81:
+        return ent_U_Q(name)
+    case 82:
+        return ent_U_R(name)
+    case 83:
+        return ent_U_S(name)
+    case 84:
+        return ent_U_T(name)
+    case 85:
+        return ent_U_U(name)
+    case 86:
+        return ent_U_V(name)
+    case 87:
+        return ent_U_W(name)
+    case 88:
+        return ent_U_X(name)
+    case 89:
+        return ent_U_Y(name)
+    case 90:
+        return ent_U_Z(name)
+    case 97:
+        return ent_L_a(name)
+    case 98:
+        return ent_L_b(name)
+    case 99:
+        return ent_L_c(name)
+    case 100:
+        return ent_L_d(name)
+    case 101:
+        return ent_L_e(name)
+    case 102:
+        return ent_L_f(name)
+    case 103:
+        return ent_L_g(name)
+    case 104:
+        return ent_L_h(name)
+    case 105:
+        return ent_L_i(name)
+    case 106:
+        return ent_L_j(name)
+    case 107:
+        return ent_L_k(name)
+    case 108:
+        return ent_L_l(name)
+    case 109:
+        return ent_L_m(name)
+    case 110:
+        return ent_L_n(name)
+    case 111:
+        return ent_L_o(name)
+    case 112:
+        return ent_L_p(name)
+    case 113:
+        return ent_L_q(name)
+    case 114:
+        return ent_L_r(name)
+    case 115:
+        return ent_L_s(name)
+    case 116:
+        return ent_L_t(name)
+    case 117:
+        return ent_L_u(name)
+    case 118:
+        return ent_L_v(name)
+    case 119:
+        return ent_L_w(name)
+    case 120:
+        return ent_L_x(name)
+    case 121:
+        return ent_L_y(name)
+    case 122:
+        return ent_L_z(name)
+    }
+    return 0, 0
+}
