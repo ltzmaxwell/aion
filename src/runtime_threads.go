@@ -540,6 +540,7 @@ typedef struct {
 #ifdef AION_SANDBOX_MODE
 #define AION_THREAD_STACK ((size_t)4 * 1024 * 1024)
 #define AION_SANDBOX_MAX_THREADS 64
+static int64_t aion_threads_unjoined = 0;
 #else
 #define AION_THREAD_STACK ((size_t)64 * 1024 * 1024)
 #endif
@@ -550,6 +551,7 @@ static void* aion_thread_trampoline(void* raw) {
     if (a->env != NULL && a->dec != NULL) {
         a->dec(a->env);
     }
+    __atomic_fetch_sub(&aion_threads_running, 1, __ATOMIC_RELEASE);
     return NULL;
 }
 
@@ -570,15 +572,14 @@ static int aion_thread_create(pthread_t* tid, void* (*fn)(void*), void* arg) {
 
 static int64_t aion_thread_spawn(int64_t (*fn)(void*), void* env, void (*inc)(void*), void (*dec)(void*)) {
 #ifdef AION_SANDBOX_MODE
-    if (__atomic_add_fetch(&aion_threads_running, 1, __ATOMIC_RELAXED) > AION_SANDBOX_MAX_THREADS) {
-        __atomic_fetch_sub(&aion_threads_running, 1, __ATOMIC_RELAXED);
+    if (__atomic_add_fetch(&aion_threads_unjoined, 1, __ATOMIC_RELAXED) > AION_SANDBOX_MAX_THREADS) {
+        __atomic_fetch_sub(&aion_threads_unjoined, 1, __ATOMIC_RELAXED);
         fprintf(stderr, "sandbox violation: more than %d threads at once\n", AION_SANDBOX_MAX_THREADS);
         exit(98);
     }
     aion_mem_track_add((int64_t)AION_THREAD_STACK + (int64_t)sizeof(AionThreadArg));
-#else
-    __atomic_fetch_add(&aion_threads_running, 1, __ATOMIC_RELAXED);
 #endif
+    __atomic_fetch_add(&aion_threads_running, 1, __ATOMIC_RELAXED);
     AionThreadArg* a = (AionThreadArg*)aion_xmalloc(sizeof(AionThreadArg));
     a->fn = fn;
     a->env = env;
@@ -592,6 +593,7 @@ static int64_t aion_thread_spawn(int64_t (*fn)(void*), void* env, void (*inc)(vo
         free(a);
 #ifdef AION_SANDBOX_MODE
         aion_mem_track_sub((int64_t)AION_THREAD_STACK + (int64_t)sizeof(AionThreadArg));
+        __atomic_fetch_sub(&aion_threads_unjoined, 1, __ATOMIC_RELEASE);
 #endif
         __atomic_fetch_sub(&aion_threads_running, 1, __ATOMIC_RELEASE);
         aion_fail("thread_spawn failed");
@@ -608,8 +610,8 @@ static int64_t aion_thread_join(int64_t handle) {
     free(a);
 #ifdef AION_SANDBOX_MODE
     aion_mem_track_sub((int64_t)AION_THREAD_STACK + (int64_t)sizeof(AionThreadArg));
+    __atomic_fetch_sub(&aion_threads_unjoined, 1, __ATOMIC_RELEASE);
 #endif
-    __atomic_fetch_sub(&aion_threads_running, 1, __ATOMIC_RELEASE);
     return r;
 }
 #endif // !AION_SIM_MODE
