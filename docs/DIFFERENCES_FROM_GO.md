@@ -173,6 +173,10 @@ The same holds for an index: in `xs[i] += f()`, Aion reads `i` before the call, 
 | `bufio.NewReaderSize` / `NewWriterSize` small buffer, exact fill & large `Write` | reader size `< 16` becomes `16`; writer keeps `8`; 16-byte write into 16-byte writer stays buffered (error deferred to `Flush`); 10000-byte write into empty 4096 writer writes directly (`Buffered() == 0`, returns `(0, err)` on failure) | both normalize size `< 16` to `4096`; writer flushes at exact fill (reporting error immediately, `Buffered() == 0`) and chunks a 10000-byte write into 4096-byte flushes (leaving `Buffered() == 1808`, or returning `N == 4096` + error with `Buffered() == 4096` on failure) |
 | `bufio.Scanner` very long lines (> 64 KB) | stops with `bufio.ErrTooLong` at 64 KB by default | no 64 KB token cap |
 
+### `std/html.UnescapeString` on >32-bit numeric character references
+
+`html.UnescapeString("&#4294967361;")` (`2^32 + 65`): Go wraps the 32-bit `rune` accumulator and returns `"A"`; Aion saturates above `0x10FFFF` and returns `U+FFFD` (matching WHATWG HTML5).
+
 ## Same spelling, but the program stops
 
 The message says why. A stop ends the whole program: no `defer` runs, and there is no `recover` (SPEC §4.4).

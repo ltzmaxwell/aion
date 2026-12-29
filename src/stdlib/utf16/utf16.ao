@@ -1,44 +1,45 @@
 package utf16
 
 // Certified zero-GC `std/utf16`: UTF-16 encoding and decoding matching Go's `unicode/utf16`.
+// `AppendRune` takes `mut dst []u16` (O(1) amortized, matching `std/utf8.AppendRune`).
 
 const (
-    REPLACEMENT_CHAR = 0xFFFD
-    MAX_RUNE = 0x10FFFF
-    SURR1 = 0xD800
-    SURR2 = 0xDC00
-    SURR3 = 0xE000
-    SURR_SELF = 0x10000
+    replacement_char = 0xFFFD
+    max_rune = 0x10FFFF
+    surr1 = 0xD800
+    surr2 = 0xDC00
+    surr3 = 0xE000
+    surr_self = 0x10000
 )
 
 func IsSurrogate(r i64) bool {
-    return SURR1 <= r && r < SURR3
+    return surr1 <= r && r < surr3
 }
 
 func DecodeRune(r1 i64, r2 i64) i64
-    ensures result >= 0xFFFD && result <= MAX_RUNE
+    ensures result >= 0xFFFD && result <= 0x10FFFF
 {
-    if SURR1 <= r1 && r1 < SURR2 && SURR2 <= r2 && r2 < SURR3 {
-        return ((r1 - SURR1) * 1024) + (r2 - SURR2) + SURR_SELF
+    if surr1 <= r1 && r1 < surr2 && surr2 <= r2 && r2 < surr3 {
+        return ((r1 - surr1) * 1024) + (r2 - surr2) + surr_self
     }
-    return REPLACEMENT_CHAR
+    return replacement_char
 }
 
 func EncodeRune(r i64) (i64, i64) {
-    if r < SURR_SELF || r > MAX_RUNE {
-        return REPLACEMENT_CHAR, REPLACEMENT_CHAR
+    if r < surr_self || r > max_rune {
+        return replacement_char, replacement_char
     }
-    v := r - SURR_SELF
-    return SURR1 + (v / 1024), SURR2 + (v % 1024)
+    v := r - surr_self
+    return surr1 + (v / 1024), surr2 + (v % 1024)
 }
 
 func RuneLen(r i64) i64
     ensures result == -1 || result == 1 || result == 2
 {
-    if (0 <= r && r < SURR1) || (SURR3 <= r && r < SURR_SELF) {
+    if (0 <= r && r < surr1) || (surr3 <= r && r < surr_self) {
         return 1
     }
-    if SURR_SELF <= r && r <= MAX_RUNE {
+    if surr_self <= r && r <= max_rune {
         return 2
     }
     return -1
@@ -50,37 +51,29 @@ func Encode(s []i64) []u16 {
     for i < len(s)
         invariant i >= 0
     {
-        v := s[i]
-        n := RuneLen(v)
-        if n == 1 {
-            push(mut out, u16(v))
-        } else if n == 2 {
-            r1, r2 := EncodeRune(v)
-            push(mut out, u16(r1))
-            push(mut out, u16(r2))
-        } else {
-            push(mut out, u16(REPLACEMENT_CHAR))
-        }
+        _ = AppendRune(mut out, s[i])
         i++
     }
     return out
 }
 
-func AppendRune(a []u16, r i64) []u16 {
-    var out []u16 = a
+// AppendRune appends the UTF-16 encoding of r in place and returns the number of u16 words written.
+func AppendRune(mut dst []u16, r i64) i64
+    ensures result == 1 || result == 2
+{
     n := RuneLen(r)
     if n == 1 {
-        push(mut out, u16(r))
-        return out
+        push(mut dst, u16(r))
+        return 1
     }
     if n == 2 {
         r1, r2 := EncodeRune(r)
-        push(mut out, u16(r1))
-        push(mut out, u16(r2))
-        return out
+        push(mut dst, u16(r1))
+        push(mut dst, u16(r2))
+        return 2
     }
-    push(mut out, u16(REPLACEMENT_CHAR))
-    return out
+    push(mut dst, u16(replacement_char))
+    return 1
 }
 
 func Decode(s []u16) []i64 {
@@ -90,13 +83,13 @@ func Decode(s []u16) []i64 {
         invariant i >= 0
     {
         r := i64(s[i])
-        if r < SURR1 || SURR3 <= r {
+        if r < surr1 || surr3 <= r {
             push(mut out, r)
-        } else if SURR1 <= r && r < SURR2 && i + 1 < len(s) && SURR2 <= i64(s[i + 1]) && i64(s[i + 1]) < SURR3 {
+        } else if surr1 <= r && r < surr2 && i + 1 < len(s) && surr2 <= i64(s[i + 1]) && i64(s[i + 1]) < surr3 {
             push(mut out, DecodeRune(r, i64(s[i + 1])))
             i++
         } else {
-            push(mut out, REPLACEMENT_CHAR)
+            push(mut out, replacement_char)
         }
         i++
     }

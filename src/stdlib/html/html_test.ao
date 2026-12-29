@@ -1,6 +1,7 @@
 package html
 
 // Adapted from Go 1.26.5 src/html/escape_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+// Ported: TestUnescape, TestUnescapeEscape, TestEntityLength (prefix-limit check; Go's in-place buffer length check is N/A since Aion writes to a fresh buffer).
 
 type html_case struct {
     inp str
@@ -33,6 +34,10 @@ func test_go_html_unescape() {
         html_case{inp: "&not;it", want: "¬it"},
         html_case{inp: "&notin;", want: "∉"},
         html_case{inp: "&#x1F600;", want: "\U0001F600"},
+        // 6-letter semicolon-less prefix match (guards longest_no_semi == 6; TestEntityLength)
+        html_case{inp: "&frac12x", want: "½x"},
+        // Aion differs from Go: >0x10FFFF clamps to U+FFFD per HTML5 (Go wraps int32 rune: 2^32+65 -> "A"; docs/DIFFERENCES_FROM_GO.md)
+        html_case{inp: "&#4294967361;", want: "\uFFFD"},
     }
     for _, tc := range cases {
         got := UnescapeString(tc.inp)
