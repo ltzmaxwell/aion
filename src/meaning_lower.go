@@ -53,12 +53,12 @@ func checkAndLowerEx(f *File, strictCaps bool) *Diagnostic {
 
 // checkAndLower checks f with the default strict-caps rule and lowers shared meaning.
 func checkAndLower(f *File) *Diagnostic {
-	return checkAndLowerEx(f, strictCapsFlag || f.Sandbox != nil || hasOSMain(f))
+	return checkAndLowerEx(f, f.cfg().StrictCaps || f.Sandbox != nil || hasOSMain(f))
 }
 
 // checkAndLowerCaps checks f in strict-caps mode when requested and lowers shared meaning.
 func checkAndLowerCaps(f *File, strict bool) *Diagnostic {
-	return checkAndLowerEx(f, strict || strictCapsFlag || f.Sandbox != nil || hasOSMain(f))
+	return checkAndLowerEx(f, strict || f.cfg().StrictCaps || f.Sandbox != nil || hasOSMain(f))
 }
 
 type mlVar struct {

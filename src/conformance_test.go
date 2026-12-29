@@ -139,20 +139,16 @@ func buildPkgDemoCert(t *testing.T) string {
 
 func compileAndRunConformance(t *testing.T, srcPath string, depCerts []string, strict, noOpt bool, ccWrapper string) (string, error, *Unit, []Obligation) {
 	t.Helper()
-	origStrict := strictCapsFlag
-	origNoOpt := noProofOptFlag
-	origNoCache := noCacheFlag
+	return compileAndRunConformanceCfg(t, srcPath, depCerts, CompilerConfig{StrictCaps: strict, NoProofOpt: noOpt, NoCache: true}, ccWrapper)
+}
+
+func compileAndRunConformanceCfg(t *testing.T, srcPath string, depCerts []string, cfg CompilerConfig, ccWrapper string) (string, error, *Unit, []Obligation) {
+	t.Helper()
 	origCC := os.Getenv("CC")
-	strictCapsFlag = strict
-	noProofOptFlag = noOpt
-	noCacheFlag = true
 	if ccWrapper != "" {
 		_ = os.Setenv("CC", ccWrapper)
 	}
 	defer func() {
-		strictCapsFlag = origStrict
-		noProofOptFlag = origNoOpt
-		noCacheFlag = origNoCache
 		if ccWrapper != "" {
 			if origCC == "" {
 				_ = os.Unsetenv("CC")
@@ -166,6 +162,7 @@ func compileAndRunConformance(t *testing.T, srcPath string, depCerts []string, s
 	if err != nil || d != nil {
 		t.Fatalf("loadUnit(%s): err=%v diag=%+v", srcPath, err, d)
 	}
+	u.File.setCfg(cfg)
 	if cd := checkFile(u.File); cd != nil {
 		t.Fatalf("checkFile(%s): %+v", srcPath, cd)
 	}
@@ -175,7 +172,7 @@ func compileAndRunConformance(t *testing.T, srcPath string, depCerts []string, s
 	}
 	binPath := filepath.Join(t.TempDir(), "conf_bin")
 	if berr := buildNative(u.File, binPath, nil); berr != nil {
-		t.Fatalf("buildNative(%s, noOpt=%v, san=%v): %v", srcPath, noOpt, ccWrapper != "", berr)
+		t.Fatalf("buildNative(%s, noOpt=%v, san=%v): %v", srcPath, cfg.NoProofOpt, ccWrapper != "", berr)
 	}
 	cmd := exec.Command(binPath)
 	if ccWrapper != "" {
@@ -314,10 +311,6 @@ func TestSpecConformanceCompileFail(t *testing.T) {
 	for _, tc := range conformanceCompileFailCases {
 		tc := tc
 		t.Run(tc.section+"_"+tc.file, func(t *testing.T) {
-			origStrict := strictCapsFlag
-			strictCapsFlag = tc.strictCaps
-			defer func() { strictCapsFlag = origStrict }()
-
 			srcPath := filepath.Join("..", "eval", "conformance", tc.file)
 			var deps []string
 			if tc.needsDep {
@@ -329,6 +322,7 @@ func TestSpecConformanceCompileFail(t *testing.T) {
 				t.Fatalf("unexpected io error on %s: %v", tc.file, err)
 			}
 			if d == nil {
+				u.File.setCfg(CompilerConfig{StrictCaps: tc.strictCaps})
 				d = checkFile(u.File)
 			}
 			if d == nil {

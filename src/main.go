@@ -429,6 +429,8 @@ func main() {
 	}
 	vpCfg := defaultViperConfig()
 	var pos []string
+	var cfg CompilerConfig
+	trCfg := defaultTestRunConfig()
 
 	noAutoCerts := false
 	args := os.Args[2:]
@@ -445,39 +447,39 @@ func main() {
 		case "-v", "--verbose":
 			verbose = true
 		case "--atomic-rc":
-			forceAtomicRC = true
+			cfg.ForceAtomicRC = true
 		case "--strict-caps":
-			strictCapsFlag = true
+			cfg.StrictCaps = true
 		case "--proof-opt":
-			noProofOptFlag = false
+			cfg.NoProofOpt = false
 		case "--no-proof-opt":
-			noProofOptFlag = true
+			cfg.NoProofOpt = true
 		case "--report-elided":
-			reportElidedFlag = true
+			cfg.ReportElided = true
 		case "--stats":
-			showStatsFlag = true
+			trCfg.Stats = true
 		case "--rc-stats":
-			rcStatsFlag = true
+			cfg.RCStats = true
 		case "-g", "--debug":
-			debugInfoFlag = true
+			cfg.DebugInfo = true
 		case "--dev":
-			devBuildFlag = true
+			cfg.DevBuild = true
 		case "--release":
-			devBuildFlag = false
-			testReleaseFlag = true
+			cfg.DevBuild = false
+			trCfg.Release = true
 		case "-j", "--jobs":
 			if i+1 < len(args) {
 				i++
 				if n, err := strconv.Atoi(args[i]); err == nil && n > 0 {
-					testJobsFlag = n
+					trCfg.Jobs = n
 				}
 			}
 		case "--no-cache":
-			noCacheFlag = true
+			cfg.NoCache = true
 		case "--no-auto-certs":
 			noAutoCerts = true
 		case "--target=metal":
-			targetMetalFlag = true
+			cfg.TargetMetal = true
 		case "-o":
 			if i+1 < len(args) {
 				i++
@@ -528,7 +530,7 @@ func main() {
 		case "--viper":
 			vpCfg.Enabled = true
 		case "--viper-opt":
-			viperOptFlag = true
+			cfg.ViperOpt = true
 			vpCfg.OptElide = true
 			vpCfg.Enabled = true
 		case "--gnoprove-fn":
@@ -725,7 +727,8 @@ func main() {
 		trust.PubKey = pk
 	}
 	if cmd == "test" {
-		os.Exit(runTestsWith(pos, depCerts, cSources, verbose, asJSON, &vpCfg, trust.PubKey))
+		trCfg.Compiler = cfg
+		os.Exit(runTestsWithConfig(pos, depCerts, cSources, verbose, asJSON, &vpCfg, trust.PubKey, trCfg))
 	}
 	if len(pos) > 0 {
 		filePath = pos[0]
@@ -735,7 +738,7 @@ func main() {
 		os.Exit(2)
 	}
 	if mod, ok := findAionMod(filePath); ok && mod.StrictCaps {
-		strictCapsFlag = true
+		cfg.StrictCaps = true
 	}
 
 	cleanupDeps := func() {}
@@ -748,7 +751,7 @@ func main() {
 		if autoMod {
 			cacheDir = filepath.Join(mod.Root, ".aion", "certs")
 		}
-		proveCtx := context.Background()
+		proveCtx := withNoCache(context.Background(), cfg.NoCache)
 		if cmd != "run" && len(depCerts) == 0 && !autoMod {
 			proveCtx = context.WithValue(proveCtx, stdOnlyKey{}, true) // other packages need a certificate or a module
 		}
@@ -778,15 +781,16 @@ func main() {
 
 	tCheckStart := time.Now()
 	f := u.File
+	f.setCfg(cfg)
 	f.readImported = cmd == "emit-gno"
 	if diag := checkAndLower(f); diag != nil {
 		printDiagnostic(*diag, asJSON)
 		os.Exit(1)
 	}
 
-	needElisions := cmd == "run" || cmd == "build" || cmd == "port-eval" || reportElidedFlag || viperOptFlag
+	needElisions := cmd == "run" || cmd == "build" || cmd == "port-eval" || cfg.ReportElided || cfg.ViperOpt
 	var incStore *IncStore
-	if !needElisions && !noCacheFlag {
+	if !needElisions && !cfg.NoCache {
 		incStore = openIncStore(filePath)
 	}
 	obs, proveStats, diag := proveFileCtxWithCache(context.Background(), f, incStore, needElisions)
@@ -798,7 +802,7 @@ func main() {
 		printDiagnostic(*diag, asJSON)
 		os.Exit(1)
 	}
-	if showStatsFlag && cmd == "check" {
+	if trCfg.Stats && cmd == "check" {
 		fmt.Fprintf(os.Stderr, "stats: prove_hits=%d prove_misses=%d elapsed=%.1fms\n",
 			proveStats.Hits, proveStats.Misses, float64(time.Since(tCheckStart).Microseconds())/1000.0)
 	}
@@ -854,7 +858,7 @@ func main() {
 				obs = applyTier2Discharge(obs, info.VerifiedFns, "viper-"+info.Backend, vpObs)
 				dischargeNopanic(f, obs, emitted, info)
 				removed = removedByBuiltin(f, obs, info)
-				if viperOptFlag {
+				if cfg.ViperOpt {
 					mergeViperElisions(f, emitted, info)
 				}
 			} else {
@@ -980,7 +984,7 @@ func main() {
 				}
 			}
 		}
-		if reportElidedFlag && f.Elisions != nil {
+		if cfg.ReportElided && f.Elisions != nil {
 			stats := f.Elisions.SummaryStats()
 			if _, ok := funcMapHasMain(f); ok {
 				if _, err := genC(f); err == nil {
@@ -1033,7 +1037,7 @@ func main() {
 			}, asJSON)
 			os.Exit(1)
 		}
-		if viperOptFlag {
+		if cfg.ViperOpt {
 			_, info, emitted, vpDiag := runViperVerify(f, vpCfg)
 			if vpDiag != nil {
 				printDiagnostic(*vpDiag, asJSON)
@@ -1052,7 +1056,7 @@ func main() {
 			printDiagnostic(buildDiagnostic(f, err), asJSON)
 			os.Exit(1)
 		}
-		if reportElidedFlag && f.Elisions != nil {
+		if cfg.ReportElided && f.Elisions != nil {
 			fmt.Fprintln(os.Stderr, formatElisionReport(f.Elisions.Stats, asJSON))
 		}
 		c := exec.Command(tmpBin, runArgs...)
@@ -1081,7 +1085,7 @@ func main() {
 			}, asJSON)
 			os.Exit(1)
 		}
-		if viperOptFlag {
+		if cfg.ViperOpt {
 			_, info, emitted, vpDiag := runViperVerify(f, vpCfg)
 			if vpDiag != nil {
 				printDiagnostic(*vpDiag, asJSON)
@@ -1093,7 +1097,7 @@ func main() {
 			printDiagnostic(buildDiagnostic(f, err), asJSON)
 			os.Exit(1)
 		}
-		if reportElidedFlag && f.Elisions != nil {
+		if cfg.ReportElided && f.Elisions != nil {
 			fmt.Println(formatElisionReport(f.Elisions.Stats, asJSON))
 		}
 		os.Exit(0)

@@ -952,7 +952,7 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 			return cd, nil
 		}
 		var depStore *IncStore
-		if pol == nil && !noCacheFlag {
+		if pol == nil && !ctxNoCache(ctx) {
 			depStore = openIncStore(depDir)
 		}
 		obs, _, pd := proveFileCtxWithCache(ctx, du.File, depStore, false)

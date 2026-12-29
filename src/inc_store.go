@@ -78,7 +78,11 @@ type IncStore struct {
 }
 
 func openIncStore(hintPath string) *IncStore {
-	if noCacheFlag {
+	return openIncStoreWithCache(hintPath, true)
+}
+
+func openIncStoreWithCache(hintPath string, enabled bool) *IncStore {
+	if !enabled {
 		return nil
 	}
 	root := resolveCacheRoot(hintPath)
@@ -319,7 +323,7 @@ func ccVersion(cc string) string {
 }
 
 func ensureRuntimePCH(ctx context.Context, cc string, flags []string, prelude string, cacheRoot string) (string, error) {
-	if noCacheFlag || cacheRoot == "" || prelude == "" {
+	if cacheRoot == "" || prelude == "" {
 		return "", nil
 	}
 	baseCC := filepath.Base(cc)

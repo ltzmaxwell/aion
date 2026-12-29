@@ -34,6 +34,7 @@ type File struct {
 	// Sandbox is the policy this unit is checked and built under (nil outside sandbox mode).
 	// It travels with the unit so concurrent checks never share a mutable global.
 	Sandbox      *SandboxPolicy
+	Config       *CompilerConfig      // per-invocation compiler/prover/codegen flags (nil = defaults)
 	preludeUses  map[string]bool      // built-in types that imported packages use
 	errVars      map[Stmt][]errVar    // variables that hold an error, by their declaration
 	copyNames    map[string]TypeRef   // a copy of a generic type -> the type as the source writes it

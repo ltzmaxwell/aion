@@ -31,7 +31,6 @@ type varInfo struct {
 	isKnownSendFn   bool
 }
 
-var strictCapsFlag bool
 
 type Checker struct {
 	unit                *File

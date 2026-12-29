@@ -1410,7 +1410,7 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 	var viperFnKeys map[string]string
 	var viperCachedFns []string
 	solveSrc := vprSrc
-	if cfg.Incremental && !noCacheFlag && !cfg.WantCounterexample && len(emitted.EmittedFns) > 0 {
+	if cfg.Incremental && !f.cfg().NoCache && !cfg.WantCounterexample && len(emitted.EmittedFns) > 0 {
 		viperStore = openIncStore(f.Path)
 		if viperStore != nil {
 			dg := buildDefGraph(f)

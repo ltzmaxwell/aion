@@ -349,6 +349,7 @@ type CheckNode struct {
 	CondExpr    Expr
 	MsgExpr     Expr
 	State       elisionState
+	owner       *Meaning
 }
 
 // Mark records one prover path's verdict; any unproven path sticks as unsafe.
@@ -375,7 +376,7 @@ func (c *CheckNode) MarkProven() {
 
 // IsProven reports whether this exact check node may be elided from generated C.
 func (c *CheckNode) IsProven() bool {
-	return c != nil && !noProofOptFlag && c.State == elisionProven
+	return c != nil && (c.owner == nil || !c.owner.isNoProofOpt()) && c.State == elisionProven
 }
 
 // ArithMeaning makes arithmetic width, overflow mode, div/mod edge rules, and checks explicit.
@@ -530,8 +531,13 @@ func newMeaning(f *File) *Meaning {
 	}
 }
 
+func (m *Meaning) isNoProofOpt() bool {
+	return m != nil && m.File != nil && m.File.cfg().NoProofOpt
+}
+
 func (m *Meaning) addCheck(c *CheckNode) *CheckNode {
 	c.ID = CheckID(len(m.AllChecks) + 1)
+	c.owner = m
 	m.AllChecks = append(m.AllChecks, c)
 	m.ByID[c.ID] = c
 	if c.Origin != nil {
@@ -609,7 +615,7 @@ func (m *Meaning) CommitMarks(marks map[CheckID]elisionState) {
 // SummaryStats computes check-removal counts directly from lowered CheckNodes.
 func (m *Meaning) SummaryStats() ProofElisionStats {
 	var s ProofElisionStats
-	if m == nil || noProofOptFlag {
+	if m == nil || m.isNoProofOpt() {
 		return s
 	}
 	for _, im := range m.Indexes {

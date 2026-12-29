@@ -802,6 +802,7 @@ type cgen struct {
 	mainPath, root string            // main source file; folder its traces are relative to
 	traceFiles     map[string]string // absolute source path -> name in traces
 	sandbox        *SandboxPolicy    // the unit's sandbox policy, nil outside sandbox mode
+	cfg            CompilerConfig    // per-invocation compiler/codegen flags
 	structs        map[string]*StructDecl
 	keyCmps        map[string]bool // structs with a written key order, see keyCmp
 	eqs            map[string]bool // structs with a written `==`, see structEq
@@ -913,8 +914,9 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 	if err != nil {
 		return err
 	}
+	cfg := f.cfg()
 	flags := []string{"-O2", "-std=c11", "-ffp-contract=off"}
-	if debugInfoFlag {
+	if cfg.DebugInfo {
 		flags = []string{"-g", "-O0", "-std=c11", "-ffp-contract=off"}
 	} else if devBuildFor(f) {
 		flags = []string{"-O0", "-std=c11", "-ffp-contract=off"}
@@ -926,7 +928,7 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 	if runtime.GOOS != "darwin" {
 		linkFlags = append(linkFlags, "-lm", "-lpthread")
 	}
-	useMetal := runtime.GOOS == "darwin" && targetMetalFlag
+	useMetal := runtime.GOOS == "darwin" && cfg.TargetMetal
 	if runtime.GOOS == "darwin" && (strings.Contains(body, "aion_cap_gpu_") || useMetal) {
 		flags = append(flags, "-DAION_USE_ACCELERATE=1")
 		linkFlags = append(linkFlags, "-framework", "Accelerate")
@@ -942,7 +944,7 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 		hintPath = f.Path
 	}
 	storeRoot := ""
-	if !noCacheFlag && !debugInfoFlag && !rcStatsFlag && (f == nil || f.Sandbox == nil) {
+	if !cfg.NoCache && !cfg.DebugInfo && !cfg.RCStats && (f == nil || f.Sandbox == nil) {
 		storeRoot = resolveCacheRoot(hintPath)
 	}
 
@@ -974,6 +976,7 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 		}
 		h.Write([]byte(strings.Join(flags, " ") + "\x00"))
 		h.Write([]byte(strings.Join(linkFlags, " ") + "\x00"))
+		h.Write([]byte(cfg.CacheSalt() + "\x00"))
 		h.Write([]byte(src))
 		key := hex.EncodeToString(h.Sum(nil))[:24]
 		cachePath = filepath.Join(cacheRoot, key+".bin")
@@ -1020,7 +1023,7 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 		extraObjs = append(extraObjs, tmpO)
 	}
 
-	if debugInfoFlag && runtime.GOOS == "darwin" {
+	if cfg.DebugInfo && runtime.GOOS == "darwin" {
 		// On macOS, DWARF lives in .o files until dsymutil collects them into <outBin>.dSYM.
 		// Compile to an explicit .o inside ccTmpDir, link, and run dsymutil before cleanup.
 		tmpO := filepath.Join(ccTmpDir, "prog.o")
@@ -1064,19 +1067,12 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 	return nil
 }
 
-var forceAtomicRC bool
-var debugInfoFlag bool
-var rcStatsFlag bool
-var devBuildFlag bool
-var noCacheFlag bool
-var targetMetalFlag bool
-
 // devBuildFor says whether f is built with -O0: its sandbox policy decides, else --dev.
 func devBuildFor(f *File) bool {
 	if f != nil && f.Sandbox != nil {
 		return f.Sandbox.DevBuild
 	}
-	return devBuildFlag
+	return f.cfg().DevBuild
 }
 
 func usesConcurrency(f *File, reach map[string]bool) bool {
@@ -1124,6 +1120,7 @@ func genCSplit(f *File) (string, string, error) {
 	if f.Elisions != nil {
 		f.Elisions.Stats = ProofElisionStats{NotConfirmed: m.notConfirmed()}
 	}
+	cfg := f.cfg()
 	g := &cgen{
 		structs:  make(map[string]*StructDecl),
 		enums:    make(map[string]*EnumDecl),
@@ -1134,6 +1131,7 @@ func genCSplit(f *File) (string, string, error) {
 		mainPath: f.Path,
 		rules:    rulesOf(f),
 		sandbox:  f.Sandbox,
+		cfg:      cfg,
 	}
 	var concreteStructs []*StructDecl
 	for _, sd := range f.Structs {
@@ -1164,12 +1162,12 @@ func genCSplit(f *File) (string, string, error) {
 	customMaps, customChans, customMutexes, customSlices, fnSigs, closures, fnWraps := g.collectMapsAndClosures(f, reach)
 
 	var head bytes.Buffer
-	if simModeFlag {
+	if cfg.SimMode {
 		head.WriteString("#define AION_SIM_MODE 1\n")
-	} else if !forceAtomicRC && !usesConcurrency(f, reach) && len(customChans) == 0 && len(customMutexes) == 0 {
+	} else if !cfg.ForceAtomicRC && !usesConcurrency(f, reach) && len(customChans) == 0 && len(customMutexes) == 0 {
 		head.WriteString("#define AION_SINGLE_THREADED 1\n")
 	}
-	if rcStatsFlag {
+	if cfg.RCStats {
 		head.WriteString("#define AION_RC_STATS 1\n")
 	}
 	if g.sandbox != nil {
@@ -1195,7 +1193,7 @@ func genCSplit(f *File) (string, string, error) {
 	if g.sandbox != nil {
 		head.WriteString(aionCSandboxOSRuntime)
 	}
-	if simModeFlag {
+	if cfg.SimMode {
 		head.WriteString(aionCSimRuntime)
 	}
 
@@ -1367,7 +1365,7 @@ func genCSplit(f *File) (string, string, error) {
 	}
 	simInitCall := ""
 	simShutdownCall := ""
-	if simModeFlag {
+	if cfg.SimMode {
 		simInitCall = "    sim_init();\n"
 		simShutdownCall = "    sim_shutdown();\n"
 	} else if g.sandbox != nil {
@@ -1393,7 +1391,7 @@ func genCSplit(f *File) (string, string, error) {
 `, simInitCall, mainCall, simShutdownCall)
 	tailBytes := slices.Insert(out.Bytes(), eqAt, g.eqFns.Bytes()...)
 	needCrypto := bytes.Contains(tailBytes, []byte("aion_ed25519_")) || bytes.Contains(tailBytes, []byte("aion_csprng_bytes"))
-	needGPU := targetMetalFlag || bytes.Contains(tailBytes, []byte("aion_cap_gpu_")) || bytes.Contains(tailBytes, []byte("aion_cap_os_gpu("))
+	needGPU := cfg.TargetMetal || bytes.Contains(tailBytes, []byte("aion_cap_gpu_")) || bytes.Contains(tailBytes, []byte("aion_cap_os_gpu("))
 	needSimd := bytes.Contains(tailBytes, []byte("aion_simd_")) || bytes.Contains(tailBytes, []byte("AionU8x")) || bytes.Contains(tailBytes, []byte("AionF32x4")) || bytes.Contains(tailBytes, []byte("AionI32x4"))
 	if needCrypto {
 		head.WriteString(aionCCryptoRuntime)
@@ -2560,7 +2558,7 @@ func (g *cgen) mainRoot() string {
 }
 
 func (g *cgen) emitLineDirective(buf *bytes.Buffer, file string, line int) {
-	if debugInfoFlag && file != "" && line > 0 {
+	if g.cfg.DebugInfo && file != "" && line > 0 {
 		fmt.Fprintf(buf, "#line %d %s\n", line, cStrLit(file))
 	}
 }
