@@ -108,37 +108,45 @@ func (b mut BufReader) compact() {
     }
 }
 
+const max_empty_reads = 100
+
 func (b mut BufReader) fill() Result[Unit, errors.Error] {
     if b.eof {
         return Result[Unit, errors.Error].Err(errors.EOF())
     }
     if errors.IsErr(b.last_err) {
-        return Result[Unit, errors.Error].Err(b.last_err)
+        err := b.last_err
+        b.last_err = errors.OK()
+        return Result[Unit, errors.Error].Err(err)
     }
     if b.r > 0 && b.r >= len(b.buf) {
         b.buf = make([]u8, 0)
         b.r = 0
     }
     rd := b.rd
-    res := rd.Read(b.buf_size)
-    var i i64 = 0
-    for i < len(res.Data) {
-        push(mut b.buf, res.Data[i])
-        i++
+    var tries i64 = 0
+    for tries < max_empty_reads
+        invariant tries >= 0 && tries <= max_empty_reads
+    {
+        res := rd.Read(b.buf_size)
+        var i i64 = 0
+        for i < len(res.Data) {
+            push(mut b.buf, res.Data[i])
+            i++
+        }
+        if errors.IsEOF(res.Err) {
+            b.eof = true
+            return Result[Unit, errors.Error].Err(errors.EOF())
+        }
+        if errors.IsErr(res.Err) {
+            return Result[Unit, errors.Error].Err(res.Err)
+        }
+        if len(res.Data) > 0 {
+            return Result[Unit, errors.Error].Ok(Unit{})
+        }
+        tries++
     }
-    if errors.IsEOF(res.Err) {
-        b.eof = true
-        return Result[Unit, errors.Error].Err(errors.EOF())
-    }
-    if errors.IsErr(res.Err) {
-        b.last_err = res.Err
-        return Result[Unit, errors.Error].Err(res.Err)
-    }
-    if len(res.Data) == 0 {
-        b.eof = true
-        return Result[Unit, errors.Error].Err(errors.EOF())
-    }
-    return Result[Unit, errors.Error].Ok(Unit{})
+    return Result[Unit, errors.Error].Err(errors.Invalid("multiple Read calls return no data or error"))
 }
 
 func (b mut BufReader) Read(max_bytes i64) io.ReadResult {

@@ -38,9 +38,10 @@ To compare old and new behaviour, keep the old compiler beside the new one and r
 | `slices.BinarySearchBy(xs, cmp)` with duplicate matching elements | returned whichever midpoint matched first | returns the first (lowest) matching index, as Go's `slices.BinarySearchFunc` does |
 | `bufio.Scanner.Scan()` (`SCAN_LINES`) on a final line ending in `\r` with no `\n` | kept the trailing `\r` | strips the trailing `\r`, matching Go's `bufio.ScanLines` |
 | `bufio.Scanner.Scan()` (`SCAN_WORDS`) on Unicode whitespace (such as U+0085, U+00A0) | split only on ASCII whitespace | splits on `unicode.IsSpace`, matching Go's `bufio.ScanWords` |
-| `io.CopyN(dst, src, n)` when `src` has fewer than `n` bytes | returned `Ok(written)` | returns `Err(errors.EOF())` (without the partial count; use `io.Copy(dst, io.NewLimitReader(src, n))` or a counting writer if you need the count); when `n` bytes arrive together with a reader error, returns `Ok(n)`; `LimitReader.Read` clamps oversized underlying reads to the remaining limit |
+| `bufio.BufReader.fill()`, `io.ReadAll`, `io.Copy`/`CopyN` on empty `(0, OK)` reads and transient `BufReader` errors | treated empty `(0, OK)` read as EOF; `BufReader` kept non-EOF errors permanently | retries up to 100 empty `(0, OK)` reads before returning a no-progress error, and clears transient non-EOF `BufReader` errors after delivery |
+| `io.TeeReader.Read` on writer error and `io.CopyN` on short/faulty writes | `TeeReader` returned all read bytes on write failure; `CopyN` returned `Ok(written)` on short input | `TeeReader` returns only the `wr.N` bytes written; `CopyN` returns `Err(errors.EOF())` on short input (use `io.Copy` + `NewLimitReader` if you need the count), succeeds with `Ok(n)` when `n` bytes arrive with a reader error, rejects `wr.N < 0` or `wr.N > len(data)`, and `LimitReader.Read` clamps oversized underlying reads |
 | `url.PathEscape(s)` on `/`, `,`, or `;` | left `/`, `,`, and `;` unescaped | escapes them (`%2F`, `%2C`, `%3B`), matching Go's `net/url.PathEscape`; escape each path segment separately instead of passing a whole slash-separated path |
-| `url.ParseQuery(raw)` containing a raw `;` | kept `;` inside a value | returns `Err(errors.Invalid(...))`, matching Go's `net/url.ParseQuery` |
+| `url.ParseQuery(raw)` containing a raw `;` | kept `;` inside a value | returns `Err(errors.Invalid(...))` (without returning partial good pairs; see `docs/DIFFERENCES_FROM_GO.md`) |
 
 A struct rule may be broken between two field writes. It is tested when the value is next used as a whole (SPEC §7.1).
 

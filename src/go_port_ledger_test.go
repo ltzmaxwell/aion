@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -194,6 +195,10 @@ func TestStdlibDifferencesGoSide(t *testing.T) {
 	if err != nil || q.Get("a") != "1" {
 		t.Errorf("Go url.ParseQuery repeated: got %q err=%v", q.Get("a"), err)
 	}
+	q2, err := url.ParseQuery("a=1&b=2;c=3")
+	if err == nil || q2.Get("a") != "1" {
+		t.Errorf("Go url.ParseQuery partial on bad pair: a=%q err=%v", q2.Get("a"), err)
+	}
 
 	// 9. strconv overflow claims (Atoi, ParseInt Max/Min, ParseFloat).
 	iv, err := strconv.Atoi("9223372036854775808")
@@ -261,5 +266,96 @@ func TestStdlibDifferencesGoSide(t *testing.T) {
 	sc := bufio.NewScanner(strings.NewReader(strings.Repeat("a", 70000)))
 	if sc.Scan() || !errors.Is(sc.Err(), bufio.ErrTooLong) {
 		t.Errorf("Go bufio.Scanner > 64KB: err=%v", sc.Err())
+	}
+	// bufio.NewReaderSize(r, 8) uses minReadBufferSize=16 (not 4096) in Go.
+	rdSmall := bufio.NewReaderSize(strings.NewReader("0123456789abcdefghij"), 8)
+	_, _ = rdSmall.ReadByte()
+	if rdSmall.Buffered() != 15 {
+		t.Errorf("Go bufio.NewReaderSize(8): buffered=%d want 15", rdSmall.Buffered())
+	}
+	// bufio.Reader.ReadString on non-EOF error returns partial bytes + error in Go.
+	errBoom := errors.New("boom")
+	rdErr := bufio.NewReader(&errAfterReader{data: "abc", err: errBoom})
+	gotLine, gotErr := rdErr.ReadString('\n')
+	if gotLine != "abc" || !errors.Is(gotErr, errBoom) {
+		t.Errorf("Go bufio.ReadString non-EOF err: line=%q err=%v", gotLine, gotErr)
+	}
+}
+
+type errAfterReader struct {
+	data string
+	sent bool
+	err  error
+}
+
+func (r *errAfterReader) Read(p []byte) (int, error) {
+	if !r.sent {
+		r.sent = true
+		n := copy(p, r.data)
+		return n, nil
+	}
+	return 0, r.err
+}
+
+// TestGoPortInventoryCoversAllGoTests verifies every Test* function in all 31
+// Go 1.26.5 test files cited in docs/GO_PORT_LEDGER.md is listed in docs/GO_PORT_TESTS_INVENTORY.md.
+func TestGoPortInventoryCoversAllGoTests(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../docs/GO_PORT_TESTS_INVENTORY.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]bool{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if !strings.HasPrefix(line, "| `std/") {
+			continue
+		}
+		cols := strings.Split(line, "|")
+		if len(cols) < 6 {
+			continue
+		}
+		goFile := strings.Trim(strings.TrimSpace(cols[2]), "`")
+		fn := strings.Trim(strings.TrimSpace(cols[3]), "`")
+		listed[goFile+":"+fn] = true
+	}
+	goFiles := []string{
+		"strings/strings_test.go",
+		"internal/strconv/atob_test.go", "internal/strconv/atoi_test.go", "internal/strconv/itoa_test.go",
+		"internal/strconv/atof_test.go", "internal/strconv/ftoa_test.go", "strconv/quote_test.go",
+		"unicode/utf8/utf8_test.go",
+		"unicode/digit_test.go", "unicode/letter_test.go", "unicode/graphic_test.go",
+		"path/path_test.go", "path/match_test.go",
+		"sort/sort_test.go", "sort/search_test.go",
+		"slices/slices_test.go", "slices/sort_test.go",
+		"maps/maps_test.go",
+		"bytes/bytes_test.go", "bytes/buffer_test.go",
+		"encoding/base64/base64_test.go",
+		"encoding/hex/hex_test.go",
+		"net/url/url_test.go",
+		"math/all_test.go",
+		"io/io_test.go", "io/multi_test.go",
+		"bufio/bufio_test.go", "bufio/scan_test.go",
+		"regexp/all_test.go", "regexp/find_test.go",
+		"encoding/json/scanner_test.go", "encoding/json/decode_test.go",
+	}
+	reTest := regexp.MustCompile(`(?m)^func (Test[A-Za-z0-9_]+)\(`)
+	missing := 0
+	for _, gf := range goFiles {
+		b, rerr := os.ReadFile(filepath.Join(runtime.GOROOT(), "src", filepath.FromSlash(gf)))
+		if rerr != nil {
+			t.Fatalf("read Go stdlib test %s: %v", gf, rerr)
+		}
+		for _, m := range reTest.FindAllStringSubmatch(string(b), -1) {
+			key := "src/" + gf + ":" + m[1]
+			if !listed[key] {
+				if missing < 10 {
+					t.Errorf("unlisted Go test in docs/GO_PORT_TESTS_INVENTORY.md: %s", key)
+				}
+				missing++
+			}
+		}
+	}
+	if missing > 0 {
+		t.Fatalf("%d Go Test* functions missing from docs/GO_PORT_TESTS_INVENTORY.md", missing)
 	}
 }

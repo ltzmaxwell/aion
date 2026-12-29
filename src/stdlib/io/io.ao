@@ -188,22 +188,35 @@ func (t mut TeeReader) Read(max_bytes i64) ReadResult {
         dst := t.w
         wr := dst.Write(res.Data)
         if errors.IsErr(wr.Err) {
-            return ReadResult{Data: res.Data, Err: wr.Err}
+            var n i64 = wr.N
+            if n < 0 {
+                n = 0
+            }
+            if n > len(res.Data) {
+                n = len(res.Data)
+            }
+            return ReadResult{Data: res.Data[0:n], Err: wr.Err}
         }
     }
     return res
 }
 
+const max_empty_reads = 100
+
 // ReadAll reads from r until EOF and returns the accumulated bytes.
 func ReadAll(r Reader) Result[[]u8, errors.Error] {
     var out []u8 = make([]u8, 0)
+    var empty_reads i64 = 0
     for true {
         res := r.Read(DEFAULT_CHUNK_SIZE)
-        if len(res.Data) <= 9223372036854775807 {
-            var i i64 = 0
-            for i < len(res.Data) {
-                push(mut out, res.Data[i])
-                i++
+        if len(res.Data) > 0 {
+            empty_reads = 0
+            if len(res.Data) <= 9223372036854775807 {
+                var i i64 = 0
+                for i < len(res.Data) {
+                    push(mut out, res.Data[i])
+                    i++
+                }
             }
         }
         if errors.IsEOF(res.Err) {
@@ -213,7 +226,10 @@ func ReadAll(r Reader) Result[[]u8, errors.Error] {
             return Result[[]u8, errors.Error].Err(res.Err)
         }
         if len(res.Data) == 0 {
-            return Result[[]u8, errors.Error].Ok(out)
+            if empty_reads >= max_empty_reads - 1 {
+                return Result[[]u8, errors.Error].Err(errors.Invalid("multiple Read calls return no data or error"))
+            }
+            empty_reads++
         }
     }
     return Result[[]u8, errors.Error].Ok(out)
@@ -221,10 +237,15 @@ func ReadAll(r Reader) Result[[]u8, errors.Error] {
 
 func copy_counted(dst Writer, src Reader) (i64, errors.Error) {
     var written i64 = 0
+    var empty_reads i64 = 0
     for true {
         res := src.Read(DEFAULT_CHUNK_SIZE)
         if len(res.Data) > 0 {
+            empty_reads = 0
             wr := dst.Write(res.Data)
+            if wr.N < 0 || wr.N > len(res.Data) {
+                return written, errors.Invalid("invalid write result")
+            }
             if wr.N > 0 && written <= 9223372036854775807 - wr.N {
                 written = written + wr.N
             } else if wr.N > 0 {
@@ -244,7 +265,10 @@ func copy_counted(dst Writer, src Reader) (i64, errors.Error) {
             return written, res.Err
         }
         if len(res.Data) == 0 {
-            return written, errors.OK()
+            if empty_reads >= max_empty_reads - 1 {
+                return written, errors.Invalid("multiple Read calls return no data or error")
+            }
+            empty_reads++
         }
     }
     return written, errors.OK()

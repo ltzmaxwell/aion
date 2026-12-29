@@ -1,6 +1,6 @@
 # Go 1.26.5 Standard Library Test Port Ledger (Phase 2)
 
-Tracks every Phase 2 package (`src/stdlib/*/go_port_test.ao`): the Go 1.26.5 source test files, exact exported Aion functions called in `go_port_test.ao` (verified by `TestGoPortLedgerMatchesCode`), changed expectations with reasons (Rule 5 of `docs/GO_PORT.md`), and missing Go functions or full tables deferred to Phase 3.
+Tracks every Phase 2 package (`src/stdlib/*/go_port_test.ao`): the Go 1.26.5 source test files, exact exported Aion functions called in `go_port_test.ao` (verified by `TestGoPortLedgerMatchesCode`), changed expectations with reasons (Rule 5 of `docs/GO_PORT.md`), and missing Go functions or full tables deferred to Phase 3. See [`docs/GO_PORT_TESTS_INVENTORY.md`](GO_PORT_TESTS_INVENTORY.md) for the complete 616-function per-`Test*` inventory verified by `TestGoPortInventoryCoversAllGoTests`.
 
 | Package | Go 1.26.5 test sources | Ported tests (called Aion exports) | Changed expectations (with reason) | Deferred to Phase 3 |
 | :--- | :--- | :--- | :--- | :--- |

@@ -163,3 +163,72 @@ func test_go_bufio_remaining_exports_and_differences() {
     var sc_big = NewScanner(io.NewStringReader(long_line))
     assert(sc_big.Scan() && len(sc_big.Text()) == 70400, "Scanner > 64KB")
 }
+
+
+type flaky_reader struct {
+    step i64
+}
+
+func (f mut flaky_reader) Read(max_bytes i64) io.ReadResult {
+    f.step = f.step + 1
+    if f.step == 1 { return io.ReadResult{Data: make([]u8, 0), Err: errors.Timeout("slow")} }
+    if f.step == 2 { return io.ReadResult{Data: str_to_bytes("line\n"), Err: errors.OK()} }
+    return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+}
+
+type pausing_bufio_reader struct {
+    step i64
+}
+
+func (p mut pausing_bufio_reader) Read(max_bytes i64) io.ReadResult {
+    p.step = p.step + 1
+    if p.step == 1 { return io.ReadResult{Data: make([]u8, 0), Err: errors.OK()} }
+    if p.step == 2 { return io.ReadResult{Data: str_to_bytes("ok\n"), Err: errors.OK()} }
+    return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+}
+
+type failing_writer struct {
+    calls i64
+}
+
+func (w mut failing_writer) Write(data []u8) io.WriteResult {
+    w.calls = w.calls + 1
+    return io.WriteResult{N: 0, Err: errors.Invalid("disk full")}
+}
+
+func test_go_bufio_transient_err_empty_reads_and_writer_err() {
+    // Transient timeout error is cleared after delivery so next ReadString succeeds (Go readErr)
+    var br = NewReader(new(flaky_reader{step: 0}))
+    match br.ReadString(u8('\n')) {
+        Ok(_) => { assert(false, "expected initial timeout") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_TIMEOUT), "first call timeout") }
+    }
+    match br.ReadString(u8('\n')) {
+        Ok(s) => { assert(s == "line\n", "second call recovers after transient error") }
+        Err(_) => { assert(false, "second call should recover") }
+    }
+    match br.ReadString(u8('\n')) {
+        Ok(_) => { assert(false, "third call should EOF") }
+        Err(e) => { assert(errors.IsEOF(e), "third call EOF") }
+    }
+
+    // Empty OK read does not prematurely end input
+    var br_p = NewReader(new(pausing_bufio_reader{step: 0}))
+    match br_p.ReadString(u8('\n')) {
+        Ok(s) => { assert(s == "ok\n", "pausing reader delivers line") }
+        Err(_) => { assert(false, "pausing reader err") }
+    }
+
+    // Writer error propagates on Flush
+    var bw_err = NewWriterSize(new(failing_writer{calls: 0}), 16)
+    _ = bw_err.WriteString("hi")
+    match bw_err.Flush() {
+        Ok(_) => { assert(false, "Flush should propagate writer error") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "Flush writer error") }
+    }
+
+    // Aion differs from Go: NewReaderSize(r, 8) normalizes buffer size to 4096 (docs/DIFFERENCES_FROM_GO.md)
+    var rd_small = NewReaderSize(io.NewStringReader("0123456789abcdefghij"), 8)
+    _ = rd_small.ReadByte()
+    assert(rd_small.Buffered() == 19, "NewReaderSize(8) normalized to 4096 and read all 20 bytes")
+}
