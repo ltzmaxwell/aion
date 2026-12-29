@@ -911,11 +911,11 @@ func main() i64 {
 	twinSrc := `package main
 type Pos struct { N i64 }
 func f(m Map[str, Pos], xs []i64) i64 {
-    if map_has(m, "k") && len(xs) == 10 {
-        p := map_get(m, "k")
-        if p.N >= 0 && p.N < 10 {
-            return xs[p.N]
-        }
+    var m2 Map[str, Pos] = m
+    map_set(mut m2, "k", Pos{N: 3})
+    if len(xs) == 10 {
+        p := map_get(m2, "k")
+        return xs[p.N]
     }
     return 0
 }
@@ -926,11 +926,15 @@ func main() i64 {
 }
 `
 	dir2 := writeTree(t, map[string]string{"main.ao": twinSrc})
+	out2p, err2p, code2p := runAionc(t, dir2, "build", "--report-elided", "-o", "bin_f3_twin_plain", "main.ao")
+	if code2p != 0 || !strings.Contains(out2p+err2p, "bounds=0/1") {
+		t.Fatalf("F3 twin plain build expected bounds=0/1, got exit=%d stdout=%q stderr=%q", code2p, out2p, err2p)
+	}
 	out2, err2, code2 := runAionc(t, dir2, "build", "--viper-opt", "--report-elided", "-o", "bin_f3_twin", "main.ao")
 	if code2 != 0 {
 		t.Fatalf("F3 twin build --viper-opt failed: stdout=%q stderr=%q", out2, err2)
 	}
 	if !strings.Contains(out2+err2, "bounds=1/1") {
-		t.Fatalf("F3 twin expected bounds=1/1 when no unchecked Map rule exists, got:\nstdout=%s\nstderr=%s", out2, err2)
+		t.Fatalf("F3 twin expected bounds=1/1 via --viper-opt, got:\nstdout=%s\nstderr=%s", out2, err2)
 	}
 }
