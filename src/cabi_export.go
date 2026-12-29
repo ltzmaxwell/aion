@@ -148,8 +148,8 @@ func (c *Checker) errAt(sp Span, code, msg string) *Diagnostic {
 }
 
 // checkCExportSafeContractExpr ensures an ingress-checked `requires`, `preserves`, or
-// POD struct `invariant` expression is executable and does not invoke arbitrary functions
-// or operations that could trap outside the non-trapping C ingress evaluator.
+// POD struct `invariant` expression is executable, allocation-free, and does not invoke
+// arbitrary functions or operations that could trap outside the non-trapping C ingress evaluator.
 func (c *Checker) checkCExportSafeContractExpr(owner string, kind string, e Expr, sp Span) *Diagnostic {
 	if isSpecOnlyExpr(e) || exprHasGhostRef(e, c.funcs, nil) {
 		return c.errAt(sp, "E216_C_EXPORT_CONTRACT", fmt.Sprintf("export \"C\" %s has a non-executable `%s` clause that cannot be checked on C ingress", owner, kind))
@@ -159,12 +159,21 @@ func (c *Checker) checkCExportSafeContractExpr(owner string, kind string, e Expr
 		if bad != nil {
 			return
 		}
-		if ce, ok := sub.(*CallExpr); ok {
-			switch ce.Callee {
+		switch x := sub.(type) {
+		case *CallExpr:
+			switch x.Callee {
 			case "len", "str_byte":
 				return
 			}
-			bad = c.errAt(ce.Span, "E216_C_EXPORT_CONTRACT", fmt.Sprintf("export \"C\" %s `%s` cannot call %q on C ingress (only side-effect-free expressions, len, and str_byte are permitted)", owner, kind, ce.Callee))
+			bad = c.errAt(x.Span, "E216_C_EXPORT_CONTRACT", fmt.Sprintf("export \"C\" %s `%s` cannot call %q on C ingress (only allocation-free expressions, len, and str_byte are permitted)", owner, kind, x.Callee))
+		case *SliceExpr:
+			bad = c.errAt(x.Span, "E216_C_EXPORT_CONTRACT", fmt.Sprintf("export \"C\" %s `%s` cannot slice on C ingress (slicing allocates and could OOM)", owner, kind))
+		case *FnLitExpr:
+			bad = c.errAt(x.Span, "E216_C_EXPORT_CONTRACT", fmt.Sprintf("export \"C\" %s `%s` cannot construct a closure on C ingress", owner, kind))
+		case *BinaryExpr:
+			if x.Op == "+" && (c.exprTypes[x].Name == "str" || c.exprTypes[x.Left].Name == "str" || c.exprTypes[x.Right].Name == "str") {
+				bad = c.errAt(x.Span, "E216_C_EXPORT_CONTRACT", fmt.Sprintf("export \"C\" %s `%s` cannot concatenate strings with `+` on C ingress (allocates)", owner, kind))
+			}
 		}
 	}, nil)
 	return bad
@@ -433,6 +442,30 @@ func isPreCopySafeClause(fn *FnDecl, e Expr) bool {
 	return safe
 }
 
+// preCopyLeadingConjuncts splits top-level `&&` left-to-right and returns the leading prefix
+// of conjuncts that are pre-copy safe (preserving short-circuit evaluation order).
+func preCopyLeadingConjuncts(fn *FnDecl, e Expr) []Expr {
+	var parts []Expr
+	var flatten func(ex Expr)
+	flatten = func(ex Expr) {
+		if be, ok := ex.(*BinaryExpr); ok && be.Op == "&&" {
+			flatten(be.Left)
+			flatten(be.Right)
+			return
+		}
+		parts = append(parts, ex)
+	}
+	flatten(e)
+	var out []Expr
+	for _, p := range parts {
+		if !isPreCopySafeClause(fn, p) {
+			break
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
 // cExportPlan collects all enums, POD structs (in dependency order), slice view
 // element types, and str usage referenced by `export "C"` signatures.
 type cExportPlan struct {
@@ -636,7 +669,7 @@ static inline CT aion_cabi_chk_sub_##SUF(CT a, CT b, int* trap) { CT r; if (__bu
 static inline CT aion_cabi_chk_mul_##SUF(CT a, CT b, int* trap) { CT r; if (__builtin_mul_overflow(a, b, &r)) { *trap = 1; return 0; } return r; } \
 static inline CT aion_cabi_chk_neg_##SUF(CT a, int* trap) { if (a == (MINV)) { *trap = 1; return 0; } return (CT)(-a); } \
 static inline CT aion_cabi_chk_div_##SUF(CT a, CT b, int* trap) { if (b == 0 || (a == (MINV) && b == -1)) { *trap = 1; return 0; } return (CT)(a / b); } \
-static inline CT aion_cabi_chk_mod_##SUF(CT a, CT b, int* trap) { if (b == 0 || (a == (MINV) && b == -1)) { *trap = 1; return 0; } return (CT)(a % b); }
+static inline CT aion_cabi_chk_mod_##SUF(CT a, CT b, int* trap) { if (b == 0) { *trap = 1; return 0; } if (a == (MINV) && b == -1) return 0; return (CT)(a % b); }
 
 #define AION_DEFINE_CABI_UINT(SUF, CT) \
 static inline CT aion_cabi_chk_add_##SUF(CT a, CT b, int* trap) { CT r; if (__builtin_add_overflow(a, b, &r)) { *trap = 1; return 0; } return r; } \
@@ -658,8 +691,8 @@ AION_DEFINE_CABI_UINT(u64, uint64_t)
 static inline __int128 aion_cabi_wide_add(__int128 a, __int128 b, int* trap) { __int128 r; if (__builtin_add_overflow(a, b, &r)) { *trap = 1; return 0; } return r; }
 static inline __int128 aion_cabi_wide_sub(__int128 a, __int128 b, int* trap) { __int128 r; if (__builtin_sub_overflow(a, b, &r)) { *trap = 1; return 0; } return r; }
 static inline __int128 aion_cabi_wide_mul(__int128 a, __int128 b, int* trap) { __int128 r; if (__builtin_mul_overflow(a, b, &r)) { *trap = 1; return 0; } return r; }
-static inline __int128 aion_cabi_wide_div(__int128 a, __int128 b, int* trap) { if (b == 0) { *trap = 1; return 0; } return a / b; }
-static inline __int128 aion_cabi_wide_mod(__int128 a, __int128 b, int* trap) { if (b == 0) { *trap = 1; return 0; } return a % b; }
+static inline __int128 aion_cabi_wide_div(__int128 a, __int128 b, int* trap) { const __int128 lo = (__int128)((unsigned __int128)1 << 127); if (b == 0 || (a == lo && b == -1)) { *trap = 1; return 0; } return a / b; }
+static inline __int128 aion_cabi_wide_mod(__int128 a, __int128 b, int* trap) { const __int128 lo = (__int128)((unsigned __int128)1 << 127); if (b == 0) { *trap = 1; return 0; } if (a == lo && b == -1) return 0; return a % b; }
 static inline __int128 aion_cabi_wide_fit(__int128 v, __int128 lo, __int128 hi, int* trap) { if (v < lo || v > hi) { *trap = 1; return 0; } return v; }
 
 static inline int64_t aion_cabi_shl_i64(int64_t a, int64_t b, int* trap) { if (b < 0 || b >= 64) { *trap = 1; return 0; } return (int64_t)((uint64_t)a << (unsigned)b); }
@@ -748,14 +781,8 @@ func (g *cgen) emitCExportSafeRuleFns(out *bytes.Buffer, structs []*StructDecl) 
 	g.cabiSafePre, g.inRequires = savedSafePre, savedInReq
 }
 
-func (g *cgen) emitCExportPreFn(out *bytes.Buffer, fn *FnDecl, suffix string, filter func(Contract) bool) bool {
-	var selected []Contract
-	for _, ct := range fn.Contracts {
-		if (ct.Kind == "requires" || ct.Kind == "preserves") && filter(ct) {
-			selected = append(selected, ct)
-		}
-	}
-	if len(selected) == 0 {
+func (g *cgen) emitCExportPreExprsFn(out *bytes.Buffer, fn *FnDecl, suffix string, exprs []Expr) bool {
+	if len(exprs) == 0 {
 		return false
 	}
 
@@ -790,8 +817,8 @@ func (g *cgen) emitCExportPreFn(out *bytes.Buffer, fn *FnDecl, suffix string, fi
 	body.WriteString("    int _cabi_pre_trap = 0;\n")
 	g.cabiSafePre = true
 	g.inRequires = true
-	for _, ct := range selected {
-		c, t := g.expr(ct.Expr)
+	for _, ex := range exprs {
+		c, t := g.expr(ex)
 		body.WriteString("    {\n")
 		g.flushPre("        ")
 		fmt.Fprintf(&body, "        int _ok = (%s) ? 1 : 0;\n", g.val(c, t, t))
@@ -966,12 +993,16 @@ static __attribute__((constructor)) void aion_cabi_pin_dylib(void) {
 
 	// Emit each exported C wrapper function.
 	for _, fn := range plan.exports {
-		hasPreLen := g.emitCExportPreFn(out, fn, "_len", func(ct Contract) bool {
-			return isPreCopySafeClause(fn, ct.Expr)
-		})
-		hasPreFull := g.emitCExportPreFn(out, fn, "", func(ct Contract) bool {
-			return true
-		})
+		var preLenExprs []Expr
+		var fullPreExprs []Expr
+		for _, ct := range fn.Contracts {
+			if ct.Kind == "requires" || ct.Kind == "preserves" {
+				preLenExprs = append(preLenExprs, preCopyLeadingConjuncts(fn, ct.Expr)...)
+				fullPreExprs = append(fullPreExprs, ct.Expr)
+			}
+		}
+		hasPreLen := g.emitCExportPreExprsFn(out, fn, "_len", preLenExprs)
+		hasPreFull := g.emitCExportPreExprsFn(out, fn, "", fullPreExprs)
 
 		fmt.Fprintf(out, "%s {\n", plan.cFnSig(fn, apiMacro))
 		if plan.cRetType(fn.RetType) != "" {

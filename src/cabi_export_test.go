@@ -64,6 +64,21 @@ export "C" func alpha_div_pre(a i64, b i64) i64
     return a
 }
 
+export "C" func alpha_mod_pre(a i64, b i64) i64
+    requires b != 0 && a % b == 0
+{
+    return a
+}
+
+export "C" func alpha_joined_len_head(xs []i64) i64
+    requires len(xs) <= 1000 && len(xs) > 0 && xs[0] > 0
+{
+    if len(xs) > 0 {
+        return xs[0]
+    }
+    return 0
+}
+
 export "C" func alpha_head_pos(xs []i64) i64
     requires xs[0] > 0
 {
@@ -181,6 +196,7 @@ export "C" func beta_echo_bytes(bs []u8) []u8
 	if nmPath, err := exec.LookPath("nm"); err == nil {
 		allowed := map[string]bool{
 			"alpha_add": true, "alpha_u64_pre": true, "alpha_div_pre": true,
+			"alpha_mod_pre": true, "alpha_joined_len_head": true,
 			"alpha_head_pos": true, "alpha_shift_pre": true, "alpha_preserves_pos": true,
 			"alpha_check_divpair": true, "alpha_sum_slice": true, "alpha_norm_range": true,
 			"alpha_greet": true, "alpha_may_abort": true, "alpha_bytes_free": true, "alpha_shutdown": true,
@@ -189,31 +205,31 @@ export "C" func beta_echo_bytes(bs []u8) []u8
 		if nmErr != nil {
 			nmOut, nmErr = exec.Command(nmPath, "-g", "-U", alphaArc).CombinedOutput()
 		}
-		if nmErr == nil {
-			found := map[string]bool{}
-			for _, line := range strings.Split(string(nmOut), "\n") {
-				fields := strings.Fields(line)
-				if len(fields) < 3 {
-					continue
-				}
-				symType, sym := fields[1], fields[2]
-				// Ignore non-exported/debug/sanitizer-instrumentation symbols (e.g. __asan_*, ___asan_*, .L*).
-				if symType != "T" && symType != "D" && symType != "B" && symType != "C" && symType != "S" {
-					continue
-				}
-				norm := strings.TrimPrefix(sym, "_")
-				if strings.Contains(norm, "asan") || strings.Contains(norm, "ubsan") || strings.HasPrefix(norm, "sancov.") || strings.HasPrefix(norm, "llvm.") {
-					continue
-				}
-				if !allowed[norm] {
-					t.Fatalf("unexpected global symbol %q (%s) leaked from libalpha.a (line: %s)", sym, symType, line)
-				}
-				found[norm] = true
+		if nmErr != nil {
+			t.Fatalf("nm failed on %s: %v\n%s", alphaArc, nmErr, string(nmOut))
+		}
+		found := map[string]bool{}
+		for _, line := range strings.Split(string(nmOut), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 3 {
+				continue
 			}
-			for want := range allowed {
-				if !found[want] {
-					t.Fatalf("expected exported symbol %q missing from libalpha.a", want)
-				}
+			symType, sym := fields[1], fields[2]
+			if symType != "T" && symType != "D" && symType != "B" && symType != "C" && symType != "S" && symType != "W" && symType != "V" && symType != "R" {
+				continue
+			}
+			norm := strings.TrimPrefix(sym, "_")
+			if strings.Contains(norm, "asan") || strings.Contains(norm, "ubsan") || strings.HasPrefix(norm, "sancov.") || strings.HasPrefix(norm, "llvm.") {
+				continue
+			}
+			if !allowed[norm] {
+				t.Fatalf("unexpected global symbol %q (%s) leaked from libalpha.a (line: %s)", sym, symType, line)
+			}
+			found[norm] = true
+		}
+		for want := range allowed {
+			if !found[want] {
+				t.Fatalf("expected exported symbol %q missing from libalpha.a", want)
 			}
 		}
 	}
@@ -267,9 +283,17 @@ int main(void) {
     assert(alpha_add(-1, 5, &res) == alpha_ERR_REQUIRES);
     assert(alpha_add(500, 501, &res) == alpha_ERR_REQUIRES);
     assert(alpha_add(INT64_MAX, 1, &res) == alpha_ERR_REQUIRES);
-    // Blocker 1: u64 underflow in requires (0 - 1 < 10) & INT64_MIN / -1
+    // Blocker 1: u64 underflow in requires (0 - 1 < 10) & INT64_MIN / -1, and INT64_MIN % -1 == 0!
     assert(alpha_u64_pre(0, &ures) == alpha_ERR_REQUIRES);
     assert(alpha_div_pre(INT64_MIN, -1, &res) == alpha_ERR_REQUIRES);
+    assert(alpha_mod_pre(INT64_MIN, -1, &res) == alpha_OK && res == INT64_MIN);
+    assert(alpha_mod_pre(10, 0, &res) == alpha_ERR_REQUIRES);
+    // Joined leading len conjunct checked BEFORE copying huge slice!
+    int64_t dummy_joined = 42;
+    alpha_SliceView_i64 sv_joined_huge = { &dummy_joined, ((int64_t)1 << 58) };
+    assert(alpha_joined_len_head(sv_joined_huge, &res) == alpha_ERR_REQUIRES);
+    alpha_SliceView_i64 sv_joined_ok = { &dummy_joined, 1 };
+    assert(alpha_joined_len_head(sv_joined_ok, &res) == alpha_OK && res == 42);
     // Blocker 2: empty slice indexing & out-of-range shift in requires
     alpha_SliceView_i64 sv_empty = { NULL, 0 };
     assert(alpha_head_pos(sv_empty, &res) == alpha_ERR_REQUIRES);
@@ -624,6 +648,36 @@ func TestCABINegativeCompileRefusals(t *testing.T) {
 		{
 			name:     "user_call_in_requires",
 			src:      "package p\nfunc helper(x i64) bool { return x > 0 }\nexport \"C\" func bad(x i64) i64\n    requires helper(x)\n{ return x }\n",
+			wantCode: "E216_C_EXPORT_CONTRACT",
+		},
+		{
+			name:     "slice_expr_in_requires",
+			src:      "package p\nexport \"C\" func bad(s str) i64\n    requires len(s) > 1 && s[1:] != \"x\"\n{ return len(s) }\n",
+			wantCode: "E216_C_EXPORT_CONTRACT",
+		},
+		{
+			name:     "str_concat_in_requires",
+			src:      "package p\nexport \"C\" func bad(s str) i64\n    requires s + \"!\" != \"\"\n{ return len(s) }\n",
+			wantCode: "E216_C_EXPORT_CONTRACT",
+		},
+		{
+			name:     "slice_expr_in_preserves",
+			src:      "package p\nexport \"C\" may_abort func bad(xs []i64) i64\n    preserves len(xs[0:]) >= 0\n{ return len(xs) }\n",
+			wantCode: "E216_C_EXPORT_CONTRACT",
+		},
+		{
+			name:     "str_concat_in_preserves",
+			src:      "package p\nexport \"C\" may_abort func bad(s str) i64\n    preserves s + \"x\" != \"\"\n{ return len(s) }\n",
+			wantCode: "E216_C_EXPORT_CONTRACT",
+		},
+		{
+			name:     "slice_expr_in_struct_invariant",
+			src:      "package p\ntype Arr struct { a [4]i32 } invariant (x) len(x.a[0:2]) == 2\nexport \"C\" func bad(x Arr) i64 { return 0 }\n",
+			wantCode: "E106_IMPURE_EFFECT",
+		},
+		{
+			name:     "str_concat_in_struct_invariant",
+			src:      "package p\ntype Tag struct { n i64 } invariant (x) \"a\" + \"b\" == \"ab\"\nexport \"C\" func bad(x Tag) i64 { return x.n }\n",
 			wantCode: "E216_C_EXPORT_CONTRACT",
 		},
 	}
