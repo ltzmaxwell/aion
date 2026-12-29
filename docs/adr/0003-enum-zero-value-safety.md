@@ -95,5 +95,5 @@ call/return, enters a container/heap/closure/interface, or enters a `match`/`?` 
   `return chan_recv(ch)` incl. closures), missing-key `map_get` on `Map[K, !hasZero]`, `nopanic`
   `map_get` on `Map[K, !hasZero]` without `--viper` (0 in repo), `mutex_get` on `nil` `Mutex[!hasZero]`,
   reading `v` after `!ok`, and capturing `v` before `if ok` (`g := func() { if ok { use(v) } }`).
-- Update `SPEC.md` (`§2.2`, `§7.1`, `§7.2`, `§8`), `docs/DIFFERENCES_FROM_GO.md:126-165`, `src/go2ao/stmt.go:349-350`,
-  `src/lsp_index.go:212`, `docs/MIGRATION.md`, `docs/adr/stops.md`, `eval/rules/s02.rules`, `docs/RULE_TABLE.md`.
+- Update `SPEC.md` (`§2.2`, `§7.1`, `§7.2`, `§8`), `docs/DIFFERENCES_FROM_GO.md:126-165`, `src/lsp_index.go:212`,
+  `docs/MIGRATION.md`, `docs/adr/stops.md`, `eval/rules/s02.rules`, `docs/RULE_TABLE.md`.

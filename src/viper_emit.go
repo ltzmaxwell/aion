@@ -5327,9 +5327,7 @@ func (g *vipergen) evalCallExpr(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 		var enss []string
 		if retVTy != "" {
 			stubRets = []viperTypedParam{{name: "_res", vtype: retVTy}}
-			if wp := viperIntWidthPred(retTy.Name); wp != "" {
-				enss = append(enss, fmt.Sprintf("%s(_res)", wp))
-			}
+			enss = append(enss, g.valueTypeBoundsClauses(retTy, "_res")...)
 		}
 		g.ensureStub(viperStubDecl{
 			name:    sname,

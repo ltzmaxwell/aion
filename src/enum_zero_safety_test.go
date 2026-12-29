@@ -630,7 +630,7 @@ func f(ch Chan[Job]) i64 {
     return i
 }
 func main() i64 { return 0 }`, false},
-		{"loop-inv-unguarded-map-get-fails", `package main
+		{"ensures-unguarded-map-get-fails", `package main
 pure func is_ok(r Result[i64, str]) bool {
     match r { Ok(_) => { return true } Err(_) => { return false } }
 }
@@ -640,7 +640,7 @@ func f(m Map[str, Result[i64, str]], k str) i64
     return 0
 }
 func main() i64 { return 0 }`, false},
-		{"loop-inv-guarded-map-get-passes", `package main
+		{"ensures-guarded-map-get-passes", `package main
 pure func is_ok(r Result[i64, str]) bool {
     match r { Ok(_) => { return true } Err(_) => { return false } }
 }
@@ -649,6 +649,40 @@ func f(m Map[str, Result[i64, str]], k str) i64
 {
     return 0
 }
+func main() i64 { return 0 }`, true},
+		{"loop-inv-unguarded-map-get-fails", `package main
+pure func is_ok(r Result[i64, str]) bool {
+    match r { Ok(_) => { return true } Err(_) => { return false } }
+}
+func f(m Map[str, Result[i64, str]], k str) i64 {
+    var i i64 = 0
+    while i < 1
+        invariant i >= 0 && i <= 1
+        invariant forall j: i64 where j == 0: is_ok(map_get(m, k)) || !is_ok(map_get(m, k))
+    {
+        i = i + 1
+    }
+    return i
+}
+func main() i64 { return 0 }`, false},
+		{"loop-inv-guarded-map-get-passes", `package main
+pure func is_ok(r Result[i64, str]) bool {
+    match r { Ok(_) => { return true } Err(_) => { return false } }
+}
+func f(m Map[str, Result[i64, str]], k str) i64 {
+    var i i64 = 0
+    while i < 1
+        invariant i >= 0 && i <= 1
+        invariant forall j: i64 where j == 0: map_has(m, k) ==> (is_ok(map_get(m, k)) || !is_ok(map_get(m, k)))
+    {
+        i = i + 1
+    }
+    return i
+}
+func main() i64 { return 0 }`, true},
+		{"indirect-fn-map-return-passes", `package main
+func take(m Map[str, i64]) i64 { return len(m) }
+func g(f func() Map[str, i64]) i64 { return take(f()) }
 func main() i64 { return 0 }`, true},
 		{"nopanic-map-get-discharged-by-viper", `package main
 func get_or(m Map[str, Result[i64, str]], k str) i64 nopanic {
@@ -672,5 +706,127 @@ func main() i64 { return 0 }`, true},
 				t.Fatalf("expected E311_VIPER_FAILED, got exit=%d stdout=%q stderr=%q", code, out, errOut)
 			}
 		})
+	}
+}
+
+func TestEnumZeroSafetyRuledStructMapAndExternMulti(t *testing.T) {
+	t.Parallel()
+	// F1: direct map_get and std/maps.Values on a ruled struct holding Result.
+	f1Src := `package main
+import "std/maps"
+type Pos struct { N i64, R Result[i64, str] } invariant (p) p.N > 0
+func take(p Pos) i64 { return p.N }
+func f(m Map[str, Pos]) i64 {
+    if map_has(m, "k") {
+        return take(map_get(m, "k"))
+    }
+    return 0
+}
+func main() i64 {
+    var m Map[str, Pos] = make(Map[str, Pos])
+    map_set(mut m, "k", Pos{N: 5, R: Result[i64, str].Ok(1)})
+    vs := maps.Values[str, Pos](m)
+    assert(len(vs) == 1 && vs[0].N == 5, "maps.Values")
+    print_i64(f(m))
+    return 0
+}
+`
+	dir1 := writeTree(t, map[string]string{"main.ao": f1Src})
+	out, errOut, code := runAionc(t, dir1, "run", "main.ao")
+	if code != 0 || strings.TrimSpace(out) != "5" {
+		t.Fatalf("F1 ruled map_get failed (exit=%d): stdout=%q stderr=%q", code, out, errOut)
+	}
+	// F4: built-in prover does not emit an unproven struct_invariant for !hasZero map_get.
+	certPath := filepath.Join(dir1, "f1.cert.json")
+	if _, errOut, code := runAionc(t, dir1, "check", "--emit-cert", certPath, "main.ao"); code != 0 {
+		t.Fatalf("F4 check --emit-cert failed: %s", errOut)
+	}
+	certBytes, err := os.ReadFile(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(certBytes), `"status": "unknown"`) || strings.Contains(string(certBytes), `"status": "partial"`) {
+		t.Fatalf("F4 unexpected unproven obligation in cert:\n%s", string(certBytes))
+	}
+
+	// F2: extern "C" multi-return with mut struct holding enum + subsequent extern call.
+	dir2 := t.TempDir()
+	cSrc := `#include <stdint.h>
+typedef struct { int32_t tag; union { int64_t _dummy; int64_t v_Some; } u; } Opt;
+typedef struct { Opt v_C; } S;
+typedef struct { int64_t r0; int64_t r1; } Pair;
+Pair two(S* s) { (void)s; Pair p = {1, 2}; return p; }
+int64_t one(void) { return 3; }
+typedef struct { int32_t tag; union { int64_t _dummy; int64_t v_Ok; int64_t v_Err; } u; } BadRes;
+typedef struct { BadRes r0; int64_t r1; } BadPair;
+BadPair bad_two(void) { BadPair p = {{7, {0}}, 1}; return p; }
+`
+	okSrc := `package main
+type S struct { C Option[i64] }
+extern "C" func two(mut s S) (i64, i64)
+extern "C" func one() i64
+func a() i64 {
+    var s S = S{}
+    x, y := two(mut s)
+    return x + y
+}
+func b() i64 { return one() }
+func main() i64 {
+    print_i64(a() + b())
+    return 0
+}
+`
+	if err := os.WriteFile(filepath.Join(dir2, "multi.c"), []byte(cSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir2, "ok.ao"), []byte(okSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, errOut, code := runAionc(t, dir2, "run", "--c-src", "multi.c", "ok.ao"); code != 0 || strings.TrimSpace(out) != "6" {
+		t.Fatalf("F2 multi-return extern C failed (exit=%d): stdout=%q stderr=%q", code, out, errOut)
+	}
+	badSrc := `package main
+enum R { Ok(i64), Err(i64) }
+extern "C" func bad_two() (R, i64)
+func main() i64 {
+    r, n := bad_two()
+    _ = r
+    return n
+}
+`
+	if err := os.WriteFile(filepath.Join(dir2, "bad.ao"), []byte(badSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, errOut, code := runAionc(t, dir2, "run", "--c-src", "multi.c", "bad.ao"); code == 0 || !strings.Contains(errOut, "invalid enum tag") {
+		t.Fatalf("F2 multi-return invalid tag should trap, got exit=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+}
+
+func TestEnumZeroSafetyViperOptMapRuledGuard(t *testing.T) {
+	if !hasLiveNativeSilicon(t) {
+		t.Skip("no live Viper")
+	}
+	// F3: --viper-opt must not elide checks relying on an unchecked Map[K, Ruled] entry assumption.
+	src := `package main
+type Pos struct { N i64 } invariant (p) p.N > 0
+func f(m Map[str, Pos], xs []i64) i64 {
+    if map_has(m, "k") && len(xs) == 10 {
+        p := map_get(m, "k")
+        if p.N < 10 {
+            return xs[p.N]
+        }
+    }
+    return 0
+}
+func main() i64 { return 0 }
+`
+	dir := writeTree(t, map[string]string{"main.ao": src})
+	out, errOut, code := runAionc(t, dir, "build", "--viper-opt", "--report-elided", "-o", "bin_f3", "main.ao")
+	if code != 0 {
+		t.Fatalf("F3 build --viper-opt failed: stdout=%q stderr=%q", out, errOut)
+	}
+	// Bounds check inside f must NOT be elided by Viper because Map[str, Pos] carries an unchecked map-value rule assumption.
+	if strings.Contains(out+errOut, "bounds=1/1") {
+		t.Fatalf("F3 --viper-opt unexpectedly elided bounds check under unchecked Map[str, Pos] rule:\nstdout=%s\nstderr=%s", out, errOut)
 	}
 }

@@ -343,11 +343,11 @@ func (t *translator) multi(n ast.Node, lhs []ast.Expr, r ast.Expr, define bool) 
 			t.no(n, "generics")
 		}
 		lhs = t.targets(n, lhs)
-		k, has, v := t.temp(), t.temp(), t.temp()
+		k, v, has := t.temp(), t.temp(), t.temp()
 		t.line("var %s %s = %s", k, t.typ(n, m.Key()), t.expr(r.Index))
 		x := t.expr(r.X)
-		t.line("var %s bool = map_has(%s, %s)", has, x, k)
 		t.line("var %s %s = map_get(%s, %s)", v, t.typ(n, m.Elem()), x, k)
+		t.line("var %s bool = map_has(%s, %s)", has, x, k)
 		t.store(lhs[0], v, define)
 		t.store(lhs[1], has, define)
 	case *ast.TypeAssertExpr:

@@ -2777,7 +2777,7 @@ func (g *gnogen) call(ex *CallExpr) string {
 				} else {
 					s = fmt.Sprintf("%s[%s]", g.expr(ex.Args[0].Expr), g.coerceExpr(ex.Args[1].Expr, kTy))
 				}
-				if g.checksRules() && !g.fnRules.lazy[ex] && g.holdsRule(vTy) {
+				if g.typeHasZero(vTy) && g.checksRules() && !g.fnRules.lazy[ex] && g.holdsRule(vTy) {
 					s = fmt.Sprintf("%s(%s)", g.ruleFn("deep", vTy.Name), s)
 				}
 				return s

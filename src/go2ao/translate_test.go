@@ -42,10 +42,10 @@ func TestTranslate(t *testing.T) {
     }()
     map_set(mut m, "b", (map_get(m, "b") + 1))
     var go_t2 str = "c"
-    var go_t3 bool = map_has(m, go_t2)
-    var go_t4 i64 = map_get(m, go_t2)
-    var v i64 = go_t4
-    var ok bool = go_t3
+    var go_t3 i64 = map_get(m, go_t2)
+    var go_t4 bool = map_has(m, go_t2)
+    var v i64 = go_t3
+    var ok bool = go_t4
     var go_t5 i64 = v
     var go_t6 bool = ok
     _ = go_t5

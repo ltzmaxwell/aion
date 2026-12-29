@@ -738,6 +738,12 @@ func (g *mgen) deeper(t *mtype, depth int) *mexpr {
 				return builtin("map_keys", t, m)
 			}
 		}
+	case "enum":
+		for _, kt := range []*mtype{tI64, tStr} {
+			if m := g.path(mapOf(kt, t), false); m != nil && g.one(2) {
+				return builtin("map_get", t, m, g.expr(kt, depth))
+			}
+		}
 	}
 	return nil
 }

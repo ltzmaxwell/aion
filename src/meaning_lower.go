@@ -1613,7 +1613,7 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 				Span:   ex.Span,
 			}),
 		}
-		if l.fnRules != nil && l.cg.holdsRule(l.cg.sliceElemValTy(st)) {
+		if et := l.cg.sliceElemValTy(st); l.fnRules != nil && l.cg.valTyHasZero(et) && l.cg.holdsRule(et) {
 			l.lowerRuleCheck(ruleKey{node: ex}, ex.Span)
 		}
 		return st

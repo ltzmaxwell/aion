@@ -352,7 +352,23 @@ func (p *prover) stopBuiltin(x *CallExpr, vals []symVal) {
 		inside, _ := p.checkIndex(vals[0], vals[1])
 		p.stopUnless(inside, x, "may be out of range", addGuard)
 	case x.Callee == "map_get" && len(vals) == 2:
-		if mm := p.meaning.Maps[x]; mm != nil && !mm.MissReturnsZero {
+		if mm := p.meaning.Maps[x]; mm != nil {
+			if !mm.MissReturnsZero {
+				p.stopUnless(false, x, "may miss a key", addGuard)
+			}
+		} else if mty := vals[0].ty; mty.Name == "Map" {
+			hasZ := true
+			if len(mty.Inner) >= 2 && mty.Inner[1] != nil {
+				hasZ = p.typeHasZero(*mty.Inner[1])
+			} else if _, vKey, ok := strings.Cut(mty.DType, ":"); ok {
+				hasZ = p.typeHasZero(parseElemKeyToTypeRef(vKey))
+			} else {
+				hasZ = false
+			}
+			if !hasZ {
+				p.stopUnless(false, x, "may miss a key", addGuard)
+			}
+		} else {
 			p.stopUnless(false, x, "may miss a key", addGuard)
 		}
 	case strings.HasPrefix(x.Callee, "make_slice_") && len(vals) == 1:
