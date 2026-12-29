@@ -94,6 +94,9 @@ const (
 	CheckNilInterface
 	CheckNilFunc
 	CheckNilMutex
+	CheckMapGetMissing
+	CheckUninitializedEnum
+	CheckInvalidEnumTag
 
 	// §1.5 Borrow / exclusivity locks
 	CheckBorrowDouble
@@ -204,7 +207,10 @@ var checkKindTable = []CheckKindInfo{
 	{Kind: CheckNilInterface, Name: "nil_interface", CMacro: "AION_MSG_NIL_INTERFACE", Message: "nil interface method call", Spec: "§2.3", Category: CheckCatCore, ViperLeftOut: true},
 	{Kind: CheckNilFunc, Name: "nil_func", CMacro: "AION_MSG_NIL_FUNC", Message: "nil function value call", Spec: "§2.3", Category: CheckCatCore, ViperLeftOut: true},
 	{Kind: CheckStructInvTooLarge, Name: "struct_inv_too_large", CMacro: "AION_MSG_STRUCT_INV_TOO_LARGE", Message: "number too large in a struct invariant", Spec: "§7.1", Category: CheckCatCore, Arith: ArithExact, ViperLeftOut: true, LeanLeftOut: true},
-	{Kind: CheckNilMutex, Name: "nil_mutex", CMacro: "AION_MSG_NIL_MUTEX", Message: "nil Mutex[T] dereference", Spec: "§2.3", Category: CheckCatCore},
+	{Kind: CheckNilMutex, Name: "nil_mutex", CMacro: "AION_MSG_NIL_MUTEX", Message: "nil Mutex[T] dereference", Spec: "§2.3", Category: CheckCatCore, ViperLeftOut: true},
+	{Kind: CheckMapGetMissing, Name: "map_get_missing", CMacro: "AION_MSG_MAP_GET_MISSING", Message: "map key not found", Spec: "§2.2", Category: CheckCatCore},
+	{Kind: CheckUninitializedEnum, Name: "uninit_enum", CMacro: "AION_MSG_UNINIT_ENUM", Message: "use of uninitialized enum value", Spec: "§2.2", Category: CheckCatCore},
+	{Kind: CheckInvalidEnumTag, Name: "invalid_enum_tag", CMacro: "AION_MSG_INVALID_ENUM_TAG", Message: "invalid enum tag", Spec: "§2.2", Category: CheckCatCore, ViperLeftOut: true},
 	{Kind: CheckAliasedRef, Name: "aliased_ref", Message: "exclusivity violation: aliased Ref[T] in call to %s", Spec: "§5", Category: CheckCatCore},
 	{Kind: CheckAliasedMut, Name: "aliased_mut", Message: "exclusivity violation: aliased mut arguments in call to %s", Spec: "§5", Category: CheckCatCore},
 
@@ -431,6 +437,7 @@ type MapMeaning struct {
 	KeyType         string
 	ValType         string
 	MissReturnsZero bool
+	MissCheck       *CheckNode
 	CoW             bool
 }
 

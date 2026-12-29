@@ -155,6 +155,10 @@ func (g *vipergen) assertRefRun(buf *bytes.Buffer, ind string, st Stmt) {
 func (g *vipergen) assertCaptures(buf *bytes.Buffer, ind string, fl *FnLitExpr) {
 	for _, c := range fl.Captures {
 		if entry, ok := g.lookupVarEntry(c.Name); ok && !c.ByRef {
+			if entry.okVar != "" && buf != nil && !g.inGhost {
+				g.markVprLine(buf, "fn", fl.Span, "uninit_enum", "", fl)
+				fmt.Fprintf(buf, "%sassert %s // uninit_enum\n", ind, entry.okVar)
+			}
 			g.assertWhole(buf, ind, &IdentExpr{Name: c.Name, Span: fl.Span}, entry.vName, entry.ty)
 		}
 	}

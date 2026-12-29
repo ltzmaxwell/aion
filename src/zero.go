@@ -30,5 +30,8 @@ func (c *Checker) checkZeroInitializable(t TypeRef, sp Span, where string) *Diag
 	if hasInv, why := c.typeHasInvariant(t, nil); hasInv {
 		return c.typeErr(sp, "cannot zero-initialize %s: %s has a struct invariant (construct a valid value explicitly)", where, why)
 	}
+	if !c.typeHasZero(t) {
+		return c.typeErr(sp, "cannot zero-initialize %s of type %q: type has no zero value", where, writtenType(t))
+	}
 	return nil
 }

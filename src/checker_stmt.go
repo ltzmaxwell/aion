@@ -962,6 +962,27 @@ func (c *Checker) checkIfaceSatisfied(concrete TypeRef, ifaceName string, sp Spa
 				}
 			}
 		}
+		// Prevent capability-capturing closure smuggling through interface erasure:
+		// a capability-bearing concrete receiver could return a closure capturing its
+		// capability field, which the interface call site would then treat as untainted.
+		if c.typeContainsCap(concrete, nil) && !c.paramsHaveCap(m.Params) {
+			retHasFunc := c.typeContainsFunc(m.RetType, nil)
+			for _, rt := range m.RetTypes {
+				if c.typeContainsFunc(rt, nil) {
+					retHasFunc = true
+					break
+				}
+			}
+			if retHasFunc {
+				return &Diagnostic{
+					ErrorCode:     "E107_CAPABILITY_VIOLATION",
+					File:          c.file,
+					Span:          sp,
+					Message:       fmt.Sprintf("capability-bearing type %q cannot satisfy interface %q: method %q returns a function value without taking a capability parameter", sn, ifaceName, m.Name),
+					SuggestedEdit: "pass the required capability explicitly to the interface method instead of hiding it inside a returned closure",
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -1051,8 +1072,9 @@ var builtinSlotSigs = map[string]string{
 	"print_str": "s", "args_get": "n", "sleep_ms": "n",
 	"str_to_f64": "s", "str_to_i64": "s", "str_to_bytes": "s", "str_eq": "ss", "str_cmp": "ss",
 	"str_concat": "ss", "str_find": "ss", "str_slice": "snn", "str_byte": "sn",
-	"tcp_listen": "n", "tcp_port": "n", "tcp_accept": "n", "tcp_close": "n", "tcp_read": "nn",
-	"tcp_write": "nx", "tcp_connect": "xn", "tcp_set_timeout": "nn", "tcp_accept_timeout": "nn",
+	"tcp_listen": "n", "tcp_listen_addr": "sn", "tcp_port": "n", "tcp_peer_addr": "n",
+	"tcp_accept": "n", "tcp_close": "n", "tcp_shutdown": "n", "tcp_read": "nn",
+	"tcp_write": "nx", "tcp_connect": "xn", "tcp_connect_timeout": "xnn", "tcp_set_timeout": "nn", "tcp_accept_timeout": "nn",
 	"mutex_lock": "n", "mutex_unlock": "n", "mutex_free": "n",
 	"chan_new": "n", "chan_send_str": "nx", "chan_recv_str": "n", "chan_close": "c", "chan_free": "n",
 	"chan_recv_timeout": "xn", "chan_select": "n", "thread_join": "n",
@@ -1522,7 +1544,7 @@ func (c *Checker) collectClosureCaptures(fl *FnLitExpr, outer map[string]*varInf
 	}
 	var caps []CaptureInfo
 	for _, nm := range names {
-		caps = append(caps, CaptureInfo{Name: nm, Ty: outer[nm].ty, ByRef: mutated[nm]})
+		caps = append(caps, CaptureInfo{Name: nm, Ty: outer[nm].ty, ByRef: mutated[nm], MutRef: outer[nm].isMutRefParam})
 	}
 	return caps
 }
@@ -1539,12 +1561,16 @@ func (c *Checker) checkDeferStmtValid(st Stmt) *Diagnostic {
 		if found != nil || name == "" || name == "_" {
 			return
 		}
-		if vi, ok := c.vars[name]; ok && vi.scopeDepth > 1 {
+		if vi, ok := c.vars[name]; ok && (vi.scopeDepth > 1 || vi.scopedProj) {
+			msg := fmt.Sprintf(deferScope+" %q declared inside a nested block", name)
+			if vi.scopedProj {
+				msg = fmt.Sprintf("defer statement cannot reference `with` projection %q, which ends before the function returns", name)
+			}
 			found = &Diagnostic{
 				ErrorCode:     "E200_TYPE_ERROR",
 				File:          c.file,
 				Span:          sp,
-				Message:       fmt.Sprintf(deferScope+" %q declared inside a nested block", name),
+				Message:       msg,
 				SuggestedEdit: fmt.Sprintf("declare %q in function top-level scope so it remains in scope when defer runs on return", name),
 			}
 		}
@@ -1815,8 +1841,12 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		}
 		c.wholeCall, _ = s.Init.(*CallExpr)
 		c.multiInit = s.Init
+		if !s.Mutable && !s.OneUse && len(s.Names) == 2 {
+			c.chanRecvOK = s.Init
+		}
 		ity, err := c.checkExpr(s.Init)
 		c.multiInit = nil
+		c.chanRecvOK = nil
 		if err != nil {
 			return err
 		}
@@ -1866,8 +1896,12 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		}
 		c.wholeCall, _ = s.Init.(*CallExpr)
 		c.multiInit = s.Init
+		if len(s.Names) == 2 && s.Names[0] == "_" {
+			c.chanRecvOK = s.Init
+		}
 		ity, err := c.checkExpr(s.Init)
 		c.multiInit = nil
+		c.chanRecvOK = nil
 		if err != nil {
 			return err
 		}
@@ -2675,7 +2709,14 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if rootVar != nil && rootVar.scopeDepth < projDepth {
 			projDepth = rootVar.scopeDepth
 		}
-		wv := &varInfo{ty: boundTy, mutable: s.IsMut, scopedProj: true, projRoot: root, scopeDepth: projDepth}
+		wv := &varInfo{
+			ty:            boundTy,
+			mutable:       s.IsMut,
+			isMutRefParam: s.IsMut && boundTy.Name == "Ref",
+			scopedProj:    true,
+			projRoot:      root,
+			scopeDepth:    projDepth,
+		}
 		wv.capturesCap = !isMutex && targetTy.CapCapture
 		if _, direct := s.Target.(*IdentExpr); direct && rootVar != nil {
 			wv.capFixed = rootVar.capFixed

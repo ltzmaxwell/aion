@@ -18,6 +18,14 @@ func TestImportGroup(t *testing.T) {
 	}
 }
 
+func TestImportTwice(t *testing.T) {
+	const rest = "func main() i64 {\n    print_str(strconv.Itoa(3))\n    return 0\n}\n"
+	refusals(t, "package main\n\n", rest, [][2]string{
+		{"import \"std/strconv\"\nimport \"std/strconv\"\n", "\"std/strconv\" is already imported on line 3"},
+		{"import (\n    \"std/strconv\"\n    \"std/hex\"\n    \"std/strconv\"\n)\n", "\"std/strconv\" is already imported on line 4"},
+	})
+}
+
 // Strings are written as in Go: its escapes, and text in back quotes (SPEC §1.2).
 func TestStringSpelling(t *testing.T) {
 	src := "package main\n\nconst HELP = `usage: \"x\"\n  \\n is two characters // no comment\n\n\tend`\n\n" + `func size(s str) i64 { return len(s) }

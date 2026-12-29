@@ -802,21 +802,36 @@ func (g *gnogen) call(ex *CallExpr) string {
 	case "wrap_add", "wrap_sub", "wrap_mul":
 		if len(ex.Args) == 2 {
 			op := map[string]string{"wrap_add": "+", "wrap_sub": "-", "wrap_mul": "*"}[ex.Callee]
+			var isWrapConst func(Expr) bool
+			isWrapConst = func(e Expr) bool {
+				if g.isGoConstExpr(e) {
+					return true
+				}
+				if ce, ok := e.(*CallExpr); ok && len(ce.Args) == 1 {
+					switch ce.Callee {
+					case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64":
+						return isWrapConst(ce.Args[0].Expr)
+					}
+				}
+				return false
+			}
 			bits := func(e Expr) string {
 				s, kind := g.expr(e), g.exprValKind(e)
-				if g.inSpec || !g.isGoConstExpr(e) {
+				if g.inSpec || !isWrapConst(e) {
 					return fmt.Sprintf("uint64(%s)", s)
 				}
-				if lit, ok := e.(*IntLitExpr); ok && !lit.Unsigned && g.isGoConstExpr(ex.Args[0].Expr) && g.isGoConstExpr(ex.Args[1].Expr) {
-					g.needHelpers["to_u64"] = true // Go would refuse a constant result that is too large
+				if isWrapConst(ex.Args[0].Expr) && isWrapConst(ex.Args[1].Expr) {
+					// Keep constant wrap_* operands non-constant in Go so uint64(0)-uint64(1)
+					// or uint64(MAX)+uint64(1) wraps at runtime instead of failing Go's constant checker.
+					if kind == "u64" || kind == "u32" || kind == "u16" || kind == "u8" {
+						return fmt.Sprintf("func(v uint64) uint64 { return v }(uint64(%s))", s)
+					}
+					g.needHelpers["to_u64"] = true
 					return fmt.Sprintf("_aion_to_u64(%s)", s)
 				}
 				return g.emitIntCast(e, s, kind, "u64") // Go refuses uint64(-1)
 			}
 			sum := fmt.Sprintf("(%s %s %s)", bits(ex.Args[0].Expr), op, bits(ex.Args[1].Expr))
-			if g.exprValKind(ex.Args[0].Expr) == "u64" {
-				return sum
-			}
 			return "int64" + sum
 		}
 	case "len":
@@ -895,8 +910,16 @@ func (g *gnogen) call(ex *CallExpr) string {
 			mTy := g.exprType(ex.Args[0].Expr)
 			if mTy.Name == "Map" {
 				kTy, vTy := g.mapKeyValTypeRefs(mTy)
-				s := fmt.Sprintf("%s[%s]", g.expr(ex.Args[0].Expr), g.coerceExpr(ex.Args[1].Expr, kTy))
-				if g.checksRules() && !g.fnRules.lazy[ex] && g.holdsRule(vTy) {
+				var s string
+				if !g.typeHasZero(vTy) && !g.inSpec {
+					dt := g.mapDType(mTy)
+					hName := gnoMapGetName(dt)
+					g.needMapGet[hName] = [2]string{g.gnoType(kTy, false), g.gnoType(vTy, false)}
+					s = fmt.Sprintf("%s(%s, %s)", hName, g.expr(ex.Args[0].Expr), g.coerceExpr(ex.Args[1].Expr, kTy))
+				} else {
+					s = fmt.Sprintf("%s[%s]", g.expr(ex.Args[0].Expr), g.coerceExpr(ex.Args[1].Expr, kTy))
+				}
+				if g.typeHasZero(vTy) && g.checksRules() && !g.fnRules.lazy[ex] && g.holdsRule(vTy) {
 					s = fmt.Sprintf("%s(%s)", g.ruleFn("deep", vTy.Name), s)
 				}
 				return s
@@ -1502,11 +1525,6 @@ func (g *gnogen) exprType(e Expr) TypeRef {
 				return g.exprType(ex.Args[0].Expr)
 			}
 		case "wrap_add", "wrap_sub", "wrap_mul":
-			if len(ex.Args) >= 1 {
-				if g.exprValKind(ex.Args[0].Expr) == "u64" {
-					return TypeRef{Name: "u64"}
-				}
-			}
 			return TypeRef{Name: "i64"}
 		case "old":
 			if len(ex.Args) == 1 {

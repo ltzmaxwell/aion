@@ -327,11 +327,11 @@ static int aion_str_cmp(AionStr a, AionStr b) {
 }
 
 #define AION_DEFINE_MAP(NAME, VT, ZERO_V, INC_V, DEC_V) \
-    AION_DEFINE_MAP_X(NAME, VT, ZERO_V, INC_V, DEC_V, AION_DROP_NOW)
+    AION_DEFINE_MAP_X(NAME, VT, return (ZERO_V), INC_V, DEC_V, AION_DROP_NOW)
 
 #define AION_INT_CMP(a, b) (((a) > (b)) - ((a) < (b)))
-#define AION_DEFINE_MAP_X(NAME, VT, ZERO_V, INC_V, DEC_V, DROP) \
-    AION_DEFINE_MAP_K(NAME, AionStr, AionSliceStr, aion_str_cmp, aion_str_inc(_k), aion_str_dec(_k), VT, ZERO_V, INC_V, DEC_V, DROP)
+#define AION_DEFINE_MAP_X(NAME, VT, ON_MISS, INC_V, DEC_V, DROP) \
+    AION_DEFINE_MAP_K(NAME, AionStr, AionSliceStr, aion_str_cmp, aion_str_inc(_k), aion_str_dec(_k), VT, ON_MISS, INC_V, DEC_V, DROP)
 
 // Compact-leaf Copy-on-Write Perceus-RC B-Tree (Track 2): O(log N) set/get/has/del,
 // O(1) structural CoW clone with top-down acquire-load path uniqueness, deterministic
@@ -341,7 +341,7 @@ static int aion_str_cmp(AionStr a, AionStr b) {
 #define AION_BTREE_MIN (AION_BTREE_T - 1)
 #define AION_BTREE_MAX (2 * AION_BTREE_T - 1)
 
-#define AION_DEFINE_MAP_K(NAME, K, KSLICE, KCMP, INC_K, DEC_K, VT, ZERO_V, INC_V, DEC_V, DROP) \
+#define AION_DEFINE_MAP_K(NAME, K, KSLICE, KCMP, INC_K, DEC_K, VT, ON_MISS, INC_V, DEC_V, DROP) \
 typedef struct NAME##Node { \
     int32_t is_leaf; \
     int32_t count; \
@@ -736,16 +736,16 @@ static int64_t NAME##_has(NAME m, K k) { \
     return 0; \
 } \
 static VT NAME##_get(NAME m, K k) { \
-    if (m == NULL) return (ZERO_V); \
+    if (m == NULL) { ON_MISS; } \
     NAME##Node* cur = m->root; \
     while (cur != NULL) { \
         int found = 0; \
         int32_t pos = NAME##_node_search(cur, k, &found); \
         if (found) return cur->vals[pos]; \
-        if (cur->is_leaf) return (ZERO_V); \
+        if (cur->is_leaf) { ON_MISS; } \
         cur = ((NAME##Internal*)cur)->children[pos]; \
     } \
-    return (ZERO_V); \
+    { ON_MISS; } \
 } \
 static int64_t NAME##_del(NAME m, K k) { \
     if (m == NULL || m->root == NULL || !NAME##_has(m, k)) return 0; \

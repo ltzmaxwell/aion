@@ -143,6 +143,19 @@ func (g *cgen) emitSimdCall(ex *CallExpr, argv func(int) (string, string)) (stri
 		if isSimdStoreBuiltin(ex.Callee) {
 			pc, pt := argv(1)
 			vc, _ := argv(2)
+			if !g.cfg.NoProofOpt {
+				if id, isID := ex.Args[0].Expr.(*IdentExpr); isID && g.cowKnownUnique[id.Name] {
+					if sv := g.find(id.Name); sv != nil {
+						if g.elisions != nil {
+							g.elisions.Stats.CowElided++
+						}
+						return g.afterBuiltin(ex, fmt.Sprintf("aion_%s_nocow%s(%s, %s, %s)", ex.Callee, sfx, sv.ref(), g.val(pc, pt, "i64"), vc), nil), "i64"
+					}
+				}
+			}
+			if g.elisions != nil {
+				g.elisions.Stats.CowKept++
+			}
 			var addr string
 			var ok bool
 			near := g.collectAround(func() { addr, _, ok = g.lvalueAddr(ex.Args[0].Expr) })

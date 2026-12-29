@@ -5,7 +5,7 @@ func Float64D3(list [][][]f64, value f64) i64 {
     var valueCount i64 = 0
     for _, go_t2 := range list {
         var listValue [][]f64 = go_t2
-        valueCount = (valueCount + Float64D2(listValue, value))
+        valueCount += Float64D2(listValue, value)
     }
     return valueCount
 }
@@ -23,7 +23,7 @@ func Float64D2(v_list2 [][]f64, v_value2 f64) i64 {
     var v_valueCount2 i64 = 0
     for _, go_t6 := range v_list2 {
         var v_listValue2 []f64 = go_t6
-        v_valueCount2 = (v_valueCount2 + Float64(v_listValue2, v_value2))
+        v_valueCount2 += Float64(v_listValue2, v_value2)
     }
     return v_valueCount2
 }

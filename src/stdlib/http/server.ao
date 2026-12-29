@@ -242,6 +242,11 @@ func ServeConn(n Net, fd i64, r Router) bool {
 // ServeConnKeepalive answers up to max_reqs requests, pipelined or not, and returns how many
 // reached the router. Bodies over MAX_REQUEST_BODY and connections idle for 30 s are refused.
 func ServeConnKeepalive(n Net, fd i64, r Router, max_reqs i64) i64 {
+    return serve_requests(n, fd, r, max_reqs, nil)
+}
+
+// serve_requests also ends, between two requests, once stop is closed or has a value; nil never does.
+func serve_requests(n Net, fd i64, r Router, max_reqs i64, stop Chan[i64]) i64 {
     var limit i64 = max_reqs
     if limit <= 0 {
         limit = 1
@@ -250,7 +255,7 @@ func ServeConnKeepalive(n Net, fd i64, r Router, max_reqs i64) i64 {
     var f HttpFramer = RequestFramer(MAX_REQUEST_BODY)
     var count i64 = 0
     for count < limit {
-        got := read_message(n, fd, mut f)
+        got := read_message(n, fd, mut f, true, stop)
         if got == 0 {
             break
         }
@@ -275,20 +280,54 @@ func ServeConnKeepalive(n Net, fd i64, r Router, max_reqs i64) i64 {
     return count
 }
 
-// ServeUntil accepts HTTP/1.1 connections on `listen_fd` using the `Net` capability until `stop_ch`
-// is closed or signaled, returning the number of requests served.
-func ServeUntil(n Net, listen_fd i64, r Router, stop_ch Chan[i64]) i64 {
-    var served i64 = 0
-    for true {
-        if chan_select(0, stop_ch) == 0 {
-            break
+// macOS gives a program 256 open files and sockets unless told otherwise.
+const MAX_VISITORS = 100
+
+// Serve answers visitors, each in a thread of its own, until stop_ch is closed or has a value, and
+// returns the number of requests served. A silent visitor keeps nobody out; when there are
+// MAX_VISITORS, others wait. Handlers run at the same time, so what they share needs a Mutex.
+// After a stop it finishes the requests that have begun and drops visitors that are silent.
+func Serve(n Net, sp Spawn, listen_fd i64, r Router, stop_ch Chan[i64]) i64 {
+    var served = 0
+    var count = 0
+    var threads = make(Map[i64, i64])
+    done := make(Chan[i64], MAX_VISITORS)
+    for chan_select(0, stop_ch) != 0 {
+        for chan_select(0, done) == 0 {
+            id, _ := chan_recv(done)
+            served += sp.join(map_get(threads, id))
+            map_del(mut threads, id)
         }
-        cfd := n.accept_timeout(listen_fd, 25)
-        if cfd < 0 {
+        if len(threads) >= MAX_VISITORS {
+            _ = chan_select(25, done)
             continue
         }
-        if ServeConn(n, cfd, r) {
-            served = served + 1
+        fd := n.accept_timeout(listen_fd, 25)
+        if fd < 0 {
+            continue
+        }
+        count += 1
+        id := count
+        map_set(mut threads, id, sp.run(func() i64 {
+            answered := serve_requests(n, fd, r, 1, stop_ch)
+            _ = chan_send(done, id)
+            return answered
+        }))
+    }
+    for _, id := range map_keys(threads) {
+        served += sp.join(map_get(threads, id))
+    }
+    return served
+}
+
+// ServeUntil is Serve without threads: it answers one visitor at a time, so a silent one keeps the
+// others waiting for up to 30 s. Use Serve unless nobody else can connect.
+func ServeUntil(n Net, listen_fd i64, r Router, stop_ch Chan[i64]) i64 {
+    var served i64 = 0
+    for chan_select(0, stop_ch) != 0 {
+        cfd := n.accept_timeout(listen_fd, 25)
+        if cfd >= 0 {
+            served += serve_requests(n, cfd, r, 1, stop_ch)
         }
     }
     return served

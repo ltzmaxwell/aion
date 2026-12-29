@@ -330,8 +330,9 @@ func ParseRfc3339(s str) (DateTime, bool) {
     return base, true
 }
 
-// --- Capability-Gated Wall-Clock Operations (`Clock` ticket) ---
+// --- Operations with the `Clock` ticket ---
 
+// NowMs is for measuring how long something took; the date is FromUnix(clk.wall_ms() / 1000, 0).
 func NowMs(clk Clock) i64 {
     return clk.now_ms()
 }

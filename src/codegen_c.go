@@ -74,9 +74,12 @@ type cgen struct {
 	cnames         map[string]int   // times each name was declared in the C function being emitted
 	paramVars      map[string]*cvar // parameters of the function being emitted
 	alwaysGhost    map[string]bool
-	refCaptured    map[string]bool // variables a closure of this function holds by reference
-	localNames     map[string]bool // every parameter and local of the function
-	pins           map[Expr]cval   // operands already evaluated in source order
+	refCaptured     map[string]bool // variables a closure of this function holds by reference
+	localNames      map[string]bool // every parameter and local of the function
+	pins            map[Expr]cval   // operands already evaluated in source order
+	usesConcurrency bool            // true if unit uses Spawn/Chan/Mutex/threads
+	cowKnownUnique  map[string]bool // slice vars provably unique (rc==1, non-null, non-mmap) at current point
+	pureRefReaders  map[string]bool // free functions provably read-only over Ref[T] (Phase 4b)
 	fxMemo         map[Expr]cfx    // per function
 	ioFns          map[string]bool // functions that do I/O, locking or an unknown call
 	wrFns          map[string]bool // functions that may change memory reached through a Ref
@@ -373,10 +376,12 @@ func genCSplit(f *File) (string, string, error) {
 		funcs:    make(map[string]*FnDecl),
 		elisions: f.Elisions,
 		meaning:  m,
-		mainPath: f.Path,
-		rules:    rulesOf(f),
-		sandbox:  f.Sandbox,
-		cfg:      cfg,
+		mainPath:        f.Path,
+		rules:           rulesOf(f),
+		sandbox:         f.Sandbox,
+		cfg:             cfg,
+		usesConcurrency: unitUsesConcurrency(f),
+		pureRefReaders:  computePureRefReaders(f),
 	}
 	var concreteStructs []*StructDecl
 	for _, sd := range f.Structs {
@@ -571,7 +576,7 @@ func genCSplit(f *File) (string, string, error) {
 		}
 	}
 	for _, fn := range f.Funcs {
-		if reach[fn.Name] && len(fn.RetTypes) > 1 {
+		if (reach[fn.Name] || fn.ExternABI == "C") && len(fn.RetTypes) > 1 {
 			fmt.Fprintf(&out, "typedef struct {\n")
 			g.emitRetFields(&out, fn.RetTypes)
 			fmt.Fprintf(&out, "} AionRet_%s;\n", mangleIdent(fn.Name))
@@ -594,6 +599,7 @@ func genCSplit(f *File) (string, string, error) {
 	}
 	out.WriteString("\n")
 	g.emitRuleFns(&out, orderedStructs, orderedEnums, customArrays, true)
+	g.emitEnumValidFns(&out, orderedStructs, orderedEnums, customArrays, true)
 	// Forward-declare all concrete vtables before definitions so interface-to-interface
 	// static vtable projection pointers (`as_<Sup>`) work regardless of declaration order.
 	for _, id := range f.Interfaces {
@@ -617,6 +623,7 @@ func genCSplit(f *File) (string, string, error) {
 	}
 
 	g.emitRuleFns(&out, orderedStructs, orderedEnums, customArrays, false)
+	g.emitEnumValidFns(&out, orderedStructs, orderedEnums, customArrays, false)
 	for _, fn := range f.Funcs {
 		if fn.Ghost {
 			continue

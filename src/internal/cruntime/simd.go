@@ -139,6 +139,15 @@ static inline int64_t aion_simd_store_u8x16_unchecked(AionSliceU8* sp, int64_t p
     aion_simd_raw_store_u8x16(s->data + pos, v);
     return 0;
 }
+static inline int64_t aion_simd_store_u8x16_nocow(AionSliceU8 s, int64_t pos, AionU8x16 v) {
+    if (s == NULL || s->len < 16 || pos < 0 || pos > s->len - 16) aion_fail(AION_MSG_SIMD_STORE_U8X16);
+    aion_simd_raw_store_u8x16(s->data + pos, v);
+    return 0;
+}
+static inline int64_t aion_simd_store_u8x16_nocow_unchecked(AionSliceU8 s, int64_t pos, AionU8x16 v) {
+    aion_simd_raw_store_u8x16(s->data + pos, v);
+    return 0;
+}
 
 static inline AionU8x32 aion_simd_load_u8x32(AionSliceU8 s, int64_t pos) {
     if (s == NULL || s->len < 32 || pos < 0 || pos > s->len - 32) aion_fail(AION_MSG_SIMD_LOAD_U8X32);
@@ -165,6 +174,15 @@ static inline int64_t aion_simd_store_u8x32_unchecked(AionSliceU8* sp, int64_t p
     aion_simd_raw_store_u8x32(s->data + pos, v);
     return 0;
 }
+static inline int64_t aion_simd_store_u8x32_nocow(AionSliceU8 s, int64_t pos, AionU8x32 v) {
+    if (s == NULL || s->len < 32 || pos < 0 || pos > s->len - 32) aion_fail(AION_MSG_SIMD_STORE_U8X32);
+    aion_simd_raw_store_u8x32(s->data + pos, v);
+    return 0;
+}
+static inline int64_t aion_simd_store_u8x32_nocow_unchecked(AionSliceU8 s, int64_t pos, AionU8x32 v) {
+    aion_simd_raw_store_u8x32(s->data + pos, v);
+    return 0;
+}
 
 static inline AionF32x4 aion_simd_load_f32x4(AionSliceF32 s, int64_t pos) {
     if (s == NULL || s->len < 4 || pos < 0 || pos > s->len - 4) aion_fail(AION_MSG_SIMD_LOAD_F32X4);
@@ -181,6 +199,15 @@ static inline int64_t aion_simd_store_f32x4(AionSliceF32* sp, int64_t pos, AionF
 }
 static inline int64_t aion_simd_store_f32x4_unchecked(AionSliceF32* sp, int64_t pos, AionF32x4 v) {
     AionSliceF32 s = AionSliceF32_cow(sp);
+    aion_simd_raw_store_f32x4(s->data + pos, v);
+    return 0;
+}
+static inline int64_t aion_simd_store_f32x4_nocow(AionSliceF32 s, int64_t pos, AionF32x4 v) {
+    if (s == NULL || s->len < 4 || pos < 0 || pos > s->len - 4) aion_fail(AION_MSG_SIMD_STORE_F32X4);
+    aion_simd_raw_store_f32x4(s->data + pos, v);
+    return 0;
+}
+static inline int64_t aion_simd_store_f32x4_nocow_unchecked(AionSliceF32 s, int64_t pos, AionF32x4 v) {
     aion_simd_raw_store_f32x4(s->data + pos, v);
     return 0;
 }
@@ -572,7 +599,7 @@ static inline AionI32x4 aion_simd_mul_i32x4(AionI32x4 a, AionI32x4 b) {
 
 static inline int64_t aion_simd_hsum_i32x4(AionI32x4 v) {
 #ifdef AION_SIMD_NEON
-    return (int64_t)vaddvq_s32(v);
+    return (int64_t)vaddlvq_s32(v);
 #else
     int32_t tmp[4];
     aion_simd_raw_store_i32x4(tmp, v);
@@ -617,6 +644,15 @@ static inline int64_t aion_simd_store_i32x4(AionSlice_i32* sp, int64_t pos, Aion
 }
 static inline int64_t aion_simd_store_i32x4_unchecked(AionSlice_i32* sp, int64_t pos, AionI32x4 v) {
     AionSlice_i32 s = AionSlice_i32_cow(sp);
+    aion_simd_raw_store_i32x4(s->data + pos, v);
+    return 0;
+}
+static inline int64_t aion_simd_store_i32x4_nocow(AionSlice_i32 s, int64_t pos, AionI32x4 v) {
+    if (s == NULL || s->len < 4 || pos < 0 || pos > s->len - 4) aion_fail(AION_MSG_SIMD_STORE_I32X4);
+    aion_simd_raw_store_i32x4(s->data + pos, v);
+    return 0;
+}
+static inline int64_t aion_simd_store_i32x4_nocow_unchecked(AionSlice_i32 s, int64_t pos, AionI32x4 v) {
     aion_simd_raw_store_i32x4(s->data + pos, v);
     return 0;
 }

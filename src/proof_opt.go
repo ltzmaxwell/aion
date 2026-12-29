@@ -40,9 +40,10 @@ type ProofElisionStats struct {
 	StructRulesKept   int `json:"struct_rules_kept,omitempty"`
 	SimdElided        int `json:"simd_elided,omitempty"`
 	SimdKept          int `json:"simd_kept,omitempty"`
-
 	// NotConfirmed of the kept ones were proven, but the separate checker did not confirm it.
 	NotConfirmed int `json:"not_confirmed,omitempty"`
+	CowElided    int `json:"cow_elided,omitempty"`
+	CowKept      int `json:"cow_kept,omitempty"`
 }
 
 func (s ProofElisionStats) TotalElided() int {
@@ -110,6 +111,9 @@ func formatElisionReport(stats ProofElisionStats, asJSON bool) string {
 	if stats.NotConfirmed > 0 {
 		extra += fmt.Sprintf(" not_confirmed=%d", stats.NotConfirmed)
 	}
+	if n := stats.CowElided + stats.CowKept; n > 0 {
+		extra += fmt.Sprintf(" cow=%d/%d", stats.CowElided, n)
+	}
 	return fmt.Sprintf("proof_opt: bounds=%d/%d overflow=%d/%d divmod=%d/%d invariants=%d/%d%s (total_elided=%d)",
 		stats.BoundsElided, stats.BoundsElided+stats.BoundsKept,
 		stats.OverflowElided, stats.OverflowElided+stats.OverflowKept,
@@ -126,7 +130,7 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 	if f == nil || f.Meaning == nil || emitted == nil || emitted.SourceMap == nil || info == nil {
 		return 0
 	}
-	if info.Verdict != "verified" || !info.CheckOverflow || !info.Vacuity || info.Dropped > 0 || f.cfg().NoProofOpt {
+	if info.Verdict != "verified" || !info.CheckOverflow || !info.Vacuity || !info.StrictAI || info.Dropped > 0 || f.cfg().NoProofOpt {
 		return 0
 	}
 	m := f.Meaning
@@ -172,7 +176,16 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 			sn = ty.DType
 		} else if ty.Name == "Map" {
 			if colon := strings.IndexByte(ty.DType, ':'); colon >= 0 {
-				if typeHasUncheckedPre(TypeRef{Name: ty.DType[:colon]}, seen) || typeHasUncheckedPre(TypeRef{Name: ty.DType[colon+1:]}, seen) {
+				vName := ty.DType[colon+1:]
+				if sd, ok := structsByName[vName]; ok && len(sd.Invariants) > 0 {
+					return true
+				}
+				if typeHasUncheckedPre(TypeRef{Name: ty.DType[:colon]}, seen) || typeHasUncheckedPre(TypeRef{Name: vName}, seen) {
+					return true
+				}
+			}
+			if len(ty.Inner) >= 2 && ty.Inner[1] != nil {
+				if sd, ok := structsByName[ty.Inner[1].Name]; ok && len(sd.Invariants) > 0 {
 					return true
 				}
 			}

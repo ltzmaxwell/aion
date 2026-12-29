@@ -5,34 +5,28 @@ func g() {
 func f1() (i64, i64) {
     var a i64 = 0
     var b i64 = 0
-    var go_t3 i64 = 2
-    var go_t4 i64 = 1
-    a = go_t3
-    b = go_t4
+    a, b = 2, 1
     g()
     return a, b
 }
 func f2() (i64, i64) {
     var v_a1 i64 = 0
     var v_b1 i64 = 0
-    var go_t7 i64 = 1
-    var go_t8 i64 = 2
-    v_a1 = go_t7
-    v_b1 = go_t8
+    v_a1, v_b1 = 1, 2
     g()
     return v_b1, v_a1
 }
 func main() {
-    go_t9, go_t10 := f1()
-    var x i64 = go_t9
-    var y i64 = go_t10
+    go_t5, go_t6 := f1()
+    var x i64 = go_t5
+    var y i64 = go_t6
     if ((x != 2) || (y != 1)) {
         print_str("f1" + " " + i64_to_str(x) + " " + i64_to_str(y) + "\n")
         assert(false, "panic: fail")
     }
-    go_t11, go_t12 := f2()
-    x = go_t11
-    y = go_t12
+    go_t7, go_t8 := f2()
+    x = go_t7
+    y = go_t8
     if ((x != 2) || (y != 1)) {
         print_str("f2" + " " + i64_to_str(x) + " " + i64_to_str(y) + "\n")
         assert(false, "panic: fail")

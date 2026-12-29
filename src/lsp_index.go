@@ -209,7 +209,7 @@ func (ws *LSPWorkspace) initBuiltins() {
 	addBuiltin("Weak", "func Weak(r Ref[T]) Weak[T]", weakDoc, TypeRef{Name: "Weak"})
 	addBuiltin("append", "func append(s []T, elem T) []T", "Returns a slice with `elem` appended (Copy-on-Write if aliased).", TypeRef{Name: "Slice"})
 	addBuiltin("push", "func push(mut s []T, elem T) i64", "Appends `elem` in-place to a mutable slice.", TypeRef{Name: "i64"})
-	addBuiltin("map_get", "func map_get(m Map[K, V], key K) V", "Returns the value associated with `key` in sorted map `m` (zero value if absent).", TypeRef{Name: "i64"})
+	addBuiltin("map_get", "func map_get(m Map[K, V], key K) V", "Returns the value associated with `key` in sorted map `m` (zero value if absent, or traps if `V` has no zero value).", TypeRef{Name: "i64"})
 	addBuiltin("map_set", "func map_set(mut m Map[K, V], key K, val V) i64", "Sets `m[key] = val` on a mutable map.", TypeRef{Name: "i64"})
 	addBuiltin("map_has", "func map_has(m Map[K, V], key K) bool", "Reports whether `key` is present in map `m`.", TypeRef{Name: "bool"})
 	addBuiltin("map_del", "func map_del(mut m Map[K, V], key K) i64", "Deletes `key` from mutable map `m`.", TypeRef{Name: "i64"})
@@ -302,20 +302,17 @@ func (ws *LSPWorkspace) initBuiltins() {
 		{"Net", "write", "func (Net) write(fd i64, data str) i64", "Writes bytes to a TCP socket.", TypeRef{Name: "i64"}},
 		{"Net", "close", "func (Net) close(fd i64) i64", "Closes a TCP socket.", TypeRef{Name: "i64"}},
 		{"Net", "port", "func (Net) port(fd i64) i64", "Returns bound port of listener `fd`.", TypeRef{Name: "i64"}},
-		{"Clock", "now_ms", "func (Clock) now_ms() i64", "Returns current timestamp in milliseconds.", TypeRef{Name: "i64"}},
-		{"Clock", "wall_ms", "func (Clock) wall_ms() i64", "Returns Unix time (calendar clock) in milliseconds.", TypeRef{Name: "i64"}},
-		{"Clock", "now_ns", "func (Clock) now_ns() i64", "Returns current timestamp in nanoseconds.", TypeRef{Name: "i64"}},
+		{"Clock", "now_ms", "func (Clock) now_ms() i64", "Returns milliseconds since a fixed moment, for measuring how long something took; the date is `wall_ms`.", TypeRef{Name: "i64"}},
+		{"Clock", "wall_ms", "func (Clock) wall_ms() i64", "Returns the date and time: milliseconds since 1970 (UTC).", TypeRef{Name: "i64"}},
 		{"Clock", "sleep_ms", "func (Clock) sleep_ms(ms i64) i64", "Sleeps for `ms` milliseconds.", TypeRef{Name: "i64"}},
-		{"Rand", "i64", "func (Rand) i64() i64", "Returns next pseudo-random `i64`.", TypeRef{Name: "i64"}},
-		{"Rand", "range", "func (Rand) range(n i64) i64", "Returns random integer in `[0, n)`.", TypeRef{Name: "i64"}},
+		{"Rand", "next_i64", "func (Rand) next_i64() i64", "Returns next pseudo-random `i64`.", TypeRef{Name: "i64"}},
+		{"Rand", "range", "func (Rand) range(lo i64, hi i64) i64", "Returns a random integer from `lo` up to, not including, `hi`.", TypeRef{Name: "i64"}},
 		{"Spawn", "run", "func (Spawn) run(fn func() i64) i64", "Spawns a thread executing `fn`.", TypeRef{Name: "i64"}},
 		{"Spawn", "join", "func (Spawn) join(tid i64) i64", "Joins a spawned thread and returns its result.", TypeRef{Name: "i64"}},
 		{"IO", "println", "func (IO) println(s str) i64", "Writes `s` + newline to stdout.", TypeRef{Name: "i64"}},
 		{"IO", "print", "func (IO) print(s str) i64", "Writes `s` to stdout.", TypeRef{Name: "i64"}},
-		{"IO", "print_i64", "func (IO) print_i64(n i64) i64", "Writes `n` to stdout.", TypeRef{Name: "i64"}},
 		{"IO", "args_len", "func (IO) args_len() i64", "Returns CLI argument count.", TypeRef{Name: "i64"}},
 		{"IO", "args_get", "func (IO) args_get(i i64) str", "Returns CLI argument `i`.", TypeRef{Name: "str"}},
-		{"IO", "eprintln", "func (IO) eprintln(s str) i64", "Writes `s` + newline to stderr.", TypeRef{Name: "i64"}},
 	}
 	for _, cm := range capMethods {
 		key := cm.capName + "." + cm.meth
@@ -2832,10 +2829,10 @@ func formatExprShort(e Expr) string {
 	if e == nil {
 		return ""
 	}
-	in := func(x Expr, level int) string { // an operand that must bind at least as tightly as level
+	in := func(x Expr, level int, parentOp string, isRight bool) string { // an operand that must bind at least as tightly as level
 		s := formatExprShort(x)
 		_, quant := x.(*QuantExpr)
-		if b, ok := x.(*BinaryExpr); ok && opLevel(b.Op) < level || quant {
+		if b, ok := x.(*BinaryExpr); ok && (opLevel(b.Op) < level || precConflict(parentOp, b.Op, isRight)) || quant {
 			return "(" + s + ")"
 		}
 		return s
@@ -2858,7 +2855,7 @@ func formatExprShort(e Expr) string {
 	case *IdentExpr:
 		return x.Name
 	case *UnaryExpr:
-		if s := in(x.X, tight); x.Op != "-" || !strings.HasPrefix(s, "-") {
+		if s := in(x.X, tight, "", false); x.Op != "-" || !strings.HasPrefix(s, "-") {
 			return x.Op + s
 		}
 		return "-(" + formatExprShort(x.X) + ")"
@@ -2867,9 +2864,9 @@ func formatExprShort(e Expr) string {
 		if x.Op == "==>" { // groups to the right
 			l, r = r, l
 		}
-		return fmt.Sprintf("%s %s %s", in(x.Left, l), x.Op, in(x.Right, r))
+		return fmt.Sprintf("%s %s %s", in(x.Left, l, x.Op, false), x.Op, in(x.Right, r, x.Op, true))
 	case *FieldExpr:
-		return in(x.X, tight) + "." + x.Field
+		return in(x.X, tight, "", false) + "." + x.Field
 	case *CallExpr:
 		var args []string
 		for _, a := range x.Args {
@@ -2879,7 +2876,7 @@ func formatExprShort(e Expr) string {
 	case *IndexExpr:
 		base := x.Base
 		if x.BaseExpr != nil {
-			base = in(x.BaseExpr, tight)
+			base = in(x.BaseExpr, tight, "", false)
 		}
 		at := []string{formatExprShort(x.Index)}
 		for _, i := range x.Rest {

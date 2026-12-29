@@ -460,6 +460,23 @@ func f(a i64) i64 {
 }
 > f(0) = 51
 
+== compound-reads-late
+: `x op= v` computes `v` first and reads `x` after it
+func next(mut c i64) i64
+    requires c >= 0 && c < 1000
+    ensures c == old(c) + 1
+    ensures result == c
+{
+    c = c + 1
+    return c
+}
+func f(a i64) i64 {
+    var c i64 = 10
+    c += next(mut c)
+    return c
+}
+> f(0) = 22
+
 == short-circuit
 : evaluate left-to-right and short-circuit
 func f(a i64) i64 {

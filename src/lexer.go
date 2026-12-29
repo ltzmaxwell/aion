@@ -38,33 +38,32 @@ const (
 	TokComma
 	TokColon
 	TokColonAssign // :=
+	TokOpAssign    // += -= *= /= %= &= |= ^= <<= >>=
 	TokDot         // .
 	TokSemi
 	TokArrow    // ->
 	TokFatArrow // =>
 	TokPlus
-	TokPlusPlus   // ++
-	TokPlusAssign // +=
+	TokPlusPlus // ++
 	TokMinus
-	TokMinusMinus  // --
-	TokMinusAssign // -=
+	TokMinusMinus // --
 	TokStar
 	TokSlash
 	TokPercent
-	TokAssign  // =
-	TokEq      // ==
-	TokNeq     // !=
-	TokLt      // <
-	TokLe      // <=
-	TokGt      // >
-	TokGe      // >=
-	TokAnd     // &&
-	TokOr      // ||
-	TokBang    // !
-	TokBitAnd  // &
-	TokBitOr   // |
-	TokBitXor  // ^
-	TokShl     // <<
+	TokAssign           // =
+	TokEq               // ==
+	TokNeq              // !=
+	TokLt               // <
+	TokLe               // <=
+	TokGt               // >
+	TokGe               // >=
+	TokAnd              // &&
+	TokOr               // ||
+	TokBang             // !
+	TokBitAnd           // &
+	TokBitOr            // |
+	TokBitXor           // ^
+	TokShl              // <<
 	TokShr              // >>
 	TokImplies          // ==>
 	TokQuestion         // ?
@@ -354,6 +353,14 @@ func lex(src string) []Token {
 			})
 			continue
 		}
+		if i+2 < n && (src[i:i+3] == "<<=" || src[i:i+3] == ">>=") {
+			text := src[i : i+3]
+			advance()
+			advance()
+			advance()
+			toks = append(toks, Token{Kind: TokOpAssign, Text: text, Span: Span{Line: startLine, Col: startCol, EndCol: col}})
+			continue
+		}
 
 		// Two-char operators
 		if i+1 < n {
@@ -367,10 +374,8 @@ func lex(src string) []Token {
 				kind = TokPlusPlus
 			case "--":
 				kind = TokMinusMinus
-			case "+=":
-				kind = TokPlusAssign
-			case "-=":
-				kind = TokMinusAssign
+			case "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=":
+				kind = TokOpAssign
 			case "->":
 				kind = TokArrow
 			case "=>":

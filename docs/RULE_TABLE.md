@@ -47,7 +47,10 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | compare-looser-than-bits | yes | yes | silent | silent | yes | refused | refused |
 | or-xor-and-levels | yes | yes | silent | silent | yes | refused | refused |
 | shift-level | yes | yes | silent | silent | yes | refused | refused |
-| and-looser-than-shift | yes | yes | silent | silent | yes | refused | refused |
+| shift-before-and | yes | yes | silent | silent | yes | refused | refused |
+| prec-conflict-add-shift | yes | - | - | - | - | - | - |
+| prec-conflict-and-shift | yes | - | - | - | - | - | - |
+| prec-conflict-or-xor | yes | - | - | - | - | - | - |
 | multiply-level | yes | yes | yes | yes | yes | yes | yes |
 | left-to-right-same-level | yes | yes | yes | yes | yes | yes | refused |
 | unary-level | yes | - | yes | yes | yes | yes | yes |
@@ -189,6 +192,14 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | generic-bound-send-refused | yes | - | - | - | - | - | - |
 | generic-bound-contract-refused | yes | - | - | - | - | - | - |
 | generic-mono-depth-refused | yes | - | - | - | - | - | - |
+| enum-zero-omitted-field | yes | - | - | - | - | - | - |
+| enum-zero-make-slice | yes | - | - | - | - | - | - |
+| enum-zero-make-mutex | yes | - | - | - | - | - | - |
+| enum-chan-recv-nonfresh | yes | - | - | - | - | - | - |
+| enum-map-get-miss | yes | - | part | yes | yes | refused | refused |
+| enum-map-get-short-circuit | yes | - | silent | part | yes | refused | refused |
+| enum-chan-recv-uninit | yes | - | part | part | refused | refused | refused |
+| enum-nil-mutex-get | yes | - | yes | part | refused | refused | refused |
 
 - nil-ref-behind-interface, gno: f(2) stops with Gno's own message, and only because get reads a field
 
@@ -244,6 +255,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | order-index-before-value | yes | - | silent | yes | refused | refused | refused |
 | order-returns | yes | - | yes | yes | refused | refused | refused |
 | compound-index-once | yes | - | silent | yes | refused | refused | refused |
+| compound-reads-late | yes | - | yes | yes | refused | refused | refused |
 | short-circuit | yes | - | part | yes | yes | yes | refused |
 | short-circuit-implies | yes | yes | part | yes | yes | yes | refused |
 | map-order | yes | - | silent | yes | yes | refused | refused |
@@ -281,6 +293,14 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | inner-block-hides | yes | - | yes | yes | yes | yes | yes |
 | inner-loop-hides | yes | - | silent | silent | yes | refused | refused |
 | compound-assign | yes | - | yes | yes | yes | yes | yes |
+| compound-operators | yes | - | yes | yes | yes | yes | yes |
+| compound-bits | yes | - | silent | silent | yes | refused | refused |
+| compound-divide-by-zero | yes | - | yes | yes | yes | yes | refused |
+| several-variables | yes | - | yes | yes | yes | yes | yes |
+| several-elements | yes | - | silent | yes | yes | refused | refused |
+| several-from-a-call | yes | - | silent | yes | yes | refused | refused |
+| several-unclear-place | yes | - | - | - | - | - | - |
+| several-wrong-count | yes | - | - | - | - | - | - |
 | field-assign | yes | - | yes | yes | yes | refused | yes |
 | field-assign-overflow | yes | - | yes | yes | yes | refused | yes |
 | element-assign | yes | - | silent | yes | yes | refused | refused |
@@ -327,6 +347,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | recursion-limit | yes | - | part | refused | yes | refused | refused |
 | range-loop | yes | - | silent | silent | yes | refused | refused |
 | range-changes | yes | - | silent | silent | yes | refused | refused |
+| range-changes-through-mut | yes | - | part | part | yes | refused | refused |
 | range-body-block | yes | - | silent | silent | yes | refused | refused |
 | range-of-a-field | yes | - | silent | silent | refused | refused | refused |
 | range-gets-shorter | yes | - | part | part | yes | refused | refused |

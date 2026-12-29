@@ -15,8 +15,8 @@ var cBuiltins = func() map[string]bool {
 		f64_to_str str_to_f64 f64_is_nan f64_is_inf f64_nan f64_inf print_f64 args_len args_get
 		str_eq str_concat str_slice str_find str_byte i64_to_str str_to_i64 str_to_bytes bytes_to_str
 		len sha256_hex ed25519_pubkey ed25519_sign ed25519_verify make_map_str_i64 make_map_str_str
-		map_set map_get map_has map_del map_keys idmap_new idmap_put idmap_get idmap_len flush_stdout tcp_listen tcp_port tcp_accept tcp_read
-		tcp_write tcp_close tcp_connect tcp_set_timeout tcp_accept_timeout proof_assert unfold fold
+		map_set map_get map_has map_del map_keys idmap_new idmap_put idmap_get idmap_len flush_stdout tcp_listen tcp_listen_addr tcp_port tcp_peer_addr tcp_accept tcp_read
+		tcp_write tcp_close tcp_shutdown tcp_connect tcp_connect_timeout tcp_set_timeout tcp_accept_timeout proof_assert unfold fold
 		declassify old time_ms sleep_ms mutex_new mutex_lock mutex_unlock mutex_free chan_new
 		chan_send_str chan_recv_str chan_send chan_try_send chan_recv chan_try_recv chan_recv_timeout
 		chan_len chan_select mutex_get mutex_set chan_close chan_free thread_spawn thread_join

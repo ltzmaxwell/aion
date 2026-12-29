@@ -92,6 +92,12 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 	case *MultiVarDeclStmt:
 		vals, tys := g.evalMultiExpr(buf, ind, s.Init, len(s.Names))
 		g.markVprLine(buf, "fn", s.Span, "stmt", "", s)
+		okGuard := ""
+		if ce, isCall := s.Init.(*CallExpr); isCall &&
+			(ce.Callee == "chan_recv" || ce.Callee == "chan_try_recv" || ce.Callee == "chan_recv_timeout") &&
+			len(s.Names) == 2 && s.Names[0] != "_" && len(vals) >= 2 && len(tys) >= 1 && !g.typeHasZero(tys[0]) {
+			okGuard = vals[1]
+		}
 		for i, nm := range s.Names {
 			if nm == "_" || i >= len(vals) {
 				continue
@@ -107,6 +113,11 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 				vt = "Int"
 			}
 			vn := g.declareLocal(nm, ty)
+			if i == 0 && okGuard != "" {
+				entry := g.scopes[len(g.scopes)-1][nm]
+				entry.okVar = okGuard
+				g.scopes[len(g.scopes)-1][nm] = entry
+			}
 			fmt.Fprintf(buf, "%svar %s: %s\n", ind, vn, vt)
 			fmt.Fprintf(buf, "%s%s := %s\n", ind, vn, vals[i])
 		}
@@ -470,6 +481,9 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 				}
 			} else if _, isStruct := g.structs[entry.ty.Name]; isStruct {
 				for _, cl := range g.valueTypeBoundsClauses(entry.ty, entry.vName) {
+					if entry.okVar != "" {
+						cl = fmt.Sprintf("(%s ==> (%s))", entry.okVar, cl)
+					}
 					fmt.Fprintf(buf, "%s  invariant %s\n", ind, cl)
 				}
 			}
@@ -500,7 +514,14 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 		g.inSpec = false
 	}
 
+	var loopGhostVars map[string]bool
+	if g.curFn != nil {
+		loopGhostVars = collectFnGhostVars(g.curFn)
+	}
 	for invIdx, inv := range s.Invariants {
+		if g.opts.CheckOverflow && !g.inGhost && !isSpecOnlyExpr(inv.Expr) && !exprHasGhostRef(inv.Expr, g.funcs, loopGhostVars) {
+			g.emitSpecRuntimeSafety(buf, inv.Expr, "invariant", "invariant", ind+"  ", false)
+		}
 		g.inSpec = true
 		invStr := g.specExpr(inv.Expr)
 		g.inSpec = false
@@ -1325,6 +1346,11 @@ func (g *vipergen) exprNeedsStmts(e Expr) bool {
 		return false
 	}
 	switch ex := e.(type) {
+	case *IdentExpr:
+		if entry, ok := g.lookupVarEntry(ex.Name); ok && entry.okVar != "" {
+			return true
+		}
+		return false
 	case *UnaryExpr:
 		if ex.Op == "-" && g.opts.CheckOverflow && !g.inGhost {
 			return true
@@ -1358,7 +1384,26 @@ func (g *vipergen) exprNeedsStmts(e Expr) bool {
 		return false
 	case *CallExpr:
 		switch ex.Callee {
-		case "len", "cap", "is_nil", "has", "map_has", "map_get", "str_eq", "str_cmp", "str_concat",
+		case "map_get":
+			if len(ex.Args) == 2 {
+				mty, ok := g.exprType(ex.Args[0].Expr)
+				if !ok {
+					mty = g.inferSpecExprType(ex.Args[0].Expr)
+				}
+				if mty.Name == "Map" {
+					_, vty := g.mapKeyValTypeRefs(mty)
+					if !g.typeHasZero(vty) {
+						return true
+					}
+				}
+			}
+			for _, a := range ex.Args {
+				if g.exprNeedsStmts(a.Expr) {
+					return true
+				}
+			}
+			return false
+		case "len", "cap", "is_nil", "has", "map_has", "str_eq", "str_cmp", "str_concat",
 			"str_to_bytes", "bytes_to_str", "ite", "wrap_add", "wrap_sub", "wrap_mul",
 			"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
 			"f64_is_nan", "f64_is_inf", "f32_to_bits", "f64_to_bits", "f32_from_bits", "f64_from_bits":

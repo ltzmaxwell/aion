@@ -8,11 +8,11 @@ func g(calledf i64) i64 {
     return calledf
 }
 func x(mut xy str) bool {
-    xy = (xy + "x")
+    xy += "x"
     return false
 }
 func y(mut xy str) str {
-    xy = (xy + "y")
+    xy += "y"
     return "abc"
 }
 func main() {

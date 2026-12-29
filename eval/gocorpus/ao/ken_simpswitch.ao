@@ -7,13 +7,13 @@ func main() {
     for (i < 10) {
         switch i {
         case 5:
-            r = (r + "five")
+            r += "five"
         case a, 7:
-            r = (r + "a")
+            r += "a"
         default:
-            r = (r + go_rune(i64((i + 48))))
+            r += go_rune(i64((i + 48)))
         }
-        r = (r + ("out" + go_rune(i64((i + 48)))))
+        r += ("out" + go_rune(i64((i + 48))))
         i = (i + 1)
     }
     if (r != "0out01out12out2aout34out4fiveout56out6aout78out89out9") {

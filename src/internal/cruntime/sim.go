@@ -486,7 +486,9 @@ static int64_t aion_tcp_listen(int64_t port) {
     return (int64_t)(idx + 1000);
 }
 
+static int64_t aion_tcp_listen_addr(AionStr host, int64_t port) { (void)host; return aion_tcp_listen(port); }
 static int64_t aion_tcp_listen_shared(int64_t port) { return aion_tcp_listen(port); }
+static AionStr aion_tcp_peer_addr(int64_t fd) { (void)fd; return aion_str_lit("127.0.0.1"); }
 
 static int64_t aion_tcp_port(int64_t fd) {
     int idx = (int)(fd - 1000);
@@ -566,6 +568,11 @@ static int64_t aion_tcp_connect(AionStr host, int64_t port) {
     sim_yield_locked();
     pthread_mutex_unlock(&sim_mu);
     return (int64_t)(cidx + 1000);
+}
+
+static int64_t aion_tcp_connect_timeout(AionStr host, int64_t port, int64_t timeout_ms) {
+    (void)timeout_ms;
+    return aion_tcp_connect(host, port);
 }
 
 static int64_t aion_tcp_set_timeout(int64_t fd, int64_t ms) {
@@ -682,6 +689,32 @@ static int64_t aion_tcp_close(int64_t fd) {
                 if (sim_fibers[f].state == SIM_WAIT_READ && sim_fibers[f].wait_fd == (int64_t)(peer + 1000)) {
                     sim_fibers[f].state = SIM_RUNNABLE;
                 }
+            }
+        }
+    }
+    pthread_mutex_unlock(&sim_mu);
+    return 0;
+}
+
+static int64_t aion_tcp_shutdown(int64_t fd) {
+    int idx = (int)(fd - 1000);
+    if (idx < 0 || idx >= SIM_MAX_SOCKS) return -1;
+    pthread_mutex_lock(&sim_mu);
+    if (!sim_socks[idx].in_use || sim_socks[idx].closed) {
+        pthread_mutex_unlock(&sim_mu);
+        return -1;
+    }
+    sim_socks[idx].closed = 1;
+    for (int f = 0; f < SIM_MAX_FIBERS; f++) {
+        if (sim_fibers[f].state == SIM_WAIT_READ && sim_fibers[f].wait_fd == fd) {
+            sim_fibers[f].state = SIM_RUNNABLE;
+        }
+    }
+    int peer = sim_socks[idx].peer_idx;
+    if (peer >= 0 && peer < SIM_MAX_SOCKS && sim_socks[peer].in_use) {
+        for (int f = 0; f < SIM_MAX_FIBERS; f++) {
+            if (sim_fibers[f].state == SIM_WAIT_READ && sim_fibers[f].wait_fd == (int64_t)(peer + 1000)) {
+                sim_fibers[f].state = SIM_RUNNABLE;
             }
         }
     }

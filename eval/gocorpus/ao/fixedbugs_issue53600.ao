@@ -36,7 +36,7 @@ func h() {
             return
         }
         print_str(i64_to_str(v_i2) + " " + go_bool((v_i2 < 0)) + "\n")
-        v_i2 = (v_i2 + 2)
+        v_i2 += 2
     }
 }
 func j(v_i3 i64) {

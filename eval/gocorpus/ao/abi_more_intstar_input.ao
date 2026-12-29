@@ -9,7 +9,7 @@ func G(v_a1 Ref[go_Box[i64]], v_b1 Ref[go_Box[i64]], v_c1 Ref[go_Box[i64]], v_d1
     var I i64 = ((v_c1.V - v_e1.V) - v_l1.V)
     scratch[I] = v_d1.V
     print_str("Got this far!" + "\n")
-    v_sink1 = (v_sink1 + scratch[0])
+    v_sink1 += scratch[0]
 }
 func main() {
     var v_sink1 i64 = 0

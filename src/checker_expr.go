@@ -369,6 +369,15 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 					SuggestedEdit: fmt.Sprintf("provide an explicit %s capability ticket for field %q", df.Type.Name, df.Name),
 				}
 			}
+			if !c.typeHasZero(df.Type) && !provided[df.Name] {
+				return TypeRef{}, &Diagnostic{
+					ErrorCode:     "E200_TYPE_ERROR",
+					File:          c.file,
+					Span:          ex.Span,
+					Message:       fmt.Sprintf("cannot omit field %s.%s (%s) in struct literal: type has no zero value", sd.Name, df.Name, writtenType(df.Type)),
+					SuggestedEdit: fmt.Sprintf("provide an explicit value for field %q", df.Name),
+				}
+			}
 		}
 		return TypeRef{Name: ex.TypeName, Span: ex.Span}, nil
 
@@ -685,7 +694,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				ErrorCode: "E100_UNBOUND_VAR",
 				File:      c.file,
 				Span:      ex.Span,
-				Message:   fmt.Sprintf("undefined variable %q", ex.Name),
+				Message:   fmt.Sprintf("undefined variable %q", ex.Name) + typedCase(ex.Name),
 			}
 		}
 		if vi.moved {
@@ -1394,6 +1403,23 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 					}
 				}
 			}
+			if !c.typeHasZero(elemTy) {
+				isZeroLen := len(args) == 1
+				if isZeroLen {
+					if il, ok := args[0].Expr.(*IntLitExpr); !ok || il.Unsigned || il.Val != 0 {
+						isZeroLen = false
+					}
+				}
+				if !isZeroLen {
+					return TypeRef{}, &Diagnostic{
+						ErrorCode:     "E200_TYPE_ERROR",
+						File:          c.file,
+						Span:          ex.Span,
+						Message:       fmt.Sprintf("cannot zero-initialize slice of type %q without a zero value via make([]%s, ...)", writtenType(elemTy), writtenType(elemTy)),
+						SuggestedEdit: "construct an empty slice `make([]T, 0)` and push values, or use a slice literal",
+					}
+				}
+			}
 			sl := TypeRef{Name: "Slice", DType: elemKey, Span: ex.Span}
 			return withElems(sl, ex.MakeType), nil
 		}
@@ -1450,6 +1476,15 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 					SuggestedEdit: "provide a legitimately obtained capability value to `make(Mutex[T], init)`",
 				}
 			}
+			if len(argTypes) == 0 && !c.typeHasZero(elemTy) {
+				return TypeRef{}, &Diagnostic{
+					ErrorCode:     "E200_TYPE_ERROR",
+					File:          c.file,
+					Span:          ex.Span,
+					Message:       fmt.Sprintf("cannot zero-initialize Mutex of type %q without an initial value", writtenType(elemTy)),
+					SuggestedEdit: "provide an initial value to `make(Mutex[T], init)`",
+				}
+			}
 			if err := c.checkSendType(elemTy, ex.Span, "Mutex["+elemKey+"]"); err != nil {
 				return TypeRef{}, err
 			}
@@ -1498,7 +1533,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
 		case "str_cmp":
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
-		case "args_get", "str_concat", "str_slice", "i64_to_str", "bytes_to_str", "sha256_hex", "ed25519_pubkey", "ed25519_sign", "tcp_read", "file_read_text", "chan_recv_str", "env_get":
+		case "args_get", "str_concat", "str_slice", "i64_to_str", "bytes_to_str", "sha256_hex", "ed25519_pubkey", "ed25519_sign", "tcp_read", "tcp_peer_addr", "file_read_text", "chan_recv_str", "env_get":
 			return TypeRef{Name: "str", Span: ex.Span}, nil
 		case "env_has":
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
@@ -1575,13 +1610,25 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
 					Message: fmt.Sprintf("%s expects (Chan[T])", ex.Callee)}
 			}
-			return c.elemType(argTypes[0], ex.Span), nil
+			elemTy := c.elemType(argTypes[0], ex.Span)
+			if !c.typeHasZero(elemTy) && c.chanRecvOK != Expr(ex) {
+				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+					Message:       fmt.Sprintf("%s on Chan[%s] requires a fresh immutable `v, ok := %s(...)` or `_, ok = %s(...)` binding", ex.Callee, writtenType(elemTy), ex.Callee, ex.Callee),
+					SuggestedEdit: fmt.Sprintf("bind the result with `v, ok := %s(...)`", ex.Callee)}
+			}
+			return elemTy, nil
 		case "chan_recv_timeout":
 			if len(argTypes) != 2 || argTypes[0].Name != "Chan" {
 				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
 					Message: "chan_recv_timeout expects (Chan[T], timeout_ms i64)"}
 			}
-			return c.elemType(argTypes[0], ex.Span), nil
+			elemTy := c.elemType(argTypes[0], ex.Span)
+			if !c.typeHasZero(elemTy) && c.chanRecvOK != Expr(ex) {
+				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+					Message:       fmt.Sprintf("chan_recv_timeout on Chan[%s] requires a fresh immutable `v, ok := chan_recv_timeout(...)` or `_, ok = chan_recv_timeout(...)` binding", writtenType(elemTy)),
+					SuggestedEdit: "bind the result with `v, ok := chan_recv_timeout(...)`"}
+			}
+			return elemTy, nil
 		case "chan_len":
 			if len(argTypes) != 1 || argTypes[0].Name != "Chan" {
 				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,

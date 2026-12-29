@@ -19,6 +19,7 @@ To compare old and new behaviour, keep the old compiler beside the new one and r
 | :--- | :--- | :--- |
 | `P{b: next(mut x), a: next(mut x)}` | fields ran in the order of the `type` | in the order written; everything runs left to right (SPEC §3.5) |
 | `xs[next(mut i)] += 1` | `next` ran twice | once |
+| `n += f()`, `f` changes `n` | the change was lost | `n` is read after `f`, as Go does; the same for `-=` and for a field that `f` changes |
 | `defer f(i)` in a loop | ran once | once per pass, last first; all read `i` as it is at the end |
 | `n == 9007199254740992.0`, `n` an `i64` | `n` was rounded first | exact |
 | `switch x { case y: }`, `x` an `i8`, `y` an `i64` | `y` was cut to an `i8` first: 256 matched 0 | exact, as `x == y` |
@@ -32,6 +33,7 @@ To compare old and new behaviour, keep the old compiler beside the new one and r
 | `x := a << 8`, `a \| b`, `a` and `b` of a small type such as `u8` | an `i64` with all bits | the type of `a`, as in Go; bits that do not fit are dropped: write `i64(a) << 8` |
 | `aionc check`, `test`, `build` in a module | remembered results in `.aion/` of the module | in the user's cache folder or an absolute `AION_CACHE_DIR` outside the module; delete the old `.aion/store`, `.aion/build` and `.aion/pch` |
 | `emit-gno` runtime stops (recursion depth, loop invariants, aliased `Ref`, nil `Ref`/interface, struct-rule exact math) | skipped or 64-bit/Go panics | enforced with the same shared check table and 128-bit struct-rule math as C |
+| `map_get(m, k)` missing key, `mutex_get` on `nil` `Mutex`, or reading `v` after `!ok` `chan_recv` on a payload-first enum (such as `Result[T, E]`) or struct holding one | returned zero-init (`Ok(0)`) | stops: `map key not found`, `nil Mutex[T] dereference`, or `use of uninitialized enum value`; check `map_has` / `ok` first |
 
 A struct rule may be broken between two field writes. It is tested when the value is next used as a whole (SPEC §7.1).
 
@@ -52,6 +54,7 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | `closure parameter "x" cannot be mut` | return the new value instead |
 | `cannot assign func(func(…)) to func(scoped func(…))` | mark the parameter of the given function `scoped`, or do not keep the closure |
 | `"xs" is moved in a loop` (`E101`) | move it once, or pass it without `move` |
+| `cannot omit field ...: type has no zero value` / `cannot zero-initialize slice/Mutex of type ...` / `chan_recv on Chan[...] requires a fresh immutable v, ok := ...` | initialize the field or `Mutex`, use `make([]T, 0)` or a slice literal, and bind `v, ok := chan_recv(ch)` |
 | `E109_SECRET_FLOW_LEAK` | a struct with a `@secret` field needs `declassify(...)` before C code gets it; a shared object cannot have both a public and a `@secret` name |
 | `E301`: `struct invariant of P is always false` | fix the value; if `P{}` or `make([]P, n)` breaks the rule, build real values instead |
 | `E308` or `E301` inside `func(y i64) ... { }` | inline functions are judged now, with nothing known about `y`: add a guard, or use `assert`, which is tested at run time |
@@ -65,6 +68,7 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | `E319_ERROR_DROPPED` | an error was ignored: `save(x)`, `defer f.Close()`, or `n, err := parse(s)` with `err` never read. Look at it, pass it on with `?`, or drop it on purpose: `_ = save(x)`, `defer _ = f.Close()`, `n, _ := parse(s)`. An ignored `Result` was `E200_TYPE_ERROR` before |
 | `E320_CLOSURE_COPY_CHANGED` | a closure copied a variable that changes later: `g := func() i64 { return v }`, `v = 2`, `g()` gave the old `v`, where Go gives 2. Make the closure after the change, pass `v` to it, or keep the old value on purpose: `old := v` and use `old` in the closure. In a loop, `id := i` before the closure is enough. The same `old := v` is needed for a closure that copies a `mut` parameter and is returned or kept |
 | `E200_TYPE_ERROR` on `@derive(Json)` | a field holds an `Option[f64]` or `Option[f32]`: `Some` of `Inf` or `NaN` was written as `null` and read back as `None`. Use a plain float and a `bool`, or an `Option` of a struct that holds the float |
+| `E307_PKG_INVALID`: `"p" is already imported` | the same `import` twice in one file: remove it |
 | `E200_TYPE_ERROR`: `"f" is not generic` | types in brackets after a name that takes none, as in `f[str](3)`, `P[str]{A: 1}` or `Some[i64](n) =>`: they were ignored. Remove the brackets |
 | `E306`: "cannot leave a `ghost` block", "through its reference", "cannot mutate non-ghost variable" | `ghost` code does not run, so it must not end the function or a loop, or change real values. Such code gave proofs that the program broke: move it out of `ghost`, or change a `ghost var` copy |
 | `must be a bool, not i64`, `operator ! does not apply to i64` | a number is no longer a condition: `if n != 0` |
@@ -77,10 +81,11 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | `a function cannot be named init` | rename it and call it from `main` |
 | `has the name of a field`, `a method cannot be named _` | rename the method |
 | "is a name the compiler keeps for copies of the generic" | `Pair__i64` and the like cannot be written: use `Pair[i64]`, or choose another name |
+| `ambiguous precedence: Go reads ...` (`E001_PARSE_ERROR`) | an unparenthesized mix of `\|`, `^`, `&`, `<<`, `>>`, `+`, `-`, `*`, `/`, `%` where Go and older Aion grouped differently (such as `a + 1 << 2`, `a & 1 << 3`, `a \| b ^ c`): add parentheses for the grouping you want |
 
 ## Proofs and certificates
 
-- **All certificates must be made again**, and signed ones signed again: fields were added, and more is judged.
+- **All certificates must be made again**, and signed ones signed again: fields were added, and more is judged. Contracts containing parenthesized forms of those operator pairs (such as `(x + 1) >> 1`) now store the parentheses in their certificate `claim` text, so re-checked verification (`verify-cert` without `--offline`) fails closed (`E304_CERT_INVALID`) on older certificates without them.
 - **`status` means what it did:** every *listed* promise is proven. For "nothing at all is left open", use the new `fully_proven`.
 - **A package that could be imported may now fail with `E305_CERT_UNPROVEN`**, because something that nobody checked is now listed:
 

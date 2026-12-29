@@ -314,8 +314,9 @@ func (o *orderer) parts(e Expr) []part {
 	}
 	switch x := e.(type) {
 	case *BinaryExpr:
-		add(&x.Left)
-		add(&x.Right)
+		first, second := x.inOrder()
+		add(first)
+		add(second)
 	case *UnaryExpr:
 		add(&x.X)
 	case *TryExpr:

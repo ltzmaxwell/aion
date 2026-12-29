@@ -5,7 +5,7 @@ func i64rand(mut v_go_seed1 u64) i64 {
     for true {
         var a i64 = i64(u32(go_rand(mut v_go_seed1) >> 31))
         a = ((i64(i64(a) << i64(32))) | i64(u32(go_rand(mut v_go_seed1) >> 31)))
-        a = i64(i64(a) >> i64(u64((go_rand(mut v_go_seed1) % 64))))
+        a >>= i64(u64((go_rand(mut v_go_seed1) % 64)))
         if ((-a) != a) {
             return a
         }
@@ -99,7 +99,7 @@ func i64run(mut v_go_seed1 u64) {
 func u64rand(mut v_go_seed1 u64) u64 {
     var v_a3 u64 = u64(u32(go_rand(mut v_go_seed1) >> 31))
     v_a3 = ((u64(u64(v_a3) << u64(32))) | u64(u32(go_rand(mut v_go_seed1) >> 31)))
-    v_a3 = u64(u64(v_a3) >> u64(u64((go_rand(mut v_go_seed1) % 64))))
+    v_a3 >>= u64(u64((go_rand(mut v_go_seed1) % 64)))
     return v_a3
 }
 func u64test(v_a4 u64, v_b2 u64, v_c1 u64) {
@@ -155,7 +155,8 @@ func u64run(mut v_go_seed1 u64) {
 func i32rand(mut v_go_seed1 u64) i32 {
     for true {
         var v_a6 i32 = i32(u32(go_rand(mut v_go_seed1) >> 31))
-        v_a6 = i32(i64(v_a6) >> i64(u64((go_rand(mut v_go_seed1) % 32))))
+        var go_t1 u64 = u64((go_rand(mut v_go_seed1) % 32))
+        v_a6 = i32(i64(v_a6) >> i64(go_t1))
         if ((-v_a6) != v_a6) {
             return v_a6
         }
@@ -246,7 +247,8 @@ func i32run(mut v_go_seed1 u64) {
 }
 func u32rand(mut v_go_seed1 u64) u32 {
     var v_a9 u32 = u32(u32(go_rand(mut v_go_seed1) >> 31))
-    v_a9 = u32(i64(v_a9) >> i64(u64((go_rand(mut v_go_seed1) % 32))))
+    var go_t2 u64 = u64((go_rand(mut v_go_seed1) % 32))
+    v_a9 = u32(i64(v_a9) >> i64(go_t2))
     return v_a9
 }
 func u32test(v_a10 u32, v_b6 u32, v_c3 u32) {
@@ -302,7 +304,8 @@ func u32run(mut v_go_seed1 u64) {
 func i16rand(mut v_go_seed1 u64) i16 {
     for true {
         var v_a12 i16 = i16(u32(go_rand(mut v_go_seed1) >> 31))
-        v_a12 = i16(i64(v_a12) >> i64(u64((go_rand(mut v_go_seed1) % 16))))
+        var go_t3 u64 = u64((go_rand(mut v_go_seed1) % 16))
+        v_a12 = i16(i64(v_a12) >> i64(go_t3))
         if ((-v_a12) != v_a12) {
             return v_a12
         }
@@ -395,7 +398,8 @@ func i16run(mut v_go_seed1 u64) {
 }
 func u16rand(mut v_go_seed1 u64) u16 {
     var v_a15 u16 = u16(u32(go_rand(mut v_go_seed1) >> 31))
-    v_a15 = u16(i64(v_a15) >> i64(u64((go_rand(mut v_go_seed1) % 16))))
+    var go_t4 u64 = u64((go_rand(mut v_go_seed1) % 16))
+    v_a15 = u16(i64(v_a15) >> i64(go_t4))
     return v_a15
 }
 func u16test(v_a16 u16, v_b10 u16, v_c5 u16) {
@@ -451,7 +455,8 @@ func u16run(mut v_go_seed1 u64) {
 func i8rand(mut v_go_seed1 u64) i8 {
     for true {
         var v_a18 i8 = i8(u32(go_rand(mut v_go_seed1) >> 31))
-        v_a18 = i8(i64(v_a18) >> i64(u64((go_rand(mut v_go_seed1) % 8))))
+        var go_t5 u64 = u64((go_rand(mut v_go_seed1) % 8))
+        v_a18 = i8(i64(v_a18) >> i64(go_t5))
         if ((-v_a18) != v_a18) {
             return v_a18
         }
@@ -536,7 +541,8 @@ func i8run(mut v_go_seed1 u64) {
 }
 func u8rand(mut v_go_seed1 u64) u8 {
     var v_a21 u8 = u8(u32(go_rand(mut v_go_seed1) >> 31))
-    v_a21 = u8(i64(v_a21) >> i64(u64((go_rand(mut v_go_seed1) % 8))))
+    var go_t6 u64 = u64((go_rand(mut v_go_seed1) % 8))
+    v_a21 = u8(i64(v_a21) >> i64(go_t6))
     return v_a21
 }
 func u8test(v_a22 u8, v_b14 u8, v_c7 u8) {

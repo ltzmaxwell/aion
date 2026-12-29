@@ -448,7 +448,6 @@ fixedbugs/bug284.go:182	not translated: named type that is not a struct or inter
 fixedbugs/bug284.go:183	not translated: named type that is not a struct or interface
 fixedbugs/bug284.go:184	not translated: named type that is not a struct or interface
 fixedbugs/bug287.go:11	not translated: array
-fixedbugs/bug289.go:18	not translated: assignment of several values
 fixedbugs/bug297.go	not tried, its first line is: errorcheck -d=panic
 fixedbugs/bug298.go:10	not translated: syntax error
 fixedbugs/bug299.go:16	not translated: syntax error
@@ -844,7 +843,6 @@ fixedbugs/issue28926.go:22	not translated: empty or constraint interface
 fixedbugs/issue30085.go:10	not translated: several variables in one line
 fixedbugs/issue30085.go:11	not translated: several variables in one line
 fixedbugs/issue30087.go:10	not translated: several variables in one line
-fixedbugs/issue30087.go:11	not translated: assignment of several values
 fixedbugs/issue30087.go:12	not translated: several variables in one line
 fixedbugs/issue30087.go:13	not translated: assignment of several values
 fixedbugs/issue30722.go:12	not translated: syntax error
@@ -1096,12 +1094,6 @@ fixedbugs/issue48471.go:49	not translated: pointer
 fixedbugs/issue48471.go:50	not translated: type assertion
 fixedbugs/issue48471.go:51	not translated: type assertion
 fixedbugs/issue48471.go:54	not translated: empty or constraint interface
-fixedbugs/issue48558.go:11	not translated: assignment of several values
-fixedbugs/issue48558.go:12	not translated: assignment of several values
-fixedbugs/issue48558.go:14	not translated: assignment of several values
-fixedbugs/issue48558.go:16	not translated: assignment of several values
-fixedbugs/issue48558.go:18	not translated: assignment of several values
-fixedbugs/issue48558.go:19	not translated: assignment of several values
 fixedbugs/issue48558.go:29	not translated: function without a body
 fixedbugs/issue48558.go:30	not translated: function without a body
 fixedbugs/issue48558.go:32	not translated: function without a body
@@ -1182,8 +1174,6 @@ fixedbugs/issue59190.go:14	not translated: array
 fixedbugs/issue59190.go:20	not translated: struct type without a name
 fixedbugs/issue59190.go:38	not translated: array
 fixedbugs/issue5957.go	not tried, its first line is: errorcheckdir
-fixedbugs/issue6004.go:11	not translated: assignment of several values
-fixedbugs/issue6004.go:12	not translated: assignment of several values
 fixedbugs/issue63333.go	not tried, its first line is: errorcheck -goexperiment fieldtrack
 fixedbugs/issue63489a.go	not tried, its first line is: errorcheck -lang=go1.22
 fixedbugs/issue63489b.go	not tried, its first line is: errorcheck -lang=go1.21
@@ -1769,7 +1759,6 @@ uintptrescapes2.go	not tried, its first line is: errorcheck -0 -l -m -live
 uintptrkeepalive.go	not tried, its first line is: errorcheck -std
 undef.go:43	not translated: interface without a name
 used.go:54	not translated: address of a variable
-used.go:66	not translated: assignment of several values
 used.go:67	not translated: method used as a value
 used.go:68	not translated: method used as a value
 used.go:69	not translated: built-in or package used as a value
@@ -4540,7 +4529,7 @@ Go: invalid operation: operator | not defined on a (variable of type bool)
 Aion: refused E200_TYPE_ERROR: operator | does not apply to bool and bool
 func f() {
     var a = true
-    a = a | a
+    a |= a
 }
 func main() {
 }
@@ -4828,6 +4817,34 @@ func main() {
 }
 -- the same without it
 func f1() {
+}
+func f() i64 {
+    return 1
+}
+func main() {
+}
+
+== fixedbugs/bug289.go:18
+Go: assignment mismatch: 2 variables but f returns 1 value
+Aion: refused E200_TYPE_ERROR: assignment count mismatch: 2 targets for "f"
+func f2() {
+    var a i64 = 0
+    _ = a
+    var b i64 = 0
+    _ = b
+    a, b = f()
+}
+func f() i64 {
+    return 1
+}
+func main() {
+}
+-- the same without it
+func f2() {
+    var a i64 = 0
+    _ = a
+    var b i64 = 0
+    _ = b
 }
 func f() i64 {
     return 1
@@ -6476,6 +6493,16 @@ func go_t1() {
 func main() {
 }
 
+== fixedbugs/issue30087.go:11
+Go: assignment mismatch: 1 variable but 2 values
+Aion: refused E001_PARSE_ERROR: unexpected token ","
+func main() {
+    _ = 1, 2
+}
+-- the same without it
+func main() {
+}
+
 == fixedbugs/issue31060.go:16
 Go: invalid operation: operator % not defined on f (untyped float constant 1)
 Aion: refused E200_TYPE_ERROR: const "go_t1": operator % does not apply to f64 and f64
@@ -7674,6 +7701,90 @@ func main() {
 }
 const f = 2.0
 
+== fixedbugs/issue48558.go:11
+Go: assignment mismatch: 1 variable but 2 values
+Aion: refused E001_PARSE_ERROR: unexpected token ","
+func go_t1(a i64, b i64, c i64) {
+    _ = a, b
+}
+func main() {
+}
+-- the same without it
+func go_t1(a i64, b i64, c i64) {
+}
+func main() {
+}
+
+== fixedbugs/issue48558.go:12
+Go: assignment mismatch: 1 variable but 3 values
+Aion: refused E001_PARSE_ERROR: unexpected token ","
+func go_t1(a i64, b i64, c i64) {
+    _ = a, b, c
+}
+func main() {
+}
+-- the same without it
+func go_t1(a i64, b i64, c i64) {
+}
+func main() {
+}
+
+== fixedbugs/issue48558.go:14
+Go: assignment mismatch: 2 variables but 1 value
+Aion: refused E200_TYPE_ERROR: multi-value assignment requires a function call
+func go_t1(a i64, b i64, c i64) {
+    _, _ = a
+}
+func main() {
+}
+-- the same without it
+func go_t1(a i64, b i64, c i64) {
+}
+func main() {
+}
+
+== fixedbugs/issue48558.go:16
+Go: assignment mismatch: 2 variables but 3 values
+Aion: refused E200_TYPE_ERROR: 2 variables but 3 values
+func go_t1(a i64, b i64, c i64) {
+    _, _ = a, b, c
+}
+func main() {
+}
+-- the same without it
+func go_t1(a i64, b i64, c i64) {
+}
+func main() {
+}
+
+== fixedbugs/issue48558.go:18
+Go: assignment mismatch: 3 variables but 1 value
+Aion: refused E200_TYPE_ERROR: multi-value assignment requires a function call
+func go_t1(a i64, b i64, c i64) {
+    _, _, _ = a
+}
+func main() {
+}
+-- the same without it
+func go_t1(a i64, b i64, c i64) {
+}
+func main() {
+}
+
+== fixedbugs/issue48558.go:19
+Go: assignment mismatch: 3 variables but 2 values
+Aion: refused E200_TYPE_ERROR: 3 variables but 2 values
+func go_t1(a i64, b i64, c i64) {
+    _, _, _ = a, b
+}
+func main() {
+}
+-- the same without it
+func go_t1(a i64, b i64, c i64) {
+}
+func main() {
+}
+
 == fixedbugs/issue48834.go:19
 Go: too many return values
 Aion: refused E200_TYPE_ERROR: go_t1 returns 1 value(s), got 2
@@ -7771,6 +7882,26 @@ Go: use of untyped nil in assignment to _ identifier
 Aion: refused E200_TYPE_ERROR: assignment to _: `nil` has no type here
 func main() {
     _ = nil
+}
+-- the same without it
+func main() {
+}
+
+== fixedbugs/issue6004.go:11
+Go: use of untyped nil in assignment to _ identifier
+Aion: refused E200_TYPE_ERROR: assignment to _: `nil` has no type here
+func main() {
+    _, _ = nil, 1
+}
+-- the same without it
+func main() {
+}
+
+== fixedbugs/issue6004.go:12
+Go: use of untyped nil in assignment to _ identifier
+Aion: refused E200_TYPE_ERROR: assignment to _: `nil` has no type here
+func main() {
+    _, _ = 1, nil
 }
 -- the same without it
 func main() {
@@ -12952,6 +13083,26 @@ func main() {
 -- the same without it
 func f2() (i64, i64) {
     return 1, 1
+}
+func go_t1() {
+}
+func main() {
+}
+
+== used.go:66
+Go: assignment mismatch: 1 variable but 2 values
+Aion: refused E001_PARSE_ERROR: unexpected token ","
+func f1() i64 {
+    return 1
+}
+func go_t1() {
+    _ = f1(), 0
+}
+func main() {
+}
+-- the same without it
+func f1() i64 {
+    return 1
 }
 func go_t1() {
 }

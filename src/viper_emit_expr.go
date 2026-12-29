@@ -39,6 +39,10 @@ func (g *vipergen) evalExpr(buf *bytes.Buffer, ind string, e Expr) (string, Type
 
 	case *IdentExpr:
 		if entry, ok := g.lookupVarEntry(ex.Name); ok {
+			if entry.okVar != "" && buf != nil && !g.inGhost {
+				g.markVprLine(buf, "fn", ex.Span, "uninit_enum", "", ex)
+				fmt.Fprintf(buf, "%sassert %s // uninit_enum\n", ind, entry.okVar)
+			}
 			return entry.vName, entry.ty
 		}
 		if cv, ok := g.constVals[ex.Name]; ok {
@@ -796,14 +800,12 @@ func (g *vipergen) evalCallExpr(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 			retTy = *entry.ty.FnRet
 		}
 		retVTy := g.viperType(retTy)
-		sname := "__aion_call_fn_" + strings.Join(sigParts, "_") + "_R_" + viperTypeTag(retVTy) + "_" + viperSanitizeRaw(retTy.Name)
+		sname := "__aion_call_fn_" + strings.Join(sigParts, "_") + "_R_" + viperTypeTag(retVTy) + "_" + viperSanitizeRaw(viperFullTypeKey(retTy))
 		var stubRets []viperTypedParam
 		var enss []string
 		if retVTy != "" {
 			stubRets = []viperTypedParam{{name: "_res", vtype: retVTy}}
-			if wp := viperIntWidthPred(retTy.Name); wp != "" {
-				enss = append(enss, fmt.Sprintf("%s(_res)", wp))
-			}
+			enss = append(enss, g.valueTypeBoundsClauses(retTy, "_res")...)
 		}
 		g.ensureStub(viperStubDecl{
 			name:    sname,

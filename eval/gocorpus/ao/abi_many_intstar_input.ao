@@ -2,7 +2,7 @@
 // Copyright The Go Authors; BSD licence in ../LICENSE.
 func F(mut a Ref[go_Box[i64]], mut b Ref[go_Box[i64]], mut c Ref[go_Box[i64]], mut d Ref[go_Box[i64]], mut e Ref[go_Box[i64]], mut f Ref[go_Box[i64]], mut v_sink1 i64) {
     G(mut f, mut e, mut d, mut c, mut b, mut a, mut v_sink1)
-    v_sink1 = (v_sink1 + a.V)
+    v_sink1 += a.V
 }
 func G(mut v_a1 Ref[go_Box[i64]], mut v_b1 Ref[go_Box[i64]], mut v_c1 Ref[go_Box[i64]], mut v_d1 Ref[go_Box[i64]], mut v_e1 Ref[go_Box[i64]], mut v_f1 Ref[go_Box[i64]], mut v_sink1 i64) {
     var scratch []i64 = make([]i64, 100000)

@@ -89,6 +89,7 @@ func main() i64 {
 			Verdict:       "verified",
 			CheckOverflow: true,
 			Vacuity:       true,
+			StrictAI:      true,
 			VerifiedFns:   []string{tc.fnName},
 		}
 		if merged := mergeViperElisions(f, em, info); merged != tc.want {

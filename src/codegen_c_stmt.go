@@ -12,6 +12,9 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	g.preSnapshotRCs = nil
 	g.cnames, g.paramVars, g.alwaysGhost = nil, nil, alwaysGhostVars(fn)
 	g.resetOrder(fn.Params, fn.Body)
+	if !g.cfg.NoProofOpt {
+		g.cowKnownUnique = computeUniqueLocalSlices(fn, g.cfg.NoProofOpt)
+	}
 	g.fnRules = g.rules.of(fn)
 	g.scanDefers(fn.Body)
 	fm := g.meaning.Fns[fn]
@@ -131,6 +134,8 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 		buf.WriteString("    return NULL;\n")
 	} else if strings.HasPrefix(rt, "struct:") || strings.HasPrefix(rt, "arr:") || strings.HasPrefix(rt, "enum:") || strings.HasPrefix(rt, "iface:") || strings.HasPrefix(rt, "fn:") || strings.HasPrefix(rt, "cap:") || rt == "str" {
 		fmt.Fprintf(&buf, "    return (%s){0};\n", cType(rt))
+	} else if rt == "u8x16" || rt == "u8x32" || rt == "f32x4" || rt == "i32x4" {
+		fmt.Fprintf(&buf, "    return %s;\n", g.zeroExprFor(rt))
 	} else {
 		buf.WriteString("    return 0;\n")
 	}
@@ -175,6 +180,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			cv := g.coerce(c, t, ty)
 			g.flushPre(indent)
 			v := g.declare(s.Name, ty)
+			v.oneUse = s.OneUse
 			if s.OrderTemp && strings.HasPrefix(ty, "ref:") && g.isMutRef(s.Init) {
 				v.mutRef = true
 			}
@@ -187,6 +193,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				sc := g.scopes[len(g.scopes)-1]
 				sc.ownedRC = append(sc.ownedRC, rcTemp{name: v.c, ty: ty})
 			}
+			g.dropOneUse(s.Init, indent)
 			g.flushTemps(indent)
 		case *MultiVarDeclStmt:
 			ce, ok := s.Init.(*CallExpr)
@@ -200,6 +207,13 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				break
 			}
 			sc := g.scopes[len(g.scopes)-1]
+			okVar := ""
+			if (ce.Callee == "chan_recv" || ce.Callee == "chan_try_recv" || ce.Callee == "chan_recv_timeout") &&
+				len(s.Names) == 2 && s.Names[0] != "_" && len(tys) >= 1 && !g.valTyHasZero(tys[0]) {
+				g.tempSeq++
+				okVar = fmt.Sprintf("_vok_%d", g.tempSeq)
+				fmt.Fprintf(buf, "%sint %s = %s.r1;\n", indent, okVar, mr)
+			}
 			for i, nm := range s.Names {
 				fld := fmt.Sprintf("%s.r%d", mr, i)
 				if nm == "_" {
@@ -207,6 +221,10 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 					continue
 				}
 				v := g.declare(nm, tys[i])
+				v.oneUse = s.OneUse
+				if i == 0 && okVar != "" {
+					v.okVar = okVar
+				}
 				fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(tys[i]), v.c, fld)
 				if g.isManagedRC(tys[i]) {
 					sc.ownedRC = append(sc.ownedRC, rcTemp{name: v.c, ty: tys[i]})
@@ -292,6 +310,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			} else {
 				fmt.Fprintf(buf, "%s%s = %s;\n", indent, lhs, cv)
 			}
+			g.dropOneUse(s.Value, indent)
 			g.flushTemps(indent)
 		case *FieldAssignStmt:
 			bt := g.lookup(s.Base, s.Span)
@@ -347,6 +366,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				fmt.Fprintf(buf, "%s    %s = _fval;\n%s}\n", indent, target, indent)
 			}
 			g.refRules(s, indent)
+			g.dropOneUse(s.Value, indent)
 			g.flushTemps(indent)
 		case *IndexAssignStmt:
 			bt := g.lookup(s.Base, s.Span)
@@ -375,15 +395,25 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				}
 				// Sequence index and value evaluation strictly BEFORE CoW on the target slice
 				// so mutating `s.Base` inside `s.Index` or `s.Value` cannot UAF the CoW handle.
+				cowExpr := fmt.Sprintf("%s_cow(%s)", cType(bt), addr)
+				if !g.cfg.NoProofOpt && g.cowKnownUnique[s.Base] {
+					cowExpr = g.find(s.Base).ref()
+					if g.elisions != nil {
+						g.elisions.Stats.CowElided++
+					}
+				} else if g.elisions != nil {
+					g.elisions.Stats.CowKept++
+				}
 				if bt == "slice:u8" {
 					g.flushPre(indent)
-					fmt.Fprintf(buf, "%s{ int64_t _ix = %s; uint8_t _iv = (uint8_t)%s; AionSliceU8%s(AionSliceU8_cow(%s), _ix, _iv); }\n", indent, idx, g.val(vc, vt, "i64"), setFn, addr)
+					fmt.Fprintf(buf, "%s{ int64_t _ix = %s; uint8_t _iv = (uint8_t)%s; AionSliceU8%s(%s, _ix, _iv); }\n", indent, idx, g.val(vc, vt, "i64"), setFn, cowExpr)
 				} else {
 					et := g.sliceElemValTy(bt)
 					vcv := g.coerce(vc, vt, et)
 					g.flushPre(indent)
-					fmt.Fprintf(buf, "%s{ int64_t _ix = %s; %s _iv = %s; %s%s(%s_cow(%s), _ix, _iv); }\n", indent, idx, cType(et), vcv, cType(bt), setFn, cType(bt), addr)
+					fmt.Fprintf(buf, "%s{ int64_t _ix = %s; %s _iv = %s; %s%s(%s, _ix, _iv); }\n", indent, idx, cType(et), vcv, cType(bt), setFn, cowExpr)
 				}
+				g.dropOneUse(s.Value, indent)
 				g.flushTemps(indent)
 				break
 			}
@@ -476,17 +506,33 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				fmt.Fprintf(buf, "%sif (!(%s)) %s;\n", indent, g.val(ic, it, it), formatCheckFailC(pair[0].Kind, pair[0].Span.Line))
 				g.flushTemps(indent)
 			}
+			hoistedCows := g.loopCowHoistTargets(s)
 			c, t := g.expr(s.Cond)
-			if len(g.stmtTemps) > 0 || g.stmtPre.Len() > 0 {
+			condC := g.val(c, t, t)
+			doWhileHoist := len(hoistedCows) > 0 && len(g.stmtTemps) == 0 && g.stmtPre.Len() == 0 && g.exprIsNonTrappingForLICM(s.Cond)
+			loopIndent := indent
+			if doWhileHoist {
+				fmt.Fprintf(buf, "%sif (%s) {\n", indent, condC)
+				for _, nm := range hoistedCows {
+					v := g.find(nm)
+					fmt.Fprintf(buf, "%s    (void)%s_cow(%s);\n", indent, cType(v.ty), v.addr())
+					if g.cowKnownUnique == nil {
+						g.cowKnownUnique = map[string]bool{}
+					}
+					g.cowKnownUnique[nm] = true
+				}
+				fmt.Fprintf(buf, "%s    do {\n", indent)
+				loopIndent = indent + "    "
+			} else if len(g.stmtTemps) > 0 || g.stmtPre.Len() > 0 {
 				fmt.Fprintf(buf, "%swhile (1) {\n", indent)
 				g.flushPre(indent + "    ")
 				g.tempSeq++
 				cv := fmt.Sprintf("_wcond_%d", g.tempSeq)
-				fmt.Fprintf(buf, "%s    int %s = (%s) ? 1 : 0;\n", indent, cv, g.val(c, t, t))
+				fmt.Fprintf(buf, "%s    int %s = (%s) ? 1 : 0;\n", indent, cv, condC)
 				g.flushTemps(indent + "    ")
 				fmt.Fprintf(buf, "%s    if (!%s) break;\n", indent, cv)
 			} else {
-				fmt.Fprintf(buf, "%swhile (%s) {\n", indent, g.val(c, t, t))
+				fmt.Fprintf(buf, "%swhile (%s) {\n", indent, condC)
 			}
 			g.openLoopDefers(s)
 			g.tempSeq++
@@ -495,11 +541,11 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			contTarget := &ctrlTarget{scopeIdx: len(g.scopes), label: fmt.Sprintf("__aion_cont_%d", loopID)}
 			g.breakTargets = append(g.breakTargets, breakTarget)
 			g.contTargets = append(g.contTargets, contTarget)
-			g.block(s.Body, indent+"    ", arena, true)
+			g.block(s.Body, loopIndent+"    ", arena, true)
 			g.breakTargets = g.breakTargets[:len(g.breakTargets)-1]
 			g.contTargets = g.contTargets[:len(g.contTargets)-1]
 			if contTarget.used {
-				fmt.Fprintf(buf, "%s    %s: ;\n", indent, contTarget.label)
+				fmt.Fprintf(buf, "%s    %s: ;\n", loopIndent, contTarget.label)
 			}
 			for invIdx, inv := range s.Invariants {
 				k := invKey{stmt: s, idx: invIdx}
@@ -521,14 +567,22 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 					g.elisions.Stats.InvariantsKept++
 				}
 				ic, it := g.expr(inv.Expr)
-				g.flushPre(indent + "    ")
-				fmt.Fprintf(buf, "%s    if (!(%s)) %s;\n", indent, g.val(ic, it, it), formatCheckFailC(pair[1].Kind, pair[1].Span.Line))
-				g.flushTemps(indent + "    ")
+				g.flushPre(loopIndent + "    ")
+				fmt.Fprintf(buf, "%s    if (!(%s)) %s;\n", loopIndent, g.val(ic, it, it), formatCheckFailC(pair[1].Kind, pair[1].Span.Line))
+				g.flushTemps(loopIndent + "    ")
 			}
 			if bl, ok := s.Cond.(*BoolLitExpr); ok && bl.Val && !g.stmtsNeedTrace(s.Body) {
-				fmt.Fprintf(buf, "#if defined(__GNUC__) || defined(__clang__)\n%s    __asm__ volatile(\"\");\n#endif\n", indent)
+				fmt.Fprintf(buf, "#if defined(__GNUC__) || defined(__clang__)\n%s    __asm__ volatile(\"\");\n#endif\n", loopIndent)
 			}
-			fmt.Fprintf(buf, "%s}\n", indent)
+			if doWhileHoist {
+				fmt.Fprintf(buf, "%s} while (%s);\n", loopIndent, condC)
+				fmt.Fprintf(buf, "%s}\n", indent)
+				for _, nm := range hoistedCows {
+					delete(g.cowKnownUnique, nm)
+				}
+			} else {
+				fmt.Fprintf(buf, "%s}\n", indent)
+			}
 			if breakTarget.used {
 				fmt.Fprintf(buf, "%s%s: ;\n", indent, breakTarget.label)
 			}
@@ -670,6 +724,9 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			g.emitScopeCleanup(buf, inner, withScope)
 			g.scopes = g.scopes[:len(g.scopes)-1]
 			fmt.Fprintf(buf, "%s}\n", indent)
+			if s.Assign {
+				g.dropOneUse(storedValue(s.Body[len(s.Body)-1]), indent)
+			}
 		case *ExprStmt:
 			g.discard(s.Expr, indent)
 		}
@@ -686,6 +743,8 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 func (g *cgen) multiCall(ce *CallExpr, n int, indent string) (string, []string, bool) {
 	var retC, callC string
 	var tys []string
+	var externFn *FnDecl
+	var externNear []around
 	if fn, args, ok := g.resolveCall(ce); ok {
 		if len(fn.RetTypes) != n || n < 2 {
 			return "", nil, false
@@ -694,6 +753,11 @@ func (g *cgen) multiCall(ce *CallExpr, n int, indent string) (string, []string, 
 		defer g.pinCallArgs(nil, fn, args)()
 		if g.needsProtectedCall(fn, args) {
 			callC = g.emitProtectedCallExpr(fn, cFuncName(fn.Name), "", args, retC, false)
+		} else if fn.ExternABI != "" {
+			externFn = fn
+			var argStr string
+			externNear = g.collectAround(func() { argStr = g.args(fn, args) })
+			callC = fmt.Sprintf("%s(%s)", cFuncName(fn.Name), argStr)
 		} else {
 			callC = fmt.Sprintf("%s(%s)", cFuncName(fn.Name), g.args(fn, args))
 		}
@@ -743,6 +807,23 @@ func (g *cgen) multiCall(ce *CallExpr, n int, indent string) (string, []string, 
 	g.tempSeq++
 	mr := fmt.Sprintf("_mr_%d", g.tempSeq)
 	fmt.Fprintf(g.buf, "%s%s %s = %s;\n", indent, retC, mr, callC)
+	if externFn != nil {
+		lines := append(g.lent, g.aroundChecks(ruleKey{node: ce}, ce.Span, externNear)...)
+		g.lent = nil
+		for _, l := range lines {
+			fmt.Fprintf(g.buf, "%s%s\n", indent, l)
+		}
+		for i, ty := range tys {
+			if g.valTyHasEnum(ty) {
+				fmt.Fprintf(g.buf, "%sif (AION_UNLIKELY(!%s(&%s.r%d))) aion_fail(AION_MSG_INVALID_ENUM_TAG);\n", indent, enumValidFn(ty), mr, i)
+			}
+			if g.fnRules != nil && g.holdsRule(ty) {
+				if line := g.deepRuleCheck(fmt.Sprintf("&%s.r%d", mr, i), ty, ruleKey{node: ce, name: fmt.Sprintf("r%d", i)}, ce.Span); line != "" {
+					fmt.Fprintf(g.buf, "%s%s\n", indent, line)
+				}
+			}
+		}
+	}
 	return mr, tys, true
 }
 
@@ -810,7 +891,8 @@ func (g *cgen) emitMatch(s *MatchStmt, indent, arena string) {
 			}
 			g.scopes[len(g.scopes)-1].ownedRC = append(g.scopes[len(g.scopes)-1].ownedRC, rcTemp{name: mv, ty: st})
 			g.flushTemps(indent)
-			fmt.Fprintf(buf, "%sif (%s.tag == %d) {\n", indent, mv, errTag)
+			fmt.Fprintf(buf, "%sif (AION_UNLIKELY(%s.tag != %d)) {\n", indent, mv, okTag)
+			fmt.Fprintf(buf, "%s    if (AION_UNLIKELY(%s.tag != %d)) aion_fail(AION_MSG_INVALID_ENUM_TAG);\n", indent, mv, errTag)
 			g.push()
 			if errArm.Binding != "" && errDecl.HasType {
 				bt := g.valTy(errDecl.Type)
@@ -854,9 +936,12 @@ func (g *cgen) emitMatch(s *MatchStmt, indent, arena string) {
 	g.flushTemps(indent + "    ")
 
 	fmt.Fprintf(buf, "%s    switch (%s.tag) {\n", indent, mv)
+	hasWildcard := false
 	for _, arm := range s.Arms {
 		if arm.Wildcard {
+			hasWildcard = true
 			fmt.Fprintf(buf, "%s    default: {\n", indent)
+			fmt.Fprintf(buf, "%s        if (AION_UNLIKELY((uint32_t)%s.tag >= %dU)) aion_fail(AION_MSG_INVALID_ENUM_TAG);\n", indent, mv, len(ed.Variants))
 			g.block(arm.Body, indent+"        ", arena, true)
 			fmt.Fprintf(buf, "%s        break;\n%s    }\n", indent, indent)
 			continue
@@ -895,6 +980,9 @@ func (g *cgen) emitMatch(s *MatchStmt, indent, arena string) {
 		}
 		g.scopes = g.scopes[:len(g.scopes)-1]
 		fmt.Fprintf(buf, "%s        break;\n%s    }\n", indent, indent)
+	}
+	if !hasWildcard {
+		fmt.Fprintf(buf, "%s    default: aion_fail(AION_MSG_INVALID_ENUM_TAG);\n", indent)
 	}
 	fmt.Fprintf(buf, "%s    }\n", indent)
 	mScope := g.scopes[len(g.scopes)-1]

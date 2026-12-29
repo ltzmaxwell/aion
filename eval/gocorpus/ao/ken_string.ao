@@ -17,7 +17,7 @@ func main() {
     c = (a + b)
     print_str(c + "-")
     c = a
-    c = (c + b)
+    c += b
     print_str(c + "-")
     c = b
     c = (a + c)

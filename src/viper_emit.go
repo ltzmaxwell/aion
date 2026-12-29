@@ -39,6 +39,7 @@ type viperVarEntry struct {
 	isRef    bool
 	isGhost  bool
 	refType  string
+	okVar    string // Viper Bool local guarding !hasZero channel receive
 }
 
 type viperLoopCtx struct {
@@ -1777,9 +1778,13 @@ func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool)
 
 	// User `requires` / `preserves` / `decreases` contracts.
 	hasExplicitDec := false
+	gVarsPre := collectFnGhostVars(fn)
 	for _, ct := range fn.Contracts {
 		switch ct.Kind {
 		case "requires":
+			if g.opts.CheckOverflow && !fn.Ghost && !isSpecOnlyExpr(ct.Expr) && !exprHasGhostRef(ct.Expr, g.funcs, gVarsPre) {
+				g.emitSpecRuntimeSafety(buf, ct.Expr, "requires", "requires", "  ", false)
+			}
 			g.inSpec = true
 			g.inEnsures = false
 			exprStr := clause(ct.Expr, true)
@@ -2052,17 +2057,17 @@ func (g *vipergen) declareRefOrigins(buf *bytes.Buffer, at int) {
 	buf.Write(rest[nl:])
 }
 
-// emitPostcondRuntimeSafetyChecks asserts that every runtime-checked `ensures` clause's
-// fixed-width arithmetic operations (+, -, *, /, %, unary -) cannot trap at runtime, so
-// `--viper-opt` eliding `CheckEnsures` can never silence a runtime overflow/div0 trap.
-func (g *vipergen) emitPostcondRuntimeSafetyChecks(buf *bytes.Buffer, fn *FnDecl) {
-	gVars := collectFnGhostVars(fn)
+// emitSpecRuntimeSafety emits Viper clauses (`assert`, `invariant`, or `requires`)
+// proving that evaluating a runtime-checked contract/invariant expression cannot trap
+// on integer overflow, unsigned unary negation, div/mod by zero, out-of-range shift,
+// or slice/string out-of-bounds indexing.
+func (g *vipergen) emitSpecRuntimeSafety(buf *bytes.Buffer, expr Expr, keyword, kind, ind string, inEnsures bool) {
 	savedInSpec := g.inSpec
 	savedInEns := g.inEnsures
 	savedInOld := g.inOld
 	savedQuant := g.quantSubst
 	g.inSpec = true
-	g.inEnsures = true
+	g.inEnsures = inEnsures
 	defer func() {
 		g.inSpec = savedInSpec
 		g.inEnsures = savedInEns
@@ -2075,46 +2080,88 @@ func (g *vipergen) emitPostcondRuntimeSafetyChecks(buf *bytes.Buffer, fn *FnDecl
 		}
 		return g.specExpr(e)
 	}
+	resolveIntTy := func(x *BinaryExpr) string {
+		if g.meaning != nil && g.meaning.Arith != nil {
+			if am := g.meaning.Arith[x]; am != nil && isViperIntType(am.IntType) {
+				return am.IntType
+			}
+		}
+		lty := g.inferSpecExprType(x.Left)
+		rty := g.inferSpecExprType(x.Right)
+		// If one side is an untyped integer literal (inferred as i64) and the other is a
+		// narrow/unsigned typed expression, follow the typed operand (matching C/meaning).
+		_, lLit := x.Left.(*IntLitExpr)
+		_, rLit := x.Right.(*IntLitExpr)
+		if lLit && !rLit && isViperIntType(rty.Name) {
+			return rty.Name
+		}
+		if rLit && !lLit && isViperIntType(lty.Name) {
+			return lty.Name
+		}
+		if isViperIntType(lty.Name) {
+			return lty.Name
+		}
+		if isViperIntType(rty.Name) {
+			return rty.Name
+		}
+		return "i64"
+	}
+
+	type guardedCheck struct {
+		cond string
+		span Span
+		ty   string
+		node any
+		note string
+	}
+	var checks []guardedCheck
+	var guards []string
+	emitCheck := func(sp Span, ty string, node any, cond, note string) {
+		full := cond
+		for i := len(guards) - 1; i >= 0; i-- {
+			full = fmt.Sprintf("((%s) ==> (%s))", guards[i], full)
+		}
+		checks = append(checks, guardedCheck{cond: full, span: sp, ty: ty, node: node, note: note})
+	}
+
 	var walk func(e Expr)
 	walk = func(e Expr) {
 		if e == nil {
 			return
 		}
 		switch x := e.(type) {
+		case *IdentExpr:
+			if entry, ok := g.lookupVarEntry(x.Name); ok && entry.okVar != "" {
+				emitCheck(x.Span, "", x, entry.okVar, kind+"_uninit_enum")
+			}
 		case *UnaryExpr:
 			walk(x.X)
 			if x.Op == "-" {
 				ty := g.inferSpecExprType(x.X)
+				if g.meaning != nil && g.meaning.Arith != nil {
+					if am := g.meaning.Arith[x]; am != nil && isViperIntType(am.IntType) {
+						ty.Name = am.IntType
+					}
+				}
+				v := specInCtx(x.X)
 				if isViperSignedInt(ty.Name) {
-					v := specInCtx(x.X)
-					g.markVprLine(buf, "fn", x.Span, "ensures", ty.Name, x)
-					fmt.Fprintf(buf, "  assert (%s) != %s // ensures_unary_neg_overflow\n", v, viperIntMinLit(ty.Name))
+					emitCheck(x.Span, ty.Name, x, fmt.Sprintf("(%s) != %s", v, viperIntMinLit(ty.Name)), kind+"_unary_neg_overflow")
+				} else if isViperIntType(ty.Name) {
+					// Unsigned unary negation traps on every non-zero value in Aion (SPEC §3.1).
+					emitCheck(x.Span, ty.Name, x, fmt.Sprintf("(%s) == 0", v), kind+"_unary_neg_unsigned")
 				}
 			}
 		case *BinaryExpr:
 			if x.Op == "&&" || x.Op == "||" || x.Op == "==>" {
-				// Respect short-circuit guards in runtime postconditions (`!result || ...`, `a ==> b`).
 				walk(x.Left)
 				lStr := specInCtx(x.Left)
-				var guard string
-				switch x.Op {
-				case "&&", "==>":
-					guard = lStr
-				case "||":
+				guard := lStr
+				if x.Op == "||" {
 					guard = fmt.Sprintf("!(%s)", lStr)
 				}
-				var rhsBuf bytes.Buffer
-				origBuf := buf
-				buf = &rhsBuf
+				guards = append(guards, guard)
 				walk(x.Right)
-				buf = origBuf
-				if rhsBuf.Len() > 0 {
-					fmt.Fprintf(buf, "  if (%s) {\n", guard)
-					for _, ln := range strings.Split(strings.TrimRight(rhsBuf.String(), "\n"), "\n") {
-						fmt.Fprintf(buf, "  %s\n", ln)
-					}
-					fmt.Fprintf(buf, "  }\n")
-				}
+				guards = guards[:len(guards)-1]
 				return
 			}
 			walk(x.Left)
@@ -2128,28 +2175,30 @@ func (g *vipergen) emitPostcondRuntimeSafetyChecks(buf *bytes.Buffer, fn *FnDecl
 				if isViperFloatType(lty.Name) || isViperFloatType(rty.Name) {
 					return
 				}
-				intTy := lty.Name
-				if !isViperIntType(intTy) {
-					intTy = rty.Name
-				}
-				if !isViperIntType(intTy) {
-					intTy = "i64"
-				}
+				intTy := resolveIntTy(x)
 				lv := specInCtx(x.Left)
 				rv := specInCtx(x.Right)
 				switch x.Op {
 				case "+", "-", "*":
 					if wp := viperIntWidthPred(intTy); wp != "" {
-						g.markVprLine(buf, "fn", x.Span, "ensures", intTy, x)
-						fmt.Fprintf(buf, "  assert %s((%s) %s (%s)) // ensures_overflow\n", wp, lv, x.Op, rv)
+						emitCheck(x.Span, intTy, x, fmt.Sprintf("%s((%s) %s (%s))", wp, lv, x.Op, rv), kind+"_overflow")
 					}
-				case "/", "%":
-					g.markVprLine(buf, "fn", x.Span, "ensures", intTy, x)
-					fmt.Fprintf(buf, "  assert (%s) != 0 // ensures_div0\n", rv)
+				case "/":
+					emitCheck(x.Span, intTy, x, fmt.Sprintf("(%s) != 0", rv), kind+"_div0")
 					if isViperSignedInt(intTy) {
-						fmt.Fprintf(buf, "  assert !((%s) == %s && (%s) == -1) // ensures_div_overflow\n", lv, viperIntMinLit(intTy), rv)
+						emitCheck(x.Span, intTy, x, fmt.Sprintf("!((%s) == %s && (%s) == -1)", lv, viperIntMinLit(intTy), rv), kind+"_div_overflow")
 					}
+				case "%":
+					emitCheck(x.Span, intTy, x, fmt.Sprintf("(%s) != 0", rv), kind+"_div0")
 				}
+			} else if x.Op == "<<" || x.Op == ">>" {
+				intTy := resolveIntTy(x)
+				bits := viperIntBitWidth(intTy)
+				if bits <= 0 {
+					bits = 64
+				}
+				rv := specInCtx(x.Right)
+				emitCheck(x.Span, intTy, x, fmt.Sprintf("(%s) >= 0 && (%s) < %d", rv, rv, bits), kind+"_shift_range")
 			}
 		case *CallExpr:
 			if x.Callee == "old" {
@@ -2164,13 +2213,54 @@ func (g *vipergen) emitPostcondRuntimeSafetyChecks(buf *bytes.Buffer, fn *FnDecl
 			for _, a := range x.Args {
 				walk(a.Expr)
 			}
+			if x.Callee == "str_byte" && len(x.Args) == 2 {
+				sv := specInCtx(x.Args[0].Expr)
+				iv := specInCtx(x.Args[1].Expr)
+				emitCheck(x.Span, "str", x, fmt.Sprintf("0 <= (%s) && (%s) < |%s|", iv, iv, sv), kind+"_str_bounds")
+			}
+			if x.Callee == "map_get" && len(x.Args) == 2 {
+				mty, ok := g.exprType(x.Args[0].Expr)
+				if !ok {
+					mty = g.inferSpecExprType(x.Args[0].Expr)
+				}
+				if mty.Name == "Map" {
+					_, vty := g.mapKeyValTypeRefs(mty)
+					if !g.typeHasZero(vty) {
+						mv := specInCtx(x.Args[0].Expr)
+						kv := specInCtx(x.Args[1].Expr)
+						emitCheck(x.Span, "", x, fmt.Sprintf("(%s in domain(%s))", kv, mv), kind+"_map_get")
+					}
+				}
+			}
 		case *FieldExpr:
 			walk(x.X)
 		case *IndexExpr:
-			walk(x.BaseExpr)
+			base := x.BaseExpr
+			if base == nil && x.Base != "" {
+				base = &IdentExpr{Name: x.Base, Span: x.Span}
+			}
+			walk(base)
 			walk(x.Index)
+			if len(x.Rest) == 0 && base != nil {
+				bv := specInCtx(base)
+				iv := specInCtx(x.Index)
+				emitCheck(x.Span, "", x, fmt.Sprintf("0 <= (%s) && (%s) < |%s|", iv, iv, bv), kind+"_index_bounds")
+			}
 		}
 	}
+
+	walk(expr)
+	for _, c := range checks {
+		g.markVprLine(buf, "fn", c.span, kind, c.ty, c.node)
+		fmt.Fprintf(buf, "%s%s %s // %s\n", ind, keyword, c.cond, c.note)
+	}
+}
+
+// emitPostcondRuntimeSafetyChecks asserts that every runtime-checked `ensures` clause's
+// operations cannot trap at runtime, so `--viper-opt` eliding `CheckEnsures` or `nopanic`
+// can never silence a runtime trap.
+func (g *vipergen) emitPostcondRuntimeSafetyChecks(buf *bytes.Buffer, fn *FnDecl) {
+	gVars := collectFnGhostVars(fn)
 	for _, ct := range fn.Contracts {
 		if ct.Kind != "ensures" && ct.Kind != "preserves" {
 			continue
@@ -2178,7 +2268,7 @@ func (g *vipergen) emitPostcondRuntimeSafetyChecks(buf *bytes.Buffer, fn *FnDecl
 		if isSpecOnlyExpr(ct.Expr) || exprHasGhostRef(ct.Expr, g.funcs, gVars) {
 			continue
 		}
-		walk(ct.Expr)
+		g.emitSpecRuntimeSafety(buf, ct.Expr, "assert", "ensures", "  ", true)
 	}
 }
 
@@ -2241,6 +2331,29 @@ func (g *vipergen) valueTypeBoundsClausesSeen(t TypeRef, expr string, seen map[s
 			out = append(out, fmt.Sprintf("(forall __mk: %s :: { %s[__mk] } (__mk in domain(%s)) ==> %s(%s[__mk]))", vk, expr, expr, wp, expr))
 		} else if vTy.Name == "str" {
 			out = append(out, fmt.Sprintf("(forall __mk: %s, __tj: Int :: { %s[__mk][__tj] } (__mk in domain(%s)) && 0 <= __tj && __tj < |%s[__mk]| ==> inU8(%s[__mk][__tj]))", vk, expr, expr, expr, expr))
+		} else if elemED, ok := g.enums[vTy.Name]; ok {
+			for _, v := range elemED.Variants {
+				if !v.HasType {
+					continue
+				}
+				ctor := viperEnumCtor(elemED.Name, v.Name)
+				pe := fmt.Sprintf("%s[__mk].%s", expr, viperEnumPayload(elemED.Name, v.Name))
+				if wp := viperIntWidthPred(v.Type.Name); wp != "" {
+					out = append(out, fmt.Sprintf("(forall __mk: %s :: { %s[__mk] } (__mk in domain(%s)) && %s[__mk].is%s ==> %s(%s))", vk, expr, expr, expr, ctor, wp, pe))
+				} else if v.Type.Name == "str" {
+					out = append(out, fmt.Sprintf("(forall __mk: %s, __tj: Int :: { %s[__tj] } (__mk in domain(%s)) && %s[__mk].is%s && 0 <= __tj && __tj < |%s| ==> inU8(%s[__tj]))", vk, pe, expr, expr, ctor, pe, pe))
+				}
+			}
+		} else if elemSD, ok := g.structs[vTy.Name]; ok {
+			for _, fld := range elemSD.Fields {
+				fe := fmt.Sprintf("%s[__mk].%s", expr, viperADTField(elemSD.Name, fld.Name))
+				if wp := viperIntWidthPred(fld.Type.Name); wp != "" {
+					out = append(out, fmt.Sprintf("(forall __mk: %s :: { %s } (__mk in domain(%s)) ==> %s(%s))", vk, fe, expr, wp, fe))
+				}
+			}
+			if len(elemSD.Invariants) > 0 {
+				out = append(out, fmt.Sprintf("(forall __mk: %s :: { %s[__mk] } (__mk in domain(%s)) ==> %s(%s[__mk]))", vk, expr, expr, viperStructInvFn(elemSD.Name), expr))
+			}
 		}
 		return out
 	}

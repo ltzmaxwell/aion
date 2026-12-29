@@ -16,9 +16,13 @@ func main() i64 {
     var bit_cmp bool = x & 3 == 0
     assert(bit_cmp, "bitwise tighter than cmp")
 
-    // additive binds tighter than shift: `1 + 2 << 2` parses as `(1 + 2) << 2 == 12`
-    var add_shl i64 = 1 + 2 << 2
-    assert(add_shl == 12, "add tighter than shift")
+    // shift and additive require parentheses where Go and Aion differ (§1.3)
+    var add_shl i64 = (1 + 2) << 2
+    assert(add_shl == 12, "parenthesized add then shift")
+    assert(1 + (2 << 2) == 9, "parenthesized shift then add")
+    // expressions where Go and Aion agree need no extra parentheses
+    assert(1 + 2 | 4 == 7, "add then bit-or")
+    assert(16 >> 2 & 3 == 0, "shift then bit-and")
 
     // multiplicative tighter than additive
     assert(1 + 2 * 3 == 7, "mul tighter than add")

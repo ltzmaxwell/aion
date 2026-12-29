@@ -88,6 +88,9 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			if g.usePre && g.paramVars[ex.Name] == v {
 				return "_pre_" + ex.Name, v.ty
 			}
+			if v.okVar != "" {
+				g.preCheck(fmt.Sprintf("if (AION_UNLIKELY(!%s)) aion_fail(AION_MSG_UNINIT_ENUM);", v.okVar))
+			}
 			if isStructPtr(v.ty) {
 				return v.value(), "struct:" + strings.TrimPrefix(v.ty, "structptr:")
 			}
@@ -119,6 +122,7 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			g.tempSeq++
 			envVar := fmt.Sprintf("_senv_%d", g.tempSeq)
 			var inits []string
+			var rcFields []rcTemp
 			for _, capInfo := range ex.Captures {
 				v := g.find(capInfo.Name)
 				if v == nil {
@@ -130,10 +134,21 @@ func (g *cgen) exprText(e Expr) (string, string) {
 					src = v.addr()
 				} else {
 					g.captureRule(ex, v)
+					cty := g.valTy(capInfo.Ty)
+					if g.isManagedRC(cty) {
+						rcFields = append(rcFields, rcTemp{name: envVar + "." + cIdent(capInfo.Name), ty: cty})
+					}
 				}
 				inits = append(inits, fmt.Sprintf(".%s = %s", cIdent(capInfo.Name), src))
 			}
 			fmt.Fprintf(&g.stmtPre, "AionClosEnv_%d %s = { %s };\n", cid, envVar, strings.Join(inits, ", "))
+			for _, rf := range rcFields {
+				fmt.Fprintf(&g.stmtPre, "%s;\n", g.rcInc(rf.name, rf.ty))
+				if len(g.scopes) > 0 {
+					sc := g.scopes[len(g.scopes)-1]
+					sc.ownedRC = append(sc.ownedRC, rf)
+				}
+			}
 			return fmt.Sprintf("((%s){ aion_clos_fn_%d, (void*)&%s, NULL, NULL })", cname, cid, envVar), fnTy
 		}
 		var cargs []string
@@ -204,8 +219,8 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		if strings.HasPrefix(xt, "ref:") {
 			sn := strings.TrimPrefix(xt, "ref:")
 			rm := g.meaning.Refs[ex]
-			if rm != nil && rm.IsMutRef {
-				if rm.NilCheck.IsProven() {
+			if (rm != nil && rm.IsMutRef) || g.canElideBorrowCheckOnRefParam(ex) {
+				if rm != nil && rm.NilCheck != nil && rm.NilCheck.IsProven() {
 					if g.elisions != nil {
 						g.elisions.Stats.NonNullElided++
 					}
@@ -417,7 +432,8 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			}
 			return fmt.Sprintf("((%s) %s (%s))", lc, ex.Op, rc), "bool"
 		}
-		defer g.pinExprs(ex.Left, ex.Right)()
+		first, second := ex.inOrder()
+		defer g.pinExprs(*first, *second)()
 		lc, lt := g.expr(ex.Left)
 		rc, rt := g.expr(ex.Right)
 		if am := g.meaning.Arith[ex]; am != nil && am.Mode == ArithExact {
@@ -777,7 +793,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		}
 		c, t := unary()
 		n := g.val(c, t, "i64")
-		if et := g.sliceElemValTy(st); g.holdsRule(et) {
+		if et := g.sliceElemValTy(st); g.valTyHasZero(et) && g.holdsRule(et) {
 			n = g.plainTemp(n, "i64")
 			g.checkedZero(ex, et, n+" > 0")
 		}
@@ -1047,13 +1063,15 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		g.tempSeq++
 		vtmp := fmt.Sprintf("_mv_%d", g.tempSeq)
 		fmt.Fprintf(&g.stmtPre, "int64_t %s = %s;\n", vtmp, g.val(vc, vct, "i64"))
-		var mc string
-		if addr, ty, ok := g.lvalueAddr(ex.Args[0].Expr); ok && ty == "idmap" {
+		var mc, addr, ty string
+		var ok bool
+		near := g.collectAround(func() { addr, ty, ok = g.lvalueAddr(ex.Args[0].Expr) })
+		if ok && ty == "idmap" {
 			mc = fmt.Sprintf("AionIdMap_cow(%s)", addr)
 		} else {
 			mc, _ = argv(0)
 		}
-		return fmt.Sprintf("AionIdMap_put(%s, %s, aion_ref_%s_dec_void, %s)", mc, ktmp, strings.TrimPrefix(kct, "ref:"), vtmp), "i64"
+		return g.afterBuiltin(ex, fmt.Sprintf("AionIdMap_put(%s, %s, aion_ref_%s_dec_void, %s)", mc, ktmp, strings.TrimPrefix(kct, "ref:"), vtmp), near), "i64"
 	case "make_map_str_i64":
 		return g.hoistTemp("AionMapStrI64_new()", "map:str:i64"), "map:str:i64"
 	case "make_map_str_str":
@@ -1124,7 +1142,11 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			fmt.Fprintf(&g.stmtPre, "%s;\n", g.rcInc(ktmp, kt))
 			g.stmtTemps = append(g.stmtTemps, rcTemp{name: ktmp, ty: kt})
 		}
-		return g.checkedResult(ex, fmt.Sprintf("%s_get(%s, %s)", cType(mt), mc, ktmp), vt), vt
+		res := fmt.Sprintf("%s_get(%s, %s)", cType(mt), mc, ktmp)
+		if g.valTyHasZero(vt) {
+			return g.checkedResult(ex, res, vt), vt
+		}
+		return res, vt
 	case "map_has":
 		if len(ex.Args) != 2 {
 			g.fail(ex.Span, "map_has expects (map, key)")
@@ -1175,9 +1197,16 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	case "tcp_listen":
 		c, t := unary()
 		return fmt.Sprintf("aion_tcp_listen(%s)", g.val(c, t, "i64")), "i64"
+	case "tcp_listen_addr":
+		hc, _ := argv(0)
+		pc, pt := argv(1)
+		return fmt.Sprintf("aion_tcp_listen_addr(%s, %s)", hc, g.val(pc, pt, "i64")), "i64"
 	case "tcp_port":
 		c, t := unary()
 		return fmt.Sprintf("aion_tcp_port(%s)", g.val(c, t, "i64")), "i64"
+	case "tcp_peer_addr":
+		c, t := unary()
+		return g.hoistTemp(fmt.Sprintf("aion_tcp_peer_addr(%s)", g.val(c, t, "i64")), "str"), "str"
 	case "tcp_accept":
 		c, t := unary()
 		return fmt.Sprintf("aion_tcp_accept(%s)", g.val(c, t, "i64")), "i64"
@@ -1200,10 +1229,18 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	case "tcp_close":
 		c, t := unary()
 		return fmt.Sprintf("aion_tcp_close(%s)", g.val(c, t, "i64")), "i64"
+	case "tcp_shutdown":
+		c, t := unary()
+		return fmt.Sprintf("aion_tcp_shutdown(%s)", g.val(c, t, "i64")), "i64"
 	case "tcp_connect":
 		hc, _ := argv(0)
 		pc, pt := argv(1)
 		return fmt.Sprintf("aion_tcp_connect(%s, %s)", hc, g.val(pc, pt, "i64")), "i64"
+	case "tcp_connect_timeout":
+		hc, _ := argv(0)
+		pc, pt := argv(1)
+		mc, mt := argv(2)
+		return fmt.Sprintf("aion_tcp_connect_timeout(%s, %s, %s)", hc, g.val(pc, pt, "i64"), g.val(mc, mt, "i64")), "i64"
 	case "tcp_set_timeout":
 		fc, ft := argv(0)
 		mc, mt := argv(1)
@@ -1777,12 +1814,23 @@ func (g *cgen) needsProtectedCall(fn *FnDecl, args []CallArg) bool {
 // self, when set, is an extra leading C argument (the receiver of an interface method).
 func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallArg, retCType string, isVoid bool) string {
 	type refArgInfo struct {
-		tmpVar     string
-		isMut      bool
-		isReborrow bool
-		downgraded string
-		argIdx     int
-		lockGuard  string
+		tmpVar        string
+		isMut         bool
+		isReborrow    bool
+		downgraded    string
+		argIdx        int
+		lockGuard     string
+		readCheckOnly bool
+	}
+	isPureReader := !g.cfg.NoProofOpt && !g.usesConcurrency && self == "" && fn != nil && g.pureRefReaders[fn.Name]
+	allArgsPure := isPureReader
+	if allArgsPure {
+		for _, a := range args {
+			if a.Mode == ModeMut || !g.exprHasNoRefMutation(a.Expr) {
+				allArgsPure = false
+				break
+			}
+		}
 	}
 	var body bytes.Buffer
 	body.WriteString("({ ")
@@ -1904,14 +1952,16 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallA
 			tv := fmt.Sprintf("_rb%d", g.tempSeq)
 			g.tempSeq++
 			val := g.coerce(c, t, pt)
-			fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(pt), tv, val, g.rcInc(tv, pt))
-			kept = append(kept, rcTemp{name: tv, ty: pt})
 			isMut := fn.Params[i].Mode == ModeMut
-			isReb := false
-			if g.isMutRef(a.Expr) {
-				isReb = true
+			isReb := g.isMutRef(a.Expr)
+			skipRC := allArgsPure && !isMut && !isReb && g.isStableBorrowedRefExpr(a.Expr)
+			if skipRC {
+				fmt.Fprintf(&body, "%s %s = %s; ", cType(pt), tv, val)
+			} else {
+				fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(pt), tv, val, g.rcInc(tv, pt))
+				kept = append(kept, rcTemp{name: tv, ty: pt})
 			}
-			refs = append(refs, refArgInfo{tmpVar: tv, isMut: isMut, isReborrow: isReb, argIdx: i})
+			refs = append(refs, refArgInfo{tmpVar: tv, isMut: isMut, isReborrow: isReb, argIdx: i, readCheckOnly: isPureReader && !isMut && !isReb})
 			cargs = append(cargs, tv)
 		} else if g.isManagedRC(pt) {
 			ka := fmt.Sprintf("_ka_%d", g.tempSeq)
@@ -1969,6 +2019,8 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallA
 			g.tempSeq++
 			r.downgraded = dw
 			fmt.Fprintf(&body, "int %s = aion_ref_downgrade_or_read(%s); ", dw, r.tmpVar)
+		} else if r.readCheckOnly {
+			fmt.Fprintf(&body, "aion_ref_check_readable(%s); ", r.tmpVar)
 		} else {
 			fmt.Fprintf(&body, "aion_ref_borrow_read(%s); ", r.tmpVar)
 		}
@@ -1999,7 +2051,7 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallA
 			}
 		} else if r.isReborrow {
 			fmt.Fprintf(&body, "aion_ref_undowngrade_or_release(%s, %s); ", r.tmpVar, r.downgraded)
-		} else {
+		} else if !r.readCheckOnly {
 			fmt.Fprintf(&body, "aion_ref_release_read(%s); ", r.tmpVar)
 		}
 	}
@@ -2074,6 +2126,9 @@ func (g *cgen) lvalueAddrWithRefHook(e Expr, isMut bool, lockScope *cscope, onRe
 	switch ex := e.(type) {
 	case *IdentExpr:
 		if v := g.find(ex.Name); v != nil {
+			if v.okVar != "" {
+				g.preCheck(fmt.Sprintf("if (AION_UNLIKELY(!%s)) aion_fail(AION_MSG_UNINIT_ENUM);", v.okVar))
+			}
 			if isStructPtr(v.ty) {
 				return v.addr(), "struct:" + strings.TrimPrefix(v.ty, "structptr:"), true
 			}
@@ -2242,11 +2297,19 @@ func (g *cgen) args(fn *FnDecl, args []CallArg) string {
 		pt := g.paramValTy(fn.Params[i])
 		if isMutHandleParam(fn.Params[i], pt) {
 			if addr, _, ok := g.lvalueAddr(a.Expr); ok {
+				if fn.ExternABI != "" && g.valTyHasEnum(pt) {
+					g.tempSeq++
+					p := fmt.Sprintf("_ce_%d", g.tempSeq)
+					fmt.Fprintf(&g.stmtPre, "%s* %s = %s;\n", cType(pt), p, addr)
+					g.lent = append(g.lent, fmt.Sprintf("if (AION_UNLIKELY(!%s(%s))) aion_fail(AION_MSG_INVALID_ENUM_TAG);", enumValidFn(pt), p))
+					out = append(out, p)
+					continue
+				}
 				out = append(out, addr)
 				continue
 			}
 		}
-		if fn.Params[i].Mode == ModeMut && fn.ExternABI != "" && strings.HasPrefix(pt, "structptr:") && g.holdsRule("struct:"+pt[len("structptr:"):]) {
+		if fn.Params[i].Mode == ModeMut && fn.ExternABI != "" && strings.HasPrefix(pt, "structptr:") && (g.holdsRule("struct:"+pt[len("structptr:"):]) || g.valTyHasEnum("struct:"+pt[len("structptr:"):])) {
 			if addr, ty, ok := g.lvalueAddr(a.Expr); ok {
 				g.preCheck(g.mutUse(a.Expr, addr, ty))
 				out = append(out, g.lentToC(a.Expr, g.plainTemp(addr, pt), ty))

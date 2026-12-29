@@ -12,6 +12,8 @@ type cvar struct {
 	ptr    bool   // c is a pointer to the value (`mut` handle parameter, `with` projection)
 	mutRef bool   // Ref[T] reached through `mut`: the caller already holds its write lock
 	ghost  bool   // proof-only; has no C variable
+	oneUse bool   // VarDeclStmt.OneUse
+	okVar  string // per-scope `_vok_N` flag guarding !hasZero channel receive
 }
 
 // cIdent gives a user name a C spelling no keyword, macro, libc name or generated name can have.

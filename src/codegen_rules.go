@@ -437,6 +437,9 @@ func (g *cgen) withRules(s *WithStmt, sc *cscope, as []around) {
 
 // captureRule checks a variable that a closure copies.
 func (g *cgen) captureRule(fl *FnLitExpr, v *cvar) {
+	if v.okVar != "" {
+		g.preCheck(fmt.Sprintf("if (AION_UNLIKELY(!%s)) aion_fail(AION_MSG_UNINIT_ENUM);", v.okVar))
+	}
 	own, deep := g.wholeUse(&IdentExpr{Name: v.name}, v.ty)
 	key := ruleKey{node: fl, name: v.name}
 	if deep {
@@ -448,11 +451,18 @@ func (g *cgen) captureRule(fl *FnLitExpr, v *cvar) {
 
 // lentToC remembers an object that C code may change during the call being emitted.
 func (g *cgen) lentToC(e Expr, ptr, ty string) string {
-	if g.fnRules == nil || !g.holdsRule(ty) {
+	needRule := g.fnRules != nil && g.holdsRule(ty)
+	needEnum := g.valTyHasEnum(ty)
+	if !needRule && !needEnum {
 		return ptr
 	}
 	p := g.plainTemp(ptr, "structptr:"+strings.TrimPrefix(ty, "struct:"))
-	g.lent = append(g.lent, g.deepRuleCheck(p, ty, ruleKey{node: e, name: "C"}, e.exprSpan()))
+	if needEnum {
+		g.lent = append(g.lent, fmt.Sprintf("if (AION_UNLIKELY(%s != NULL && !%s(%s))) aion_fail(AION_MSG_INVALID_ENUM_TAG);", p, enumValidFn(ty), p))
+	}
+	if needRule {
+		g.lent = append(g.lent, g.deepRuleCheck(p, ty, ruleKey{node: e, name: "C"}, e.exprSpan()))
+	}
 	return p
 }
 
@@ -461,7 +471,8 @@ func (g *cgen) externCall(fn *FnDecl, ex *CallExpr, c, retTy string, near []arou
 	lines := append(g.lent, g.aroundChecks(ruleKey{node: ex}, ex.Span, near)...)
 	g.lent = nil
 	ty := retTy
-	if len(lines) > 0 || g.isManagedRC(retTy) {
+	hasEnumRet := g.valTyHasEnum(retTy)
+	if len(lines) > 0 || hasEnumRet || g.isManagedRC(retTy) {
 		switch {
 		case g.isManagedRC(retTy):
 			c = g.hoistTemp(c, retTy)
@@ -474,6 +485,9 @@ func (g *cgen) externCall(fn *FnDecl, ex *CallExpr, c, retTy string, near []arou
 	}
 	for _, l := range lines {
 		g.preCheck(l)
+	}
+	if hasEnumRet {
+		g.preCheck(fmt.Sprintf("if (AION_UNLIKELY(!%s(&%s))) aion_fail(AION_MSG_INVALID_ENUM_TAG);", enumValidFn(retTy), c))
 	}
 	return g.checkedResult(ex, c, ty), ty
 }
@@ -512,6 +526,22 @@ func (g *cgen) mutPlace(e Expr, onRef func(string, string, Expr) string) (addr, 
 
 // ruleMayStop reports an expression that may carry a check of its own, so its place in the order matters.
 func (g *cgen) ruleMayStop(e Expr) bool {
+	if !g.inRequires && !g.inEnsures {
+		switch x := e.(type) {
+		case *IdentExpr:
+			if v := g.find(x.Name); v != nil && v.okVar != "" {
+				return true
+			}
+		case *FnLitExpr:
+			for _, ci := range x.Captures {
+				if !ci.ByRef {
+					if v := g.find(ci.Name); v != nil && v.okVar != "" {
+						return true
+					}
+				}
+			}
+		}
+	}
 	if g.fnRules == nil || g.inRequires || g.inEnsures {
 		return false
 	}

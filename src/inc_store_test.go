@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -15,7 +16,10 @@ func parseAndCheckForIncTest(t *testing.T, src string) *File {
 	if d != nil {
 		t.Fatalf("parse failed: %s: %s", d.ErrorCode, d.Message)
 	}
-	if cd := checkFile(f); cd != nil {
+	if rd := resolveConsts(f); rd != nil {
+		t.Fatalf("resolveConsts failed: %s: %s", rd.ErrorCode, rd.Message)
+	}
+	if cd := checkAndLower(f); cd != nil {
 		t.Fatalf("check failed: %s: %s", cd.ErrorCode, cd.Message)
 	}
 	return f
@@ -296,4 +300,194 @@ func f(x i64) i64
 	if gap := depCoverageGap(f2, Cert{Obligations: obs2}); gap != "" {
 		t.Fatalf("stale cached line broke depCoverageGap: %s (obs=%+v)", gap, obs2)
 	}
+}
+
+func TestDefGraphTransitiveStructConstMutAndClosureContractInvalidation(t *testing.T) {
+	// 1. Transitive struct invariant: Outer embeds Inner; editing Inner's invariant must invalidate users of Outer.
+	s1 := `package main
+type Inner struct {
+	v i64
+} invariant (x) x.v >= 0
+type Outer struct {
+	in Inner
+}
+func read_outer(o Outer) i64
+	ensures result >= 0
+{
+	return o.in.v
+}
+func test_outer() {
+	o := Outer{in: Inner{v: 3}}
+	assert(read_outer(o) == 3)
+}
+`
+	s2 := strings.Replace(s1, "x.v >= 0", "x.v >= -5", 1)
+	dg1 := buildDefGraph(parseAndCheckForIncTest(t, s1))
+	dg2 := buildDefGraph(parseAndCheckForIncTest(t, s2))
+	if dg1.ProveKey("read_outer") == dg2.ProveKey("read_outer") {
+		t.Fatalf("editing transitive Inner struct invariant MUST invalidate ProveKey(read_outer)")
+	}
+	if dg1.ViperKey("read_outer", "s") == dg2.ViperKey("read_outer", "s") {
+		t.Fatalf("editing transitive Inner struct invariant MUST invalidate ViperKey(read_outer)")
+	}
+	if dg1.TestKey("test_outer", "s") == dg2.TestKey("test_outer", "s") {
+		t.Fatalf("editing transitive Inner struct invariant MUST invalidate TestKey(test_outer)")
+	}
+
+	// 2. Chained consts: A = B + 1; editing B must invalidate users of A.
+	c1 := `package main
+const B i64 = 10
+const A i64 = B + 1
+func use_a() i64
+	ensures result == 11
+{
+	return A
+}
+func test_a() {
+	assert(use_a() == 11)
+}
+`
+	c2 := strings.Replace(c1, "const B i64 = 10", "const B i64 = 20", 1)
+	dc1 := buildDefGraph(parseAndCheckForIncTest(t, c1))
+	dc2 := buildDefGraph(parseAndCheckForIncTest(t, c2))
+	if dc1.ProveKey("use_a") == dc2.ProveKey("use_a") || dc1.ViperKey("use_a", "s") == dc2.ViperKey("use_a", "s") || dc1.TestKey("test_a", "s") == dc2.TestKey("test_a", "s") {
+		t.Fatalf("editing chained const B MUST invalidate ProveKey/ViperKey/TestKey for use_a/test_a")
+	}
+
+	// 3. Transitive mut callees: top -> mid(mut) -> leaf(mut); editing leaf body must invalidate ProveKey(top).
+	m1 := `package main
+type Counter struct { n i64 }
+func leaf(mut c Counter) {
+	c.n = c.n + 1
+}
+func mid(mut c Counter) {
+	leaf(mut c)
+}
+func top() i64
+	ensures result >= 0
+{
+	var c Counter = Counter{n: 0}
+	mid(mut c)
+	return c.n
+}
+`
+	m2 := strings.Replace(m1, "c.n = c.n + 1", "c.n = c.n - 5", 1)
+	dm1 := buildDefGraph(parseAndCheckForIncTest(t, m1))
+	dm2 := buildDefGraph(parseAndCheckForIncTest(t, m2))
+	if dm1.ProveKey("top") == dm2.ProveKey("top") {
+		t.Fatalf("editing transitive mut callee leaf() MUST invalidate ProveKey(top)")
+	}
+
+	// 4. Closure contract edit must invalidate FnBodyHash/ProveKey/ViperKey.
+	cl1 := `package main
+func make_fn() i64 {
+	f := func(x i64) i64
+		requires x >= 0
+		ensures result >= 0
+	{
+		return x
+	}
+	return f(1)
+}
+`
+	cl2 := strings.Replace(cl1, "requires x >= 0", "requires x >= 1", 1)
+	dcl1 := buildDefGraph(parseAndCheckForIncTest(t, cl1))
+	dcl2 := buildDefGraph(parseAndCheckForIncTest(t, cl2))
+	if dcl1.FnBodyHash["make_fn"] == dcl2.FnBodyHash["make_fn"] || dcl1.ProveKey("make_fn") == dcl2.ProveKey("make_fn") {
+		t.Fatalf("editing FnLitExpr contract MUST invalidate FnBodyHash and ProveKey")
+	}
+
+	// 5. ViperKey: non-ghost callee's contract references a ghost helper; editing ghost body must invalidate caller's ViperKey.
+	vg1 := `package main
+ghost func spec_val(x i64) i64 {
+	return x + 1
+}
+func helper(x i64) i64
+	requires x >= 0
+	ensures result == spec_val(x)
+{
+	return x + 1
+}
+func caller(n i64) i64
+	requires n >= 0
+	ensures result >= 1
+{
+	return helper(n)
+}
+`
+	vg2 := strings.Replace(vg1, "return x + 1", "return x + 2", 1)
+	dvg1 := buildDefGraph(parseAndCheckForIncTest(t, vg1))
+	dvg2 := buildDefGraph(parseAndCheckForIncTest(t, vg2))
+	if dvg1.ViperKey("caller", "v") == dvg2.ViperKey("caller", "v") {
+		t.Fatalf("editing ghost helper referenced by non-ghost callee contract MUST invalidate ViperKey(caller)")
+	}
+}
+
+func TestIncrementalProveCacheMutualRecursionTerminationNotStale(t *testing.T) {
+	store := &IncStore{Root: t.TempDir()}
+	nonRec := `package main
+func a(n i64) i64 {
+	return b(n)
+}
+func b(n i64) i64 {
+	return n + 1
+}
+`
+	f1 := parseAndCheckForIncTest(t, nonRec)
+	if _, st1, d1 := proveFileCtxWithCache(context.Background(), f1, store, false); d1 != nil || st1.Misses != 2 {
+		t.Fatalf("cold non-recursive prove failed: diag=%v stats=%+v", d1, st1)
+	}
+	if _, not1 := endsOf(f1); len(not1) != 0 {
+		t.Fatalf("expected non-recursive a/b to have 0 termination gaps, got %+v", not1)
+	}
+
+	// Edit ONLY b's body to create mutual recursion a <-> b while keeping b's signature identical.
+	mutRec := strings.Replace(nonRec, "return n + 1", "return a(n)", 1)
+	f2 := parseAndCheckForIncTest(t, mutRec)
+	if _, _, d2 := proveFileCtxWithCache(context.Background(), f2, store, false); d2 != nil {
+		t.Fatalf("mutual recursion prove unexpected diag: %v", d2)
+	}
+	_, gaps := endsOf(f2)
+	foundA := false
+	for _, g := range gaps {
+		if g.Fn == "a" {
+			foundA = true
+		}
+	}
+	if !foundA {
+		t.Fatalf("warm IncStore cache hid mutual recursion termination gap for a(): gaps=%+v", gaps)
+	}
+}
+
+func TestIncStoreConcurrentAndCorruptRecovery(t *testing.T) {
+	store := &IncStore{Root: t.TempDir()}
+	const key = "deadbeefcafebabe0123456789abcdef"
+
+	// Truncated / corrupt JSON must fail closed as a cache miss.
+	p := store.provePath(key)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(`{"key":"`+key+`","fn":"f","oblig`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := store.LookupProve(key); ok {
+		t.Fatalf("truncated JSON cache entry must not hit")
+	}
+
+	// Concurrent writers and readers must not race or return corrupt entries.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for j := 0; j < 25; j++ {
+				store.PutProve(key, &CachedProveEntry{Fn: "f", FnLine: id + 1})
+				if ent, ok := store.LookupProve(key); ok && ent.Fn != "f" {
+					t.Errorf("corrupt entry read concurrently: %+v", ent)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
 }

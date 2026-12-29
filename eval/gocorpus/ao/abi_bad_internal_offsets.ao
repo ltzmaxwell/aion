@@ -10,13 +10,13 @@ type StructF0S1 struct {
     v_1 u16
 }
 func NoteFailure(fidx i64, pkg str, pref str, parmNo i64, go_t1 u64, mut FailCount i64) {
-    FailCount = (FailCount + 1)
+    FailCount += 1
     if (FailCount > 10) {
         assert(false, "panic: bad")
     }
 }
 func NoteFailureElem(v_fidx1 i64, v_pkg1 str, v_pref1 str, v_parmNo1 i64, elem i64, go_t2 u64, mut FailCount i64) {
-    FailCount = (FailCount + 1)
+    FailCount += 1
     if (FailCount > 10) {
         assert(false, "panic: bad")
     }

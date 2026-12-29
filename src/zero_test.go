@@ -27,18 +27,18 @@ type Sizer interface {
 	size() i64
 }
 
-enum StrFirst {
-	Text(str),
-	Empty
+enum UnitFirst {
+	Empty,
+	Text(str)
 }
 
-enum MapFirst {
-	Bag(Map[str, i64]),
-	None
+enum MapOpt {
+	None,
+	Bag(Map[str, i64])
 }
 
 type EnumBox struct {
-	sf StrFirst
+	uf UnitFirst
 }
 
 @pure
@@ -113,60 +113,43 @@ func main() i64 {
 	gh := make_default[Holder]()
 	assert(gh.s == "" && len(gh.xs) == 0, "gen struct")
 
-	// Enum whose variant 0 has an RC payload (direct and inside [2]T)
-	sf := zero[StrFirst]()
+	// Unit-first enum (ADR 0003: tag-0 unit variant is a valid zero value, direct and inside [2]T/struct)
+	uf := zero[UnitFirst]()
 	var gotText str = "bad"
-	match sf {
-	StrFirst.Text(s) => { gotText = s }
-	StrFirst.Empty => { gotText = "empty" }
+	match uf {
+	UnitFirst.Empty => { gotText = "empty" }
+	UnitFirst.Text(s) => { gotText = s }
 	}
-	assert(gotText == "", "enum variant 0 str")
-	sfa := zero[[2]StrFirst]()
+	assert(gotText == "empty", "enum unit variant 0")
+	ufa := zero[[2]UnitFirst]()
 	var gotText2 str = "bad"
-	match sfa[1] {
-	StrFirst.Text(s) => { gotText2 = s }
-	StrFirst.Empty => { gotText2 = "empty" }
+	match ufa[1] {
+	UnitFirst.Empty => { gotText2 = "empty" }
+	UnitFirst.Text(s) => { gotText2 = s }
 	}
-	assert(gotText2 == "", "array of enum variant 0 str")
+	assert(gotText2 == "empty", "array of enum unit variant 0")
 
 	eb := zero[EnumBox]()
 	var gotText3 str = "bad"
-	match eb.sf {
-	StrFirst.Text(s) => { gotText3 = s }
-	StrFirst.Empty => { gotText3 = "empty" }
+	match eb.uf {
+	UnitFirst.Empty => { gotText3 = "empty" }
+	UnitFirst.Text(s) => { gotText3 = s }
 	}
-	assert(gotText3 == "", "struct holding enum variant 0 str")
+	assert(gotText3 == "empty", "struct holding enum unit variant 0")
 
-	mf := zero[MapFirst]()
+	mo := zero[MapOpt]()
 	var gotMapVal i64 = -1
-	match mf {
-	MapFirst.Bag(bm) => {
-		var lm = bm
-		map_set(mut lm, "x", 99)
-		gotMapVal = map_get(lm, "x")
+	match mo {
+	MapOpt.None => { gotMapVal = 99 }
+	MapOpt.Bag(_) => { gotMapVal = -2 }
 	}
-	MapFirst.None => { gotMapVal = -2 }
-	}
-	assert(gotMapVal == 99, "enum variant 0 map")
+	assert(gotMapVal == 99, "enum unit variant 0 with payload sibling")
 
-	mfa := zero[[2]MapFirst]()
-	var mf0Val i64 = -1
-	var mf1Has bool = true
-	match mfa[0] {
-	MapFirst.Bag(bm0) => {
-		var lm0 = bm0
-		map_set(mut lm0, "k", 1)
-		mf0Val = map_get(lm0, "k")
-	}
-	MapFirst.None => { mf0Val = -2 }
-	}
-	match mfa[1] {
-	MapFirst.Bag(bm1) => {
-		mf1Has = map_has(bm1, "k")
-	}
-	MapFirst.None => { mf1Has = true }
-	}
-	assert(mf0Val == 1 && !mf1Has, "array of enum variant 0 map has independent maps")
+	// [2]Map[str, i64] has independent zero-initialized maps
+	ma := zero[[2]Map[str, i64]]()
+	var m0 = ma[0]
+	map_set(mut m0, "k", 1)
+	assert(map_get(m0, "k") == 1 && !map_has(ma[1], "k"), "array of maps has independent maps")
 	assert(pure_zero_i64() == 0, "pure nopanic zero")
 
 	print_str("ZERO_OK\n")
@@ -310,6 +293,45 @@ func main() i64 { return leak() }`,
 			wantCode: "E109_SECRET_FLOW_LEAK",
 		},
 		{
+			name: "zero_result_no_zero_adr0003",
+			src: `package main
+func main() i64 {
+	r := zero[Result[i64, str]]()
+	_ = r
+	return 0
+}`,
+			wantCode: "E200_TYPE_ERROR",
+		},
+		{
+			name: "zero_payload_first_enum_no_zero_adr0003",
+			src: `package main
+enum StrFirst { Text(str), Empty }
+func main() i64 {
+	s := zero[StrFirst]()
+	_ = s
+	return 0
+}`,
+			wantCode: "E200_TYPE_ERROR",
+		},
+		{
+			name: "zero_array_of_result_no_zero_adr0003",
+			src: `package main
+func main() i64 {
+	a := zero[[2]Result[i64, str]]()
+	return len(a)
+}`,
+			wantCode: "E200_TYPE_ERROR",
+		},
+		{
+			name: "array_lit_of_result_no_zero_adr0003",
+			src: `package main
+func main() i64 {
+	var a [2]Result[i64, str] = [2]Result[i64, str]{}
+	return len(a)
+}`,
+			wantCode: "E200_TYPE_ERROR",
+		},
+		{
 			name: "zero_wrong_arity",
 			src: `package main
 func main() i64 {
@@ -389,15 +411,15 @@ func main() i64 { return f() }
 		t.Fatalf("emitViper failed on zero[T](): %v", vErr)
 	}
 
-	// M2: Gno named-length [N]Map, struct holding [N]Map, enum variant-0 holding Map, and unit-only enum.
+	// M2: Gno named-length [N]Map, struct holding [N]Map, and unit-first enum.
 	// Compile and execute the emitted Gno code via `go run` to prove map writes never panic on nil maps.
 	gnoExecSrc := `package main
 const N = 2
 type WithMap struct { m Map[str, i64] }
 type WithArrMap struct { arr [N]Map[str, i64] }
-enum MapFirst {
-	Bag(Map[str, i64]),
-	Empty
+enum MapOpt {
+	Empty,
+	Bag(Map[str, i64])
 }
 enum Color {
 	Red,
@@ -412,15 +434,11 @@ func run_gno_zero() i64 {
 	var wa WithArrMap = zero[WithArrMap]()
 	var m1 = wa.arr[1]
 	map_set(mut m1, "c", 30)
-	var mf MapFirst = zero[MapFirst]()
+	var mo MapOpt = zero[MapOpt]()
 	var ev i64 = 0
-	match mf {
-	MapFirst.Bag(bm) => {
-		var lm = bm
-		map_set(mut lm, "d", 40)
-		ev = map_get(lm, "d")
-	}
-	MapFirst.Empty => { ev = -1 }
+	match mo {
+	MapOpt.Empty => { ev = 40 }
+	MapOpt.Bag(_) => { ev = -1 }
 	}
 	var c Color = zero[Color]()
 	var cv i64 = 0

@@ -42,24 +42,7 @@ func main() {
     }
     var z i64 = 0
     for (z < 100) {
-        var go_t3 i64 = b
-        var go_t4 i64 = c
-        var go_t5 i64 = d
-        var go_t6 i64 = a
-        var go_t7 i64 = i
-        var go_t8 i64 = e
-        var go_t9 i64 = f
-        var go_t10 i64 = g
-        var go_t11 i64 = h
-        a = go_t3
-        b = go_t4
-        c = go_t5
-        d = go_t6
-        e = go_t7
-        f = go_t8
-        g = go_t9
-        h = go_t10
-        i = go_t11
+        a, b, c, d, e, f, g, h, i = b, c, d, a, i, e, f, g, h
         if !(testit(((z % 20) != 19), a, b, c, d, e, f, g, h, i)) {
             print_str("on " + i64_to_str(z) + "th iteration\n")
             printit(a, b, c, d, e, f, g, h, i)
@@ -72,16 +55,16 @@ func main() {
         printit(a, b, c, d, e, f, g, h, i)
         assert(false, "panic: fail")
     }
-    go_t12, go_t13 := swap(1, 2)
-    a = go_t12
-    b = go_t13
+    go_t3, go_t4 := swap(1, 2)
+    a = go_t3
+    b = go_t4
     if ((a != 2) || (b != 1)) {
         assert(false, "panic: bad swap")
     }
-    go_t14, go_t15 := swap(a, b)
-    go_t16, go_t17 := swap(go_t14, go_t15)
-    a = go_t16
-    b = go_t17
+    go_t5, go_t6 := swap(a, b)
+    go_t7, go_t8 := swap(go_t5, go_t6)
+    a = go_t7
+    b = go_t8
     if ((a != 2) || (b != 1)) {
         assert(false, "panic: bad swap")
     }
