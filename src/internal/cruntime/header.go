@@ -24,6 +24,21 @@ const Header = `#if defined(__linux__) && !defined(_GNU_SOURCE)
 #include <sanitizer/asan_interface.h>
 #endif
 
+// Multi-TU runtime global linkage (Track 4A-lite):
+// - Default (single-file / release / 4B C-archive): AION_GLOBAL expands to static.
+// - runtime_<profile>.o (-DAION_RUNTIME_IMPL): AION_GLOBAL expands to external definition.
+// - Other .o TUs (-DAION_RUNTIME_DECL_ONLY): AION_GLOBAL expands to extern declaration.
+#if defined(AION_RUNTIME_DECL_ONLY)
+#define AION_GLOBAL extern
+#define AION_INIT(...)
+#elif defined(AION_RUNTIME_IMPL)
+#define AION_GLOBAL
+#define AION_INIT(...) = __VA_ARGS__
+#else
+#define AION_GLOBAL static
+#define AION_INIT(...) = __VA_ARGS__
+#endif
+
 // Zero-GC Perceus-style static RC + escape-safe thread-local bump Arena runtime
 typedef struct AionArenaChunk {
     int64_t live_refs; // 1 for the owning region scope + 1 per live RC object in this slab
@@ -39,15 +54,15 @@ typedef struct {
     AionArenaChunk* arena; // NULL for malloc'd objects; non-NULL for bump-arena slab objects
 } AionRcHeader;
 
-static _Thread_local AionArenaChunk* aion_cur_arena = NULL;
+AION_GLOBAL _Thread_local AionArenaChunk* aion_cur_arena AION_INIT(NULL);
 
-static int64_t aion_live_allocs = 0;
-static int64_t aion_live_bytes = 0;
+AION_GLOBAL int64_t aion_live_allocs AION_INIT(0);
+AION_GLOBAL int64_t aion_live_bytes AION_INIT(0);
 #ifdef AION_RC_STATS
-static int64_t aion_stat_rc_allocs = 0;
-static int64_t aion_stat_rc_frees = 0;
-static int64_t aion_stat_rc_incs = 0;
-static int64_t aion_stat_rc_decs = 0;
+AION_GLOBAL int64_t aion_stat_rc_allocs AION_INIT(0);
+AION_GLOBAL int64_t aion_stat_rc_frees AION_INIT(0);
+AION_GLOBAL int64_t aion_stat_rc_incs AION_INIT(0);
+AION_GLOBAL int64_t aion_stat_rc_decs AION_INIT(0);
 #ifdef AION_SINGLE_THREADED
 #define AION_STAT_INC(v) ((v)++)
 #else
@@ -57,7 +72,7 @@ static int64_t aion_stat_rc_decs = 0;
 #define AION_STAT_INC(v) ((void)0)
 #endif
 // Spawned threads that have not released everything they own yet.
-static int64_t aion_threads_running = 0;
+AION_GLOBAL int64_t aion_threads_running AION_INIT(0);
 
 #if defined(__GNUC__) || defined(__clang__)
 #define AION_NORETURN_COLD __attribute__((noreturn, cold, noinline))
@@ -461,11 +476,11 @@ typedef struct {
     void (*fn)(void*);
 } AionDropItem;
 
-static _Thread_local int aion_drop_active = 0;
-static _Thread_local AionDropItem aion_drop_fast[256];
-static _Thread_local AionDropItem* aion_drop_q = NULL;
-static _Thread_local size_t aion_drop_len = 0;
-static _Thread_local size_t aion_drop_cap = 0;
+AION_GLOBAL _Thread_local int aion_drop_active AION_INIT(0);
+AION_GLOBAL _Thread_local AionDropItem aion_drop_fast[256];
+AION_GLOBAL _Thread_local AionDropItem* aion_drop_q AION_INIT(NULL);
+AION_GLOBAL _Thread_local size_t aion_drop_len AION_INIT(0);
+AION_GLOBAL _Thread_local size_t aion_drop_cap AION_INIT(0);
 
 static void aion_drop_run(void* ptr, void (*fn)(void*)) {
     if (aion_drop_active) {
@@ -511,7 +526,7 @@ static void aion_drop_run(void* ptr, void (*fn)(void*)) {
 #endif
 // One thread-local object, so the two reads below share a single address lookup.
 typedef struct { int64_t depth; uintptr_t low; } AionStackGuard;
-static _Thread_local AionStackGuard aion_stack_guard = { 0, UINTPTR_MAX };
+AION_GLOBAL _Thread_local AionStackGuard aion_stack_guard AION_INIT({ 0, UINTPTR_MAX });
 #define aion_call_depth aion_stack_guard.depth
 
 // Lowest address this thread's frames may reach, leaving room for one large frame and the
@@ -755,8 +770,8 @@ typedef struct {
     int64_t line;
 } AionTraceFrame;
 
-static _Thread_local AionTraceFrame aion_trace_stack[256];
-static _Thread_local int64_t aion_trace_depth = 0;
+AION_GLOBAL _Thread_local AionTraceFrame aion_trace_stack[256];
+AION_GLOBAL _Thread_local int64_t aion_trace_depth AION_INIT(0);
 
 static inline void aion_trace_push(const char* fn, const char* file, int64_t line) {
     if (aion_trace_depth < 256) {
@@ -777,7 +792,7 @@ static inline void aion_trace_pop(void) {
     if (aion_trace_depth > 0) aion_trace_depth--;
 }
 
-static void (*aion_cover_flush_hook)(void) = NULL;
+AION_GLOBAL void (*aion_cover_flush_hook)(void) AION_INIT(NULL);
 
 static void aion_fail(const char* msg) {
     fprintf(stderr, "%s\n", msg);
@@ -809,8 +824,8 @@ static inline int64_t aion_arr_chk(int64_t idx, int64_t n) {
 }
 
 // CLI args, string compare, byte file IO, and clean stdout printing.
-static int aion_argc = 0;
-static char** aion_argv = NULL;
+AION_GLOBAL int aion_argc AION_INIT(0);
+AION_GLOBAL char** aion_argv AION_INIT(NULL);
 
 static int64_t aion_args_len(void) { return (int64_t)aion_argc; }
 static const char* aion_args_get(int64_t i) {
