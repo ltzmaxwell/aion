@@ -1069,7 +1069,7 @@ static AionSliceStr aion_dir_list(AionStr path) {
 #include <sys/stat.h>
 #include <unistd.h>
 
-static volatile sig_atomic_t aion_sig_shutdown_flag = 0;
+AION_GLOBAL volatile sig_atomic_t aion_sig_shutdown_flag AION_INIT(0);
 static void aion_sig_shutdown_handler(int sig) {
     (void)sig;
     aion_sig_shutdown_flag = 1;

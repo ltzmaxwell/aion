@@ -70,7 +70,7 @@ static int aion_pipe_cloexec(int fds[2]) {
 }
 
 #ifdef __APPLE__
-static struct proc_fdinfo aion_exec_child_fds[4096];
+AION_GLOBAL struct proc_fdinfo aion_exec_child_fds[4096];
 #endif
 // In a forked child before exec: close every fd >= 3 but keep (async-signal-safe calls only).
 static void aion_exec_child_close_fds(int keep) {
@@ -127,8 +127,8 @@ typedef struct {
 #define AION_MAX_NET_FDS 1024
 // One read buffer is at most 1 GiB (it is allocated up front), so max_bytes + 1 cannot overflow.
 #define AION_NET_READ_MAX (1LL << 30)
-static AionNetFdSlot aion_net_fd_tab[AION_MAX_NET_FDS];
-static pthread_mutex_t aion_net_fd_mu = PTHREAD_MUTEX_INITIALIZER;
+AION_GLOBAL AionNetFdSlot aion_net_fd_tab[AION_MAX_NET_FDS];
+AION_GLOBAL pthread_mutex_t aion_net_fd_mu AION_INIT(PTHREAD_MUTEX_INITIALIZER);
 
 static int64_t aion_net_fd_alloc(int os_fd) {
     if (os_fd < 0) return -1;
@@ -1014,8 +1014,8 @@ typedef struct {
     uint32_t refs;
 } AionPollerSlot;
 
-static AionPollerSlot aion_poller_tab[AION_MAX_POLLERS];
-static pthread_mutex_t aion_poller_mu = PTHREAD_MUTEX_INITIALIZER;
+AION_GLOBAL AionPollerSlot aion_poller_tab[AION_MAX_POLLERS];
+AION_GLOBAL pthread_mutex_t aion_poller_mu AION_INIT(PTHREAD_MUTEX_INITIALIZER);
 
 static int64_t aion_poller_alloc(int poll_fd, int wake_fd) {
     if (poll_fd < 0) return -1;

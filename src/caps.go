@@ -210,6 +210,26 @@ func capMethodLookup(capName, method string, sp Span) (capMethodSpec, bool) {
 			return capMethodSpec{3, TypeRef{Name: "Slice", DType: "i64", Span: sp}}, true
 		case "poller_wake", "poller_close":
 			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		case "tls_client_new":
+			return capMethodSpec{4, TypeRef{Name: "i64", Span: sp}}, true
+		case "tls_server_new":
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "tls_feed":
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "tls_drain":
+			return capMethodSpec{1, TypeRef{Name: "Slice", DType: "u8", Span: sp}}, true
+		case "tls_handshake":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		case "tls_read":
+			return capMethodSpec{2, TypeRef{Name: "Slice", DType: "u8", Span: sp}}, true
+		case "tls_write":
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "tls_shutdown", "tls_pending", "tls_free":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		case "tls_last_err":
+			return capMethodSpec{1, TypeRef{Name: "str", Span: sp}}, true
+		case "tls_version":
+			return capMethodSpec{0, TypeRef{Name: "str", Span: sp}}, true
 		}
 	case "Clock":
 		switch method {
@@ -566,6 +586,48 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 		case "poller_close":
 			pc, pt := argv(0)
 			return fmt.Sprintf("(aion_cap_check_net(%s), aion_poller_close(%s))", recvC, g.val(pc, pt, "i64")), "i64"
+		case "tls_client_new":
+			hc, _ := argv(0)
+			cac, _ := argv(1)
+			sc, st := argv(2)
+			nc, nt := argv(3)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tls_sys_client_new(%s, %s, %s ? 1LL : 0LL, %s))", recvC, hc, cac, g.val(sc, st, "bool"), g.val(nc, nt, "i64")), "i64"
+		case "tls_server_new":
+			cc, _ := argv(0)
+			kc, _ := argv(1)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tls_sys_server_new(%s, %s))", recvC, cc, kc), "i64"
+		case "tls_feed":
+			hc, ht := argv(0)
+			dc, _ := argv(1)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tls_sys_feed(%s, %s))", recvC, g.val(hc, ht, "i64"), dc), "i64"
+		case "tls_drain":
+			hc, ht := argv(0)
+			return g.hoistTemp(fmt.Sprintf("(aion_cap_check_net(%s), aion_tls_sys_drain(%s))", recvC, g.val(hc, ht, "i64")), "slice:u8"), "slice:u8"
+		case "tls_handshake":
+			hc, ht := argv(0)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tls_sys_handshake(%s))", recvC, g.val(hc, ht, "i64")), "i64"
+		case "tls_read":
+			hc, ht := argv(0)
+			mc, mt := argv(1)
+			return g.hoistTemp(fmt.Sprintf("(aion_cap_check_net(%s), aion_tls_sys_read(%s, %s))", recvC, g.val(hc, ht, "i64"), g.val(mc, mt, "i64")), "slice:u8"), "slice:u8"
+		case "tls_write":
+			hc, ht := argv(0)
+			dc, _ := argv(1)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tls_sys_write(%s, %s))", recvC, g.val(hc, ht, "i64"), dc), "i64"
+		case "tls_shutdown":
+			hc, ht := argv(0)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tls_sys_shutdown(%s))", recvC, g.val(hc, ht, "i64")), "i64"
+		case "tls_pending":
+			hc, ht := argv(0)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tls_sys_pending(%s))", recvC, g.val(hc, ht, "i64")), "i64"
+		case "tls_last_err":
+			hc, ht := argv(0)
+			return g.hoistTemp(fmt.Sprintf("(aion_cap_check_net(%s), aion_tls_sys_last_err(%s))", recvC, g.val(hc, ht, "i64")), "str"), "str"
+		case "tls_free":
+			hc, ht := argv(0)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tls_sys_free(%s))", recvC, g.val(hc, ht, "i64")), "i64"
+		case "tls_version":
+			return g.hoistTemp(fmt.Sprintf("(aion_cap_check_net(%s), aion_tls_sys_version())", recvC), "str"), "str"
 		}
 	case "Clock":
 		switch methName {

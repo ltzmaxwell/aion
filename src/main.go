@@ -350,6 +350,7 @@ func main() {
 			_ = os.RemoveAll(filepath.Join(store.Root, "store"))
 			_ = os.RemoveAll(filepath.Join(store.Root, "pch"))
 			_ = os.RemoveAll(filepath.Join(store.Root, "build"))
+			_ = os.RemoveAll(filepath.Join(store.Root, "obj"))
 			fmt.Printf("cleaned incremental store under %s\n", store.Root)
 			os.Exit(0)
 		}

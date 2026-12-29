@@ -304,7 +304,7 @@ func (s *IncStore) Stats() IncStoreStats {
 	st.ViperEntries = countDir(filepath.Join("store", "viper"), ".json")
 	st.TestEntries = countDir(filepath.Join("store", "test"), ".json")
 	st.PCHEntries = countDir("pch", ".pch")
-	st.BuildEntries = countDir("build", ".bin")
+	st.BuildEntries = countDir("build", ".bin") + countDir("obj", ".o")
 	st.CertEntries = countDir("certs", ".cert.json")
 	return st
 }
