@@ -1,0 +1,84 @@
+package base64
+
+// Ported from Go 1.26.5 src/encoding/base64/base64_test.go.
+
+type b64_pair struct {
+    dec str
+    enc str
+}
+
+type corrupt_case struct {
+    inp str
+    ok bool
+}
+
+func test_go_base64_encode_decode_pairs() {
+    pairs := []b64_pair{
+        // RFC 3548 examples
+        b64_pair{dec: "\x14\xfb\x9c\x03\xd9\x7e", enc: "FPucA9l+"},
+        b64_pair{dec: "\x14\xfb\x9c\x03\xd9", enc: "FPucA9k="},
+        b64_pair{dec: "\x14\xfb\x9c\x03", enc: "FPucAw=="},
+        // RFC 4648 examples
+        b64_pair{dec: "", enc: ""},
+        b64_pair{dec: "f", enc: "Zg=="},
+        b64_pair{dec: "fo", enc: "Zm8="},
+        b64_pair{dec: "foo", enc: "Zm9v"},
+        b64_pair{dec: "foob", enc: "Zm9vYg=="},
+        b64_pair{dec: "fooba", enc: "Zm9vYmE="},
+        b64_pair{dec: "foobar", enc: "Zm9vYmFy"},
+        // Wikipedia examples
+        b64_pair{dec: "sure.", enc: "c3VyZS4="},
+        b64_pair{dec: "sure", enc: "c3VyZQ=="},
+        b64_pair{dec: "sur", enc: "c3Vy"},
+        b64_pair{dec: "su", enc: "c3U="},
+        b64_pair{dec: "leasure.", enc: "bGVhc3VyZS4="},
+        b64_pair{dec: "easure.", enc: "ZWFzdXJlLg=="},
+        b64_pair{dec: "asure.", enc: "YXN1cmUu"},
+        // Big test
+        b64_pair{dec: "Twas brillig, and the slithy toves", enc: "VHdhcyBicmlsbGlnLCBhbmQgdGhlIHNsaXRoeSB0b3Zlcw=="},
+    }
+    for _, p := range pairs {
+        got_enc := Encode(str_to_bytes(p.dec))
+        assert(got_enc == p.enc, "Encode mismatch")
+        assert(EncodedLen(len(p.dec)) == len(p.enc), "EncodedLen mismatch")
+        got_dec, ok := Decode(p.enc)
+        assert(ok && bytes_to_str(got_dec) == p.dec, "Decode mismatch")
+    }
+}
+
+func test_go_base64_corrupt_and_newlines() {
+    cases := []corrupt_case{
+        corrupt_case{inp: "", ok: true},
+        corrupt_case{inp: "\n", ok: true},
+        corrupt_case{inp: "\r\n", ok: true},
+        corrupt_case{inp: "AAA=\n", ok: true},
+        corrupt_case{inp: "AAAA\n", ok: true},
+        corrupt_case{inp: "Zm9v\r\nYmFy\n", ok: true},
+        corrupt_case{inp: "!!!!", ok: false},
+        corrupt_case{inp: "====", ok: false},
+        corrupt_case{inp: "x===", ok: false},
+        corrupt_case{inp: "=AAA", ok: false},
+        corrupt_case{inp: "A=AA", ok: false},
+        corrupt_case{inp: "AA=A", ok: false},
+        corrupt_case{inp: "AA==A", ok: false},
+        corrupt_case{inp: "AAA=AAAA", ok: false},
+        corrupt_case{inp: "AAAAA", ok: false},
+        corrupt_case{inp: "AAAAAA", ok: false},
+        corrupt_case{inp: "A=", ok: false},
+        corrupt_case{inp: "A==", ok: false},
+        corrupt_case{inp: "AA=", ok: false},
+        corrupt_case{inp: "AA==", ok: true},
+        corrupt_case{inp: "AAA=", ok: true},
+        corrupt_case{inp: "AAAA", ok: true},
+        corrupt_case{inp: "AAAAAA=", ok: false},
+        corrupt_case{inp: "YWJjZA=====", ok: false},
+        corrupt_case{inp: "A!\n", ok: false},
+        corrupt_case{inp: "A=\n", ok: false},
+    }
+    for _, tc := range cases {
+        _, ok := Decode(tc.inp)
+        assert(ok == tc.ok, "Decode corrupt/valid mismatch")
+    }
+    d, ok := Decode("Zm9v\r\nYmFy\n")
+    assert(ok && bytes_to_str(d) == "foobar", "Decode with CRLF")
+}

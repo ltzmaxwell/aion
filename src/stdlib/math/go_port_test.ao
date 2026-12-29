@@ -1,0 +1,123 @@
+package math
+
+// Ported from Go 1.26.5 src/math/all_test.go (special values, rounding, trig, frexp/ldexp).
+
+func near(a f64, b f64, tol f64) bool {
+    if a == b {
+        return true
+    }
+    d := Abs(a - b)
+    return d <= tol
+}
+
+func test_go_math_special_values_floor_ceil_trunc_round() {
+    pos_inf := Inf(1)
+    neg_inf := Inf(-1)
+    nan := Nan()
+    neg_zero := Copysign(0.0, -1.0)
+
+    assert(IsInf(pos_inf, 1) && IsInf(pos_inf, 0) && !IsInf(pos_inf, -1), "IsInf +Inf")
+    assert(IsInf(neg_inf, -1) && IsInf(neg_inf, 0) && !IsInf(neg_inf, 1), "IsInf -Inf")
+    assert(IsNan(nan) && !IsFinite(nan) && !IsFinite(pos_inf) && IsFinite(1.0), "IsNan/IsFinite")
+    assert(Signbit(neg_zero) && !Signbit(0.0) && Signbit(neg_inf) && !Signbit(pos_inf), "Signbit")
+    assert(Abs(-0.0) == 0.0 && !Signbit(Abs(neg_zero)), "Abs(-0.0) == +0.0")
+    assert(IsInf(Abs(neg_inf), 1) && IsNan(Abs(nan)), "Abs Inf/NaN")
+
+    // Floor / Ceil / Trunc / Round on signed zero, half, negative, Inf, NaN
+    assert(Floor(neg_zero) == 0.0 && Signbit(Floor(neg_zero)), "Floor(-0)")
+    assert(Floor(1.5) == 1.0 && Floor(-1.5) == -2.0 && Floor(-0.5) == -1.0, "Floor")
+    assert(IsInf(Floor(pos_inf), 1) && IsInf(Floor(neg_inf), -1) && IsNan(Floor(nan)), "Floor special")
+
+    assert(Ceil(neg_zero) == 0.0 && Signbit(Ceil(neg_zero)), "Ceil(-0)")
+    assert(Ceil(-0.5) == 0.0 && Signbit(Ceil(-0.5)), "Ceil(-0.5) == -0")
+    assert(Ceil(1.5) == 2.0 && Ceil(-1.5) == -1.0, "Ceil")
+    assert(IsInf(Ceil(pos_inf), 1) && IsInf(Ceil(neg_inf), -1) && IsNan(Ceil(nan)), "Ceil special")
+
+    assert(Trunc(neg_zero) == 0.0 && Signbit(Trunc(neg_zero)), "Trunc(-0)")
+    assert(Trunc(-0.9) == 0.0 && Signbit(Trunc(-0.9)), "Trunc(-0.9) == -0")
+    assert(Trunc(1.9) == 1.0 && Trunc(-1.9) == -1.0, "Trunc")
+    assert(Trunc(4503599627370496.0) == 4503599627370496.0, "Trunc 2^52")
+
+    assert(Round(neg_zero) == 0.0 && Signbit(Round(neg_zero)), "Round(-0)")
+    assert(Round(-0.4) == 0.0 && Signbit(Round(-0.4)), "Round(-0.4) == -0")
+    assert(Round(0.5) == 1.0 && Round(-0.5) == -1.0 && Round(2.5) == 3.0 && Round(-2.5) == -3.0, "Round half away from zero")
+    assert(Round(0.49999999999999994) == 0.0, "Round just below 0.5")
+    assert(Round(4503599627370495.5) == 4503599627370496.0, "Round 2^52-0.5")
+}
+
+func test_go_math_min_max_dim_mod_hypot() {
+    pos_inf := Inf(1)
+    neg_inf := Inf(-1)
+    nan := Nan()
+    neg_zero := Copysign(0.0, -1.0)
+
+    // Go math.Min / math.Max IEEE-754 rules
+    assert(Min(0.0, neg_zero) == 0.0 && Signbit(Min(0.0, neg_zero)), "Min(+0, -0) == -0")
+    assert(Min(neg_zero, 0.0) == 0.0 && Signbit(Min(neg_zero, 0.0)), "Min(-0, +0) == -0")
+    assert(Max(0.0, neg_zero) == 0.0 && !Signbit(Max(0.0, neg_zero)), "Max(+0, -0) == +0")
+    assert(Max(neg_zero, 0.0) == 0.0 && !Signbit(Max(neg_zero, 0.0)), "Max(-0, +0) == +0")
+    assert(IsInf(Min(neg_inf, nan), -1) && IsInf(Min(nan, neg_inf), -1), "Min(-Inf, NaN) == -Inf")
+    assert(IsInf(Max(pos_inf, nan), 1) && IsInf(Max(nan, pos_inf), 1), "Max(+Inf, NaN) == +Inf")
+    assert(IsNan(Min(1.0, nan)) && IsNan(Max(1.0, nan)), "Min/Max(1, NaN) == NaN")
+
+    assert(Dim(4.0, 2.0) == 2.0 && Dim(2.0, 4.0) == 0.0, "Dim basic")
+    assert(IsNan(Dim(pos_inf, pos_inf)) && IsNan(Dim(neg_inf, neg_inf)) && IsNan(Dim(nan, 1.0)), "Dim NaN")
+
+    // Mod special cases & exactness
+    assert(IsNan(Mod(pos_inf, 1.0)) && IsNan(Mod(1.0, 0.0)) && IsNan(Mod(nan, 1.0)), "Mod NaN")
+    assert(Mod(3.5, pos_inf) == 3.5 && Mod(-3.5, neg_inf) == -3.5, "Mod by Inf")
+    assert(near(Mod(5.5, 2.0), 1.5, 1e-15) && near(Mod(-5.5, 2.0), -1.5, 1e-15), "Mod sign")
+    assert(Mod(-4.0, 2.0) == 0.0 && Signbit(Mod(-4.0, 2.0)), "Mod(-4, 2) == -0")
+
+    // Hypot overflow safety & special values
+    assert(near(Hypot(3.0, 4.0), 5.0, 1e-15), "Hypot 3,4")
+    assert(IsInf(Hypot(pos_inf, nan), 1) && IsInf(Hypot(nan, neg_inf), 1), "Hypot(Inf, NaN) == +Inf")
+    assert(IsNan(Hypot(1.0, nan)) && Hypot(0.0, 0.0) == 0.0, "Hypot NaN/zero")
+    assert(near(Hypot(3e200, 4e200), 5e200, 1e186), "Hypot large no overflow")
+}
+
+func test_go_math_trig_log_exp_frexp_ldexp() {
+    pos_inf := Inf(1)
+    neg_inf := Inf(-1)
+    nan := Nan()
+    neg_zero := Copysign(0.0, -1.0)
+
+    // Log2 / Log10 exact powers & special values
+    assert(Log2(1.0) == 0.0 && Log2(2.0) == 1.0 && Log2(1024.0) == 10.0 && Log2(0.25) == -2.0, "Log2 powers")
+    assert(IsInf(Log2(0.0), -1) && IsInf(Log2(pos_inf), 1) && IsNan(Log2(-1.0)) && IsNan(Log2(nan)), "Log2 special")
+    assert(Log10(1.0) == 0.0 && Log10(10.0) == 1.0 && Log10(1000.0) == 3.0, "Log10 powers")
+    assert(IsInf(Log10(0.0), -1) && IsInf(Log10(pos_inf), 1) && IsNan(Log10(-1.0)) && IsNan(Log10(nan)), "Log10 special")
+
+    // Exp2 / Cbrt
+    assert(Exp2(0.0) == 1.0 && Exp2(10.0) == 1024.0 && Exp2(-2.0) == 0.25, "Exp2")
+    assert(near(Cbrt(27.0), 3.0, 1e-15) && near(Cbrt(-27.0), -3.0, 1e-15), "Cbrt +/-27")
+    assert(Cbrt(neg_zero) == 0.0 && Signbit(Cbrt(neg_zero)) && IsInf(Cbrt(neg_inf), -1) && IsNan(Cbrt(nan)), "Cbrt special")
+
+    // Sinh / Cosh / Tanh
+    assert(Sinh(0.0) == 0.0 && Signbit(Sinh(neg_zero)) && Cosh(0.0) == 1.0 && Tanh(0.0) == 0.0 && Signbit(Tanh(neg_zero)), "hyperbolic zero")
+    assert(IsInf(Sinh(pos_inf), 1) && IsInf(Sinh(neg_inf), -1) && IsInf(Cosh(neg_inf), 1), "hyperbolic Inf")
+    assert(Tanh(pos_inf) == 1.0 && Tanh(neg_inf) == -1.0 && IsNan(Tanh(nan)), "Tanh Inf/NaN")
+    assert(near(Sinh(1e-8), 1e-8, 1e-22) && near(Tanh(1e-8), 1e-8, 1e-22), "hyperbolic tiny")
+
+    // Atan / Atan2 / Asin / Acos special values
+    assert(near(Atan(1.0), PI / 4.0, 1e-15) && near(Atan(-1.0), -PI / 4.0, 1e-15), "Atan +/-1")
+    assert(near(Atan(pos_inf), HALF_PI, 1e-15) && near(Atan(neg_inf), -HALF_PI, 1e-15), "Atan +/-Inf")
+    assert(near(Atan2(0.0, -1.0), PI, 1e-15) && near(Atan2(neg_zero, -1.0), -PI, 1e-15), "Atan2 +/-0, -1")
+    assert(near(Atan2(1.0, neg_inf), PI, 1e-15) && near(Atan2(-1.0, neg_inf), -PI, 1e-15), "Atan2 +/-1, -Inf")
+    assert(near(Atan2(pos_inf, -1.0), HALF_PI, 1e-15) && near(Atan2(neg_inf, -1.0), -HALF_PI, 1e-15), "Atan2 +/-Inf, -1")
+    assert(near(Atan2(pos_inf, pos_inf), PI / 4.0, 1e-15) && near(Atan2(pos_inf, neg_inf), 3.0 * PI / 4.0, 1e-15), "Atan2 Inf/Inf")
+    assert(Asin(0.0) == 0.0 && Signbit(Asin(neg_zero)) && near(Asin(1.0), HALF_PI, 1e-15) && IsNan(Asin(1.1)), "Asin")
+    assert(Acos(1.0) == 0.0 && near(Acos(-1.0), PI, 1e-15) && near(Acos(0.0), HALF_PI, 1e-15) && IsNan(Acos(-1.1)), "Acos")
+    // Acos accuracy near 1 (regression for precision near 1)
+    assert(near(Acos(0.999999999999), 1.4141979198683931e-6, 1e-15), "Acos near 1")
+
+    // Frexp / Ldexp round-trip including subnormals
+    f1, e1 := Frexp(8.0)
+    assert(f1 == 0.5 && e1 == 4 && Ldexp(f1, e1) == 8.0, "Frexp/Ldexp 8.0")
+    var sub f64 = Float64FromBits(u64(1))
+    fs, es := Frexp(sub)
+    assert(fs == 0.5 && es == -1073 && Ldexp(fs, es) == sub, "Frexp/Ldexp subnormal min")
+    f0, e0 := Frexp(neg_zero)
+    assert(f0 == 0.0 && Signbit(f0) && e0 == 0, "Frexp(-0)")
+    assert(IsInf(Ldexp(1.0, 2000), 1) && Ldexp(-1.0, -2000) == 0.0 && Signbit(Ldexp(-1.0, -2000)), "Ldexp overflow/underflow")
+}
