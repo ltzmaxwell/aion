@@ -373,6 +373,10 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		return fmt.Sprintf("wrapI64((%s) %s (%s))", lv, op, rv), TypeRef{Name: "i64"}, true
 	}
 
+	if name == zeroBuiltin && ex.MakeType != nil {
+		return g.viperDefaultVal(*ex.MakeType), *ex.MakeType, true
+	}
+
 	if name == sliceLit {
 		elemTy := g.sliceElemTypeRef(*ex.MakeType)
 		if len(ex.Args) == 0 {

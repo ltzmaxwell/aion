@@ -59,9 +59,7 @@ func useSanitizerCC(t *testing.T) {
 }
 
 func skipBuildCache(t *testing.T) {
-	prev := noCacheFlag
-	noCacheFlag = true
-	t.Cleanup(func() { noCacheFlag = prev })
+	t.Setenv("AION_CACHE_DIR", t.TempDir())
 }
 
 // buildRunR3 builds with the machine's own compiler.
@@ -74,6 +72,11 @@ func buildRunR3(t *testing.T, src string) (string, string, int) {
 // buildRunHere changes no shared setting, so cases can run side by side.
 func buildRunHere(t *testing.T, src string, orRefused ...string) (string, string, int) {
 	t.Helper()
+	return buildRunHereCfg(t, src, CompilerConfig{NoCache: true}, orRefused...)
+}
+
+func buildRunHereCfg(t *testing.T, src string, cfg CompilerConfig, orRefused ...string) (string, string, int) {
+	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "prog.ao")
 	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
@@ -81,6 +84,7 @@ func buildRunHere(t *testing.T, src string, orRefused ...string) (string, string
 	}
 	u, d, err := loadUnit(path, nil)
 	if err == nil && d == nil {
+		u.File.setCfg(cfg)
 		d = checkFile(u.File)
 	}
 	if d != nil && len(orRefused) == 1 && orRefused[0] != "" && strings.Contains(d.Message, orRefused[0]) {
@@ -523,10 +527,7 @@ func main(os OS) i64 { sp := os.spawn() io := os.io()
 
 func TestR3M10ThreadStack(t *testing.T) {
 	runPlain := func(t *testing.T, dev bool, n string) (string, string, int) {
-		prev := devBuildFlag
-		devBuildFlag = dev
-		defer func() { devBuildFlag = prev }()
-		return buildRunR3(t, "package main\n"+strings.ReplaceAll(r3DeepThread, "%N%", n))
+		return buildRunHereCfg(t, "package main\n"+strings.ReplaceAll(r3DeepThread, "%N%", n), CompilerConfig{DevBuild: dev, NoCache: true})
 	}
 	for _, dev := range []bool{false, true} {
 		out, errOut, code := runPlain(t, dev, "2000")

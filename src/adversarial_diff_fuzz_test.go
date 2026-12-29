@@ -972,9 +972,6 @@ func TestAdversarialDiffFuzzerMultiOracle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("findCCompiler: %v", err)
 	}
-	prevNoOpt := noProofOptFlag
-	noProofOptFlag = false
-	defer func() { noProofOptFlag = prevNoOpt }()
 
 	td := t.TempDir()
 	rng := rand.New(rand.NewSource(20261229))
@@ -1201,13 +1198,11 @@ func TestAdversarialDiffFuzzerMultiOracle(t *testing.T) {
 		if !allProven {
 			t.Fatalf("expected target in case %d (tmpl %d) to have proven ensures (%s)", idx, c.templateID, c.contractEnsures)
 		}
-		noProofOptFlag = true
-		outNoOpt, rerr := compileAndRunR4(t, src, false)
-		noProofOptFlag = false
+		outNoOpt, rerr := compileAndRunR4Cfg(t, src, false, true)
 		if rerr != nil {
 			t.Fatalf("ORACLE 4 FAILURE (--no-proof-opt): proven ensures trapped in case %d: %v\n%s", idx, rerr, outNoOpt)
 		}
-		outOpt, rerr := compileAndRunR4(t, src, false)
+		outOpt, rerr := compileAndRunR4Cfg(t, src, false, false)
 		if rerr != nil {
 			t.Fatalf("ORACLE 4 FAILURE (--proof-opt): proven ensures trapped in case %d: %v\n%s", idx, rerr, outOpt)
 		}
@@ -1293,20 +1288,14 @@ func main() i64 {
 	return 0
 }
 `
-	prevNoOpt := noProofOptFlag
-	defer func() { noProofOptFlag = prevNoOpt }()
-
-	noProofOptFlag = false
-	outOpt, err := compileAndRunR4(t, src, true)
+	outOpt, err := compileAndRunR4Cfg(t, src, true, false)
 	if err != nil || strings.TrimSpace(outOpt) != "1" {
 		t.Fatalf("SPEC §6 oracle failed under C --proof-opt: err=%v out=%q", err, outOpt)
 	}
-	noProofOptFlag = true
-	outNoOpt, err := compileAndRunR4(t, src, false)
+	outNoOpt, err := compileAndRunR4Cfg(t, src, false, true)
 	if err != nil || strings.TrimSpace(outNoOpt) != "1" {
 		t.Fatalf("SPEC §6 oracle failed under C --no-proof-opt: err=%v out=%q", err, outNoOpt)
 	}
-	noProofOptFlag = false
 
 	gnoSrcOnly := src[:strings.Index(src, "\nfunc main() i64 {")] + "\n"
 	gOut, gTrapped, gErr := runSingleAoViaGno(t, t.TempDir(), "spec_s6", gnoSrcOnly)

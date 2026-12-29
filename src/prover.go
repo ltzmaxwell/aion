@@ -1408,7 +1408,7 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 	}
 
 	var dg *DefGraph
-	useStore := store != nil && !noCacheFlag && !needElisions && (f == nil || f.Sandbox == nil)
+	useStore := store != nil && !f.cfg().NoCache && !needElisions && (f == nil || f.Sandbox == nil)
 	if useStore {
 		dg = buildDefGraph(f)
 	}
@@ -1646,11 +1646,14 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 			f.HiddenPromises = append(f.HiddenPromises, u.HiddenPromise)
 		}
 	}
+	if d := p.checkBoundRefinements(f); d != nil {
+		return nil, stats, d
+	}
 	// Also collect sound proof-opt elisions for imported package functions in isolated
 	// elision-only passes (no Z3 calls, never alters f's certificate obligations, and
 	// re-proves each imported body from its AST + runtime-checked requires/ensures so
 	// forged certs can never bypass runtime checks).
-	if needElisions && !noProofOptFlag {
+	if needElisions && !f.cfg().NoProofOpt {
 		for _, fn := range f.Funcs {
 			if !fn.Imported || fn.ExternABI != "" || fn.Ghost || len(fn.TypeParams) > 0 || len(fn.Body) == 0 {
 				continue

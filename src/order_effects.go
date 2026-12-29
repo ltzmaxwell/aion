@@ -148,7 +148,7 @@ func (o *orderer) mayRefSeen(t *TypeRef, seen map[string]bool) bool {
 		return false
 	}
 	switch t.Name {
-	case "Slice", "Map":
+	case "Slice", "Array", "Map":
 		if len(t.Inner) == 0 {
 			return !isOrderScalar(t.DType)
 		}
@@ -247,6 +247,16 @@ func (o *orderer) guess(e Expr) *TypeRef {
 		if t.Name == "Slice" {
 			el := sliceElemRef(*t)
 			return &el
+		}
+		if t.Name == "Array" {
+			if len(t.Inner) == 1 && t.Inner[0] != nil {
+				el := *t.Inner[0]
+				return &el
+			}
+			if _, ek, ok := arrayDTypeParts(t.DType); ok {
+				el := parseContainerElemKey(ek, t.Span)
+				return &el
+			}
 		}
 	case *FnLitExpr:
 		return &TypeRef{Name: "Func"}

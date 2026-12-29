@@ -434,9 +434,9 @@ func fnVarMeta(fn *FnDecl) (paramNames map[string]bool, declCounts map[string]in
 
 // computeUniqueLocalSlices returns the set of local slice variable names in `fn` whose
 // backing slice is provably unique (`rc == 1`, non-NULL, non-mmap) at every write in `fn`.
-func computeUniqueLocalSlices(fn *FnDecl) map[string]bool {
+func computeUniqueLocalSlices(fn *FnDecl, noProofOpt bool) map[string]bool {
 	out := map[string]bool{}
-	if noProofOptFlag || fn == nil {
+	if noProofOpt || fn == nil {
 		return out
 	}
 	paramNames, declCounts, captured, varDecls := fnVarMeta(fn)
@@ -663,7 +663,7 @@ func loopHasOnlyBuiltinCalls(w *WhileStmt) bool {
 // loopCowHoistTargets returns the sorted slice variable names whose CoW can be soundly hoisted
 // right before `w` (rewriting `while (cond)` to `if (cond) { (void)Slice_cow(addr); do { ... } while (cond); }`).
 func (g *cgen) loopCowHoistTargets(w *WhileStmt) []string {
-	if noProofOptFlag || g.usesConcurrency || g.fn == nil || w == nil || len(g.defers) > 0 {
+	if g.cfg.NoProofOpt || g.usesConcurrency || g.fn == nil || w == nil || len(g.defers) > 0 {
 		return nil
 	}
 	// Require all loop invariants to be spec-only or proven so we don't duplicate/reorder invariant checks.

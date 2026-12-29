@@ -10,6 +10,11 @@ import (
 
 func compileAndRunR4(t *testing.T, src string, asan bool) (string, error) {
 	t.Helper()
+	return compileAndRunR4Cfg(t, src, asan, false)
+}
+
+func compileAndRunR4Cfg(t *testing.T, src string, asan bool, noProofOpt bool) (string, error) {
+	t.Helper()
 	tmp := t.TempDir()
 	aoPath := filepath.Join(tmp, "main.ao")
 	if err := os.WriteFile(aoPath, []byte(src), 0o644); err != nil {
@@ -18,6 +23,9 @@ func compileAndRunR4(t *testing.T, src string, asan bool) (string, error) {
 	f, d := parseFile(aoPath, src)
 	if d != nil {
 		t.Fatalf("parse failed: %s: %s", d.ErrorCode, d.Message)
+	}
+	if noProofOpt {
+		f.Config = &CompilerConfig{NoProofOpt: true}
 	}
 	if rd := resolveConsts(f); rd != nil {
 		t.Fatalf("resolveConsts failed: %s: %s", rd.ErrorCode, rd.Message)

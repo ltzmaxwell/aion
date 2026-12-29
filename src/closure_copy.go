@@ -133,6 +133,8 @@ func (cc *closureCopies) partHolds(ty TypeRef, seen map[string]bool) bool {
 		return true
 	case "Slice", "Ref", "Chan", "Mutex":
 		return cc.partHolds(cc.c.elemTypeFromKey(ty.DType, ty.Span), seen)
+	case "Array":
+		return cc.partHolds(cc.c.elemType(ty, ty.Span), seen)
 	case "Map":
 		return cc.partHolds(cc.c.mapValType(ty.DType, ty.Span), seen)
 	}
@@ -182,6 +184,8 @@ func (cc *closureCopies) sharesHeld(ty TypeRef, depth int) bool {
 	switch ty.Name {
 	case "Slice":
 		return cc.sharesHeld(cc.c.elemTypeFromKey(ty.DType, ty.Span), depth+1)
+	case "Array":
+		return cc.sharesHeld(cc.c.elemType(ty, ty.Span), depth+1)
 	case "Map":
 		return cc.sharesHeld(cc.c.mapValType(ty.DType, ty.Span), depth+1)
 	}
@@ -1151,6 +1155,8 @@ func (cc *closureCopies) takesClosure(ty TypeRef, depth int) bool {
 		return ty.FnRet != nil && cc.takesClosure(*ty.FnRet, depth+1)
 	case "Slice":
 		return cc.takesClosure(cc.c.elemTypeFromKey(ty.DType, ty.Span), depth+1)
+	case "Array":
+		return cc.takesClosure(cc.c.elemType(ty, ty.Span), depth+1)
 	case "Map":
 		return cc.takesClosure(cc.c.mapValType(ty.DType, ty.Span), depth+1)
 	}

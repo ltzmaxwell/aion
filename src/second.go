@@ -194,7 +194,7 @@ type removedChecks struct {
 // removedByBuiltin must run before --viper-opt adds the checks that Viper alone removes.
 func removedByBuiltin(f *File, obs []Obligation, v *ViperInfo) removedChecks {
 	r := removedChecks{Unconfirmed: map[string]int{}}
-	if f.Elisions == nil || noProofOptFlag {
+	if f.Elisions == nil || f.cfg().NoProofOpt {
 		return r
 	}
 	inline := inlineNodes(f)

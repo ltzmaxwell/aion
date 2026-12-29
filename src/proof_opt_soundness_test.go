@@ -12,12 +12,8 @@ import (
 // This kills any mutant in src/proof_opt.go that spuriously elides a needed runtime check.
 func assertTrapsBothModes(t *testing.T, code string, wantSubstr string) {
 	t.Helper()
-	prev := noProofOptFlag
-	defer func() { noProofOptFlag = prev }()
-
 	for _, noOpt := range []bool{false, true} {
-		noProofOptFlag = noOpt
-		_, stderr, rc, _ := runAionCode(t, code)
+		_, stderr, rc, _ := runAionCodeCfg(t, code, CompilerConfig{NoProofOpt: noOpt})
 		if rc == 0 {
 			t.Fatalf("noProofOpt=%v: expected runtime trap (%q), but exited 0! stderr=%q", noOpt, wantSubstr, stderr)
 		}
@@ -378,9 +374,6 @@ func main() i64 {
 	// --- 6. Positive elision controls: genuinely safe ops MUST still be elided ---
 	// x % 4 is at most 3, so adding y <= MAX-3 cannot overflow.
 	t.Run("mod_range_elides_overflow", func(t *testing.T) {
-		prev := noProofOptFlag
-		noProofOptFlag = false
-		defer func() { noProofOptFlag = prev }()
 		out, stderr, rc, el := runAionCode(t, `package main
 func f(x i64, y i64) i64
 	requires x >= 0 && y <= 9223372036854775804
@@ -401,10 +394,6 @@ func main() i64 {
 	})
 
 	t.Run("safe_ops_still_elided", func(t *testing.T) {
-		prev := noProofOptFlag
-		noProofOptFlag = false
-		defer func() { noProofOptFlag = prev }()
-
 		code := `package main
 func safe_ops(a []i64, x i8, b i64) i64
 	requires len(a) == 4 && x >= -100 && x <= 100 && b >= 1
@@ -677,11 +666,8 @@ func TestR22MutNumberWritebackAndDetRng(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read pass_r2_2_mut_number_writeback.ao: %v", err)
 	}
-	prev := noProofOptFlag
-	defer func() { noProofOptFlag = prev }()
 	for _, noOpt := range []bool{false, true} {
-		noProofOptFlag = noOpt
-		stdout, stderr, rc, _ := runAionCode(t, string(raw))
+		stdout, stderr, rc, _ := runAionCodeCfg(t, string(raw), CompilerConfig{NoProofOpt: noOpt})
 		if rc != 0 {
 			t.Fatalf("noProofOpt=%v: expected exit 0, got rc=%d stderr=%q", noOpt, rc, stderr)
 		}
@@ -689,7 +675,6 @@ func TestR22MutNumberWritebackAndDetRng(t *testing.T) {
 			t.Fatalf("noProofOpt=%v: expected stdout %q, got %q", noOpt, "1000000 3 1\n", stdout)
 		}
 	}
-	noProofOptFlag = prev
 	if rc := runTests([]string{"../packages/llm"}, nil, nil, false, false); rc != 0 {
 		t.Fatalf("packages/llm tests (including test_det_rng_next_advances_state) failed with rc=%d", rc)
 	}
@@ -761,11 +746,8 @@ func TestR24ProverPushMakeAndUnproven(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		prev := noProofOptFlag
-		defer func() { noProofOptFlag = prev }()
 		for _, noOpt := range []bool{false, true} {
-			noProofOptFlag = noOpt
-			_, stderr, rc, _ := runAionCode(t, string(raw))
+			_, stderr, rc, _ := runAionCodeCfg(t, string(raw), CompilerConfig{NoProofOpt: noOpt})
 			if rc != 0 {
 				t.Fatalf("noProofOpt=%v: expected exit 0, got rc=%d stderr=%q", noOpt, rc, stderr)
 			}

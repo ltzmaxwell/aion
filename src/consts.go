@@ -496,6 +496,9 @@ func evalConst(e Expr, env map[string]constVal, iotaVal int64, b *constBudget) (
 		if ex.Callee == sliceLit {
 			return constVal{}, "a slice is not a compile-time constant; use `var`"
 		}
+		if ex.Callee == arrayLit {
+			return constVal{}, "an array is not a compile-time constant; use `var`"
+		}
 		return constVal{}, fmt.Sprintf("non-constant call %q in const", ex.Callee)
 	}
 	return constVal{}, "expression is not a compile-time constant"
@@ -719,6 +722,21 @@ func (in *constInliner) typeRef(t *TypeRef, env map[string]constVal, shadow map[
 	}
 	for _, sub := range t.Inner {
 		in.typeRef(sub, env, shadow)
+	}
+	if t.Name == "Array" {
+		if t.ArrayLenName != "" && !shadow[t.ArrayLenName] {
+			if cv, ok := env[t.ArrayLenName]; ok {
+				if cv.kind != ckInt || !cv.num.IsInt64() || cv.num.Sign() < 0 {
+					in.fail(t.Span, fmt.Sprintf("array length constant %q must be a non-negative integer", t.ArrayLenName))
+				} else {
+					t.ArrayLen = cv.num.Int64()
+					t.ArrayLenName = ""
+				}
+			}
+		}
+		t.DType = innerKey(*t)
+	} else if len(t.Inner) > 0 && (t.Name == "Slice" || t.Name == "Map" || t.Name == "Chan" || t.Name == "Mutex") {
+		t.DType = innerKey(*t)
 	}
 	if ri := t.ResourceInv; ri != nil {
 		sh := cloneShadow(shadow)

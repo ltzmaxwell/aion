@@ -10,10 +10,6 @@ import (
 
 func compileAndRunAion(t *testing.T, src string, disableProofOpt bool) (string, string, int, ProofElisionStats) {
 	t.Helper()
-	prev := noProofOptFlag
-	noProofOptFlag = disableProofOpt
-	defer func() { noProofOptFlag = prev }()
-
 	tmp := t.TempDir()
 	aoPath := filepath.Join(tmp, "prog.ao")
 	binPath := filepath.Join(tmp, "prog")
@@ -27,6 +23,7 @@ func compileAndRunAion(t *testing.T, src string, disableProofOpt bool) (string, 
 	if diag != nil {
 		t.Fatalf("loadUnit diag: %+v", diag)
 	}
+	u.File.setCfg(CompilerConfig{NoProofOpt: disableProofOpt})
 	if d := checkFile(u.File); d != nil {
 		t.Fatalf("checkFile diag: %+v", d)
 	}

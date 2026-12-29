@@ -1,11 +1,6 @@
-package main
+package cruntime
 
-// C11 + Apple Accelerate / Metal-hookable runtime for the first-class `GPU` capability ticket.
-// When compiled with `-DAION_USE_ACCELERATE=1 -framework Accelerate` on macOS, `sgemm` and
-// `sgemm_nt` dispatch directly to Apple AMX/Accelerate `cblas_sgemm`.
-// When compiled with `-DAION_USE_METAL=1` (M75 `--target=metal`), Metal GPU dispatch hooks
-// (`aion_metal_is_available`, `aion_metal_sgemm_nt`, etc.) take precedence with clean fallback.
-const aionCGPURuntime = `
+const GPU = `
 #ifdef AION_USE_ACCELERATE
 #define ACCELERATE_NEW_LAPACK 1
 #include <Accelerate/Accelerate.h>

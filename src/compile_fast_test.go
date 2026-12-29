@@ -54,9 +54,7 @@ func main(o OS) i64 {
 	}
 
 	// 1. Build in --dev (-O0) mode and verify output.
-	prevDev := devBuildFlag
-	devBuildFlag = true
-	defer func() { devBuildFlag = prevDev }()
+	u.File.mutateCfg(func(c *CompilerConfig) { c.DevBuild = true })
 	devBin := filepath.Join(tmp, "prog_dev")
 	if runtime.GOOS == "windows" {
 		devBin += ".exe"
@@ -70,7 +68,7 @@ func main(o OS) i64 {
 	}
 
 	// 2. Build in release (-O2) mode and verify it creates a DISTINCT cache entry (not reusing -O0).
-	devBuildFlag = false
+	u.File.mutateCfg(func(c *CompilerConfig) { c.DevBuild = false })
 	relBin := filepath.Join(tmp, "prog_rel")
 	if runtime.GOOS == "windows" {
 		relBin += ".exe"
@@ -149,10 +147,9 @@ func test_add_%d() {
 		_ = os.WriteFile(filepath.Join(pdir, "lib.ao"), []byte(src), 0o644)
 		_ = os.WriteFile(filepath.Join(pdir, "lib_test.ao"), []byte(tsrc), 0o644)
 	}
-	prevJobs := testJobsFlag
-	testJobsFlag = 4
-	defer func() { testJobsFlag = prevJobs }()
-	rc := runTests([]string{filepath.Join(tmp, "...")}, nil, nil, false, false)
+	trCfg := defaultTestRunConfig()
+	trCfg.Jobs = 4
+	rc := runTestsWithConfig([]string{filepath.Join(tmp, "...")}, nil, nil, false, false, nil, nil, trCfg)
 	if rc != 0 {
 		t.Fatalf("parallel runTests failed with exit code %d", rc)
 	}

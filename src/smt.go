@@ -295,6 +295,9 @@ func emitSMT(f *File) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if fileUsesArrays(f) {
+		return "", fmt.Errorf("emit-smt: fixed-size arrays [N]T are not yet supported by the SMT-LIB2 backend")
+	}
 	var b strings.Builder
 	b.WriteString("; Aion SMT-LIB2 Verification Obligations (QF_NIA)\n")
 	b.WriteString("(set-logic QF_NIA)\n\n")

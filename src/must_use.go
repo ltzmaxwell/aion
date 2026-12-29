@@ -43,6 +43,8 @@ func (c *Checker) holdsError(ty TypeRef, seen map[string]bool) bool {
 	switch ty.Name {
 	case "Slice":
 		return ty.DType != "" && c.holdsError(c.elemTypeFromKey(ty.DType, ty.Span), seen)
+	case "Array":
+		return c.holdsError(c.elemType(ty, ty.Span), seen)
 	case "Map":
 		return ty.DType != "" && c.holdsError(c.mapValType(ty.DType, ty.Span), seen)
 	}
@@ -86,6 +88,8 @@ func (c *Checker) errorText(ty TypeRef) string {
 		switch key, _, _ := strings.Cut(ty.DType, ":"); ty.Name {
 		case "Slice":
 			return "[]" + c.errorText(c.elemTypeFromKey(ty.DType, ty.Span))
+		case "Array":
+			return formatArrayTypeRef(ty, c.errorText)
 		case "Ref":
 			return "Ref[" + c.errorText(c.elemTypeFromKey(ty.DType, ty.Span)) + "]"
 		case "Map":

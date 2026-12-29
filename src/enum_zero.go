@@ -29,6 +29,15 @@ func enumHasZero(ed *EnumDecl) bool {
 
 // typeRefHasZero reports whether ty has a valid zero value (ADR 0003).
 func typeRefHasZero(structs map[string]*StructDecl, enums map[string]*EnumDecl, ty TypeRef, seen map[string]bool) bool {
+	if ty.Name == "Array" {
+		if n, _, ok := parseArrayDType(ty.DType); ok && n == 0 {
+			return true
+		}
+		if len(ty.Inner) == 1 && ty.Inner[0] != nil {
+			return typeRefHasZero(structs, enums, *ty.Inner[0], seen)
+		}
+		return true
+	}
 	if ed := enums[ty.Name]; ed != nil {
 		return enumHasZero(ed)
 	}
@@ -74,6 +83,12 @@ func (g *cgen) valTyHasZero(ty string) bool {
 }
 
 func (g *cgen) valTyHasZeroRec(ty string, seen map[string]bool) bool {
+	if n, elem, ok := arrayValTyParts(ty); ok {
+		if n == 0 {
+			return true
+		}
+		return g.valTyHasZeroRec(elem, seen)
+	}
 	if name, ok := strings.CutPrefix(ty, "enum:"); ok {
 		return enumHasZero(g.enums[name])
 	}
@@ -109,6 +124,9 @@ func (g *cgen) valTyHasEnum(ty string) bool {
 }
 
 func (g *cgen) valTyHasEnumRec(ty string, seen map[string]bool) bool {
+	if n, elem, ok := arrayValTyParts(ty); ok {
+		return n > 0 && g.valTyHasEnumRec(elem, seen)
+	}
 	if name, ok := strings.CutPrefix(ty, "enum:"); ok {
 		return g.enums[name] != nil
 	}
@@ -157,10 +175,21 @@ func (g *cgen) sentinelZeroExprFor(ty string) string {
 			return fmt.Sprintf("((%s){ %s })", cType(ty), strings.Join(parts, ", "))
 		}
 	}
+	if n, elem, ok := arrayValTyParts(ty); ok && n > 0 {
+		elemSent := g.sentinelZeroExprFor(elem)
+		parts := make([]string, n)
+		for i := range parts {
+			parts[i] = elemSent
+		}
+		return fmt.Sprintf("((%s){ .data = { %s } })", cType(ty), strings.Join(parts, ", "))
+	}
 	return g.zeroExprFor(ty)
 }
 
 func enumValidFn(ty string) string {
+	if strings.HasPrefix(ty, "arr:") {
+		return "aion_enum_valid_" + arrCType(ty)
+	}
 	if name, ok := strings.CutPrefix(ty, "enum:"); ok {
 		return "aion_enum_valid_enum_" + name
 	}
@@ -174,7 +203,25 @@ func enumValidFn(ty string) string {
 }
 
 // emitEnumValidFns writes recursive enum tag validators for extern "C" boundaries.
-func (g *cgen) emitEnumValidFns(out *bytes.Buffer, structs []*StructDecl, enums []*EnumDecl, protos bool) {
+func (g *cgen) emitEnumValidFns(out *bytes.Buffer, structs []*StructDecl, enums []*EnumDecl, arrays []string, protos bool) {
+	for _, at := range arrays {
+		if !g.valTyHasEnum(at) {
+			continue
+		}
+		n, elem, ok := arrayValTyParts(at)
+		if !ok || n <= 0 {
+			continue
+		}
+		fn := enumValidFn(at)
+		if protos {
+			fmt.Fprintf(out, "static __attribute__((unused)) int %s(const %s* _self);\n", fn, cType(at))
+			continue
+		}
+		fmt.Fprintf(out, "static __attribute__((unused)) int %s(const %s* _self) {\n", fn, cType(at))
+		fmt.Fprintf(out, "    for (int64_t _i = 0; _i < %dLL; _i++) {\n", n)
+		fmt.Fprintf(out, "        if (!%s(&_self->data[_i])) return 0;\n", enumValidFn(elem))
+		fmt.Fprintf(out, "    }\n    return 1;\n}\n")
+	}
 	for _, ed := range enums {
 		ty := "enum:" + ed.Name
 		fn := enumValidFn(ty)

@@ -446,6 +446,13 @@ func (u *privateUses) walk(v reflect.Value) {
 		switch x := v.Interface().(type) {
 		case Span:
 			return
+		case TypeParamBound:
+			for _, b := range x.Bounds {
+				if !isBuiltinBound(b.Name) {
+					u.typeName(b.Name, b.Span)
+				}
+			}
+			return
 		case TypeRef:
 			u.typeName(x.Name, x.Span)
 			u.constant(x.Name, x.Span)

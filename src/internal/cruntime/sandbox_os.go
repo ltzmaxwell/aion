@@ -1,11 +1,6 @@
-package main
+package cruntime
 
-// OS-level kernel confinement emitted into sandboxed binaries and invoked at the
-// start of C main() before user aion_main() executes:
-//   - POSIX setrlimit (RLIMIT_CORE=0, RLIMIT_CPU, RLIMIT_NOFILE, RLIMIT_FSIZE; Linux RLIMIT_AS)
-//   - Linux PR_SET_NO_NEW_PRIVS + Landlock LSM filesystem confinement + seccomp-bpf syscall filter
-// On macOS, this complements the host-applied Seatbelt (sandbox-exec) profile.
-const aionCSandboxOSRuntime = `
+const SandboxOS = `
 #if defined(AION_SANDBOX_MODE) && !defined(AION_SIM_MODE)
 #include <sys/resource.h>
 
@@ -325,6 +320,8 @@ static void aion_seccomp_allowlist(void) {
     static const uint32_t families[] = {1 /* AF_UNIX */, 2 /* AF_INET */, 10 /* AF_INET6 */,
         16 /* AF_NETLINK, for getaddrinfo */};
     aion_sc_one_of(__NR_socket, 0, families, 4);
+    static const uint32_t unix_only[] = {1 /* AF_UNIX */};
+    aion_sc_one_of(__NR_socketpair, 0, unix_only, 1);
 #endif
     // Files: Landlock decides which; the filter decides whether they may be written.
 #if defined(AION_SANDBOX_DIR_ROOT) && defined(AION_SANDBOX_DIR_RO) && AION_SANDBOX_DIR_RO == 0

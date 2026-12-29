@@ -3,6 +3,7 @@ package cap
 // M86 Testable Capability Model — IOCap, SystemIO, and Send-safe capturing FakeIO.
 
 type IOCap interface {
+    Send
     Print(s str)
     Println(s str)
 }

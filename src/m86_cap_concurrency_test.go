@@ -327,15 +327,19 @@ func main(os OS) i64 {
 			wantCode: "E106_IMPURE_EFFECT",
 		},
 		{
-			name: "ClockCap interface is !Send across Spawn",
+			name: "non-Send interface is !Send across Spawn",
 			src: `package main
-import "std/cap"
-func launch(sp Spawn, c cap.ClockCap) i64 {
+type NonSendClock interface {
+    NowMs() i64
+}
+type DummyClock struct { v i64 }
+func (d DummyClock) NowMs() i64 { return d.v }
+func launch(sp Spawn, c NonSendClock) i64 {
     return sp.run(func() i64 { return c.NowMs() })
 }
 func main(os OS) i64 {
     sp := os.spawn()
-    tid := launch(sp, cap.FakeClockNew(0))
+    tid := launch(sp, DummyClock{v: 0})
     return sp.join(tid)
 }
 `,
@@ -388,10 +392,13 @@ func main(os OS) i64 {
     root := context.CtxWithCancel()
     fc := cap.FakeClockNew(5)
     sp := os.spawn()
-    // Concrete FakeClock is Send and crosses Spawn cleanly!
+    // Concrete FakeClock and polymorphic Send ClockCap both cross Spawn cleanly!
     tid := sp.run(func() i64 { return fc.Advance(10) })
     got := sp.join(tid)
     assert(got == 15, "FakeClock is Send")
+    var clkIface cap.ClockCap = fc
+    tid2 := sp.run(func() i64 { return clkIface.NowMs() })
+    assert(sp.join(tid2) == 15, "ClockCap interface is Send")
     res := context.WithChildCancelEnv[IO, i64](root, io, func(c context.Context, out IO) i64 {
         out.println("ENV_CAP_OK")
         return 0

@@ -59,11 +59,7 @@ func runM85Sanitized(t *testing.T, src string, withStats bool) (string, m85RCSta
 	t.Cleanup(cleanup)
 
 	wrapper := makeSanitizerCCWrapper(t)
-	origStats := rcStatsFlag
-	rcStatsFlag = withStats
-	defer func() { rcStatsFlag = origStats }()
-
-	out, runErr, _, _ := compileAndRunConformance(t, path, certs, true, false, wrapper)
+	out, runErr, _, _ := compileAndRunConformanceCfg(t, path, certs, CompilerConfig{StrictCaps: true, NoCache: true, RCStats: withStats}, wrapper)
 	if runErr != nil {
 		t.Fatalf("ASan+UBSan run failed: %v\noutput:\n%s", runErr, out)
 	}
