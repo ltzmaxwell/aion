@@ -121,3 +121,11 @@ func test_go_math_trig_log_exp_frexp_ldexp() {
     assert(f0 == 0.0 && Signbit(f0) && e0 == 0, "Frexp(-0)")
     assert(IsInf(Ldexp(1.0, 2000), 1) && Ldexp(-1.0, -2000) == 0.0 && Signbit(Ldexp(-1.0, -2000)), "Ldexp overflow/underflow")
 }
+
+
+func test_go_math_f64_transcendentals() {
+    assert(near(SqrtF64(4.0), 2.0, 1e-12) && IsNan(SqrtF64(-1.0)), "SqrtF64")
+    assert(near(ExpF64(0.0), 1.0, 1e-12) && near(LogF64(1.0), 0.0, 1e-12), "ExpF64/LogF64")
+    assert(near(SinF64(0.0), 0.0, 1e-12) && near(CosF64(0.0), 1.0, 1e-12) && near(Tan(0.0), 0.0, 1e-12), "Sin/Cos/Tan")
+    assert(near(PowF64(2.0, 10.0), 1024.0, 1e-9) && PowF64(0.0, 0.0) == 1.0, "PowF64")
+}

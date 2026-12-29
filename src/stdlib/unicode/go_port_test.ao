@@ -157,3 +157,11 @@ func test_go_fold_equivalence() {
     assert(Fold(0x0131) != Fold('i') && Fold(0x0131) != Fold('I'), "Fold dotless-i")
     assert(Fold(0x13B0) == Fold(0xAB80), "Fold Cherokee")
 }
+
+
+func test_go_unicode_is_lower_and_punct() {
+    assert(IsLower('a') && IsLower('z') && IsLower(0x00E9) && IsLower(0x03B1), "IsLower true")
+    assert(!IsLower('A') && !IsLower('0') && !IsLower('!'), "IsLower false")
+    assert(IsPunct('!') && IsPunct('.') && IsPunct(',') && IsPunct('?') && IsPunct(0x2014), "IsPunct true")
+    assert(!IsPunct('a') && !IsPunct('0') && !IsPunct(' '), "IsPunct false")
+}

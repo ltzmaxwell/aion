@@ -114,3 +114,13 @@ func test_go_bytes_trim_case_repeat_buffer() {
     _ = buf.WriteByte(u8('Z'))
     assert(buf.ToStr() == "Z", "Buffer reset + WriteByte")
 }
+
+
+func test_go_bytes_prefix_and_suffix() {
+    assert(HasPrefix(str_to_bytes("abc"), str_to_bytes("ab")), "HasPrefix hit")
+    assert(HasPrefix(str_to_bytes("abc"), str_to_bytes("")), "HasPrefix empty")
+    assert(!HasPrefix(str_to_bytes("abc"), str_to_bytes("abcd")), "HasPrefix too long")
+    assert(HasSuffix(str_to_bytes("abc"), str_to_bytes("bc")), "HasSuffix hit")
+    assert(HasSuffix(str_to_bytes("abc"), str_to_bytes("")), "HasSuffix empty")
+    assert(!HasSuffix(str_to_bytes("abc"), str_to_bytes("abcd")), "HasSuffix too long")
+}

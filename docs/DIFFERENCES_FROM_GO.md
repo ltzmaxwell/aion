@@ -159,12 +159,14 @@ The same holds for an index: in `xs[i] += f()`, Aion reads `i` before the call, 
 | `url.Parse("http://host:99999/")` | accepts any all-digit port (`u.Port() == "99999"`) | rejects ports above `65535` |
 | `url.Parse("http://[fe80::1%25eth0]:80/")` | `u.Hostname() == "fe80::1%eth0"` (`u.Host == "[fe80::1%eth0]:80"`) | `u.Host == "fe80::1%25eth0"` (keeps `%25`) |
 | `url.Parse("///evil.com/")` formatted back | `u.String() == "///evil.com/"` | `u.ToStr() == "/%2F/evil.com/"` (escapes second `/` so a path cannot become a host) |
+| `url.Parse("file:///home/adg/rabbits")` and `url.Parse("http://www.google.com/?")` formatted back | preserves empty host (`file:///...`) and bare `?` (`.../?`) | omits empty host (`file:/home/adg/rabbits`) and bare `?` (`http://www.google.com/`) |
 | `url.ParseQuery("a=1&a=2")` | keeps all values; `Get("a")` returns `"1"` | returns `Map[str, str]`; last value wins (`"2"`) |
 | `strconv.Atoi` / `ParseInt` / `ParseFloat` overflow | returns clamped `MaxInt64`/`MinInt64`/`+Inf` with `ErrRange` | returns `(0, false)` / `(0.0, false)` |
 | `encoding/json` nesting limit and invalid UTF-8 | max depth `10000`; invalid UTF-8 replaced by U+FFFD | max depth `128`; invalid UTF-8 bytes preserved in strings |
 | `io.CopyN(dst, src, 10)` on 3-byte `src` | returns `(3, io.EOF)` (count and error together) | returns `Err(EOF)` (partial byte count is not in the error) |
 | `bufio.Reader.ReadString` at EOF without delimiter | returns `(line, io.EOF)` together | returns `Ok(line)`, then `Err(EOF)` on the next call |
 | `bufio.Reader.Peek` edge cases | past EOF: `(partial, io.EOF)`; `Peek(-1)`: `ErrNegativeCount`; `n > buf`: `ErrBufferFull` | past EOF: `Err(EOF)` without partial bytes; `Peek(-1)`: `Ok([])`; `n > buf`: grows buffer |
+| `bufio.NewWriterSize` small buffer & flush timing | keeps size `8` (10-byte write flushes); 16-byte write into 16-byte buffer stays buffered | size `< 16` becomes `4096` (10 bytes stay buffered); flushes immediately when buffer becomes full (`Buffered() == 0`) |
 | `bufio.Scanner` very long lines (> 64 KB) | stops with `bufio.ErrTooLong` at 64 KB by default | no 64 KB token cap |
 
 ## Same spelling, but the program stops

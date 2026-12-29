@@ -400,3 +400,13 @@ func test_go_quote_and_unquote() {
         assert(!ok, "Unquote should reject misquoted")
     }
 }
+
+
+func test_go_format_float() {
+    assert(FormatFloat(0.0) == "0", "FormatFloat 0")
+    assert(FormatFloat(3.14159) == "3.14159", "FormatFloat 3.14159")
+    assert(FormatFloat(-2.5) == "-2.5", "FormatFloat -2.5")
+    assert(FormatFloat(f64_nan()) == "NaN", "FormatFloat NaN")
+    assert(FormatFloat(f64_inf(1)) == "+Inf", "FormatFloat +Inf")
+    assert(FormatFloat(f64_inf(-1)) == "-Inf", "FormatFloat -Inf")
+}

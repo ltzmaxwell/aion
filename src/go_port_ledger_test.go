@@ -16,6 +16,55 @@ import (
 	"testing"
 )
 
+// stripDeclsCommentsStrings removes func declaration lines, line comments, and
+// string literals so call-site checks cannot be fooled by declarations or prose.
+func stripDeclsCommentsStrings(src string) string {
+	var out strings.Builder
+	for _, line := range strings.Split(src, "\n") {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "func ") {
+			continue
+		}
+		var b strings.Builder
+		for i := 0; i < len(line); {
+			c := line[i]
+			if c == '/' && i+1 < len(line) && line[i+1] == '/' {
+				break
+			}
+			if c == '"' {
+				i++
+				for i < len(line) {
+					if line[i] == '\\' && i+1 < len(line) {
+						i += 2
+						continue
+					}
+					if line[i] == '"' {
+						i++
+						break
+					}
+					i++
+				}
+				continue
+			}
+			if c == '`' {
+				i++
+				for i < len(line) && line[i] != '`' {
+					i++
+				}
+				if i < len(line) {
+					i++
+				}
+				continue
+			}
+			b.WriteByte(c)
+			i++
+		}
+		out.WriteString(b.String())
+		out.WriteByte('\n')
+	}
+	return out.String()
+}
+
 // TestGoPortLedgerMatchesCode verifies every function listed in docs/GO_PORT_LEDGER.md
 // as ported is actually exported by that stdlib package and called in its go_port_test.ao.
 func TestGoPortLedgerMatchesCode(t *testing.T) {
@@ -58,7 +107,7 @@ func TestGoPortLedgerMatchesCode(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s/go_port_test.ao: %v", dir, err)
 		}
-		testSrc := string(testBytes)
+		callBody := stripDeclsCommentsStrings(string(testBytes))
 		names := reTick.FindAllStringSubmatch(cols[3], -1)
 		if len(names) == 0 {
 			t.Fatalf("ledger row %s lists no ported functions", pkg)
@@ -69,7 +118,7 @@ func TestGoPortLedgerMatchesCode(t *testing.T) {
 				t.Errorf("ledger %s lists %q which is not an exported function in %s", pkg, fn, dir)
 			}
 			callRe := regexp.MustCompile(`\b` + regexp.QuoteMeta(fn) + `(?:\[[^\]]+\])?\s*\(`)
-			if !callRe.MatchString(testSrc) {
+			if !callRe.MatchString(callBody) {
 				t.Errorf("ledger %s lists %q which is not called in %s/go_port_test.ao", pkg, fn, dir)
 			}
 		}
@@ -84,13 +133,15 @@ func TestGoPortLedgerMatchesCode(t *testing.T) {
 // differences table of docs/DIFFERENCES_FROM_GO.md against live Go stdlib behavior.
 func TestStdlibDifferencesGoSide(t *testing.T) {
 	t.Parallel()
-	// 1. strings.Repeat / bytes.Repeat negative count panics in Go.
+	// 1. strings.Repeat / bytes.Repeat negative and huge-count panics in Go.
 	for _, tc := range []struct {
 		name string
 		fn   func()
 	}{
 		{"strings.Repeat(-1)", func() { _ = strings.Repeat("ab", -1) }},
 		{"bytes.Repeat(-1)", func() { _ = bytes.Repeat([]byte("ab"), -1) }},
+		{"strings.Repeat(huge)", func() { _ = strings.Repeat("ab", math.MaxInt/2+1) }},
+		{"bytes.Repeat(huge)", func() { _ = bytes.Repeat([]byte("ab"), math.MaxInt/2+1) }},
 	} {
 		panicked := false
 		func() {
@@ -106,7 +157,7 @@ func TestStdlibDifferencesGoSide(t *testing.T) {
 		}
 	}
 
-	// 2-7. url.Parse and url.ParseQuery claims.
+	// 2-8. url.Parse and url.ParseQuery claims.
 	u, err := url.Parse("http://[::1]:8080/a")
 	if err != nil || u.Host != "[::1]:8080" {
 		t.Errorf("Go url.Parse ipv6: host=%q err=%v", u.Host, err)
@@ -131,22 +182,34 @@ func TestStdlibDifferencesGoSide(t *testing.T) {
 	if err != nil || u.String() != "///evil.com/" {
 		t.Errorf("Go url.Parse ///: str=%q err=%v", u.String(), err)
 	}
+	u, err = url.Parse("file:///home/adg/rabbits")
+	if err != nil || u.String() != "file:///home/adg/rabbits" {
+		t.Errorf("Go url.Parse file:///: str=%q err=%v", u.String(), err)
+	}
+	u, err = url.Parse("http://www.google.com/?")
+	if err != nil || u.String() != "http://www.google.com/?" {
+		t.Errorf("Go url.Parse bare ?: str=%q err=%v", u.String(), err)
+	}
 	q, err := url.ParseQuery("a=1&a=2")
 	if err != nil || q.Get("a") != "1" {
 		t.Errorf("Go url.ParseQuery repeated: got %q err=%v", q.Get("a"), err)
 	}
 
-	// 8. strconv overflow claims.
+	// 9. strconv overflow claims (Atoi, ParseInt Max/Min, ParseFloat).
 	iv, err := strconv.Atoi("9223372036854775808")
 	if !errors.Is(err, strconv.ErrRange) || iv != math.MaxInt64 {
 		t.Errorf("Go strconv.Atoi overflow: v=%d err=%v", iv, err)
+	}
+	iv2, err := strconv.ParseInt("-9223372036854775809", 10, 64)
+	if !errors.Is(err, strconv.ErrRange) || iv2 != math.MinInt64 {
+		t.Errorf("Go strconv.ParseInt min overflow: v=%d err=%v", iv2, err)
 	}
 	fv, err := strconv.ParseFloat("1e310", 64)
 	if !errors.Is(err, strconv.ErrRange) || !math.IsInf(fv, 1) {
 		t.Errorf("Go strconv.ParseFloat overflow: v=%v err=%v", fv, err)
 	}
 
-	// 9. encoding/json nesting depth (10000 allowed, 10001 rejected) & invalid UTF-8 -> U+FFFD.
+	// 10. encoding/json nesting depth (10000 allowed, 10001 rejected) & invalid UTF-8 -> U+FFFD.
 	okJSON := strings.Repeat("[", 10000) + strings.Repeat("]", 10000)
 	if !json.Valid([]byte(okJSON)) {
 		t.Error("Go json.Valid rejected depth 10000")
@@ -159,13 +222,13 @@ func TestStdlibDifferencesGoSide(t *testing.T) {
 		t.Errorf("Go json invalid UTF-8: got %q err=%v", js, err)
 	}
 
-	// 10. io.CopyN short source returns (3, io.EOF).
+	// 11. io.CopyN short source returns (3, io.EOF).
 	n, err := io.CopyN(io.Discard, strings.NewReader("abc"), 10)
 	if n != 3 || !errors.Is(err, io.EOF) {
 		t.Errorf("Go io.CopyN short: n=%d err=%v", n, err)
 	}
 
-	// 11-13. bufio ReadString, Peek, Scanner claims.
+	// 12-14. bufio ReadString, Peek, NewWriterSize, Scanner claims.
 	rd := bufio.NewReader(strings.NewReader("gamma"))
 	line, err := rd.ReadString('\n')
 	if line != "gamma" || !errors.Is(err, io.EOF) {
@@ -182,6 +245,18 @@ func TestStdlibDifferencesGoSide(t *testing.T) {
 	rd3 := bufio.NewReaderSize(strings.NewReader(strings.Repeat("a", 32)), 16)
 	if _, err := rd3.Peek(20); !errors.Is(err, bufio.ErrBufferFull) {
 		t.Errorf("Go bufio.Peek > buf: err=%v", err)
+	}
+	var b8 bytes.Buffer
+	w8 := bufio.NewWriterSize(&b8, 8)
+	_, _ = w8.WriteString("0123456789")
+	if w8.Buffered() != 0 || b8.String() != "0123456789" {
+		t.Errorf("Go bufio.NewWriterSize(8): buffered=%d out=%q", w8.Buffered(), b8.String())
+	}
+	var b16 bytes.Buffer
+	w16 := bufio.NewWriterSize(&b16, 16)
+	_, _ = w16.WriteString("0123456789abcdef")
+	if w16.Buffered() != 16 || b16.String() != "" {
+		t.Errorf("Go bufio.NewWriterSize(16): buffered=%d out=%q", w16.Buffered(), b16.String())
 	}
 	sc := bufio.NewScanner(strings.NewReader(strings.Repeat("a", 70000)))
 	if sc.Scan() || !errors.Is(sc.Err(), bufio.ErrTooLong) {

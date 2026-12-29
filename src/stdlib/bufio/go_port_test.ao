@@ -105,3 +105,61 @@ func test_go_bufio_scanner_lines_words_bytes() {
     }
     assert(bs == "abc", "ScanBytes tokens")
 }
+
+
+func test_go_bufio_remaining_exports_and_differences() {
+    // Direct ReadByte, ReadBytes, Read, NewWriter, Write, TokenBytes coverage
+    var rd = NewReader(io.NewStringReader("hi\nthere!"))
+    match rd.ReadByte() {
+        Ok(b) => { assert(b == u8('h'), "ReadByte h") }
+        Err(_) => { assert(false, "ReadByte err") }
+    }
+    match rd.ReadBytes(u8('\n')) {
+        Ok(bs) => { assert(bytes_to_str(bs) == "i\n", "ReadBytes") }
+        Err(_) => { assert(false, "ReadBytes err") }
+    }
+    rr := rd.Read(3)
+    assert(!errors.IsErr(rr.Err) && bytes_to_str(rr.Data) == "the", "Reader.Read")
+
+    dst := bytes.NewBufferString("")
+    var bw = NewWriter(dst)
+    wr := bw.Write(str_to_bytes("ok"))
+    assert(!errors.IsErr(wr.Err) && wr.N == 2, "Writer.Write")
+    match bw.Flush() {
+        Ok(_) => { assert(dst.ToStr() == "ok", "NewWriter Flush") }
+        Err(_) => { assert(false, "NewWriter Flush err") }
+    }
+
+    var sc = NewScanner(io.NewStringReader("tok"))
+    assert(sc.Scan() && bytes_to_str(sc.TokenBytes()) == "tok", "Scanner.TokenBytes")
+
+    // Aion differs from Go: Peek(-1) => Ok([]), Peek(n)>buf grows, WriterSize<16=>4096, flush at exact fill, Scanner >64KB (docs/DIFFERENCES_FROM_GO.md)
+    var rd_p = NewReaderSize(io.NewStringReader("0123456789abcdefghij"), 16)
+    match rd_p.Peek(-1) {
+        Ok(p) => { assert(len(p) == 0, "Peek(-1) returns empty Ok") }
+        Err(_) => { assert(false, "Peek(-1) err") }
+    }
+    match rd_p.Peek(20) {
+        Ok(p) => { assert(bytes_to_str(p) == "0123456789abcdefghij", "Peek > buf grows") }
+        Err(_) => { assert(false, "Peek > buf err") }
+    }
+    dst_s := bytes.NewBufferString("")
+    var bw_s = NewWriterSize(dst_s, 8)
+    _ = bw_s.WriteString("0123456789")
+    assert(bw_s.Buffered() == 10 && dst_s.ToStr() == "", "WriterSize < 16 becomes 4096")
+    dst_f := bytes.NewBufferString("")
+    var bw_f = NewWriterSize(dst_f, 16)
+    _ = bw_f.WriteString("0123456789abcdef")
+    assert(bw_f.Buffered() == 0 && dst_f.ToStr() == "0123456789abcdef", "Writer flushes at exact fill")
+
+    // Scanner handles > 64KB line without ErrTooLong
+    var chunk str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    var long_line str = ""
+    var k i64 = 0
+    for k < 1100 {
+        long_line = long_line + chunk
+        k++
+    }
+    var sc_big = NewScanner(io.NewStringReader(long_line))
+    assert(sc_big.Scan() && len(sc_big.Text()) == 70400, "Scanner > 64KB")
+}

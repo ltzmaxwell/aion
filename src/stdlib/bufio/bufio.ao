@@ -434,45 +434,35 @@ func (s Scanner) ScanErr() Result[Unit, errors.Error] {
     return Result[Unit, errors.Error].Ok(Unit{})
 }
 
-func (rd mut BufReader) read_scan_rune() ([]u8, i64, errors.Error) {
-    match rd.ReadByte() {
-        Ok(b0) => {
-            var bs []u8 = []u8{b0}
-            if b0 < u8(128) {
-                return bs, i64(b0), errors.OK()
-            }
-            var need i64 = 1
-            if b0 >= u8(0xC2) && b0 <= u8(0xDF) {
-                need = 2
-            } else if b0 >= u8(0xE0) && b0 <= u8(0xEF) {
-                need = 3
-            } else if b0 >= u8(0xF0) && b0 <= u8(0xF4) {
-                need = 4
-            }
-            var k i64 = 1
-            for k < need {
-                match rd.Peek(1) {
-                    Ok(p) => {
-                        if len(p) == 1 && p[0] >= u8(0x80) && p[0] <= u8(0xBF) {
-                            match rd.ReadByte() {
-                                Ok(nb) => { push(mut bs, nb) }
-                                Err(_) => { break }
-                            }
-                        } else {
-                            break
-                        }
-                    }
-                    Err(_) => { break }
-                }
-                k++
-            }
-            r, _ := utf8.DecodeRune(bs)
-            return bs, r, errors.OK()
-        }
-        Err(err) => {
-            return make([]u8, 0), 0, err
-        }
+func (rd mut BufReader) read_non_ascii_rune(b0 u8) ([]u8, i64) {
+    var bs []u8 = []u8{b0}
+    var need i64 = 1
+    if b0 >= u8(0xC2) && b0 <= u8(0xDF) {
+        need = 2
+    } else if b0 >= u8(0xE0) && b0 <= u8(0xEF) {
+        need = 3
+    } else if b0 >= u8(0xF0) && b0 <= u8(0xF4) {
+        need = 4
     }
+    var k i64 = 1
+    for k < need {
+        match rd.Peek(1) {
+            Ok(p) => {
+                if len(p) == 1 && p[0] >= u8(0x80) && p[0] <= u8(0xBF) {
+                    match rd.ReadByte() {
+                        Ok(nb) => { push(mut bs, nb) }
+                        Err(_) => { break }
+                    }
+                } else {
+                    break
+                }
+            }
+            Err(_) => { break }
+        }
+        k++
+    }
+    r, _ := utf8.DecodeRune(bs)
+    return bs, r
 }
 
 func (s mut Scanner) Scan() bool {
@@ -499,44 +489,67 @@ func (s mut Scanner) Scan() bool {
     }
     if s.mode == SCAN_WORDS {
         var out []u8 = make([]u8, 0)
-        // Skip leading Unicode whitespace (matching Go bufio.ScanWords)
+        // Skip leading whitespace (ASCII fast path + Unicode via utf8/unicode)
         for true {
-            bs, r, err := s.rd.read_scan_rune()
-            if errors.IsErr(err) {
-                s.done = true
-                if !errors.IsEOF(err) {
-                    s.err = err
+            match s.rd.ReadByte() {
+                Ok(c) => {
+                    if c < u8(128) {
+                        if !is_space_byte(c) {
+                            push(mut out, c)
+                            break
+                        }
+                    } else {
+                        bs, r := s.rd.read_non_ascii_rune(c)
+                        if !unicode.IsSpace(r) {
+                            var j i64 = 0
+                            for j < len(bs) {
+                                push(mut out, bs[j])
+                                j++
+                            }
+                            break
+                        }
+                    }
                 }
-                s.tok = make([]u8, 0)
-                return false
-            }
-            if !unicode.IsSpace(r) {
-                var j i64 = 0
-                for j < len(bs) {
-                    push(mut out, bs[j])
-                    j++
+                Err(err) => {
+                    s.done = true
+                    if !errors.IsEOF(err) {
+                        s.err = err
+                    }
+                    s.tok = make([]u8, 0)
+                    return false
                 }
-                break
             }
         }
         for true {
-            bs, r, err := s.rd.read_scan_rune()
-            if errors.IsErr(err) {
-                s.done = true
-                if !errors.IsEOF(err) {
-                    s.err = err
+            match s.rd.ReadByte() {
+                Ok(c) => {
+                    if c < u8(128) {
+                        if is_space_byte(c) {
+                            s.tok = out
+                            return true
+                        }
+                        push(mut out, c)
+                    } else {
+                        bs, r := s.rd.read_non_ascii_rune(c)
+                        if unicode.IsSpace(r) {
+                            s.tok = out
+                            return true
+                        }
+                        var j i64 = 0
+                        for j < len(bs) {
+                            push(mut out, bs[j])
+                            j++
+                        }
+                    }
                 }
-                s.tok = out
-                return true
-            }
-            if unicode.IsSpace(r) {
-                s.tok = out
-                return true
-            }
-            var j i64 = 0
-            for j < len(bs) {
-                push(mut out, bs[j])
-                j++
+                Err(err) => {
+                    s.done = true
+                    if !errors.IsEOF(err) {
+                        s.err = err
+                    }
+                    s.tok = out
+                    return true
+                }
             }
         }
     }

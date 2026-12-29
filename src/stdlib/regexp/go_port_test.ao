@@ -135,3 +135,19 @@ func test_go_regexp_replace_split_and_errors() {
         }
     }
 }
+
+
+func test_go_regexp_top_level_helpers() {
+    match MatchStr("[0-9]+", "abc123def") {
+        Ok(ok) => { assert(ok, "MatchStr hit") }
+        Err(_) => { assert(false, "MatchStr err") }
+    }
+    match Compile("[0-9]+") {
+        Ok(re) => {
+            assert(re.FindStr("abc123def") == "123", "FindStr hit")
+            s, e := re.FindIndex("abc123def")
+            assert(s == 3 && e == 6, "FindIndex hit")
+        }
+        Err(_) => { assert(false, "Compile err") }
+    }
+}

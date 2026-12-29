@@ -133,3 +133,29 @@ func test_go_io_readall_limit_tee_multi_discard() {
         Err(_) => { assert(false, "MultiWriter err") }
     }
 }
+
+
+type chunky_reader struct {
+    calls i64
+}
+
+func (c mut chunky_reader) Read(max_bytes i64) ReadResult {
+    c.calls = c.calls + 1
+    return ReadResult{Data: str_to_bytes("hello"), Err: errors.OK()}
+}
+
+func test_go_io_limit_reader_truncates_oversized_and_direct_rw() {
+    // LimitReader clamps oversized Read results so CopyN never reports false EOF
+    disc := NewDiscard()
+    match CopyN(disc, new(chunky_reader{calls: 0}), 3) {
+        Ok(n) => { assert(n == 3 && disc.Total == 3, "CopyN clamps chunky reader") }
+        Err(_) => { assert(false, "CopyN chunky reader should succeed with 3") }
+    }
+    // Direct Reader.Read / Writer.Write calls
+    var sr = NewStringReader("abcd")
+    rr := sr.Read(2)
+    assert(!errors.IsErr(rr.Err) && bytes_to_str(rr.Data) == "ab", "direct Read")
+    var dw = NewDiscard()
+    wr := dw.Write(rr.Data)
+    assert(!errors.IsErr(wr.Err) && wr.N == 2 && dw.Total == 2, "direct Write")
+}

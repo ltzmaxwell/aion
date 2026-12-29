@@ -111,6 +111,11 @@ func (l mut LimitReader) Read(max_bytes i64) ReadResult {
     inner := l.inner
     res := inner.Read(take)
     var got i64 = len(res.Data)
+    var data []u8 = res.Data
+    if got > take {
+        data = data[0:take]
+        got = take
+    }
     if got > 0 {
         if got <= l.remaining {
             l.remaining = remaining_after(l.remaining, got)
@@ -118,7 +123,7 @@ func (l mut LimitReader) Read(max_bytes i64) ReadResult {
             l.remaining = 0
         }
     }
-    return res
+    return ReadResult{Data: data, Err: res.Err}
 }
 
 // DiscardWriter succeeds on all writes without retaining bytes.

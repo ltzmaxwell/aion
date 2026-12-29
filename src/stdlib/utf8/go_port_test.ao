@@ -320,3 +320,13 @@ func test_go_rune_count_len_valid() {
         assert(ValidRune(tc.r) == tc.ok, "ValidRune")
     }
 }
+
+
+func test_go_utf8_rune_start_and_decode_last_in_string() {
+    assert(RuneStart(u8('a')) && RuneStart(u8(0xC2)) && RuneStart(u8(0xE2)) && RuneStart(u8(0xF0)), "RuneStart leaders")
+    assert(!RuneStart(u8(0x80)) && !RuneStart(u8(0xBF)), "RuneStart continuations")
+    r, sz := DecodeLastRuneInString("hello世")
+    assert(r == 0x4E16 && sz == 3, "DecodeLastRuneInString CJK")
+    r0, sz0 := DecodeLastRuneInString("")
+    assert(r0 == RUNE_ERROR && sz0 == 0, "DecodeLastRuneInString empty")
+}

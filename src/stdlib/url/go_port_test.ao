@@ -187,3 +187,28 @@ func test_go_parse_and_encode_query() {
         Err(_) => { assert(false, "ParseQuery repeated key err") }
     }
 }
+
+
+func test_go_url_aion_documented_differences() {
+    // Aion differs from Go: empty host in file:///, bare trailing ?, raw User, opaque->Path, /// ToStr (docs/DIFFERENCES_FROM_GO.md)
+    match Parse("file:///home/adg/rabbits") {
+        Ok(u) => { assert(u.Scheme == "file" && u.Host == "" && u.Path == "/home/adg/rabbits" && u.ToStr() == "file:/home/adg/rabbits", "file:/// ToStr") }
+        Err(_) => { assert(false, "file:/// parse err") }
+    }
+    match Parse("http://www.google.com/?") {
+        Ok(u) => { assert(u.RawQuery == "" && u.ToStr() == "http://www.google.com/", "bare ? ToStr") }
+        Err(_) => { assert(false, "bare ? parse err") }
+    }
+    match Parse("http://a%40b@h/") {
+        Ok(u) => { assert(u.User == "a%40b", "User stays percent-encoded") }
+        Err(_) => { assert(false, "User parse err") }
+    }
+    match Parse("mailto:x@y") {
+        Ok(u) => { assert(u.Scheme == "mailto" && u.Path == "x@y", "opaque in Path") }
+        Err(_) => { assert(false, "mailto parse err") }
+    }
+    match Parse("///evil.com/") {
+        Ok(u) => { assert(u.ToStr() == "/%2F/evil.com/", "/// ToStr escapes second slash") }
+        Err(_) => { assert(false, "/// parse err") }
+    }
+}
