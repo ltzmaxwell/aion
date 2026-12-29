@@ -1349,7 +1349,7 @@ func genCSplit(f *File) (string, string, error) {
 		}
 	}
 	for _, fn := range f.Funcs {
-		if reach[fn.Name] && len(fn.RetTypes) > 1 {
+		if (reach[fn.Name] || fn.ExternABI == "C") && len(fn.RetTypes) > 1 {
 			fmt.Fprintf(&out, "typedef struct {\n")
 			g.emitRetFields(&out, fn.RetTypes)
 			fmt.Fprintf(&out, "} AionRet_%s;\n", mangleIdent(fn.Name))
@@ -1372,6 +1372,7 @@ func genCSplit(f *File) (string, string, error) {
 	}
 	out.WriteString("\n")
 	g.emitRuleFns(&out, orderedStructs, orderedEnums, true)
+	g.emitEnumValidFns(&out, orderedStructs, orderedEnums, true)
 	// Emit concrete-type vtable trampolines & boxing helpers for every (interface, struct) pair.
 	for _, id := range f.Interfaces {
 		for _, sd := range concreteStructs {
@@ -1386,6 +1387,7 @@ func genCSplit(f *File) (string, string, error) {
 	}
 
 	g.emitRuleFns(&out, orderedStructs, orderedEnums, false)
+	g.emitEnumValidFns(&out, orderedStructs, orderedEnums, false)
 	for _, fn := range f.Funcs {
 		if fn.Ghost {
 			continue
@@ -2926,6 +2928,13 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				break
 			}
 			sc := g.scopes[len(g.scopes)-1]
+			okVar := ""
+			if (ce.Callee == "chan_recv" || ce.Callee == "chan_try_recv" || ce.Callee == "chan_recv_timeout") &&
+				len(s.Names) == 2 && s.Names[0] != "_" && len(tys) >= 1 && !g.valTyHasZero(tys[0]) {
+				g.tempSeq++
+				okVar = fmt.Sprintf("_vok_%d", g.tempSeq)
+				fmt.Fprintf(buf, "%sint %s = %s.r1;\n", indent, okVar, mr)
+			}
 			for i, nm := range s.Names {
 				fld := fmt.Sprintf("%s.r%d", mr, i)
 				if nm == "_" {
@@ -2934,6 +2943,9 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				}
 				v := g.declare(nm, tys[i])
 				v.oneUse = s.OneUse
+				if i == 0 && okVar != "" {
+					v.okVar = okVar
+				}
 				fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(tys[i]), v.c, fld)
 				if g.isManagedRC(tys[i]) {
 					sc.ownedRC = append(sc.ownedRC, rcTemp{name: v.c, ty: tys[i]})
@@ -3413,6 +3425,8 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 func (g *cgen) multiCall(ce *CallExpr, n int, indent string) (string, []string, bool) {
 	var retC, callC string
 	var tys []string
+	var externFn *FnDecl
+	var externNear []around
 	if fn, args, ok := g.resolveCall(ce); ok {
 		if len(fn.RetTypes) != n || n < 2 {
 			return "", nil, false
@@ -3421,6 +3435,11 @@ func (g *cgen) multiCall(ce *CallExpr, n int, indent string) (string, []string, 
 		defer g.pinCallArgs(nil, fn, args)()
 		if g.needsProtectedCall(fn, args) {
 			callC = g.emitProtectedCallExpr(fn, cFuncName(fn.Name), "", args, retC, false)
+		} else if fn.ExternABI != "" {
+			externFn = fn
+			var argStr string
+			externNear = g.collectAround(func() { argStr = g.args(fn, args) })
+			callC = fmt.Sprintf("%s(%s)", cFuncName(fn.Name), argStr)
 		} else {
 			callC = fmt.Sprintf("%s(%s)", cFuncName(fn.Name), g.args(fn, args))
 		}
@@ -3470,6 +3489,23 @@ func (g *cgen) multiCall(ce *CallExpr, n int, indent string) (string, []string, 
 	g.tempSeq++
 	mr := fmt.Sprintf("_mr_%d", g.tempSeq)
 	fmt.Fprintf(g.buf, "%s%s %s = %s;\n", indent, retC, mr, callC)
+	if externFn != nil {
+		lines := append(g.lent, g.aroundChecks(ruleKey{node: ce}, ce.Span, externNear)...)
+		g.lent = nil
+		for _, l := range lines {
+			fmt.Fprintf(g.buf, "%s%s\n", indent, l)
+		}
+		for i, ty := range tys {
+			if g.valTyHasEnum(ty) {
+				fmt.Fprintf(g.buf, "%sif (AION_UNLIKELY(!%s(&%s.r%d))) aion_fail(AION_MSG_INVALID_ENUM_TAG);\n", indent, enumValidFn(ty), mr, i)
+			}
+			if g.fnRules != nil && g.holdsRule(ty) {
+				if line := g.deepRuleCheck(fmt.Sprintf("&%s.r%d", mr, i), ty, ruleKey{node: ce, name: fmt.Sprintf("r%d", i)}, ce.Span); line != "" {
+					fmt.Fprintf(g.buf, "%s%s\n", indent, line)
+				}
+			}
+		}
+	}
 	return mr, tys, true
 }
 
@@ -3537,7 +3573,8 @@ func (g *cgen) emitMatch(s *MatchStmt, indent, arena string) {
 			}
 			g.scopes[len(g.scopes)-1].ownedRC = append(g.scopes[len(g.scopes)-1].ownedRC, rcTemp{name: mv, ty: st})
 			g.flushTemps(indent)
-			fmt.Fprintf(buf, "%sif (%s.tag == %d) {\n", indent, mv, errTag)
+			fmt.Fprintf(buf, "%sif (AION_UNLIKELY(%s.tag != %d)) {\n", indent, mv, okTag)
+			fmt.Fprintf(buf, "%s    if (AION_UNLIKELY(%s.tag != %d)) aion_fail(AION_MSG_INVALID_ENUM_TAG);\n", indent, mv, errTag)
 			g.push()
 			if errArm.Binding != "" && errDecl.HasType {
 				bt := g.valTy(errDecl.Type)
@@ -3581,9 +3618,12 @@ func (g *cgen) emitMatch(s *MatchStmt, indent, arena string) {
 	g.flushTemps(indent + "    ")
 
 	fmt.Fprintf(buf, "%s    switch (%s.tag) {\n", indent, mv)
+	hasWildcard := false
 	for _, arm := range s.Arms {
 		if arm.Wildcard {
+			hasWildcard = true
 			fmt.Fprintf(buf, "%s    default: {\n", indent)
+			fmt.Fprintf(buf, "%s        if (AION_UNLIKELY((uint32_t)%s.tag >= %dU)) aion_fail(AION_MSG_INVALID_ENUM_TAG);\n", indent, mv, len(ed.Variants))
 			g.block(arm.Body, indent+"        ", arena, true)
 			fmt.Fprintf(buf, "%s        break;\n%s    }\n", indent, indent)
 			continue
@@ -3622,6 +3662,9 @@ func (g *cgen) emitMatch(s *MatchStmt, indent, arena string) {
 		}
 		g.scopes = g.scopes[:len(g.scopes)-1]
 		fmt.Fprintf(buf, "%s        break;\n%s    }\n", indent, indent)
+	}
+	if !hasWildcard {
+		fmt.Fprintf(buf, "%s    default: aion_fail(AION_MSG_INVALID_ENUM_TAG);\n", indent)
 	}
 	fmt.Fprintf(buf, "%s    }\n", indent)
 	mScope := g.scopes[len(g.scopes)-1]
@@ -3971,6 +4014,9 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		if v := g.find(ex.Name); v != nil {
 			if g.usePre && g.paramVars[ex.Name] == v {
 				return "_pre_" + ex.Name, v.ty
+			}
+			if v.okVar != "" {
+				g.preCheck(fmt.Sprintf("if (AION_UNLIKELY(!%s)) aion_fail(AION_MSG_UNINIT_ENUM);", v.okVar))
 			}
 			if isStructPtr(v.ty) {
 				return v.value(), "struct:" + strings.TrimPrefix(v.ty, "structptr:")
@@ -4595,7 +4641,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		}
 		c, t := unary()
 		n := g.val(c, t, "i64")
-		if et := g.sliceElemValTy(st); g.holdsRule(et) {
+		if et := g.sliceElemValTy(st); g.valTyHasZero(et) && g.holdsRule(et) {
 			n = g.plainTemp(n, "i64")
 			g.checkedZero(ex, et, n+" > 0")
 		}
@@ -4937,7 +4983,11 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			fmt.Fprintf(&g.stmtPre, "%s;\n", g.rcInc(ktmp, kt))
 			g.stmtTemps = append(g.stmtTemps, rcTemp{name: ktmp, ty: kt})
 		}
-		return g.checkedResult(ex, fmt.Sprintf("%s_get(%s, %s)", cType(mt), mc, ktmp), vt), vt
+		res := fmt.Sprintf("%s_get(%s, %s)", cType(mt), mc, ktmp)
+		if g.valTyHasZero(vt) {
+			return g.checkedResult(ex, res, vt), vt
+		}
+		return res, vt
 	case "map_has":
 		if len(ex.Args) != 2 {
 			g.fail(ex.Span, "map_has expects (map, key)")
@@ -5917,6 +5967,9 @@ func (g *cgen) lvalueAddrWithRefHook(e Expr, isMut bool, lockScope *cscope, onRe
 	switch ex := e.(type) {
 	case *IdentExpr:
 		if v := g.find(ex.Name); v != nil {
+			if v.okVar != "" {
+				g.preCheck(fmt.Sprintf("if (AION_UNLIKELY(!%s)) aion_fail(AION_MSG_UNINIT_ENUM);", v.okVar))
+			}
 			if isStructPtr(v.ty) {
 				return v.addr(), "struct:" + strings.TrimPrefix(v.ty, "structptr:"), true
 			}
@@ -6069,11 +6122,19 @@ func (g *cgen) args(fn *FnDecl, args []CallArg) string {
 		pt := g.paramValTy(fn.Params[i])
 		if isMutHandleParam(fn.Params[i], pt) {
 			if addr, _, ok := g.lvalueAddr(a.Expr); ok {
+				if fn.ExternABI != "" && g.valTyHasEnum(pt) {
+					g.tempSeq++
+					p := fmt.Sprintf("_ce_%d", g.tempSeq)
+					fmt.Fprintf(&g.stmtPre, "%s* %s = %s;\n", cType(pt), p, addr)
+					g.lent = append(g.lent, fmt.Sprintf("if (AION_UNLIKELY(!%s(%s))) aion_fail(AION_MSG_INVALID_ENUM_TAG);", enumValidFn(pt), p))
+					out = append(out, p)
+					continue
+				}
 				out = append(out, addr)
 				continue
 			}
 		}
-		if fn.Params[i].Mode == ModeMut && fn.ExternABI != "" && strings.HasPrefix(pt, "structptr:") && g.holdsRule("struct:"+pt[len("structptr:"):]) {
+		if fn.Params[i].Mode == ModeMut && fn.ExternABI != "" && strings.HasPrefix(pt, "structptr:") && (g.holdsRule("struct:"+pt[len("structptr:"):]) || g.valTyHasEnum("struct:"+pt[len("structptr:"):])) {
 			if addr, ty, ok := g.lvalueAddr(a.Expr); ok {
 				g.preCheck(g.mutUse(a.Expr, addr, ty))
 				out = append(out, g.lentToC(a.Expr, g.plainTemp(addr, pt), ty))

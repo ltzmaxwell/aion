@@ -182,7 +182,16 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 			sn = ty.DType
 		} else if ty.Name == "Map" {
 			if colon := strings.IndexByte(ty.DType, ':'); colon >= 0 {
-				if typeHasUncheckedPre(TypeRef{Name: ty.DType[:colon]}, seen) || typeHasUncheckedPre(TypeRef{Name: ty.DType[colon+1:]}, seen) {
+				vName := ty.DType[colon+1:]
+				if sd, ok := structsByName[vName]; ok && len(sd.Invariants) > 0 {
+					return true
+				}
+				if typeHasUncheckedPre(TypeRef{Name: ty.DType[:colon]}, seen) || typeHasUncheckedPre(TypeRef{Name: vName}, seen) {
+					return true
+				}
+			}
+			if len(ty.Inner) >= 2 && ty.Inner[1] != nil {
+				if sd, ok := structsByName[ty.Inner[1].Name]; ok && len(sd.Invariants) > 0 {
 					return true
 				}
 			}

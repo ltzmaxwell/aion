@@ -209,7 +209,7 @@ func (ws *LSPWorkspace) initBuiltins() {
 	addBuiltin("Weak", "func Weak(r Ref[T]) Weak[T]", weakDoc, TypeRef{Name: "Weak"})
 	addBuiltin("append", "func append(s []T, elem T) []T", "Returns a slice with `elem` appended (Copy-on-Write if aliased).", TypeRef{Name: "Slice"})
 	addBuiltin("push", "func push(mut s []T, elem T) i64", "Appends `elem` in-place to a mutable slice.", TypeRef{Name: "i64"})
-	addBuiltin("map_get", "func map_get(m Map[K, V], key K) V", "Returns the value associated with `key` in sorted map `m` (zero value if absent).", TypeRef{Name: "i64"})
+	addBuiltin("map_get", "func map_get(m Map[K, V], key K) V", "Returns the value associated with `key` in sorted map `m` (zero value if absent, or traps if `V` has no zero value).", TypeRef{Name: "i64"})
 	addBuiltin("map_set", "func map_set(mut m Map[K, V], key K, val V) i64", "Sets `m[key] = val` on a mutable map.", TypeRef{Name: "i64"})
 	addBuiltin("map_has", "func map_has(m Map[K, V], key K) bool", "Reports whether `key` is present in map `m`.", TypeRef{Name: "bool"})
 	addBuiltin("map_del", "func map_del(mut m Map[K, V], key K) i64", "Deletes `key` from mutable map `m`.", TypeRef{Name: "i64"})

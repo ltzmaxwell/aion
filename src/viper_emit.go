@@ -40,6 +40,7 @@ type viperVarEntry struct {
 	isRef    bool
 	isGhost  bool
 	refType  string
+	okVar    string // Viper Bool local guarding !hasZero channel receive
 }
 
 type viperLoopCtx struct {
@@ -2120,6 +2121,10 @@ func (g *vipergen) emitSpecRuntimeSafety(buf *bytes.Buffer, expr Expr, keyword, 
 			return
 		}
 		switch x := e.(type) {
+		case *IdentExpr:
+			if entry, ok := g.lookupVarEntry(x.Name); ok && entry.okVar != "" {
+				emitCheck(x.Span, "", x, entry.okVar, kind+"_uninit_enum")
+			}
 		case *UnaryExpr:
 			walk(x.X)
 			if x.Op == "-" {
@@ -2203,6 +2208,20 @@ func (g *vipergen) emitSpecRuntimeSafety(buf *bytes.Buffer, expr Expr, keyword, 
 				sv := specInCtx(x.Args[0].Expr)
 				iv := specInCtx(x.Args[1].Expr)
 				emitCheck(x.Span, "str", x, fmt.Sprintf("0 <= (%s) && (%s) < |%s|", iv, iv, sv), kind+"_str_bounds")
+			}
+			if x.Callee == "map_get" && len(x.Args) == 2 {
+				mty, ok := g.exprType(x.Args[0].Expr)
+				if !ok {
+					mty = g.inferSpecExprType(x.Args[0].Expr)
+				}
+				if mty.Name == "Map" {
+					_, vty := g.mapKeyValTypeRefs(mty)
+					if !g.typeHasZero(vty) {
+						mv := specInCtx(x.Args[0].Expr)
+						kv := specInCtx(x.Args[1].Expr)
+						emitCheck(x.Span, "", x, fmt.Sprintf("(%s in domain(%s))", kv, mv), kind+"_map_get")
+					}
+				}
 			}
 		case *FieldExpr:
 			walk(x.X)
@@ -2303,6 +2322,29 @@ func (g *vipergen) valueTypeBoundsClausesSeen(t TypeRef, expr string, seen map[s
 			out = append(out, fmt.Sprintf("(forall __mk: %s :: { %s[__mk] } (__mk in domain(%s)) ==> %s(%s[__mk]))", vk, expr, expr, wp, expr))
 		} else if vTy.Name == "str" {
 			out = append(out, fmt.Sprintf("(forall __mk: %s, __tj: Int :: { %s[__mk][__tj] } (__mk in domain(%s)) && 0 <= __tj && __tj < |%s[__mk]| ==> inU8(%s[__mk][__tj]))", vk, expr, expr, expr, expr))
+		} else if elemED, ok := g.enums[vTy.Name]; ok {
+			for _, v := range elemED.Variants {
+				if !v.HasType {
+					continue
+				}
+				ctor := viperEnumCtor(elemED.Name, v.Name)
+				pe := fmt.Sprintf("%s[__mk].%s", expr, viperEnumPayload(elemED.Name, v.Name))
+				if wp := viperIntWidthPred(v.Type.Name); wp != "" {
+					out = append(out, fmt.Sprintf("(forall __mk: %s :: { %s[__mk] } (__mk in domain(%s)) && %s[__mk].is%s ==> %s(%s))", vk, expr, expr, expr, ctor, wp, pe))
+				} else if v.Type.Name == "str" {
+					out = append(out, fmt.Sprintf("(forall __mk: %s, __tj: Int :: { %s[__tj] } (__mk in domain(%s)) && %s[__mk].is%s && 0 <= __tj && __tj < |%s| ==> inU8(%s[__tj]))", vk, pe, expr, expr, ctor, pe, pe))
+				}
+			}
+		} else if elemSD, ok := g.structs[vTy.Name]; ok {
+			for _, fld := range elemSD.Fields {
+				fe := fmt.Sprintf("%s[__mk].%s", expr, viperADTField(elemSD.Name, fld.Name))
+				if wp := viperIntWidthPred(fld.Type.Name); wp != "" {
+					out = append(out, fmt.Sprintf("(forall __mk: %s :: { %s } (__mk in domain(%s)) ==> %s(%s))", vk, fe, expr, wp, fe))
+				}
+			}
+			if len(elemSD.Invariants) > 0 {
+				out = append(out, fmt.Sprintf("(forall __mk: %s :: { %s[__mk] } (__mk in domain(%s)) ==> %s(%s[__mk]))", vk, expr, expr, viperStructInvFn(elemSD.Name), expr))
+			}
 		}
 		return out
 	}
@@ -3091,6 +3133,12 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 	case *MultiVarDeclStmt:
 		vals, tys := g.evalMultiExpr(buf, ind, s.Init, len(s.Names))
 		g.markVprLine(buf, "fn", s.Span, "stmt", "", s)
+		okGuard := ""
+		if ce, isCall := s.Init.(*CallExpr); isCall &&
+			(ce.Callee == "chan_recv" || ce.Callee == "chan_try_recv" || ce.Callee == "chan_recv_timeout") &&
+			len(s.Names) == 2 && s.Names[0] != "_" && len(vals) >= 2 && len(tys) >= 1 && !g.typeHasZero(tys[0]) {
+			okGuard = vals[1]
+		}
 		for i, nm := range s.Names {
 			if nm == "_" || i >= len(vals) {
 				continue
@@ -3106,6 +3154,11 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 				vt = "Int"
 			}
 			vn := g.declareLocal(nm, ty)
+			if i == 0 && okGuard != "" {
+				entry := g.scopes[len(g.scopes)-1][nm]
+				entry.okVar = okGuard
+				g.scopes[len(g.scopes)-1][nm] = entry
+			}
 			fmt.Fprintf(buf, "%svar %s: %s\n", ind, vn, vt)
 			fmt.Fprintf(buf, "%s%s := %s\n", ind, vn, vals[i])
 		}
@@ -3469,6 +3522,9 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 				}
 			} else if _, isStruct := g.structs[entry.ty.Name]; isStruct {
 				for _, cl := range g.valueTypeBoundsClauses(entry.ty, entry.vName) {
+					if entry.okVar != "" {
+						cl = fmt.Sprintf("(%s ==> (%s))", entry.okVar, cl)
+					}
 					fmt.Fprintf(buf, "%s  invariant %s\n", ind, cl)
 				}
 			}
@@ -4331,6 +4387,11 @@ func (g *vipergen) exprNeedsStmts(e Expr) bool {
 		return false
 	}
 	switch ex := e.(type) {
+	case *IdentExpr:
+		if entry, ok := g.lookupVarEntry(ex.Name); ok && entry.okVar != "" {
+			return true
+		}
+		return false
 	case *UnaryExpr:
 		if ex.Op == "-" && g.opts.CheckOverflow && !g.inGhost {
 			return true
@@ -4364,7 +4425,26 @@ func (g *vipergen) exprNeedsStmts(e Expr) bool {
 		return false
 	case *CallExpr:
 		switch ex.Callee {
-		case "len", "cap", "is_nil", "has", "map_has", "map_get", "str_eq", "str_cmp", "str_concat",
+		case "map_get":
+			if len(ex.Args) == 2 {
+				mty, ok := g.exprType(ex.Args[0].Expr)
+				if !ok {
+					mty = g.inferSpecExprType(ex.Args[0].Expr)
+				}
+				if mty.Name == "Map" {
+					_, vty := g.mapKeyValTypeRefs(mty)
+					if !g.typeHasZero(vty) {
+						return true
+					}
+				}
+			}
+			for _, a := range ex.Args {
+				if g.exprNeedsStmts(a.Expr) {
+					return true
+				}
+			}
+			return false
+		case "len", "cap", "is_nil", "has", "map_has", "str_eq", "str_cmp", "str_concat",
 			"str_to_bytes", "bytes_to_str", "ite", "wrap_add", "wrap_sub", "wrap_mul",
 			"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
 			"f64_is_nan", "f64_is_inf", "f32_to_bits", "f64_to_bits", "f32_from_bits", "f64_from_bits":
@@ -4481,6 +4561,10 @@ func (g *vipergen) evalExpr(buf *bytes.Buffer, ind string, e Expr) (string, Type
 
 	case *IdentExpr:
 		if entry, ok := g.lookupVarEntry(ex.Name); ok {
+			if entry.okVar != "" && buf != nil && !g.inGhost {
+				g.markVprLine(buf, "fn", ex.Span, "uninit_enum", "", ex)
+				fmt.Fprintf(buf, "%sassert %s // uninit_enum\n", ind, entry.okVar)
+			}
 			return entry.vName, entry.ty
 		}
 		if cv, ok := g.constVals[ex.Name]; ok {
@@ -5238,14 +5322,12 @@ func (g *vipergen) evalCallExpr(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 			retTy = *entry.ty.FnRet
 		}
 		retVTy := g.viperType(retTy)
-		sname := "__aion_call_fn_" + strings.Join(sigParts, "_") + "_R_" + viperTypeTag(retVTy) + "_" + viperSanitizeRaw(retTy.Name)
+		sname := "__aion_call_fn_" + strings.Join(sigParts, "_") + "_R_" + viperTypeTag(retVTy) + "_" + viperSanitizeRaw(viperFullTypeKey(retTy))
 		var stubRets []viperTypedParam
 		var enss []string
 		if retVTy != "" {
 			stubRets = []viperTypedParam{{name: "_res", vtype: retVTy}}
-			if wp := viperIntWidthPred(retTy.Name); wp != "" {
-				enss = append(enss, fmt.Sprintf("%s(_res)", wp))
-			}
+			enss = append(enss, g.valueTypeBoundsClauses(retTy, "_res")...)
 		}
 		g.ensureStub(viperStubDecl{
 			name:    sname,

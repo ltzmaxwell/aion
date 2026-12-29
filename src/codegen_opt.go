@@ -27,7 +27,12 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 		return false
 	}
 	switch ex := e.(type) {
-	case *IntLitExpr, *FloatLitExpr, *BoolLitExpr, *NilLitExpr, *StrLitExpr, *IdentExpr:
+	case *IntLitExpr, *FloatLitExpr, *BoolLitExpr, *NilLitExpr, *StrLitExpr:
+		return false
+	case *IdentExpr:
+		if v := g.find(ex.Name); v != nil && v.okVar != "" {
+			return true
+		}
 		return false
 	case *UnaryExpr:
 		if g.exprCanTrapOrCall(ex.X) {
@@ -297,7 +302,7 @@ func (g *cgen) canMoveReturnLocal(e Expr, wantTy string) (string, bool) {
 		return "", false
 	}
 	v := g.find(id.Name)
-	if v == nil || v.ghost || v.byRef || v.ptr || v.ty != wantTy {
+	if v == nil || v.ghost || v.byRef || v.ptr || v.okVar != "" || v.ty != wantTy {
 		return "", false
 	}
 	if g.paramVars[id.Name] == v {

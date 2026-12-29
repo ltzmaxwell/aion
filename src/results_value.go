@@ -68,7 +68,7 @@ func (p *Parser) packResults(st *ReturnStmt, ty TypeRef) *Diagnostic {
 		if _, ok := st.Value.(*CallExpr); !ok {
 			return p.fail(st.Span, "E200_TYPE_ERROR", fmt.Sprintf("closure returns %d value(s), got 1", n))
 		}
-		all := &MultiVarDeclStmt{Init: st.Value, Span: st.Span}
+		all := &MultiVarDeclStmt{Init: st.Value, Span: st.Span, OneUse: true}
 		for i := 0; i < n; i++ {
 			name := p.tempName(claimOf(st.Value), st.Span, len(p.pending)+i)
 			all.Names, all.NameSpans = append(all.Names, name), append(all.NameSpans, st.Span)

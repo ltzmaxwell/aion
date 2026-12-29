@@ -574,7 +574,7 @@ func (g *cgen) emitChanDef(out *bytes.Buffer, chanTy string) {
 	et := g.elemValTyFromKey(strings.TrimPrefix(chanTy, "chan:"))
 	cname := chanCType(chanTy)
 	ct := cType(et)
-	z := g.zeroExprFor(et)
+	z := g.sentinelZeroExprFor(et)
 	inc := "(void)0"
 	dec := "(void)0"
 	if g.isManagedRC(et) {
@@ -761,7 +761,10 @@ func (g *cgen) emitMutexDef(out *bytes.Buffer, mutexTy string) {
 	et := g.elemValTyFromKey(strings.TrimPrefix(mutexTy, "mutex:"))
 	cname := mutexCType(mutexTy)
 	ct := cType(et)
-	z := g.zeroExprFor(et)
+	nilAct := fmt.Sprintf("return %s", g.zeroExprFor(et))
+	if !g.valTyHasZero(et) {
+		nilAct = "aion_fail(AION_MSG_NIL_MUTEX)"
+	}
 	inc := "(void)0"
 	dec := "(void)0"
 	if g.isManagedRC(et) {
@@ -790,7 +793,7 @@ static void %s_dec(%s m) {
     if (m != NULL && aion_rc_dec_check(m)) aion_drop_run((void*)m, %s_destroy);
 }
 static %s %s_get(%s m) {
-    if (!m) return %s;
+    if (!m) { %s; }
     pthread_mutex_lock(&m->mu);
     %s _v = m->val;
     (void)_v;
@@ -818,7 +821,7 @@ static int64_t %s_set(%s m, %s val) {
 		cname, cname, cname,
 		ct, dec,
 		cname, cname, cname,
-		ct, cname, cname, z,
+		ct, cname, cname, nilAct,
 		ct, inc,
 		cname, cname, ct,
 		ct, ct, inc,
@@ -877,7 +880,10 @@ func (g *cgen) sliceMacro(sliceTy string) string {
 func (g *cgen) emitCustomMap(out *bytes.Buffer, mapTy string) {
 	kt, vt := g.mapKeyValTy(mapTy)
 	cname := mapCType(mapTy)
-	z := g.zeroExprFor(vt)
+	onMiss := fmt.Sprintf("return (%s)", g.zeroExprFor(vt))
+	if !g.valTyHasZero(vt) {
+		onMiss = "aion_fail(AION_MSG_MAP_GET_MISSING)"
+	}
 	inc := "(void)0"
 	dec := "(void)0"
 	if g.isManagedRC(vt) {
@@ -889,7 +895,7 @@ func (g *cgen) emitCustomMap(out *bytes.Buffer, mapTy string) {
 		drop = "AION_DROP_LATER"
 	}
 	if kt == "str" {
-		fmt.Fprintf(out, "AION_DEFINE_MAP_X(%s, %s, %s, %s, %s, %s)\n", cname, cType(vt), z, inc, dec, drop)
+		fmt.Fprintf(out, "AION_DEFINE_MAP_X(%s, %s, %s, %s, %s, %s)\n", cname, cType(vt), onMiss, inc, dec, drop)
 		return
 	}
 	incK, decK := "(void)0", "(void)0"
@@ -897,7 +903,7 @@ func (g *cgen) emitCustomMap(out *bytes.Buffer, mapTy string) {
 		incK, decK = g.rcInc("_k", kt), g.rcDec("_k", kt)
 	}
 	fmt.Fprintf(out, "AION_DEFINE_MAP_K(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)\n",
-		cname, cType(kt), cType(keySliceTy(kt)), g.keyCmp(out, kt), incK, decK, cType(vt), z, inc, dec, drop)
+		cname, cType(kt), cType(keySliceTy(kt)), g.keyCmp(out, kt), incK, decK, cType(vt), onMiss, inc, dec, drop)
 }
 
 func keySliceTy(kt string) string { return "slice:" + strings.TrimPrefix(kt, "struct:") }
@@ -983,14 +989,35 @@ func (g *cgen) emitFnWrap(out *bytes.Buffer, fnName string) {
 			args = append(args, pn)
 		}
 	}
-	if rt := g.valTy(fn.RetType); fn.ExternABI != "" && g.holdsRule(rt) {
-		rname := strings.ReplaceAll(strings.TrimPrefix(g.firstRuled(rt), "struct:"), "\"", "")
-		fmt.Fprintf(out, "static %s aion_fnwrap_%s(%s) {\n    (void)_env;\n    %s _r = %s(%s);\n    if (AION_UNLIKELY(!%s(&_r))) %s;\n    return _r;\n}\n",
-			cType(rt), mangleIdent(fnName), strings.Join(ps, ", "), cType(rt), cFuncName(fnName), strings.Join(args, ", "), deepRuleFn(rt), formatCheckFailC(CheckStructRule, rname, fn.Name, fn.Span.Line))
+	rt := g.valTy(fn.RetType)
+	var postChecks []string
+	if fn.ExternABI != "" {
+		for i, p := range fn.Params {
+			pt := g.paramValTy(p)
+			if sn, ok := strings.CutPrefix(pt, "ref:"); ok && g.valTyHasEnum("struct:"+sn) {
+				postChecks = append(postChecks, fmt.Sprintf("    if (AION_UNLIKELY(_a%d != NULL && !%s(_a%d))) aion_fail(AION_MSG_INVALID_ENUM_TAG);\n", i, enumValidFn("struct:"+sn), i))
+			}
+		}
+		if g.valTyHasEnum(rt) {
+			postChecks = append(postChecks, fmt.Sprintf("    if (AION_UNLIKELY(!%s(&_r))) aion_fail(AION_MSG_INVALID_ENUM_TAG);\n", enumValidFn(rt)))
+		}
+		if g.holdsRule(rt) {
+			rname := strings.ReplaceAll(strings.TrimPrefix(g.firstRuled(rt), "struct:"), "\"", "")
+			postChecks = append(postChecks, fmt.Sprintf("    if (AION_UNLIKELY(!%s(&_r))) %s;\n", deepRuleFn(rt), formatCheckFailC(CheckStructRule, rname, fn.Name, fn.Span.Line)))
+		}
+	}
+	if len(postChecks) > 0 {
+		if rt == "void" || rt == "" {
+			fmt.Fprintf(out, "static void aion_fnwrap_%s(%s) {\n    (void)_env;\n    %s(%s);\n%s}\n",
+				mangleIdent(fnName), strings.Join(ps, ", "), cFuncName(fnName), strings.Join(args, ", "), strings.Join(postChecks, ""))
+			return
+		}
+		fmt.Fprintf(out, "static %s aion_fnwrap_%s(%s) {\n    (void)_env;\n    %s _r = %s(%s);\n%s    return _r;\n}\n",
+			cType(rt), mangleIdent(fnName), strings.Join(ps, ", "), cType(rt), cFuncName(fnName), strings.Join(args, ", "), strings.Join(postChecks, ""))
 		return
 	}
 	fmt.Fprintf(out, "static %s aion_fnwrap_%s(%s) { (void)_env; return %s(%s); }\n",
-		cType(g.valTy(fn.RetType)), mangleIdent(fnName), strings.Join(ps, ", "), cFuncName(fnName), strings.Join(args, ", "))
+		cType(rt), mangleIdent(fnName), strings.Join(ps, ", "), cFuncName(fnName), strings.Join(args, ", "))
 }
 
 func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {

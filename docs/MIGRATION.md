@@ -33,6 +33,7 @@ To compare old and new behaviour, keep the old compiler beside the new one and r
 | `x := a << 8`, `a \| b`, `a` and `b` of a small type such as `u8` | an `i64` with all bits | the type of `a`, as in Go; bits that do not fit are dropped: write `i64(a) << 8` |
 | `aionc check`, `test`, `build` in a module | remembered results in `.aion/` of the module | in the user's cache folder or an absolute `AION_CACHE_DIR` outside the module; delete the old `.aion/store`, `.aion/build` and `.aion/pch` |
 | `emit-gno` runtime stops (recursion depth, loop invariants, aliased `Ref`, nil `Ref`/interface, struct-rule exact math) | skipped or 64-bit/Go panics | enforced with the same shared check table and 128-bit struct-rule math as C |
+| `map_get(m, k)` missing key, `mutex_get` on `nil` `Mutex`, or reading `v` after `!ok` `chan_recv` on a payload-first enum (such as `Result[T, E]`) or struct holding one | returned zero-init (`Ok(0)`) | stops: `map key not found`, `nil Mutex[T] dereference`, or `use of uninitialized enum value`; check `map_has` / `ok` first |
 
 A struct rule may be broken between two field writes. It is tested when the value is next used as a whole (SPEC §7.1).
 
@@ -53,6 +54,7 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | `closure parameter "x" cannot be mut` | return the new value instead |
 | `cannot assign func(func(…)) to func(scoped func(…))` | mark the parameter of the given function `scoped`, or do not keep the closure |
 | `"xs" is moved in a loop` (`E101`) | move it once, or pass it without `move` |
+| `cannot omit field ...: type has no zero value` / `cannot zero-initialize slice/Mutex of type ...` / `chan_recv on Chan[...] requires a fresh immutable v, ok := ...` | initialize the field or `Mutex`, use `make([]T, 0)` or a slice literal, and bind `v, ok := chan_recv(ch)` |
 | `E109_SECRET_FLOW_LEAK` | a struct with a `@secret` field needs `declassify(...)` before C code gets it; a shared object cannot have both a public and a `@secret` name |
 | `E301`: `struct invariant of P is always false` | fix the value; if `P{}` or `make([]P, n)` breaks the rule, build real values instead |
 | `E308` or `E301` inside `func(y i64) ... { }` | inline functions are judged now, with nothing known about `y`: add a guard, or use `assert`, which is tested at run time |

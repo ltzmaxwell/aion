@@ -328,14 +328,14 @@ static int aion_str_cmp(AionStr a, AionStr b) {
 }
 
 #define AION_DEFINE_MAP(NAME, VT, ZERO_V, INC_V, DEC_V) \
-    AION_DEFINE_MAP_X(NAME, VT, ZERO_V, INC_V, DEC_V, AION_DROP_NOW)
+    AION_DEFINE_MAP_X(NAME, VT, return (ZERO_V), INC_V, DEC_V, AION_DROP_NOW)
 
 #define AION_INT_CMP(a, b) (((a) > (b)) - ((a) < (b)))
-#define AION_DEFINE_MAP_X(NAME, VT, ZERO_V, INC_V, DEC_V, DROP) \
-    AION_DEFINE_MAP_K(NAME, AionStr, AionSliceStr, aion_str_cmp, aion_str_inc(_k), aion_str_dec(_k), VT, ZERO_V, INC_V, DEC_V, DROP)
+#define AION_DEFINE_MAP_X(NAME, VT, ON_MISS, INC_V, DEC_V, DROP) \
+    AION_DEFINE_MAP_K(NAME, AionStr, AionSliceStr, aion_str_cmp, aion_str_inc(_k), aion_str_dec(_k), VT, ON_MISS, INC_V, DEC_V, DROP)
 
 // Keys in ascending order by KCMP. KSLICE is the slice type of K.
-#define AION_DEFINE_MAP_K(NAME, K, KSLICE, KCMP, INC_K, DEC_K, VT, ZERO_V, INC_V, DEC_V, DROP) \
+#define AION_DEFINE_MAP_K(NAME, K, KSLICE, KCMP, INC_K, DEC_K, VT, ON_MISS, INC_V, DEC_V, DROP) \
 typedef struct { K k; VT v; } NAME##Entry; \
 typedef struct NAME##Body { int64_t len; int64_t cap; NAME##Entry* data; } NAME##Body; \
 typedef struct NAME##Body* NAME; \
@@ -430,7 +430,7 @@ static int64_t NAME##_has(NAME m, K k) { \
 static VT NAME##_get(NAME m, K k) { \
     int found = 0; \
     int64_t idx = NAME##_find(m, k, &found); \
-    if (!found) return (ZERO_V); \
+    if (!found) { ON_MISS; } \
     return m->data[idx].v; \
 } \
 static int64_t NAME##_del(NAME m, K k) { \

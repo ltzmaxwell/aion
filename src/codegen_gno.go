@@ -71,6 +71,7 @@ func emitGnoOnce(f *File, opts GnoEmitOptions, noMain string) (*GnoEmitResult, s
 		constVals:       map[string]constVal{},
 		opts:            opts,
 		needMapHas:      map[string]bool{},
+		needMapGet:      map[string][2]string{},
 		ifaces:          map[string]bool{},
 		keepIfaces:      map[string]bool{},
 		varMapTypes:     map[string]string{},
@@ -406,6 +407,16 @@ func emitGnoOnce(f *File, opts GnoEmitOptions, noMain string) (*GnoEmitResult, s
 		fmt.Fprintf(&buf, "func %s(m map[%s]%s, k %s) bool {\n", hName, kTy, vTy, kTy)
 		fmt.Fprintf(&buf, "\t_, ok := m[k]\n\treturn ok\n}\n\n")
 	}
+	getNames := make([]string, 0, len(g.needMapGet))
+	for name := range g.needMapGet {
+		getNames = append(getNames, name)
+	}
+	sort.Strings(getNames)
+	for _, hName := range getNames {
+		kv := g.needMapGet[hName]
+		fmt.Fprintf(&buf, "func %s(m map[%s]%s, k %s) %s {\n", hName, kv[0], kv[1], kv[0], kv[1])
+		fmt.Fprintf(&buf, "\tv, ok := m[k]\n\tif !ok {\n\t\tpanic(%q)\n\t}\n\treturn v\n}\n\n", checkKindMsg(CheckMapGetMissing))
+	}
 	g.emitRuntimeHelpers(&buf)
 	g.emitBuiltinHelpers(&buf)
 	if g.needBuiltins["sha256_hex"] {
@@ -454,6 +465,7 @@ type gnogen struct {
 	inSpec          bool
 	inEnsures       bool
 	needMapHas      map[string]bool
+	needMapGet      map[string][2]string
 	ifaces          map[string]bool
 	keepIfaces      map[string]bool
 	read            map[*string]bool  // declarations of the current function that are read
@@ -586,6 +598,10 @@ func gnoMapKeyValTypes(dtype string) (string, string) {
 // gnoMapHasName turns a map kind ("str:Ref:Pkg", "str:[]int64") into a Go identifier.
 func gnoMapHasName(kind string) string {
 	return "_aion_map_has_" + strings.NewReplacer(":", "_", "[]", "Slice_", "[", "_", "]", "_", "*", "Ref_", ".", "_").Replace(kind)
+}
+
+func gnoMapGetName(kind string) string {
+	return "_aion_map_get_" + strings.NewReplacer(":", "_", "[]", "Slice_", "[", "_", "]", "_", "*", "Ref_", ".", "_").Replace(kind)
 }
 
 // gnoName is `f_in_pkg` for the function or constant `pkg.f`, as for types. Where imported code is
@@ -2752,8 +2768,16 @@ func (g *gnogen) call(ex *CallExpr) string {
 			mTy := g.exprType(ex.Args[0].Expr)
 			if mTy.Name == "Map" {
 				kTy, vTy := g.mapKeyValTypeRefs(mTy)
-				s := fmt.Sprintf("%s[%s]", g.expr(ex.Args[0].Expr), g.coerceExpr(ex.Args[1].Expr, kTy))
-				if g.checksRules() && !g.fnRules.lazy[ex] && g.holdsRule(vTy) {
+				var s string
+				if !g.typeHasZero(vTy) && !g.inSpec {
+					dt := g.mapDType(mTy)
+					hName := gnoMapGetName(dt)
+					g.needMapGet[hName] = [2]string{g.gnoType(kTy, false), g.gnoType(vTy, false)}
+					s = fmt.Sprintf("%s(%s, %s)", hName, g.expr(ex.Args[0].Expr), g.coerceExpr(ex.Args[1].Expr, kTy))
+				} else {
+					s = fmt.Sprintf("%s[%s]", g.expr(ex.Args[0].Expr), g.coerceExpr(ex.Args[1].Expr, kTy))
+				}
+				if g.typeHasZero(vTy) && g.checksRules() && !g.fnRules.lazy[ex] && g.holdsRule(vTy) {
 					s = fmt.Sprintf("%s(%s)", g.ruleFn("deep", vTy.Name), s)
 				}
 				return s
