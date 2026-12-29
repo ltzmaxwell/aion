@@ -1,0 +1,106 @@
+package io
+
+// Ported from Go 1.26.5 src/io/io_test.go and multi_test.go.
+
+type recording_writer struct {
+    buf []u8
+}
+
+func new_rec_writer() Ref[recording_writer] {
+    return new(recording_writer{buf: make([]u8, 0)})
+}
+
+func (w mut recording_writer) Write(data []u8) WriteResult {
+    var i i64 = 0
+    for i < len(data) {
+        push(mut w.buf, data[i])
+        i++
+    }
+    return WriteResult{N: len(data), Err: errors.OK()}
+}
+
+func (w recording_writer) Str() str {
+    return bytes_to_str(w.buf)
+}
+
+func test_go_io_copy_and_copyn() {
+    src := NewStringReader("hello, world.")
+    dst := new_rec_writer()
+    match Copy(dst, src) {
+        Ok(n) => {
+            assert(n == 13 && dst.Str() == "hello, world.", "Copy basic")
+        }
+        Err(_) => { assert(false, "Copy err") }
+    }
+
+    // CopyN exact, short, zero, negative
+    src2 := NewStringReader("hello, world.")
+    dst2 := new_rec_writer()
+    match CopyN(dst2, src2, 5) {
+        Ok(n) => {
+            assert(n == 5 && dst2.Str() == "hello" && src2.Remaining() == 8, "CopyN 5")
+        }
+        Err(_) => { assert(false, "CopyN 5 err") }
+    }
+    dst3 := new_rec_writer()
+    match CopyN(dst3, src2, 0) {
+        Ok(n) => { assert(n == 0 && dst3.Str() == "", "CopyN 0") }
+        Err(_) => { assert(false, "CopyN 0 err") }
+    }
+    match CopyN(dst3, src2, -5) {
+        Ok(n) => { assert(n == 0 && dst3.Str() == "", "CopyN neg") }
+        Err(_) => { assert(false, "CopyN neg err") }
+    }
+}
+
+func test_go_io_readall_limit_tee_multi_discard() {
+    // ReadAll empty & non-empty & larger than DEFAULT_CHUNK_SIZE
+    var big str = ""
+    var i i64 = 0
+    for i < 500 {
+        big = big + "0123456789"
+        i++
+    }
+    match ReadAll(NewStringReader(big)) {
+        Ok(bs) => { assert(len(bs) == 5000 && bytes_to_str(bs) == big, "ReadAll 5000B") }
+        Err(_) => { assert(false, "ReadAll big err") }
+    }
+    match ReadAll(NewStringReader("")) {
+        Ok(bs) => { assert(len(bs) == 0, "ReadAll empty") }
+        Err(_) => { assert(false, "ReadAll empty err") }
+    }
+
+    // LimitReader
+    lim := NewLimitReader(NewStringReader("abcdef"), 3)
+    match ReadAll(lim) {
+        Ok(bs) => { assert(bytes_to_str(bs) == "abc", "LimitReader 3") }
+        Err(_) => { assert(false, "LimitReader err") }
+    }
+    lim0 := NewLimitReader(NewStringReader("abcdef"), -10)
+    match ReadAll(lim0) {
+        Ok(bs) => { assert(len(bs) == 0, "LimitReader neg") }
+        Err(_) => { assert(false, "LimitReader neg err") }
+    }
+
+    // TeeReader
+    tee_dst := new_rec_writer()
+    tee := NewTeeReader(NewStringReader("tee-data"), tee_dst)
+    match ReadAll(tee) {
+        Ok(bs) => {
+            assert(bytes_to_str(bs) == "tee-data" && tee_dst.Str() == "tee-data", "TeeReader")
+        }
+        Err(_) => { assert(false, "TeeReader err") }
+    }
+
+    // MultiWriter + DiscardWriter + WriteString
+    w1 := new_rec_writer()
+    w2 := new_rec_writer()
+    disc := NewDiscard()
+    mw := NewMultiWriter([]Writer{w1, w2, disc})
+    match WriteString(mw, "broadcast!") {
+        Ok(n) => {
+            assert(n == 10 && w1.Str() == "broadcast!" && w2.Str() == "broadcast!" && disc.Total == 10, "MultiWriter")
+        }
+        Err(_) => { assert(false, "MultiWriter err") }
+    }
+}

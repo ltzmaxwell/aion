@@ -1,0 +1,90 @@
+package bufio
+
+// Ported from Go 1.26.5 src/bufio/bufio_test.go and scan_test.go.
+
+func test_go_bufio_reader_peek_readbytes_readstring() {
+    var rd = NewReaderSize(io.NewStringReader("alpha\nbeta\r\ngamma"), 16)
+    match rd.Peek(5) {
+        Ok(p) => { assert(bytes_to_str(p) == "alpha", "Peek 5") }
+        Err(_) => { assert(false, "Peek 5 err") }
+    }
+    match rd.Peek(0) {
+        Ok(p) => { assert(len(p) == 0, "Peek 0") }
+        Err(_) => { assert(false, "Peek 0 err") }
+    }
+    // Peek does not advance
+    match rd.ReadString(u8('\n')) {
+        Ok(s) => { assert(s == "alpha\n", "ReadString 1") }
+        Err(_) => { assert(false, "ReadString 1 err") }
+    }
+    match rd.ReadString(u8('\n')) {
+        Ok(s) => { assert(s == "beta\r\n", "ReadString 2") }
+        Err(_) => { assert(false, "ReadString 2 err") }
+    }
+    // Trailing line without delim returns data, then EOF on next call
+    match rd.ReadString(u8('\n')) {
+        Ok(s) => { assert(s == "gamma", "ReadString trailing") }
+        Err(_) => { assert(false, "ReadString trailing err") }
+    }
+    match rd.ReadString(u8('\n')) {
+        Ok(_) => { assert(false, "ReadString should EOF") }
+        Err(e) => { assert(errors.IsEOF(e), "ReadString EOF code") }
+    }
+
+    // Peek past EOF returns EOF error
+    var rd2 = NewReader(io.NewStringReader("hi"))
+    match rd2.Peek(10) {
+        Ok(_) => { assert(false, "Peek past EOF should fail") }
+        Err(e) => { assert(errors.IsEOF(e), "Peek past EOF error") }
+    }
+}
+
+func test_go_bufio_writer_buffering_and_flush() {
+    dst := bytes.NewBufferString("")
+    var bw = NewWriterSize(dst, 16)
+    _ = bw.WriteString("hello")
+    assert(bw.Buffered() == 5 && dst.ToStr() == "", "buffered before flush")
+    _ = bw.WriteByte(u8(' '))
+    _ = bw.WriteString("0123456789abcdef") // triggers auto-flush at >= 16 bytes
+    match bw.Flush() {
+        Ok(_) => {}
+        Err(_) => { assert(false, "Flush err") }
+    }
+    assert(bw.Buffered() == 0 && dst.ToStr() == "hello 0123456789abcdef", "flushed content")
+}
+
+func test_go_bufio_scanner_lines_words_bytes() {
+    // ScanLines with \n, \r\n, empty line, and final line without newline
+    var sc = NewScanner(io.NewStringReader("one\ntwo\r\n\nthree"))
+    var lines []str = make([]str, 0)
+    for sc.Scan() {
+        push(mut lines, sc.Text())
+    }
+    match sc.ScanErr() {
+        Ok(_) => {}
+        Err(_) => { assert(false, "ScanLines err") }
+    }
+    assert(len(lines) == 4 && lines[0] == "one" && lines[1] == "two" && lines[2] == "" && lines[3] == "three", "ScanLines tokens")
+
+    // ScanLines empty input
+    var sc_empty = NewScanner(io.NewStringReader(""))
+    assert(!sc_empty.Scan(), "ScanLines empty")
+
+    // ScanWords
+    var scw = NewScanner(io.NewStringReader("  foo\tbar\n\rbaz  "))
+    scw.SetMode(SCAN_WORDS)
+    var words []str = make([]str, 0)
+    for scw.Scan() {
+        push(mut words, scw.Text())
+    }
+    assert(len(words) == 3 && words[0] == "foo" && words[1] == "bar" && words[2] == "baz", "ScanWords tokens")
+
+    // ScanBytes
+    var scb = NewScanner(io.NewStringReader("abc"))
+    scb.SetMode(SCAN_BYTES)
+    var bs str = ""
+    for scb.Scan() {
+        bs = bs + scb.Text()
+    }
+    assert(bs == "abc", "ScanBytes tokens")
+}

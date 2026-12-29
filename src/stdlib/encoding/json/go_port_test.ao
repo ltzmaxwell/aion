@@ -1,0 +1,82 @@
+package json
+
+// Ported from Go 1.26.5 src/encoding/json/scanner_test.go and decode_test.go (RFC 8259).
+
+type valid_case struct {
+    raw str
+    ok bool
+}
+
+func test_go_json_valid_and_invalid() {
+    cases := []valid_case{
+        valid_case{raw: "foo", ok: false},
+        valid_case{raw: "}{", ok: false},
+        valid_case{raw: "{]", ok: false},
+        valid_case{raw: "", ok: false},
+        valid_case{raw: "   ", ok: false},
+        valid_case{raw: "{}", ok: true},
+        valid_case{raw: "[]", ok: true},
+        valid_case{raw: `{"foo":"bar"}`, ok: true},
+        valid_case{raw: `{"foo":"bar","bar":{"baz":["qux"]}}`, ok: true},
+        valid_case{raw: `[true,false,null,"x",1,1.5,0,-5e+2]`, ok: true},
+        valid_case{raw: "null \n\r\t", ok: true},
+        valid_case{raw: "01", ok: false},
+        valid_case{raw: "-01", ok: false},
+        valid_case{raw: ".5", ok: false},
+        valid_case{raw: "1.", ok: false},
+        valid_case{raw: "+1", ok: false},
+        valid_case{raw: "[1,]", ok: false},
+        valid_case{raw: `{"a":1,}`, ok: false},
+        valid_case{raw: `{"a" 1}`, ok: false},
+        valid_case{raw: "1 2", ok: false},
+        valid_case{raw: "\"unterminated", ok: false},
+        valid_case{raw: "\"bad\nctrl\"", ok: false},
+        valid_case{raw: "\"bad\x00ctrl\"", ok: false},
+        valid_case{raw: `"\u123"`, ok: false},
+        valid_case{raw: `"\q"`, ok: false},
+        valid_case{raw: `"\uD83D\uDE00"`, ok: true},
+    }
+    for _, tc := range cases {
+        assert(Valid(tc.raw) == tc.ok, "Valid mismatch")
+    }
+}
+
+func test_go_json_parse_stringify_and_escapes() {
+    // Surrogate pair U+D83D U+DE00 => U+1F600 (😀)
+    match Parse(`"\uD83D\uDE00"`) {
+        Ok(v) => {
+            s, ok := v.AsStr()
+            assert(ok && s == "\U0001F600", "surrogate pair decode")
+        }
+        Err(_) => { assert(false, "surrogate pair parse err") }
+    }
+
+    // Exact 64-bit integer precision preserved past 2^53
+    match Parse(`9007199254740993`) {
+        Ok(v) => {
+            n, ok := v.AsI64()
+            assert(ok && n == 9007199254740993, "exact i64 > 2^53")
+            assert(Stringify(v) == "9007199254740993", "stringify exact i64")
+        }
+        Err(_) => { assert(false, "parse big i64 err") }
+    }
+
+    // Sorted-key canonical Stringify & StringifyIndent round-trip
+    match Parse(`{"z":1,"a":[true,false,null,"x\n\t\"\\"]}`) {
+        Ok(v) => {
+            compact := Stringify(v)
+            assert(compact == `{"a":[true,false,null,"x\n\t\"\\"],"z":1}`, "canonical sorted stringify")
+            pretty := StringifyIndent(v, "\t")
+            match Parse(pretty) {
+                Ok(v2) => {
+                    assert(Stringify(v2) == compact, "pretty round-trip")
+                }
+                Err(_) => { assert(false, "pretty re-parse err") }
+            }
+        }
+        Err(_) => { assert(false, "parse object err") }
+    }
+
+    // EscapeString control characters
+    assert(EscapeString("\x00\x1f\b\f\n\r\t\"\\") == `"\u0000\u001f\b\f\n\r\t\"\\"`, "EscapeString controls")
+}
