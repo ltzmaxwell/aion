@@ -1,6 +1,6 @@
 package strconv
 
-// Ported from Go 1.26.5 src/internal/strconv/{atob,atoi,itoa,atof}_test.go
+// Adapted from Go 1.26.5 src/internal/strconv/{atob,atoi,itoa,atof}_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
 // and src/strconv/quote_test.go.
 
 type atob_case struct {
@@ -96,16 +96,11 @@ func test_go_atoi_and_parse_int() {
         parse_i64_case{inp: "123%45", base: 10, out: 0, ok: false},
     }
     for _, tc := range dec_cases {
+        // Aion differs from Go: overflow returns (0, false) instead of (MaxInt64/MinInt64, ErrRange) (docs/DIFFERENCES_FROM_GO.md)
         v, ok := Atoi(tc.inp)
-        assert(ok == tc.ok, "Atoi ok mismatch")
-        if tc.ok {
-            assert(v == tc.out, "Atoi value mismatch")
-        }
+        assert(ok == tc.ok && v == tc.out, "Atoi mismatch")
         v2, ok2 := ParseInt(tc.inp, 10)
-        assert(ok2 == tc.ok, "ParseInt(10) ok mismatch")
-        if tc.ok {
-            assert(v2 == tc.out, "ParseInt(10) value mismatch")
-        }
+        assert(ok2 == tc.ok && v2 == tc.out, "ParseInt(10) mismatch")
     }
 
     base_cases := []parse_i64_case{
@@ -286,11 +281,9 @@ func test_go_parse_float() {
         parse_f64_case{inp: "2.2250738585072011e-308", want: 2.225073858507201e-308, ok: true},
     }
     for _, tc := range cases {
+        // Aion differs from Go: overflow returns (0.0, false) instead of (+Inf, ErrRange) (docs/DIFFERENCES_FROM_GO.md)
         v, ok := ParseFloat(tc.inp)
-        assert(ok == tc.ok, "ParseFloat ok mismatch")
-        if tc.ok {
-            assert(v == tc.want, "ParseFloat value mismatch")
-        }
+        assert(ok == tc.ok && v == tc.want, "ParseFloat mismatch")
     }
     // NaN and Inf
     n1, okn1 := ParseFloat("nan")

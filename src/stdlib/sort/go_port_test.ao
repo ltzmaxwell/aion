@@ -1,15 +1,20 @@
 package sort
 
-// Ported from Go 1.26.5 src/sort/sort_test.go and search_test.go.
+// Adapted from Go 1.26.5 src/sort/{sort,search}_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
 
 func test_go_sort_ints_and_strings() {
     var xs []i64 = []i64{74, 59, 238, -784, 9845, 959, 905, 0, 0, 42, 7586, -5467984, 7586}
     assert(!IntsAreSorted(xs), "unsorted ints")
     _ = Ints(mut xs)
-    assert(IntsAreSorted(xs), "sorted ints")
-    assert(xs[0] == -5467984 && xs[1] == -784 && xs[2] == 0 && xs[3] == 0 && xs[len(xs) - 1] == 9845, "sorted ints values")
+    want_xs := []i64{-5467984, -784, 0, 0, 42, 59, 74, 238, 905, 959, 7586, 7586, 9845}
+    assert(IntsAreSorted(xs) && len(xs) == len(want_xs), "sorted ints")
+    var idx i64 = 0
+    for idx < len(want_xs) {
+        assert(xs[idx] == want_xs[idx], "sorted ints exact")
+        idx++
+    }
 
-    // Empty, single, already sorted, reversed, all equal, >16 (quicksort + heapsort paths)
+    // Empty, single, and 200-element input with exact permutation verification
     var empty []i64 = []i64{}
     _ = Ints(mut empty)
     assert(IntsAreSorted(empty), "empty sorted")
@@ -17,21 +22,42 @@ func test_go_sort_ints_and_strings() {
     _ = Ints(mut one)
     assert(IntsAreSorted(one) && one[0] == 42, "one sorted")
 
+    var orig []i64 = make([]i64, 0)
     var big []i64 = make([]i64, 0)
     var i i64 = 0
     for i < 200 {
-        push(mut big, (i * 37 + 13) % 29 - 14)
+        v := (i * 37 + 13) % 29 - 14
+        push(mut orig, v)
+        push(mut big, v)
         i++
     }
     _ = Ints(mut big)
     assert(IntsAreSorted(big) && len(big) == 200, "200 pseudo-random ints sorted")
+    var val i64 = -14
+    for val <= 14 {
+        var c1 i64 = 0
+        var c2 i64 = 0
+        for _, x := range orig {
+            if x == val { c1++ }
+        }
+        for _, x := range big {
+            if x == val { c2++ }
+        }
+        assert(c1 == c2, "200 ints permutation")
+        val++
+    }
 
-    // Reversed strings and duplicates
+    // Strings with exact value verification
     var ss []str = []str{"", "Hello", "foo", "bar", "foo", "f00", "%*&^*&^&", "***"}
     assert(!StringsAreSorted(ss), "unsorted strings")
     _ = Strings(mut ss)
-    assert(StringsAreSorted(ss), "sorted strings")
-    assert(ss[0] == "" && ss[len(ss) - 1] == "foo", "sorted strings endpoints")
+    want_ss := []str{"", "%*&^*&^&", "***", "Hello", "bar", "f00", "foo", "foo"}
+    assert(StringsAreSorted(ss) && len(ss) == len(want_ss), "sorted strings")
+    var j i64 = 0
+    for j < len(want_ss) {
+        assert(ss[j] == want_ss[j], "sorted strings exact")
+        j++
+    }
 
     var big_s []str = make([]str, 0)
     var k i64 = 50

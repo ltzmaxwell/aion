@@ -506,9 +506,9 @@ func (s mut Scanner) Scan() bool {
             var end i64 = len(raw)
             if end > 0 && raw[end - 1] == u8(10) {
                 end = end - 1
-                if end > 0 && raw[end - 1] == u8(13) {
-                    end = end - 1
-                }
+            }
+            if end > 0 && raw[end - 1] == u8(13) {
+                end = end - 1
             }
             s.tok = bytes.SliceRange(raw, 0, end)
             return true

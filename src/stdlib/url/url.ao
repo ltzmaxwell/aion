@@ -89,7 +89,7 @@ func ascii_lower(s str) str {
     return bytes_to_str(out)
 }
 
-func escape_mode(s str, is_query bool) str {
+func escape_mode(s str, mode i64) str {
     var out []u8 = make([]u8, 0)
     var i i64 = 0
     var n i64 = len(s)
@@ -97,9 +97,11 @@ func escape_mode(s str, is_query bool) str {
         var b i64 = str_byte(s, i)
         if is_unreserved(b) {
             push(mut out, u8(b))
-        } else if is_query && b == 32 {
+        } else if mode == 0 && b == 32 {
             push(mut out, u8(43))
-        } else if !is_query && (b == 47 || b == 58 || b == 64 || b == 36 || b == 38 || b == 43 || b == 44 || b == 59 || b == 61) {
+        } else if mode == 1 && (b == 58 || b == 64 || b == 36 || b == 38 || b == 43 || b == 61) {
+            push(mut out, u8(b))
+        } else if mode == 2 && (b == 47 || b == 58 || b == 64 || b == 36 || b == 38 || b == 43 || b == 44 || b == 59 || b == 61) {
             push(mut out, u8(b))
         } else {
             push(mut out, u8(37))
@@ -142,7 +144,7 @@ func unescape_mode(s str, is_query bool) Result[str, errors.Error] {
 }
 
 func QueryEscape(s str) str {
-    return escape_mode(s, true)
+    return escape_mode(s, 0)
 }
 
 func QueryUnescape(s str) Result[str, errors.Error] {
@@ -150,14 +152,18 @@ func QueryUnescape(s str) Result[str, errors.Error] {
 }
 
 func PathEscape(s str) str {
-    return escape_mode(s, false)
+    return escape_mode(s, 1)
+}
+
+func escape_path_full(s str) str {
+    return escape_mode(s, 2)
 }
 
 func PathUnescape(s str) Result[str, errors.Error] {
     return unescape_mode(s, false)
 }
 
-// ParseQuery decodes "k=v&..."; when a key is repeated, the last value stays.
+// ParseQuery decodes "k=v&..."; rejects raw ';'; repeated keys keep last value.
 func ParseQuery(raw str) Result[Map[str, str], errors.Error] {
     var out = make(Map[str, str])
     var i i64 = 0
@@ -170,6 +176,9 @@ func ParseQuery(raw str) Result[Map[str, str], errors.Error] {
         for i < len(raw) && str_byte(raw, i) != 38
             invariant i >= start && i <= len(raw) && eq >= -1 && eq < i
         {
+            if str_byte(raw, i) == 59 {
+                return Result[Map[str, str], errors.Error].Err(errors.Invalid("invalid semicolon separator in query"))
+            }
             if str_byte(raw, i) == 61 && eq < 0 {
                 eq = i
             }
@@ -368,7 +377,7 @@ func Parse(raw str) Result[URL, errors.Error] {
     if hash >= 0 {
         raw_fragment := str_slice(rest, hash + 1, len(rest))
         u.Fragment = PathUnescape(raw_fragment)?
-        if PathEscape(u.Fragment) != raw_fragment {
+        if escape_path_full(u.Fragment) != raw_fragment {
             u.RawFragment = raw_fragment
         }
         rest = str_slice(rest, 0, hash)
@@ -425,7 +434,7 @@ func Parse(raw str) Result[URL, errors.Error] {
     if len(rest) > 0 {
         p_unesc := PathUnescape(rest)?
         u.Path = p_unesc
-        if PathEscape(p_unesc) != rest {
+        if escape_path_full(p_unesc) != rest {
             u.RawPath = rest
         }
     }
@@ -481,7 +490,7 @@ func escaped_text(text str, raw str, unsafe str) str {
             Err(_) => {}
         }
     }
-    return PathEscape(text)
+    return escape_path_full(text)
 }
 
 func (u URL) path_text() str {

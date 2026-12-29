@@ -1,6 +1,6 @@
 package url
 
-// Ported from Go 1.26.5 src/net/url/url_test.go.
+// Adapted from Go 1.26.5 src/net/url/url_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
 
 type escape_case struct {
     inp str
@@ -23,6 +23,28 @@ func test_go_query_and_path_escape() {
             }
             Err(_) => {
                 assert(false, "QueryUnescape unexpected err")
+            }
+        }
+    }
+
+    // Go pathEscapeTests (RFC 3986 path segment escaping)
+    p_cases := []escape_case{
+        escape_case{inp: "", out: ""},
+        escape_case{inp: "abc", out: "abc"},
+        escape_case{inp: "abc+def", out: "abc+def"},
+        escape_case{inp: "a/b", out: "a%2Fb"},
+        escape_case{inp: "one two", out: "one%20two"},
+        escape_case{inp: "10%", out: "10%25"},
+        escape_case{inp: " ?&=#+%!<>#\"{}|\\^[]`☺\t:/@$'()*,;", out: "%20%3F&=%23+%25%21%3C%3E%23%22%7B%7D%7C%5C%5E%5B%5D%60%E2%98%BA%09:%2F@$%27%28%29%2A%2C%3B"},
+    }
+    for _, tc := range p_cases {
+        assert(PathEscape(tc.inp) == tc.out, "PathEscape mismatch")
+        match PathUnescape(tc.out) {
+            Ok(back) => {
+                assert(back == tc.inp, "PathUnescape round-trip")
+            }
+            Err(_) => {
+                assert(false, "PathUnescape unexpected err")
             }
         }
     }
@@ -109,17 +131,9 @@ func test_go_parse_and_roundtrip() {
         }
         Err(_) => { assert(false, "parse last @ err") }
     }
-    match Parse("http://[fe80::1%25eth0]:8080/a") {
-        Ok(u) => {
-            assert(u.Host == "fe80::1%25eth0" && u.Port == "8080" && u.Path == "/a", "parse ipv6 zone")
-        }
-        Err(_) => { assert(false, "parse ipv6 zone err") }
-    }
-
-    // Invalid URLs Go rejects
+    // Invalid URLs rejected by both Go and Aion
     bad_urls := []str{
         "http://host:badport/",
-        "http://host:99999/",
         "http://[::1",
         "http://example.com/\x7f",
         "http://example.com/\n",
@@ -136,6 +150,18 @@ func test_go_parse_and_roundtrip() {
             Err(_) => {}
         }
     }
+
+    // Aion differs from Go: port > 65535 is rejected, and IPv6 zone keeps %25 (docs/DIFFERENCES_FROM_GO.md)
+    match Parse("http://host:99999/") {
+        Ok(_) => { assert(false, "Aion rejects port > 65535") }
+        Err(_) => {}
+    }
+    match Parse("http://[fe80::1%25eth0]:8080/a") {
+        Ok(u) => {
+            assert(u.Host == "fe80::1%25eth0" && u.Port == "8080" && u.Path == "/a", "parse ipv6 zone")
+        }
+        Err(_) => { assert(false, "parse ipv6 zone err") }
+    }
 }
 
 func test_go_parse_and_encode_query() {
@@ -149,5 +175,15 @@ func test_go_parse_and_encode_query() {
     match ParseQuery("a=%zz") {
         Ok(_) => { assert(false, "ParseQuery should reject bad percent") }
         Err(_) => {}
+    }
+    // Go rejects raw ';' separator in ParseQuery
+    match ParseQuery("a=1;b=2") {
+        Ok(_) => { assert(false, "ParseQuery should reject semicolon") }
+        Err(_) => {}
+    }
+    // Aion differs from Go: Map[str, str] keeps last value for repeated key (docs/DIFFERENCES_FROM_GO.md)
+    match ParseQuery("a=1&a=2") {
+        Ok(m) => { assert(map_get(m, "a") == "2", "ParseQuery repeated key last wins") }
+        Err(_) => { assert(false, "ParseQuery repeated key err") }
     }
 }

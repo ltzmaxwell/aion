@@ -1,6 +1,6 @@
 package unicode
 
-// Ported from Go 1.26.5 src/unicode/{letter_test.go,digit_test.go,graphic_test.go}.
+// Adapted from Go 1.26.5 src/unicode/{letter_test.go,digit_test.go,graphic_test.go} (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
 
 type case_entry struct {
     upper bool

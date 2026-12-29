@@ -246,13 +246,17 @@ func Copy(dst Writer, src Reader) Result[i64, errors.Error] {
     return Result[i64, errors.Error].Ok(written)
 }
 
-// CopyN copies at most n bytes from src to dst.
+// CopyN copies n bytes from src to dst; returns EOF if src has fewer than n bytes.
 func CopyN(dst Writer, src Reader, n i64) Result[i64, errors.Error] {
     if n <= 0 {
         return Result[i64, errors.Error].Ok(0)
     }
     lim := NewLimitReader(src, n)
-    return Copy(dst, lim)
+    written := Copy(dst, lim)?
+    if written < n {
+        return Result[i64, errors.Error].Err(errors.EOF())
+    }
+    return Result[i64, errors.Error].Ok(written)
 }
 
 // WriteString writes the bytes of s to w.

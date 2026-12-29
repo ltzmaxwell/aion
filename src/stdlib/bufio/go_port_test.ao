@@ -1,6 +1,10 @@
 package bufio
 
-// Ported from Go 1.26.5 src/bufio/bufio_test.go and scan_test.go.
+import "std/bytes"
+import "std/errors"
+import "std/io"
+
+// Adapted from Go 1.26.5 src/bufio/{bufio,scan}_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
 
 func test_go_bufio_reader_peek_readbytes_readstring() {
     var rd = NewReaderSize(io.NewStringReader("alpha\nbeta\r\ngamma"), 16)
@@ -21,7 +25,7 @@ func test_go_bufio_reader_peek_readbytes_readstring() {
         Ok(s) => { assert(s == "beta\r\n", "ReadString 2") }
         Err(_) => { assert(false, "ReadString 2 err") }
     }
-    // Trailing line without delim returns data, then EOF on next call
+    // Aion differs from Go: final line without delim returns Ok then EOF on next call (docs/DIFFERENCES_FROM_GO.md)
     match rd.ReadString(u8('\n')) {
         Ok(s) => { assert(s == "gamma", "ReadString trailing") }
         Err(_) => { assert(false, "ReadString trailing err") }
@@ -31,7 +35,7 @@ func test_go_bufio_reader_peek_readbytes_readstring() {
         Err(e) => { assert(errors.IsEOF(e), "ReadString EOF code") }
     }
 
-    // Peek past EOF returns EOF error
+    // Aion differs from Go: Peek past EOF returns Err(EOF) without partial bytes (docs/DIFFERENCES_FROM_GO.md)
     var rd2 = NewReader(io.NewStringReader("hi"))
     match rd2.Peek(10) {
         Ok(_) => { assert(false, "Peek past EOF should fail") }
@@ -69,6 +73,13 @@ func test_go_bufio_scanner_lines_words_bytes() {
     // ScanLines empty input
     var sc_empty = NewScanner(io.NewStringReader(""))
     assert(!sc_empty.Scan(), "ScanLines empty")
+
+    // Go TestScanLineReturnButNoNewline & TestScanLineEmptyFinalLineCR
+    var sc_cr = NewScanner(io.NewStringReader("one\r"))
+    assert(sc_cr.Scan() && sc_cr.Text() == "one" && !sc_cr.Scan(), "ScanLines trailing lone CR")
+    var sc_ecr = NewScanner(io.NewStringReader("a\n\r"))
+    assert(sc_ecr.Scan() && sc_ecr.Text() == "a", "ScanLines empty final CR line 1")
+    assert(sc_ecr.Scan() && sc_ecr.Text() == "" && !sc_ecr.Scan(), "ScanLines empty final CR line 2")
 
     // ScanWords
     var scw = NewScanner(io.NewStringReader("  foo\tbar\n\rbaz  "))

@@ -1,6 +1,6 @@
 package bytes
 
-// Ported from Go 1.26.5 src/bytes/bytes_test.go, compare_test.go, and buffer_test.go.
+// Adapted from Go 1.26.5 src/bytes/bytes_test.go, compare_test.go, and buffer_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
 
 type b_idx_case struct {
     s str

@@ -1,6 +1,6 @@
 package slices
 
-// Ported from Go 1.26.5 src/slices/{slices,sort}_test.go and src/sort/search_test.go.
+// Adapted from Go 1.26.5 src/slices/{slices,sort}_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
 
 func cmp_i64(a i64, b i64) bool {
     return a < b
@@ -18,25 +18,49 @@ func cmp_str_lt(a str, b str) bool {
     return str_cmp(a, b) < 0
 }
 
+func assert_same_hist(a []i64, b []i64, lo i64, hi i64, label str) {
+    assert(len(a) == len(b), label + " len")
+    var v i64 = lo
+    for v <= hi {
+        var ca i64 = 0
+        var cb i64 = 0
+        for _, x := range a {
+            if x == v { ca++ }
+        }
+        for _, x := range b {
+            if x == v { cb++ }
+        }
+        assert(ca == cb, label + " permutation")
+        v++
+    }
+}
+
 func test_go_sort_by_and_is_sorted_by() {
     var ints []i64 = []i64{74, 59, 238, -784, 9845, 959, 905, 0, 0, 42, 7586, -5467984, 7586}
     SortBy[i64](mut ints, cmp_i64)
-    assert(IsSortedBy[i64](ints, cmp_i64), "SortBy ints")
-    assert(ints[0] == -5467984 && ints[len(ints) - 1] == 9845, "SortBy ints bounds")
+    want_ints := []i64{-5467984, -784, 0, 0, 42, 59, 74, 238, 905, 959, 7586, 7586, 9845}
+    assert(EqualBy[i64](ints, want_ints, eq_i64), "SortBy ints exact")
 
     var strs []str = []str{"", "Hello", "foo", "bar", "foo", "f00", "%*&^*&^&", "***"}
     SortBy[str](mut strs, cmp_str_lt)
-    assert(IsSortedBy[str](strs, cmp_str_lt), "SortBy strs")
+    want_strs := []str{"", "%*&^*&^&", "***", "Hello", "bar", "f00", "foo", "foo"}
+    assert(EqualBy[str](strs, want_strs, eq_str), "SortBy strs exact")
 
-    // Adversarial sawtooth / large input triggers quicksort + heapsort fallback
-    var big []i64 = make([]i64, 0)
+    // Large input + direct heapsort_by coverage with full permutation check
+    var orig []i64 = make([]i64, 0)
     var i i64 = 0
     for i < 200 {
-        push(mut big, (i * 73) % 41 - 20)
+        push(mut orig, (i * 73) % 41 - 20)
         i++
     }
+    var big []i64 = Clone[i64](orig)
     SortBy[i64](mut big, cmp_i64)
-    assert(IsSortedBy[i64](big, cmp_i64), "SortBy 200 ints")
+    assert(IsSortedBy[i64](big, cmp_i64), "SortBy 200 ints sorted")
+    assert_same_hist(orig, big, -20, 20, "SortBy 200")
+
+    var heap_xs []i64 = Clone[i64](orig)
+    heapsort_by[i64](mut heap_xs, 0, len(heap_xs) - 1, cmp_i64)
+    assert(EqualBy[i64](heap_xs, big, eq_i64), "heapsort_by matches SortBy")
 }
 
 func test_go_binary_search_by_duplicates() {

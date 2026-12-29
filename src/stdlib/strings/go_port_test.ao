@@ -1,6 +1,6 @@
 package strings
 
-// Ported from Go 1.26.5 src/strings/strings_test.go and compare_test.go.
+// Adapted from Go 1.26.5 src/strings/strings_test.go and compare_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
 
 type idx_case struct {
     s str

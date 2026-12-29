@@ -1,7 +1,7 @@
 # Differences from Go
 
 Aion looks like Go on purpose. Where it is spelled the same it should mean the same, or else be refused.
-This page lists the exceptions. `TestDifferencesFromGo` runs every example below on Go and on Aion.
+This page lists the exceptions. `TestDifferencesFromGo` runs every code example below on Go and on Aion.
 
 ## Same spelling, other result, no message
 
@@ -148,9 +148,18 @@ The same holds for an index: in `xs[i] += f()`, Aion reads `i` before the call, 
 | `^.$` on `"é"` | matches: `.` is one character | no match: `.` is one byte, and `é` has two |
 | `ReplaceAll("ab", "$2$1")` with `(a)(b)` | `"ba"`: `$1` is the text of the first group | `"$2$1"`: `$` means nothing, groups only group |
 
-### `std/strings.Repeat` and `std/bytes.Repeat` with a negative count return empty
+### Standard library differences
 
-Go panics on `strings.Repeat("ab", -1)` and `bytes.Repeat([]byte("ab"), -1)`. Aion clamps negative counts to 0 and returns `""` / empty `[]u8` (proven total via `repeat_count_clamp`).
+| Package and call | Go | Aion |
+| :--- | :--- | :--- |
+| `strings.Repeat("ab", -1)`, `bytes.Repeat(b, -1)` | panics | clamps negative count to `0` and returns `""` / empty `[]u8` |
+| `url.Parse("http://host:99999/")` | accepts any all-digit port | rejects ports above `65535` |
+| `url.Parse("http://[fe80::1%25eth0]:80/")` | decodes IPv6 zone (`fe80::1%eth0`) | keeps `%25` (`fe80::1%25eth0`) |
+| `url.ParseQuery("a=1&a=2")` | keeps all values; `Get("a")` returns `"1"` | returns `Map[str, str]`; last value wins (`"2"`) |
+| `strconv.Atoi` / `ParseInt` / `ParseFloat` overflow | returns clamped `MaxInt64`/`MinInt64`/`+Inf` with `ErrRange` | returns `(0, false)` / `(0.0, false)` |
+| `encoding/json` nesting limit and invalid UTF-8 | max depth `10000`; invalid UTF-8 replaced by U+FFFD | max depth `128`; invalid UTF-8 bytes preserved in strings |
+| `bufio.Reader.ReadString` at EOF without delimiter | returns `(line, io.EOF)` together | returns `Ok(line)`, then `Err(EOF)` on the next call |
+| `bufio.Reader.Peek(n)` past EOF | returns `(available, io.EOF)` | returns `Err(EOF)` without partial bytes |
 
 ## Same spelling, but the program stops
 

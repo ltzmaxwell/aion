@@ -1,6 +1,6 @@
 package regexp
 
-// Ported from Go 1.26.5 src/regexp/find_test.go and all_test.go
+// Adapted from Go 1.26.5 src/regexp/find_test.go and all_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
 // (non-conflicting cases per Decision #1: bytes, leftmost-longest, literal ReplaceAll).
 
 type find_case struct {

@@ -1,6 +1,6 @@
 package math
 
-// Ported from Go 1.26.5 src/math/all_test.go (special values, rounding, trig, frexp/ldexp).
+// Adapted from Go 1.26.5 src/math/all_test.go (special values, rounding, trig, frexp/ldexp) (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
 
 func near(a f64, b f64, tol f64) bool {
     if a == b {

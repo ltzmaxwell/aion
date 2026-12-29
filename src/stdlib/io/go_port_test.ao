@@ -1,6 +1,8 @@
 package io
 
-// Ported from Go 1.26.5 src/io/io_test.go and multi_test.go.
+import "std/errors"
+
+// Adapted from Go 1.26.5 src/io/{io,multi}_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
 
 type recording_writer struct {
     buf []u8
@@ -50,6 +52,12 @@ func test_go_io_copy_and_copyn() {
     match CopyN(dst3, src2, -5) {
         Ok(n) => { assert(n == 0 && dst3.Str() == "", "CopyN neg") }
         Err(_) => { assert(false, "CopyN neg err") }
+    }
+    // Go TestCopyNEOF: short source returns EOF error
+    dst_short := new_rec_writer()
+    match CopyN(dst_short, NewStringReader("abc"), 10) {
+        Ok(_) => { assert(false, "CopyN short should return EOF") }
+        Err(e) => { assert(errors.IsEOF(e) && dst_short.Str() == "abc", "CopyN short EOF") }
     }
 }
 

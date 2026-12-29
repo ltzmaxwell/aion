@@ -1,6 +1,6 @@
 package utf8
 
-// Ported from Go 1.26.5 src/unicode/utf8/utf8_test.go.
+// Adapted from Go 1.26.5 src/unicode/utf8/utf8_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
 
 type utf8_map struct {
     r i64

@@ -1,6 +1,6 @@
 package json
 
-// Ported from Go 1.26.5 src/encoding/json/scanner_test.go and decode_test.go (RFC 8259).
+// Adapted from Go 1.26.5 src/encoding/json/{scanner,decode}_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
 
 type valid_case struct {
     raw str
@@ -79,4 +79,24 @@ func test_go_json_parse_stringify_and_escapes() {
 
     // EscapeString control characters
     assert(EscapeString("\x00\x1f\b\f\n\r\t\"\\") == `"\u0000\u001f\b\f\n\r\t\"\\"`, "EscapeString controls")
+
+    // Aion differs from Go: max nesting depth is 128 (vs Go 10000) and invalid UTF-8 bytes are preserved (docs/DIFFERENCES_FROM_GO.md)
+    var ok_open str = ""
+    var ok_close str = ""
+    var d i64 = 0
+    for d < 128 {
+        ok_open = ok_open + "["
+        ok_close = ok_close + "]"
+        d++
+    }
+    assert(Valid(ok_open + ok_close), "depth 128 valid")
+    assert(!Valid("[" + ok_open + ok_close + "]"), "depth 129 rejected by Aion")
+    bad_utf8 := bytes_to_str([]u8{u8('"'), u8(0xFF), u8('"')})
+    match Parse(bad_utf8) {
+        Ok(v) => {
+            s, ok := v.AsStr()
+            assert(ok && len(s) == 1 && str_byte(s, 0) == 255, "Aion preserves invalid UTF-8 byte in JSON string")
+        }
+        Err(_) => { assert(false, "invalid UTF-8 JSON string parse") }
+    }
 }
