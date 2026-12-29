@@ -45,18 +45,22 @@ func (g *cgen) holdsRule(ty string) bool {
 				out = out || v.HasType && g.holdsRule(g.valTy(v.Type))
 			}
 		}
+	case "arr":
+		if n, et, ok := arrayValTyParts(ty); ok && n > 0 {
+			out = g.holdsRule(et)
+		}
 	}
 	g.deepRule[ty] = out
 	return out
 }
 
 func deepRuleFn(ty string) string {
-	return "aion_deep_" + mangleIdent(strings.Replace(ty, ":", "_", 1))
+	return "aion_deep_" + sanitizeCIdent(mangleIdent(ty))
 }
 
 // emitRuleFns writes the test functions; protos only declares them.
-func (g *cgen) emitRuleFns(out *bytes.Buffer, structs []*StructDecl, enums []*EnumDecl, protos bool) {
-	tys := make([]string, 0, len(structs)+len(enums))
+func (g *cgen) emitRuleFns(out *bytes.Buffer, structs []*StructDecl, enums []*EnumDecl, arrays []string, protos bool) {
+	tys := make([]string, 0, len(structs)+len(enums)+len(arrays))
 	for _, sd := range structs {
 		ty := "struct:" + sd.Name
 		tys = append(tys, ty)
@@ -72,6 +76,9 @@ func (g *cgen) emitRuleFns(out *bytes.Buffer, structs []*StructDecl, enums []*En
 	}
 	for _, ed := range enums {
 		tys = append(tys, "enum:"+ed.Name)
+	}
+	for _, at := range arrays {
+		tys = append(tys, at)
 	}
 	for _, ty := range tys {
 		if !g.holdsRule(ty) {
@@ -92,12 +99,14 @@ func (g *cgen) emitRuleFns(out *bytes.Buffer, structs []*StructDecl, enums []*En
 			if g.ruledStruct(ty) != nil {
 				fmt.Fprintf(out, "    if (!aion_rule_%s(_self)) return 0;\n", sd.Name)
 			}
-		} else if ed := g.enums[strings.TrimPrefix(ty, "enum:")]; ed != nil {
+		} else if ed := g.enums[strings.TrimPrefix(ty, "enum:")]; ed != nil && strings.HasPrefix(ty, "enum:") {
 			for i, v := range ed.Variants {
 				if v.HasType && g.holdsRule(g.valTy(v.Type)) {
 					fmt.Fprintf(out, "    if (_self->tag == %d) return %s(&_self->u.v_%s);\n", i, deepRuleFn(g.valTy(v.Type)), v.Name)
 				}
 			}
+		} else if n, et, ok := arrayValTyParts(ty); ok && n > 0 && g.holdsRule(et) {
+			fmt.Fprintf(out, "    for (int64_t _i = 0; _i < %d; _i++) { if (!%s(&_self->data[_i])) return 0; }\n", n, deepRuleFn(et))
 		}
 		out.WriteString("    return 1;\n}\n")
 	}
@@ -508,36 +517,6 @@ func (g *cgen) fromWide(c, want string) string {
 	}
 	return fmt.Sprintf("aion_wide_fit(%s, %s, %s)", c, lo, hi)
 }
-
-const wideRuntimeC = `
-static __attribute__((unused)) __int128 aion_wide_add(__int128 a, __int128 b) {
-    __int128 r;
-    if (AION_UNLIKELY(__builtin_add_overflow(a, b, &r))) aion_fail(AION_MSG_STRUCT_INV_TOO_LARGE);
-    return r;
-}
-static __attribute__((unused)) __int128 aion_wide_sub(__int128 a, __int128 b) {
-    __int128 r;
-    if (AION_UNLIKELY(__builtin_sub_overflow(a, b, &r))) aion_fail(AION_MSG_STRUCT_INV_TOO_LARGE);
-    return r;
-}
-static __attribute__((unused)) __int128 aion_wide_mul(__int128 a, __int128 b) {
-    __int128 r;
-    if (AION_UNLIKELY(__builtin_mul_overflow(a, b, &r))) aion_fail(AION_MSG_STRUCT_INV_TOO_LARGE);
-    return r;
-}
-static __attribute__((unused)) __int128 aion_wide_div(__int128 a, __int128 b) {
-    if (AION_UNLIKELY(b == 0)) aion_fail(AION_MSG_STRUCT_INV_DIV_ZERO);
-    return b == -1 ? aion_wide_sub(0, a) : a / b;
-}
-static __attribute__((unused)) __int128 aion_wide_mod(__int128 a, __int128 b) {
-    if (AION_UNLIKELY(b == 0)) aion_fail(AION_MSG_STRUCT_INV_DIV_ZERO);
-    return b == -1 ? 0 : a % b;
-}
-static __attribute__((unused)) __int128 aion_wide_fit(__int128 v, __int128 lo, __int128 hi) {
-    if (AION_UNLIKELY(v < lo || v > hi)) aion_fail(AION_MSG_STRUCT_INV_NARROW);
-    return v;
-}
-`
 
 // mutPlace is the address of a `mut` argument, with the structs around it.
 func (g *cgen) mutPlace(e Expr, onRef func(string, string, Expr) string) (addr, ty string, near []around, ok bool) {

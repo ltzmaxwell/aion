@@ -387,7 +387,7 @@ func (n *typeNamer) walk(v reflect.Value) {
 			x.TypeName = n.name(x.TypeName, x.Span, false)
 		}
 		n.walk(v.Elem())
-		if x, ok := p.(*CallExpr); ok && x.MakeType != nil && x.Callee != sliceLit {
+		if x, ok := p.(*CallExpr); ok && x.MakeType != nil && x.Callee != sliceLit && x.Callee != arrayLit && x.Callee != zeroBuiltin {
 			x.Callee = makeCallee(*x.MakeType)
 			n.done(&x.Callee)
 		}
@@ -398,6 +398,18 @@ func (n *typeNamer) walk(v reflect.Value) {
 	case reflect.Struct:
 		switch v.Interface().(type) {
 		case Span:
+			return
+		case TypeParamBound:
+			tb := v.Addr().Interface().(*TypeParamBound)
+			if n.done(tb) {
+				return
+			}
+			for i := range tb.Bounds {
+				if isBuiltinBound(tb.Bounds[i].Name) {
+					continue
+				}
+				tb.Bounds[i].Name = n.name(tb.Bounds[i].Name, tb.Bounds[i].Span, false)
+			}
 			return
 		case TypeRef:
 			t := v.Addr().Interface().(*TypeRef)

@@ -211,3 +211,27 @@ func test_memfs_and_composed_capabilities() {
         Err(_) => {}
     }
 }
+
+func test_send_cap_interfaces_across_threads() {
+    var clk ClockCap = FakeClockNew(500)
+    var rng RandCap = FakeRandNew(u64(17))
+    var out IOCap = FakeIONew()
+    var fsys FSCap = MemFSNew()
+    ch := make(Chan[ClockCap], 2)
+    _ = chan_send(ch, clk)
+    tid := thread_spawn(func() i64 {
+        c, ok := chan_recv(ch)
+        assert(ok, "recv ClockCap")
+        t0 := c.NowMs()
+        r := rng.Range(1, 10)
+        out.Println("thread=" + i64_to_str(r))
+        match WriteStr(fsys, "thr/out.txt", "ok") {
+            Ok(_) => {}
+            Err(_) => { assert(false, "WriteStr in thread failed") }
+        }
+        return t0 + r
+    })
+    got := thread_join(tid)
+    assert(got >= 501 && got < 510, "Send cap interfaces worked across thread_spawn and Chan")
+    assert(fsys.Exists("thr/out.txt"), "file written via Send FSCap visible")
+}

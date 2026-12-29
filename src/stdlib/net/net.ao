@@ -169,6 +169,21 @@ func (c mut Conn) WriteRaw(data []u8) io.WriteResult {
     return io.WriteResult{N: wn, Err: errors.OK()}
 }
 
+func (c Conn) Fd() i64 {
+    return c.fd
+}
+
+func (c mut Conn) SetNonBlocking(on bool) Result[Unit, errors.Error] {
+    if c.closed || c.fd < 0 {
+        return Result[Unit, errors.Error].Err(errors.Closed())
+    }
+    n := c.net_cap
+    if n.set_nonblocking(c.fd, on) < 0 {
+        return Result[Unit, errors.Error].Err(errors.Err("set_nonblocking failed"))
+    }
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
 func (c mut Conn) Close() Result[Unit, errors.Error] {
     if c.closed {
         return Result[Unit, errors.Error].Ok(Unit{})
@@ -218,6 +233,21 @@ func listener_from(n Net, fd i64) Result[Ref[Listener], errors.Error] {
 
 func (l Listener) BoundPort() i64 {
     return l.Port
+}
+
+func (l Listener) Fd() i64 {
+    return l.fd
+}
+
+func (l Listener) SetNonBlocking(on bool) Result[Unit, errors.Error] {
+    if l.closed || l.fd < 0 {
+        return Result[Unit, errors.Error].Err(errors.Closed())
+    }
+    n := l.net_cap
+    if n.set_nonblocking(l.fd, on) < 0 {
+        return Result[Unit, errors.Error].Err(errors.Err("set_nonblocking failed"))
+    }
+    return Result[Unit, errors.Error].Ok(Unit{})
 }
 
 func (l Listener) AcceptTimeout(timeout_ms i64) Result[Ref[Conn], errors.Error] {

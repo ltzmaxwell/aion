@@ -343,7 +343,9 @@ func isSliceLitLBrace(toks []fmtTok, i int, stack []byte) bool {
 		return true
 	}
 	for k := i - 2; k >= 0; k-- {
-		if toks[k].Raw != "[" || toks[k+1].Raw != "]" || skipFmtType(toks, k) != i {
+		isSliceHead := toks[k].Raw == "[" && toks[k+1].Raw == "]"
+		isArrayHead := toks[k].Raw == "[" && k+2 < len(toks) && (toks[k+1].Kind == fTokNumber || toks[k+1].Kind == fTokIdent) && toks[k+2].Raw == "]"
+		if (!isSliceHead && !isArrayHead) || skipFmtType(toks, k) != i {
 			continue
 		}
 		if k == 0 {
@@ -375,8 +377,14 @@ func skipFmtType(toks []fmtTok, i int) int {
 		}
 		return i
 	}
-	for i+1 < len(toks) && toks[i].Raw == "[" && toks[i+1].Raw == "]" {
-		i += 2
+	for i < len(toks) && toks[i].Raw == "[" {
+		if i+1 < len(toks) && toks[i+1].Raw == "]" {
+			i += 2
+		} else if i+2 < len(toks) && (toks[i+1].Kind == fTokNumber || toks[i+1].Kind == fTokIdent) && toks[i+2].Raw == "]" {
+			i += 3
+		} else {
+			break
+		}
 	}
 	if i < len(toks) && toks[i].Raw == "scoped" {
 		i++
@@ -525,10 +533,25 @@ func shouldSpaceBetween(lineToks []fmtTok, pi, ci int, braceDepth int, stack []b
 		return false
 	}
 
-	// Colon spacing: `s[lo:hi]` has no space after `:`, except `[D: dim]`; struct field `a: 1` has space after `:`.
+	// Colon spacing: `s[lo:hi]` has no space after `:`, except `[D: dim]` and declaration type bounds `[T: Bound]`;
+	// struct field `a: 1` has space after `:`.
 	if p.Raw == ":" {
 		if len(stack) > 0 && stack[len(stack)-1] == '[' {
-			return c.Kind == fTokIdent && c.Raw == "dim"
+			if c.Kind == fTokIdent && c.Raw == "dim" {
+				return true
+			}
+			// Inside a declaration header `func`/`fn`/`type`/`enum` before any `(` or `{`, `[T: Bound]` gets a space.
+			hasDeclKw := false
+			for k := 0; k < pi; k++ {
+				if lineToks[k].Raw == "(" || lineToks[k].Raw == "{" {
+					hasDeclKw = false
+					break
+				}
+				if lineToks[k].Kind == fTokIdent && (lineToks[k].Raw == "func" || lineToks[k].Raw == "fn" || lineToks[k].Raw == "type" || lineToks[k].Raw == "enum") {
+					hasDeclKw = true
+				}
+			}
+			return hasDeclKw
 		}
 		return true
 	}

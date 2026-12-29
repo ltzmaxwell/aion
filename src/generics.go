@@ -13,7 +13,12 @@ import (
 // Zero-GC, zero-boxing: every concrete instantiation becomes a regular concrete AST decl
 // before checker.go, prover.go, and codegen_c.go run.
 
-const maxMonoInstances = 128
+const (
+	maxMonoInstances = 128
+	maxMonoDepth     = 64
+	maxMonoTotal     = 4096
+	maxMonoNameLen   = 2048
+)
 
 type monomorphizer struct {
 	file            *File
@@ -27,12 +32,17 @@ type monomorphizer struct {
 	concreteEnums   map[string]*EnumDecl
 	concreteFuncs   map[string]*FnDecl
 
-	helpers   map[string]string // file, package and purpose -> name of the made function
-	instCount map[string]int    // templateName -> instantiation count
-	queue     []*FnDecl         // newly instantiated concrete functions to rewrite
-	err       *Diagnostic
-	curFile   string // file and package of the function being rewritten
-	curPkg    string
+	helpers    map[string]string // file, package and purpose -> name of the made function
+	instCount  map[string]int    // templateName -> instantiation count
+	totalInst  int               // total generic instantiations across the whole unit
+	fnDepth    map[*FnDecl]int   // instantiated function -> recursion depth
+	instDepth  int               // current nested instantiation call-stack depth
+	curFnDepth int               // depth of the function currently being rewritten
+	curOwnerFn string            // name of the function currently being rewritten
+	queue      []*FnDecl         // newly instantiated concrete functions to rewrite
+	err        *Diagnostic
+	curFile    string // file and package of the function being rewritten
+	curPkg     string
 }
 
 func declName(fn *FnDecl) string {
@@ -171,6 +181,7 @@ func monomorphizeFile(f *File) *Diagnostic {
 	if d := checkDuplicateDecls(f); d != nil {
 		return d
 	}
+	f.monoBounds = nil
 	m := &monomorphizer{
 		file:            f,
 		structTemplates: map[string]*StructDecl{},
@@ -182,6 +193,7 @@ func monomorphizeFile(f *File) *Diagnostic {
 		concreteEnums:   map[string]*EnumDecl{},
 		concreteFuncs:   map[string]*FnDecl{},
 		instCount:       map[string]int{},
+		fnDepth:         map[*FnDecl]int{},
 		helpers:         map[string]string{},
 	}
 
@@ -244,6 +256,7 @@ func monomorphizeFile(f *File) *Diagnostic {
 		if len(sd.TypeParams) > 0 {
 			continue
 		}
+		m.curFile, m.curPkg = sd.File, sd.Pkg
 		for i := range sd.Fields {
 			sd.Fields[i].Type = m.rewriteType(sd.Fields[i].Type, nil)
 		}
@@ -252,6 +265,7 @@ func monomorphizeFile(f *File) *Diagnostic {
 		if len(ed.TypeParams) > 0 {
 			continue
 		}
+		m.curFile, m.curPkg = ed.File, ed.Pkg
 		for i := range ed.Variants {
 			if ed.Variants[i].HasType {
 				ed.Variants[i].Type = m.rewriteType(ed.Variants[i].Type, nil)
@@ -259,6 +273,7 @@ func monomorphizeFile(f *File) *Diagnostic {
 		}
 	}
 	for _, id := range f.Interfaces {
+		m.curFile, m.curPkg = id.File, id.Pkg
 		for i := range id.Methods {
 			for j := range id.Methods[i].Params {
 				id.Methods[i].Params[j].Type = m.rewriteType(id.Methods[i].Params[j].Type, nil)
@@ -275,6 +290,8 @@ func monomorphizeFile(f *File) *Diagnostic {
 		if len(fn.TypeParams) > 0 {
 			continue
 		}
+		m.curFnDepth = 0
+		m.curOwnerFn = fn.Name
 		m.rewriteFn(fn, nil)
 		if m.err != nil {
 			return m.err
@@ -285,6 +302,8 @@ func monomorphizeFile(f *File) *Diagnostic {
 	for len(m.queue) > 0 {
 		fn := m.queue[0]
 		m.queue = m.queue[1:]
+		m.curFnDepth = m.fnDepth[fn]
+		m.curOwnerFn = fn.Name
 		m.rewriteFn(fn, nil)
 		if m.err != nil {
 			return m.err
@@ -372,6 +391,11 @@ func mangleTypeRef(tr TypeRef) string {
 			return "Slice_" + mangleTypeRef(*tr.Inner[0])
 		}
 		return "Slice_" + strings.ReplaceAll(tr.DType, ":", "_")
+	case "Array":
+		if len(tr.Inner) == 1 {
+			return fmt.Sprintf("Arr_%d_%s", tr.ArrayLen, mangleTypeRef(*tr.Inner[0]))
+		}
+		return "Arr_" + strings.ReplaceAll(tr.DType, ":", "_")
 	case "Ref":
 		if len(tr.Inner) == 1 {
 			return "Ref_" + mangleTypeRef(*tr.Inner[0])
@@ -472,6 +496,14 @@ func parseContainerElemKey(key string, sp Span) TypeRef {
 	case strings.HasPrefix(key, "Slice:"):
 		inner := parseContainerElemKey(strings.TrimPrefix(key, "Slice:"), sp)
 		return TypeRef{Name: "Slice", DType: containerElemKey(inner), Inner: []*TypeRef{&inner}, Span: sp}
+	case strings.HasPrefix(key, "Array:"):
+		rest := strings.TrimPrefix(key, "Array:")
+		if n, ek, ok := parseArrayDType(rest); ok {
+			inner := parseContainerElemKey(ek, sp)
+			arr := TypeRef{Name: "Array", ArrayLen: n, Inner: []*TypeRef{&inner}, Span: sp}
+			arr.DType = innerKey(arr)
+			return arr
+		}
 	case strings.HasPrefix(key, "Chan:"):
 		inner := parseContainerElemKey(strings.TrimPrefix(key, "Chan:"), sp)
 		return TypeRef{Name: "Chan", DType: containerElemKey(inner), Inner: []*TypeRef{&inner}, Span: sp}
@@ -510,6 +542,27 @@ func (m *monomorphizer) rewriteType(tr TypeRef, env map[string]TypeRef) TypeRef 
 		}
 		elemCopy := elem
 		return TypeRef{Name: "Slice", DType: containerElemKey(elem), Inner: []*TypeRef{&elemCopy}, Span: tr.Span}
+	case "Array":
+		var elem TypeRef
+		arrLen := tr.ArrayLen
+		arrLenName := tr.ArrayLenName
+		if arrLenName != "" && env != nil {
+			if rep, ok := env[arrLenName]; ok && strings.HasPrefix(rep.Name, "#const:") {
+				if v, err := strconv.ParseInt(strings.TrimPrefix(rep.Name, "#const:"), 10, 64); err == nil && v >= 0 {
+					arrLen = v
+					arrLenName = ""
+				}
+			}
+		}
+		if len(tr.Inner) == 1 {
+			elem = m.rewriteType(*tr.Inner[0], env)
+		} else if _, ek, ok := arrayDTypeParts(tr.DType); ok {
+			elem = m.rewriteType(parseContainerElemKey(ek, tr.Span), env)
+		}
+		elemCopy := elem
+		out := TypeRef{Name: "Array", ArrayLen: arrLen, ArrayLenName: arrLenName, Inner: []*TypeRef{&elemCopy}, Span: tr.Span}
+		out.DType = innerKey(out)
+		return out
 	case "Ref":
 		var elem TypeRef
 		if len(tr.Inner) == 1 {
@@ -591,7 +644,66 @@ func (m *monomorphizer) rewriteType(tr TypeRef, env map[string]TypeRef) TypeRef 
 	return tr
 }
 
+func (m *monomorphizer) recordBounds(tmplName string, tparams []string, tbounds []TypeParamBound, args []TypeRef, sp Span) {
+	if len(tbounds) == 0 {
+		return
+	}
+	idx := make(map[string]int, len(tparams))
+	for i, tp := range tparams {
+		idx[tp] = i
+	}
+	f := m.curFile
+	if f == "" {
+		f = m.file.Path
+	}
+	for _, tb := range tbounds {
+		pos, ok := idx[tb.Param]
+		if !ok || pos >= len(args) {
+			continue
+		}
+		m.file.monoBounds = append(m.file.monoBounds, monoBoundCheck{
+			TemplateName: tmplName,
+			TypeParam:    tb.Param,
+			Concrete:     args[pos],
+			Bounds:       tb.Bounds,
+			OwnerFn:      m.curOwnerFn,
+			Span:         sp,
+			File:         f,
+			Pkg:          m.curPkg,
+		})
+	}
+}
+
+func (m *monomorphizer) checkMonoLimits(kind, tmplName, cname string, sp Span) (int, bool) {
+	nextDepth := m.curFnDepth + m.instDepth + 1
+	if nextDepth > maxMonoDepth {
+		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic monomorphization recursion depth limit (%d) exceeded for %q", maxMonoDepth, tmplName))
+		return nextDepth, false
+	}
+	if len(cname) > maxMonoNameLen {
+		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic instantiated type size limit (%d bytes) exceeded for %q", maxMonoNameLen, tmplName))
+		return nextDepth, false
+	}
+	m.totalInst++
+	if m.totalInst > maxMonoTotal {
+		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("total generic instantiation budget (%d) exceeded at %q", maxMonoTotal, tmplName))
+		return nextDepth, false
+	}
+	if kind != "" {
+		key := kind + ":" + tmplName
+		m.instCount[key]++
+		if m.instCount[key] > maxMonoInstances {
+			m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic instantiation limit exceeded for %q", tmplName))
+			return nextDepth, false
+		}
+	}
+	return nextDepth, true
+}
+
 func (m *monomorphizer) instantiateStruct(tmpl *StructDecl, args []TypeRef, sp Span) string {
+	if m.err != nil {
+		return tmpl.Name
+	}
 	if len(args) != len(tmpl.TypeParams) {
 		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic struct %q expects %d type arg(s), got %d", tmpl.Name, len(tmpl.TypeParams), len(args)))
 		return tmpl.Name
@@ -601,11 +713,12 @@ func (m *monomorphizer) instantiateStruct(tmpl *StructDecl, args []TypeRef, sp S
 	if _, exists := m.concreteStructs[cname]; exists {
 		return cname
 	}
-	m.instCount["struct:"+tmpl.Name]++
-	if m.instCount["struct:"+tmpl.Name] > maxMonoInstances {
-		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic instantiation limit exceeded for %q", tmpl.Name))
+	if _, ok := m.checkMonoLimits("struct", tmpl.Name, cname, sp); !ok {
 		return cname
 	}
+	m.instDepth++
+	defer func() { m.instDepth-- }()
+	m.recordBounds(tmpl.Name, tmpl.TypeParams, tmpl.TypeParamBounds, args, sp)
 	env := make(map[string]TypeRef, len(tmpl.TypeParams))
 	for i, tp := range tmpl.TypeParams {
 		env[tp] = args[i]
@@ -701,6 +814,9 @@ func storeCopyText(cname, name string, args []TypeRef) {
 }
 
 func (m *monomorphizer) instantiateMethod(tmpl *FnDecl, concreteStruct string, env map[string]TypeRef, sp Span) string {
+	if m.err != nil {
+		return tmpl.Name
+	}
 	dot := strings.LastIndexByte(tmpl.Name, '.')
 	methName := tmpl.Name
 	if dot >= 0 {
@@ -714,14 +830,22 @@ func (m *monomorphizer) instantiateMethod(tmpl *FnDecl, concreteStruct string, e
 	if _, exists := m.concreteFuncs[cname]; exists {
 		return cname
 	}
+	nextDepth, ok := m.checkMonoLimits("", tmpl.Name, cname, sp)
+	if !ok {
+		return cname
+	}
 	inst := m.cloneAndSubstFn(tmpl, cname, env)
 	m.concreteFuncs[cname] = inst
+	m.fnDepth[inst] = nextDepth
 	m.file.Funcs = append(m.file.Funcs, inst)
 	m.queue = append(m.queue, inst)
 	return cname
 }
 
 func (m *monomorphizer) instantiateEnum(tmpl *EnumDecl, args []TypeRef, sp Span) string {
+	if m.err != nil {
+		return tmpl.Name
+	}
 	if len(args) != len(tmpl.TypeParams) {
 		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic enum %q expects %d type arg(s), got %d", tmpl.Name, len(tmpl.TypeParams), len(args)))
 		return tmpl.Name
@@ -731,11 +855,12 @@ func (m *monomorphizer) instantiateEnum(tmpl *EnumDecl, args []TypeRef, sp Span)
 	if _, exists := m.concreteEnums[cname]; exists {
 		return cname
 	}
-	m.instCount["enum:"+tmpl.Name]++
-	if m.instCount["enum:"+tmpl.Name] > maxMonoInstances {
-		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic instantiation limit exceeded for %q", tmpl.Name))
+	if _, ok := m.checkMonoLimits("enum", tmpl.Name, cname, sp); !ok {
 		return cname
 	}
+	m.instDepth++
+	defer func() { m.instDepth-- }()
+	m.recordBounds(tmpl.Name, tmpl.TypeParams, tmpl.TypeParamBounds, args, sp)
 	env := make(map[string]TypeRef, len(tmpl.TypeParams))
 	for i, tp := range tmpl.TypeParams {
 		env[tp] = args[i]
@@ -774,6 +899,9 @@ func (m *monomorphizer) instantiateEnum(tmpl *EnumDecl, args []TypeRef, sp Span)
 }
 
 func (m *monomorphizer) instantiateFn(tmpl *FnDecl, args []TypeRef, sp Span) string {
+	if m.err != nil {
+		return tmpl.Name
+	}
 	if len(args) != len(tmpl.TypeParams) {
 		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic function %q expects %d type arg(s), got %d", tmpl.Name, len(tmpl.TypeParams), len(args)))
 		return tmpl.Name
@@ -783,18 +911,21 @@ func (m *monomorphizer) instantiateFn(tmpl *FnDecl, args []TypeRef, sp Span) str
 	if _, exists := m.concreteFuncs[cname]; exists {
 		return cname
 	}
-	storeCopyText(cname, tmpl.Name, args)
-	m.instCount["fn:"+tmpl.Name]++
-	if m.instCount["fn:"+tmpl.Name] > maxMonoInstances {
-		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic instantiation limit exceeded for %q", tmpl.Name))
+	nextDepth, ok := m.checkMonoLimits("fn", tmpl.Name, cname, sp)
+	if !ok {
 		return cname
 	}
+	m.instDepth++
+	defer func() { m.instDepth-- }()
+	m.recordBounds(tmpl.Name, tmpl.TypeParams, tmpl.TypeParamBounds, args, sp)
+	storeCopyText(cname, tmpl.Name, args)
 	env := make(map[string]TypeRef, len(tmpl.TypeParams))
 	for i, tp := range tmpl.TypeParams {
 		env[tp] = args[i]
 	}
 	inst := m.cloneAndSubstFn(tmpl, cname, env)
 	m.concreteFuncs[cname] = inst
+	m.fnDepth[inst] = nextDepth
 	m.file.Funcs = append(m.file.Funcs, inst)
 	m.queue = append(m.queue, inst)
 	return cname
@@ -1088,7 +1219,7 @@ func (m *monomorphizer) rewriteExpr(e Expr, env map[string]TypeRef, vars map[str
 		if ex.MakeType != nil {
 			mt := m.rewriteType(*ex.MakeType, env)
 			ex.MakeType = &mt
-			if ex.Callee != sliceLit {
+			if ex.Callee != sliceLit && ex.Callee != arrayLit && ex.Callee != zeroBuiltin {
 				ex.Callee = makeCallee(mt)
 			}
 		}
@@ -1127,7 +1258,7 @@ func (m *monomorphizer) rewriteExpr(e Expr, env map[string]TypeRef, vars map[str
 			}
 		}
 		// 4. Generic function call (explicit `[T, ...]` or inferred from args!)
-		if tmpl, ok := m.fnTemplates[ex.Callee]; ok {
+		if tmpl, ok := m.fnTemplates[ex.Callee]; ok && !(ex.Callee == "zero" && tmpl.Pkg != m.curPkg) {
 			var targs []TypeRef
 			if len(ex.TypeArgs) > 0 {
 				targs = make([]TypeRef, len(ex.TypeArgs))
@@ -1146,8 +1277,20 @@ func (m *monomorphizer) rewriteExpr(e Expr, env map[string]TypeRef, vars map[str
 			ex.TypeArgs = nil
 			return ex
 		}
-		// 5. Reading a generic struct from JSON: `G_from_json[i64](raw)`
+		// 4b. Safe generic zero-value builtin: `zero[T]()` (shadowed only by a generic `func zero[T]` or local var)
 		_, local := vars[ex.Callee]
+		if ex.Callee == "zero" && len(ex.TypeArgs) > 0 && !local {
+			if len(ex.TypeArgs) != 1 || len(ex.Args) != 0 {
+				m.fail(ex.Span, "E200_TYPE_ERROR", fmt.Sprintf("zero[T]() expects 1 type argument and 0 value arguments, got %d type arg(s) and %d value arg(s)", len(ex.TypeArgs), len(ex.Args)))
+				return ex
+			}
+			mt := m.rewriteType(ex.TypeArgs[0], env)
+			ex.Callee = zeroBuiltin
+			ex.MakeType = &mt
+			ex.TypeArgs = nil
+			return ex
+		}
+		// 5. Reading a generic struct from JSON: `G_from_json[i64](raw)`
 		if sd := m.jsonReaders[ex.Callee]; sd != nil && !local && m.concreteFuncs[ex.Callee] == nil {
 			if len(ex.TypeArgs) == 0 {
 				m.fail(ex.Span, "E200_TYPE_ERROR", fmt.Sprintf("%q needs the type to read; write %s[%s](...) with real types", ex.Callee, ex.Callee, strings.Join(sd.TypeParams, ", ")))
@@ -1288,7 +1431,7 @@ func (m *monomorphizer) resolvePostfix(ex *CallExpr, vars map[string]TypeRef) {
 		}
 		synth(name, ret, nil, ty.FnContracts, call)
 	case ".[:]":
-		if ty.Name != "Slice" && ty.Name != "str" {
+		if ty.Name != "Slice" && ty.Name != "str" && ty.Name != "Array" {
 			m.fail(ex.Span, "E200_TYPE_ERROR", fmt.Sprintf("cannot slice a value of type %s", formatTypeRefShort(ty)))
 			return
 		}
@@ -1299,7 +1442,18 @@ func (m *monomorphizer) resolvePostfix(ex *CallExpr, vars map[string]TypeRef) {
 			sl.Hi = arg(ModeValue, "hi", i64).Expr
 			name = "slice__" + mangleTypeRef(ty)
 		}
-		synth(name, ty, nil, nil, sl)
+		retTy := ty
+		if ty.Name == "Array" {
+			var elem TypeRef
+			if len(ty.Inner) == 1 && ty.Inner[0] != nil {
+				elem = *ty.Inner[0]
+			} else if _, ek, ok := arrayDTypeParts(ty.DType); ok {
+				elem = parseContainerElemKey(ek, ex.Span)
+			}
+			ec := elem
+			retTy = TypeRef{Name: "Slice", DType: containerElemKey(elem), Inner: []*TypeRef{&ec}, Span: ex.Span}
+		}
+		synth(name, retTy, nil, nil, sl)
 	default:
 		meth := op[1:]
 		if fn := m.methodOf(ty, meth); fn != nil && len(fn.Params) > 0 {
@@ -1373,6 +1527,28 @@ func (m *monomorphizer) unifyType(pat, actual TypeRef, tpSet map[string]bool, in
 	if pat.Name == "Slice" && actual.Name == "Slice" {
 		pe := sliceElemRef(pat)
 		ae := sliceElemRef(actual)
+		m.unifyType(pe, ae, tpSet, inferred)
+		return
+	}
+	if pat.Name == "Array" && actual.Name == "Array" {
+		if pat.ArrayLenName != "" && tpSet[pat.ArrayLenName] {
+			if _, exists := inferred[pat.ArrayLenName]; !exists {
+				inferred[pat.ArrayLenName] = TypeRef{Name: "#const:" + strconv.FormatInt(actual.ArrayLen, 10), Span: actual.Span}
+			}
+		} else if pat.ArrayLen != actual.ArrayLen {
+			return
+		}
+		var pe, ae TypeRef
+		if len(pat.Inner) == 1 && pat.Inner[0] != nil {
+			pe = *pat.Inner[0]
+		} else if _, ek, ok := arrayDTypeParts(pat.DType); ok {
+			pe = parseContainerElemKey(ek, pat.Span)
+		}
+		if len(actual.Inner) == 1 && actual.Inner[0] != nil {
+			ae = *actual.Inner[0]
+		} else if _, ek, ok := arrayDTypeParts(actual.DType); ok {
+			ae = parseContainerElemKey(ek, actual.Span)
+		}
 		m.unifyType(pe, ae, tpSet, inferred)
 		return
 	}
@@ -1627,6 +1803,14 @@ func (m *monomorphizer) inferExprType(e Expr, vars map[string]TypeRef) (TypeRef,
 		if ok && baseTy.Name == "Slice" {
 			return sliceElemRef(baseTy), true
 		}
+		if ok && baseTy.Name == "Array" {
+			if len(baseTy.Inner) == 1 && baseTy.Inner[0] != nil {
+				return *baseTy.Inner[0], true
+			}
+			if _, ek, has := arrayDTypeParts(baseTy.DType); has {
+				return parseContainerElemKey(ek, ex.Span), true
+			}
+		}
 		if ok && baseTy.Name == "str" {
 			return TypeRef{Name: "i64"}, true
 		}
@@ -1634,6 +1818,13 @@ func (m *monomorphizer) inferExprType(e Expr, vars map[string]TypeRef) (TypeRef,
 	case *CallExpr:
 		if ex.MakeType != nil {
 			return *ex.MakeType, true
+		}
+		if ex.Callee == "zero" && len(ex.TypeArgs) == 1 && len(ex.Args) == 0 {
+			_, local := vars["zero"]
+			tmpl, hasTmpl := m.fnTemplates["zero"]
+			if !local && (!hasTmpl || tmpl.Pkg != m.curPkg) {
+				return m.rewriteType(ex.TypeArgs[0], nil), true
+			}
 		}
 		if strings.HasPrefix(ex.Callee, "make_slice_") {
 			dt := strings.TrimPrefix(ex.Callee, "make_slice_")

@@ -1,0 +1,205 @@
+package net
+
+import "std/errors"
+
+// OS Event Poller (kqueue on macOS/BSD, epoll on Linux) and opt-in non-blocking helpers.
+// Gated by the non-forgeable `Net` capability ticket; every delivered socket handle is
+// generation-revalidated by the runtime against the socket handle table so closed or
+// recycled OS fds never emit stale events.
+
+const (
+    POLL_READ  = 1
+    POLL_WRITE = 2
+    POLL_ERR   = 4
+    POLL_WAKE  = 8
+)
+
+type PollEvent struct {
+    Fd     i64
+    Events i64
+}
+
+type TryReadResult struct {
+    Data       []u8
+    WouldBlock bool
+    EOF        bool
+    Err        errors.Error
+}
+
+type TryWriteResult struct {
+    N          i64
+    WouldBlock bool
+    Err        errors.Error
+}
+
+// Poller is a Send-safe handle to a kernel event queue (`kqueue` / `epoll`).
+// Another thread may safely call `Wake()` while an event loop thread blocks in `Wait(...)`.
+type Poller struct {
+    net_cap Net
+    pfd     i64
+    closed  Mutex[bool]
+}
+
+func PollerNew(n Net) Result[Poller, errors.Error] {
+    var pfd i64 = n.poller_new()
+    if pfd <= 0 {
+        return Result[Poller, errors.Error].Err(errors.Err("poller_new failed"))
+    }
+    return Result[Poller, errors.Error].Ok(Poller{
+        net_cap: n,
+        pfd:     pfd,
+        closed:  make(Mutex[bool], false),
+    })
+}
+
+func (p Poller) Add(fd i64, events i64) Result[Unit, errors.Error] {
+    n := p.net_cap
+    pfd := p.pfd
+    var rc i64 = -2
+    with mut c := p.closed {
+        if !c {
+            rc = n.poller_add(pfd, fd, events)
+        }
+    }
+    if rc == -2 {
+        return Result[Unit, errors.Error].Err(errors.Closed())
+    }
+    if rc < 0 {
+        return Result[Unit, errors.Error].Err(errors.Err("poller add failed"))
+    }
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
+func (p Poller) Mod(fd i64, events i64) Result[Unit, errors.Error] {
+    n := p.net_cap
+    pfd := p.pfd
+    var rc i64 = -2
+    with mut c := p.closed {
+        if !c {
+            rc = n.poller_mod(pfd, fd, events)
+        }
+    }
+    if rc == -2 {
+        return Result[Unit, errors.Error].Err(errors.Closed())
+    }
+    if rc < 0 {
+        return Result[Unit, errors.Error].Err(errors.Err("poller mod failed"))
+    }
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
+func (p Poller) Del(fd i64) Result[Unit, errors.Error] {
+    n := p.net_cap
+    pfd := p.pfd
+    var rc i64 = -2
+    with mut c := p.closed {
+        if !c {
+            rc = n.poller_del(pfd, fd)
+        }
+    }
+    if rc == -2 {
+        return Result[Unit, errors.Error].Err(errors.Closed())
+    }
+    if rc < 0 {
+        return Result[Unit, errors.Error].Err(errors.Err("poller del failed"))
+    }
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
+func (p Poller) Wait(max_events i64, timeout_ms i64) Result[[]PollEvent, errors.Error] {
+    if mutex_get(p.closed) {
+        return Result[[]PollEvent, errors.Error].Err(errors.Closed())
+    }
+    var cap_ev i64 = max_events
+    if cap_ev <= 0 {
+        cap_ev = 1
+    }
+    n := p.net_cap
+    raw := n.poller_wait(p.pfd, cap_ev, timeout_ms)
+    if mutex_get(p.closed) {
+        return Result[[]PollEvent, errors.Error].Err(errors.Closed())
+    }
+    var out []PollEvent = make([]PollEvent, 0)
+    var n_raw i64 = len(raw)
+    if n_raw >= 2 {
+        var limit i64 = n_raw - 1
+        var i i64 = 0
+        for i < limit
+            invariant i >= 0 && i <= n_raw
+        {
+            push(mut out, PollEvent{Fd: raw[i], Events: raw[i + 1]})
+            i = i + 2
+        }
+    }
+    return Result[[]PollEvent, errors.Error].Ok(out)
+}
+
+func (p Poller) Wake() Result[Unit, errors.Error] {
+    n := p.net_cap
+    pfd := p.pfd
+    var rc i64 = -2
+    with mut c := p.closed {
+        if !c {
+            rc = n.poller_wake(pfd)
+        }
+    }
+    if rc == -2 {
+        return Result[Unit, errors.Error].Err(errors.Closed())
+    }
+    if rc < 0 {
+        return Result[Unit, errors.Error].Err(errors.Err("poller wake failed"))
+    }
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
+func (p Poller) Close() Result[Unit, errors.Error] {
+    n := p.net_cap
+    pfd := p.pfd
+    with mut c := p.closed {
+        if !c {
+            c = true
+            _ = n.poller_close(pfd)
+        }
+    }
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
+// SocketPair creates a connected full-duplex pair of stream socket handles `[fd0, fd1]`.
+func SocketPair(n Net) Result[[]i64, errors.Error] {
+    fds := n.socketpair()
+    if len(fds) != 2 {
+        return Result[[]i64, errors.Error].Err(errors.Err("socketpair failed"))
+    }
+    return Result[[]i64, errors.Error].Ok(fds)
+}
+
+// TryReadFd performs a single non-blocking read on `fd` (which should have `set_nonblocking(fd, true)`).
+func TryReadFd(n Net, fd i64, max_bytes i64) TryReadResult {
+    raw := n.try_read(fd, max_bytes)
+    if len(raw) == 0 {
+        return TryReadResult{Data: make([]u8, 0), WouldBlock: false, EOF: false, Err: errors.Err("try_read failed")}
+    }
+    tag := raw[0]
+    if tag == u8(0) {
+        return TryReadResult{Data: make([]u8, 0), WouldBlock: false, EOF: true, Err: errors.EOF()}
+    }
+    if tag == u8(1) {
+        return TryReadResult{Data: make([]u8, 0), WouldBlock: true, EOF: false, Err: errors.OK()}
+    }
+    if len(raw) == 1 {
+        return TryReadResult{Data: make([]u8, 0), WouldBlock: false, EOF: false, Err: errors.OK()}
+    }
+    return TryReadResult{Data: raw[1:len(raw)], WouldBlock: false, EOF: false, Err: errors.OK()}
+}
+
+// TryWriteFd performs a single non-blocking write on `fd`.
+func TryWriteFd(n Net, fd i64, data []u8) TryWriteResult {
+    var wn i64 = n.try_write_bytes(fd, data)
+    if wn == -2 {
+        return TryWriteResult{N: 0, WouldBlock: true, Err: errors.OK()}
+    }
+    if wn < 0 {
+        return TryWriteResult{N: 0, WouldBlock: false, Err: errors.Err("try_write failed")}
+    }
+    return TryWriteResult{N: wn, WouldBlock: false, Err: errors.OK()}
+}

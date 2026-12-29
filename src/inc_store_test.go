@@ -208,35 +208,34 @@ func test_mul() {
 		}
 	}
 
-	prevDev := devBuildFlag
-	devBuildFlag = true
-	defer func() { devBuildFlag = prevDev }()
+	trCfg := defaultTestRunConfig()
+	trCfg.Compiler.DevBuild = true
 
 	testFiles := []string{filepath.Join(pkgDir, "ops_test.ao")}
 
 	// Run 1: cold -> both tests run.
 	writePkg("return a + b")
-	r1 := runSingleTestGroup(testFiles, nil, nil, "", nil, nil)
+	r1 := runSingleTestGroup(testFiles, nil, nil, "", nil, nil, trCfg)
 	if r1.failed || r1.ranTests != 2 || r1.cachedTests != 0 {
 		t.Fatalf("run 1 unexpected: %+v", r1)
 	}
 
 	// Run 2: unchanged -> both cached, 0 ran!
-	r2 := runSingleTestGroup(testFiles, nil, nil, "", nil, nil)
+	r2 := runSingleTestGroup(testFiles, nil, nil, "", nil, nil, trCfg)
 	if r2.failed || r2.ranTests != 0 || r2.cachedTests != 2 {
 		t.Fatalf("run 2 unexpected: %+v", r2)
 	}
 
 	// Run 3: edit add() body -> ONLY test_add runs, test_mul stays cached!
 	writePkg("res := a + b\n\treturn res")
-	r3 := runSingleTestGroup(testFiles, nil, nil, "", nil, nil)
+	r3 := runSingleTestGroup(testFiles, nil, nil, "", nil, nil, trCfg)
 	if r3.failed || r3.ranTests != 1 || r3.cachedTests != 1 {
 		t.Fatalf("run 3 unexpected (expected 1 ran, 1 cached): %+v", r3)
 	}
 
 	// Run 4: break add() -> MUST fail!
 	writePkg("return a - b")
-	r4 := runSingleTestGroup(testFiles, nil, nil, "", nil, nil)
+	r4 := runSingleTestGroup(testFiles, nil, nil, "", nil, nil, trCfg)
 	if !r4.failed {
 		t.Fatalf("run 4 expected failure on broken add(), got pass: %+v", r4)
 	}
@@ -262,9 +261,7 @@ func main() i64 {
 	if _, d := proveFile(f); d != nil {
 		t.Fatalf("prove failed: %s", d.Message)
 	}
-	prevDev := devBuildFlag
-	devBuildFlag = true
-	defer func() { devBuildFlag = prevDev }()
+	f.mutateCfg(func(c *CompilerConfig) { c.DevBuild = true })
 	bin := filepath.Join(tmp, "pch_demo")
 	if err := buildNative(f, bin, nil); err != nil {
 		t.Fatalf("buildNative failed: %v", err)

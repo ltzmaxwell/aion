@@ -27,7 +27,7 @@ func (p *Parser) rangeAhead() bool {
 	case TokString:
 		return true
 	case TokLBracket:
-		return p.peekAt(2).Kind == TokRBracket
+		return p.peekAt(2).Kind == TokRBracket || ((p.peekAt(2).Kind == TokInt || p.peekAt(2).Kind == TokIdent) && p.peekAt(3).Kind == TokRBracket)
 	}
 	return false
 }
@@ -213,11 +213,11 @@ func copyPlace(e Expr) Expr {
 	return e
 }
 
-// checkRange refuses `range e` when e is not a slice.
+// checkRange refuses `range e` when e is not a slice or fixed-size array.
 func (c *Checker) checkRange(s *VarDeclStmt) *Diagnostic {
 	src := s.Init.(*CallExpr).Args[0].Expr
 	ty, err := c.checkExpr(src)
-	if err != nil || ty.Name == "Slice" || ty.Name == "" {
+	if err != nil || ty.Name == "Slice" || ty.Name == "Array" || ty.Name == "" {
 		return err
 	}
 	hint := ""

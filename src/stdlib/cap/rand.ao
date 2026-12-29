@@ -5,6 +5,7 @@ package cap
 // Cryptographic secrets MUST take the concrete non-forgeable `OS` (`csprng_bytes`) or `Rand` ticket.
 
 type RandCap interface {
+    Send
     NextI64() i64
     Range(lo i64, hi i64) i64
         requires lo < hi
@@ -25,39 +26,6 @@ func clamp_range(v i64, lo i64, hi i64) i64
     return v
 }
 
-// --- SystemRand (production wrapper around non-forgeable OS Rand ticket) ---
-
-type SystemRand struct {
-    r Rand
-}
-
-func SystemRandNew(r Rand) SystemRand {
-    return SystemRand{r: r}
-}
-
-func (sr SystemRand) NextI64() i64 {
-    r := sr.r
-    return r.next_i64()
-}
-
-func (sr SystemRand) Range(lo i64, hi i64) i64
-    requires lo < hi
-    ensures result >= lo && result < hi
-{
-    r := sr.r
-    return clamp_range(r.range(lo, hi), lo, hi)
-}
-
-// --- FakeRand (deterministic, Send-safe SplitMix64 PRNG) ---
-
-type FakeRand struct {
-    st Mutex[u64]
-}
-
-func FakeRandNew(seed u64) FakeRand {
-    return FakeRand{st: make(Mutex[u64], seed)}
-}
-
 func splitmix_step(state u64) (u64, i64) {
     var s u64 = u64(wrap_add(i64(state), i64(u64(0x9e3779b97f4a7c15))))
     var z u64 = s
@@ -67,11 +35,11 @@ func splitmix_step(state u64) (u64, i64) {
     return s, i64(z)
 }
 
-func (fr FakeRand) NextI64() i64
+func splitmix_next_i64(st Mutex[u64]) i64
     ensures result >= 0
 {
     var out i64 = 0
-    with mut s := fr.st {
+    with mut s := st {
         next_s, val := splitmix_step(s)
         s = next_s
         out = val & 9223372036854775807
@@ -82,11 +50,11 @@ func (fr FakeRand) NextI64() i64
     return out
 }
 
-func (fr FakeRand) Range(lo i64, hi i64) i64
+func splitmix_range(st Mutex[u64], lo i64, hi i64) i64
     requires lo < hi
     ensures result >= lo && result < hi
 {
-    var raw i64 = fr.NextI64()
+    var raw i64 = splitmix_next_i64(st)
     var mag i64 = raw & 9223372036854775807
     // Handle INT64_MIN..0 without signed overflow in `hi - lo`.
     if lo == -9223372036854775807 - 1 && hi == 0 {
@@ -109,4 +77,56 @@ func (fr FakeRand) Range(lo i64, hi i64) i64
     var span i64 = hi - lo
     var off i64 = mag % span
     return clamp_range(lo + off, lo, hi)
+}
+
+// --- SystemRand (Send-safe non-cryptographic SplitMix64 PRNG seeded from OS Rand ticket) ---
+// NOTE: Both OS `Rand` and `SystemRand` use SplitMix64 and are NOT suitable for cryptographic
+// secrets; use `os.csprng_bytes` for cryptographic randomness.
+
+type SystemRand struct {
+    st Mutex[u64]
+}
+
+func SystemRandNew(r Rand) SystemRand {
+    var seed i64 = r.next_i64()
+    if seed < 0 {
+        seed = 0
+    }
+    return SystemRand{st: make(Mutex[u64], u64(seed))}
+}
+
+func (sr SystemRand) NextI64() i64
+    ensures result >= 0
+{
+    return splitmix_next_i64(sr.st)
+}
+
+func (sr SystemRand) Range(lo i64, hi i64) i64
+    requires lo < hi
+    ensures result >= lo && result < hi
+{
+    return splitmix_range(sr.st, lo, hi)
+}
+
+// --- FakeRand (deterministic, Send-safe SplitMix64 PRNG) ---
+
+type FakeRand struct {
+    st Mutex[u64]
+}
+
+func FakeRandNew(seed u64) FakeRand {
+    return FakeRand{st: make(Mutex[u64], seed)}
+}
+
+func (fr FakeRand) NextI64() i64
+    ensures result >= 0
+{
+    return splitmix_next_i64(fr.st)
+}
+
+func (fr FakeRand) Range(lo i64, hi i64) i64
+    requires lo < hi
+    ensures result >= lo && result < hi
+{
+    return splitmix_range(fr.st, lo, hi)
 }

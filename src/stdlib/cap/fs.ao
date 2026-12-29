@@ -7,6 +7,7 @@ import "std/fs"
 // Byte primitives live on the interface; `ReadStr`/`WriteStr` are thin helpers over any `FSCap`.
 
 type FSCap interface {
+    Send
     ReadBytes(path str) Result[[]u8, errors.Error]
     WriteBytes(path str, data []u8) Result[Unit, errors.Error]
     Exists(path str) bool

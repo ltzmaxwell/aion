@@ -1,7 +1,6 @@
-package main
+package cruntime
 
-// Zero-GC Perceus RC runtime for AionStr and dynamic slices ([]u8, []i64, []f32, []str).
-const aionCSysRuntime = `
+const Sys = `
 static inline int aion_rc_dec_check(void* ptr) {
     AION_STAT_INC(aion_stat_rc_decs);
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
@@ -334,27 +333,289 @@ static int aion_str_cmp(AionStr a, AionStr b) {
 #define AION_DEFINE_MAP_X(NAME, VT, ON_MISS, INC_V, DEC_V, DROP) \
     AION_DEFINE_MAP_K(NAME, AionStr, AionSliceStr, aion_str_cmp, aion_str_inc(_k), aion_str_dec(_k), VT, ON_MISS, INC_V, DEC_V, DROP)
 
-// Keys in ascending order by KCMP. KSLICE is the slice type of K.
+// Compact-leaf Copy-on-Write Perceus-RC B-Tree (Track 2): O(log N) set/get/has/del,
+// O(1) structural CoW clone with top-down acquire-load path uniqueness, deterministic
+// canonical ascending key order by KCMP, and symmetric Perceus memory tracking.
+// Small maps (<= 31 keys) stay inside a single compact leaf node (zero internal pointers).
+#define AION_BTREE_T   16
+#define AION_BTREE_MIN (AION_BTREE_T - 1)
+#define AION_BTREE_MAX (2 * AION_BTREE_T - 1)
+
 #define AION_DEFINE_MAP_K(NAME, K, KSLICE, KCMP, INC_K, DEC_K, VT, ON_MISS, INC_V, DEC_V, DROP) \
-typedef struct { K k; VT v; } NAME##Entry; \
-typedef struct NAME##Body { int64_t len; int64_t cap; NAME##Entry* data; } NAME##Body; \
+typedef struct NAME##Node { \
+    int32_t is_leaf; \
+    int32_t count; \
+    K keys[AION_BTREE_MAX]; \
+    VT vals[AION_BTREE_MAX]; \
+} NAME##Node; \
+typedef struct NAME##Internal { \
+    NAME##Node base; \
+    NAME##Node* children[AION_BTREE_MAX + 1]; \
+} NAME##Internal; \
+typedef struct NAME##Body { \
+    int64_t len; \
+    NAME##Node* root; \
+} NAME##Body; \
 typedef struct NAME##Body* NAME; \
+static inline void NAME##_node_dec(NAME##Node* n); \
+static inline void NAME##_node_inc(NAME##Node* n) { if (n != NULL) aion_rc_inc(n); } \
+static void NAME##_node_destroy(void* _raw) { \
+    NAME##Node* n = (NAME##Node*)_raw; \
+    for (int32_t i = 0; i < n->count; i++) { \
+        { K _k = n->keys[i]; (void)_k; DEC_K; } \
+        { VT _v = n->vals[i]; (void)_v; DEC_V; } \
+    } \
+    if (!n->is_leaf) { \
+        NAME##Internal* in = (NAME##Internal*)n; \
+        for (int32_t i = 0; i <= n->count; i++) { \
+            NAME##_node_dec(in->children[i]); \
+        } \
+    } \
+    aion_rc_free_header(n); \
+} \
+static inline void NAME##_node_dec(NAME##Node* n) { \
+    if (n != NULL && aion_rc_dec_check(n)) DROP(n, NAME##_node_destroy); \
+} \
+static inline void NAME##_node_free_empty(NAME##Node* n) { \
+    n->is_leaf = 1; \
+    n->count = 0; \
+    if (aion_rc_dec_check(n)) aion_rc_free_header(n); \
+} \
+static inline int32_t NAME##_node_search(NAME##Node* n, K k, int* found) { \
+    int32_t lo = 0, hi = n->count; \
+    while (lo < hi) { \
+        int32_t mid = lo + (hi - lo) / 2; \
+        int c = KCMP(n->keys[mid], k); \
+        if (c == 0) { *found = 1; return mid; } \
+        if (c < 0) lo = mid + 1; else hi = mid; \
+    } \
+    *found = 0; \
+    return lo; \
+} \
+static NAME##Node* NAME##_node_cow(NAME##Node** np) { \
+    NAME##Node* n = *np; \
+    if (aion_rc_is_unique(n)) return n; \
+    NAME##Node* copy; \
+    if (n->is_leaf) { \
+        copy = (NAME##Node*)aion_rc_alloc((int64_t)sizeof(NAME##Node)); \
+        copy->is_leaf = 1; \
+        copy->count = n->count; \
+        for (int32_t i = 0; i < n->count; i++) { \
+            { K _k = n->keys[i]; (void)_k; INC_K; } \
+            { VT _v = n->vals[i]; (void)_v; INC_V; } \
+            copy->keys[i] = n->keys[i]; \
+            copy->vals[i] = n->vals[i]; \
+        } \
+    } else { \
+        NAME##Internal* src = (NAME##Internal*)n; \
+        NAME##Internal* dst = (NAME##Internal*)aion_rc_alloc((int64_t)sizeof(NAME##Internal)); \
+        dst->base.is_leaf = 0; \
+        dst->base.count = src->base.count; \
+        for (int32_t i = 0; i < src->base.count; i++) { \
+            { K _k = src->base.keys[i]; (void)_k; INC_K; } \
+            { VT _v = src->base.vals[i]; (void)_v; INC_V; } \
+            dst->base.keys[i] = src->base.keys[i]; \
+            dst->base.vals[i] = src->base.vals[i]; \
+        } \
+        for (int32_t i = 0; i <= src->base.count; i++) { \
+            NAME##_node_inc(src->children[i]); \
+            dst->children[i] = src->children[i]; \
+        } \
+        copy = &dst->base; \
+    } \
+    NAME##_node_dec(n); \
+    *np = copy; \
+    return copy; \
+} \
+static void NAME##_split_child(NAME##Internal* parent, int32_t idx) { \
+    NAME##Node* child = parent->children[idx]; \
+    NAME##Node* right; \
+    if (child->is_leaf) { \
+        right = (NAME##Node*)aion_rc_alloc((int64_t)sizeof(NAME##Node)); \
+        right->is_leaf = 1; \
+    } else { \
+        NAME##Internal* rin = (NAME##Internal*)aion_rc_alloc((int64_t)sizeof(NAME##Internal)); \
+        rin->base.is_leaf = 0; \
+        right = &rin->base; \
+    } \
+    right->count = AION_BTREE_MIN; \
+    for (int32_t j = 0; j < AION_BTREE_MIN; j++) { \
+        right->keys[j] = child->keys[j + AION_BTREE_T]; \
+        right->vals[j] = child->vals[j + AION_BTREE_T]; \
+    } \
+    if (!child->is_leaf) { \
+        NAME##Internal* cin = (NAME##Internal*)child; \
+        NAME##Internal* rin = (NAME##Internal*)right; \
+        for (int32_t j = 0; j < AION_BTREE_T; j++) { \
+            rin->children[j] = cin->children[j + AION_BTREE_T]; \
+        } \
+    } \
+    child->count = AION_BTREE_MIN; \
+    for (int32_t j = parent->base.count; j >= idx + 1; j--) { \
+        parent->children[j + 1] = parent->children[j]; \
+    } \
+    parent->children[idx + 1] = right; \
+    for (int32_t j = parent->base.count - 1; j >= idx; j--) { \
+        parent->base.keys[j + 1] = parent->base.keys[j]; \
+        parent->base.vals[j + 1] = parent->base.vals[j]; \
+    } \
+    parent->base.keys[idx] = child->keys[AION_BTREE_MIN]; \
+    parent->base.vals[idx] = child->vals[AION_BTREE_MIN]; \
+    parent->base.count++; \
+} \
+static void NAME##_merge_children(NAME##Internal* parent, int32_t idx) { \
+    NAME##Node* left = NAME##_node_cow(&parent->children[idx]); \
+    NAME##Node* right = NAME##_node_cow(&parent->children[idx + 1]); \
+    if (AION_UNLIKELY(left->count != AION_BTREE_MIN || right->count != AION_BTREE_MIN)) aion_fail("btree merge invariant"); \
+    left->keys[AION_BTREE_MIN] = parent->base.keys[idx]; \
+    left->vals[AION_BTREE_MIN] = parent->base.vals[idx]; \
+    for (int32_t j = 0; j < right->count; j++) { \
+        left->keys[j + AION_BTREE_T] = right->keys[j]; \
+        left->vals[j + AION_BTREE_T] = right->vals[j]; \
+    } \
+    if (!left->is_leaf) { \
+        NAME##Internal* lin = (NAME##Internal*)left; \
+        NAME##Internal* rin = (NAME##Internal*)right; \
+        for (int32_t j = 0; j <= right->count; j++) { \
+            lin->children[j + AION_BTREE_T] = rin->children[j]; \
+        } \
+    } \
+    left->count = left->count + 1 + right->count; \
+    for (int32_t j = idx + 1; j < parent->base.count; j++) { \
+        parent->base.keys[j - 1] = parent->base.keys[j]; \
+        parent->base.vals[j - 1] = parent->base.vals[j]; \
+    } \
+    for (int32_t j = idx + 2; j <= parent->base.count; j++) { \
+        parent->children[j - 1] = parent->children[j]; \
+    } \
+    parent->base.count--; \
+    NAME##_node_free_empty(right); \
+} \
+static void NAME##_del_from_node(NAME##Node* cur, K k) { \
+    int found = 0; \
+    int32_t pos = NAME##_node_search(cur, k, &found); \
+    if (found) { \
+        if (cur->is_leaf) { \
+            { K _k = cur->keys[pos]; (void)_k; DEC_K; } \
+            { VT _v = cur->vals[pos]; (void)_v; DEC_V; } \
+            for (int32_t j = pos + 1; j < cur->count; j++) { \
+                cur->keys[j - 1] = cur->keys[j]; \
+                cur->vals[j - 1] = cur->vals[j]; \
+            } \
+            cur->count--; \
+            return; \
+        } \
+        NAME##Internal* in = (NAME##Internal*)cur; \
+        if (in->children[pos]->count >= AION_BTREE_T) { \
+            NAME##Node* p = in->children[pos]; \
+            while (!p->is_leaf) p = ((NAME##Internal*)p)->children[p->count]; \
+            K pk = p->keys[p->count - 1]; \
+            VT pv = p->vals[p->count - 1]; \
+            { K _k = pk; (void)_k; INC_K; } \
+            { VT _v = pv; (void)_v; INC_V; } \
+            { K _k = cur->keys[pos]; (void)_k; DEC_K; } \
+            { VT _v = cur->vals[pos]; (void)_v; DEC_V; } \
+            cur->keys[pos] = pk; \
+            cur->vals[pos] = pv; \
+            NAME##_del_from_node(NAME##_node_cow(&in->children[pos]), pk); \
+            return; \
+        } \
+        if (in->children[pos + 1]->count >= AION_BTREE_T) { \
+            NAME##Node* s = in->children[pos + 1]; \
+            while (!s->is_leaf) s = ((NAME##Internal*)s)->children[0]; \
+            K sk = s->keys[0]; \
+            VT sv = s->vals[0]; \
+            { K _k = sk; (void)_k; INC_K; } \
+            { VT _v = sv; (void)_v; INC_V; } \
+            { K _k = cur->keys[pos]; (void)_k; DEC_K; } \
+            { VT _v = cur->vals[pos]; (void)_v; DEC_V; } \
+            cur->keys[pos] = sk; \
+            cur->vals[pos] = sv; \
+            NAME##_del_from_node(NAME##_node_cow(&in->children[pos + 1]), sk); \
+            return; \
+        } \
+        NAME##_merge_children(in, pos); \
+        NAME##_del_from_node(in->children[pos], k); \
+        return; \
+    } \
+    if (cur->is_leaf) return; \
+    NAME##Internal* in = (NAME##Internal*)cur; \
+    if (in->children[pos]->count < AION_BTREE_T) { \
+        if (pos > 0 && in->children[pos - 1]->count >= AION_BTREE_T) { \
+            NAME##Node* child = NAME##_node_cow(&in->children[pos]); \
+            NAME##Node* lsib = NAME##_node_cow(&in->children[pos - 1]); \
+            for (int32_t j = child->count - 1; j >= 0; j--) { \
+                child->keys[j + 1] = child->keys[j]; \
+                child->vals[j + 1] = child->vals[j]; \
+            } \
+            if (!child->is_leaf) { \
+                NAME##Internal* cin = (NAME##Internal*)child; \
+                NAME##Internal* lin = (NAME##Internal*)lsib; \
+                for (int32_t j = child->count; j >= 0; j--) { \
+                    cin->children[j + 1] = cin->children[j]; \
+                } \
+                cin->children[0] = lin->children[lsib->count]; \
+            } \
+            child->keys[0] = in->base.keys[pos - 1]; \
+            child->vals[0] = in->base.vals[pos - 1]; \
+            in->base.keys[pos - 1] = lsib->keys[lsib->count - 1]; \
+            in->base.vals[pos - 1] = lsib->vals[lsib->count - 1]; \
+            child->count++; \
+            lsib->count--; \
+        } else if (pos < in->base.count && in->children[pos + 1]->count >= AION_BTREE_T) { \
+            NAME##Node* child = NAME##_node_cow(&in->children[pos]); \
+            NAME##Node* rsib = NAME##_node_cow(&in->children[pos + 1]); \
+            child->keys[child->count] = in->base.keys[pos]; \
+            child->vals[child->count] = in->base.vals[pos]; \
+            if (!child->is_leaf) { \
+                NAME##Internal* cin = (NAME##Internal*)child; \
+                NAME##Internal* rin = (NAME##Internal*)rsib; \
+                cin->children[child->count + 1] = rin->children[0]; \
+                for (int32_t j = 1; j <= rsib->count; j++) { \
+                    rin->children[j - 1] = rin->children[j]; \
+                } \
+            } \
+            in->base.keys[pos] = rsib->keys[0]; \
+            in->base.vals[pos] = rsib->vals[0]; \
+            for (int32_t j = 1; j < rsib->count; j++) { \
+                rsib->keys[j - 1] = rsib->keys[j]; \
+                rsib->vals[j - 1] = rsib->vals[j]; \
+            } \
+            child->count++; \
+            rsib->count--; \
+        } else { \
+            if (pos == in->base.count) pos--; \
+            NAME##_merge_children(in, pos); \
+        } \
+    } \
+    NAME##_del_from_node(NAME##_node_cow(&in->children[pos]), k); \
+} \
+static void NAME##_collect_keys(NAME##Node* n, KSLICE ks, int64_t* idx) { \
+    if (n->is_leaf) { \
+        for (int32_t i = 0; i < n->count; i++) { \
+            { K _k = n->keys[i]; (void)_k; INC_K; } \
+            ks->data[(*idx)++] = n->keys[i]; \
+        } \
+        return; \
+    } \
+    NAME##Internal* in = (NAME##Internal*)n; \
+    for (int32_t i = 0; i < n->count; i++) { \
+        NAME##_collect_keys(in->children[i], ks, idx); \
+        { K _k = n->keys[i]; (void)_k; INC_K; } \
+        ks->data[(*idx)++] = n->keys[i]; \
+    } \
+    NAME##_collect_keys(in->children[n->count], ks, idx); \
+} \
 static NAME NAME##_new(void) { \
     NAME m = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \
-    m->len = 0; m->cap = 8; \
-    aion_mem_track_add((int64_t)((size_t)m->cap * sizeof(NAME##Entry))); \
-    m->data = (NAME##Entry*)aion_xmalloc(aion_checked_mul_size(m->cap, sizeof(NAME##Entry), "map allocation size overflow")); \
+    m->len = 0; \
+    m->root = NULL; \
     return m; \
 } \
 static inline void NAME##_inc(NAME m) { if (m != NULL) aion_rc_inc(m); } \
 static inline void NAME##_destroy(void* _raw) { \
     NAME m = (NAME)_raw; \
-    for (int64_t i = 0; i < m->len; i++) { \
-        { K _k = m->data[i].k; (void)_k; DEC_K; } \
-        { VT _v = m->data[i].v; (void)_v; DEC_V; } \
-    } \
-    aion_mem_track_sub((int64_t)((size_t)m->cap * sizeof(NAME##Entry))); \
-    free(m->data); \
+    if (m->root != NULL) NAME##_node_dec(m->root); \
     aion_rc_free_header(m); \
 } \
 static inline void NAME##_dec(NAME m) { \
@@ -370,87 +631,161 @@ static inline NAME NAME##_cow(NAME* mp) { \
     if (aion_rc_is_unique(m)) return m; \
     NAME r = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \
     r->len = m->len; \
-    r->cap = m->cap > 8 ? m->cap : 8; \
-    aion_mem_track_add((int64_t)((size_t)r->cap * sizeof(NAME##Entry))); \
-    r->data = (NAME##Entry*)aion_xmalloc(aion_checked_mul_size(r->cap, sizeof(NAME##Entry), "map allocation size overflow")); \
-    for (int64_t i = 0; i < m->len; i++) { \
-        { K _k = m->data[i].k; (void)_k; INC_K; } \
-        { VT _v = m->data[i].v; (void)_v; INC_V; } \
-        r->data[i] = m->data[i]; \
-    } \
+    r->root = m->root; \
+    NAME##_node_inc(r->root); \
     NAME##_dec(m); \
     *mp = r; \
     return r; \
 } \
-static int64_t NAME##_find(NAME m, K k, int* found) { \
-    if (m == NULL) { *found = 0; return 0; } \
-    int64_t lo = 0, hi = m->len; \
-    while (lo < hi) { \
-        int64_t mid = lo + (hi - lo) / 2; \
-        int c = KCMP(m->data[mid].k, k); \
-        if (c == 0) { *found = 1; return mid; } \
-        if (c < 0) lo = mid + 1; else hi = mid; \
-    } \
-    *found = 0; \
-    return lo; \
-} \
 static int64_t NAME##_set(NAME m, K k, VT v) { \
     if (m == NULL) aion_fail(AION_MSG_MAP_SET_NIL_MAP); \
-    int found = 0; \
-    int64_t idx = NAME##_find(m, k, &found); \
-    if (found) { \
+    if (m->root == NULL) { \
+        NAME##Node* leaf = (NAME##Node*)aion_rc_alloc((int64_t)sizeof(NAME##Node)); \
+        leaf->is_leaf = 1; \
+        leaf->count = 1; \
+        { K _k = k; (void)_k; INC_K; } \
         { VT _v = v; (void)_v; INC_V; } \
-        { VT _v = m->data[idx].v; (void)_v; DEC_V; } \
-        m->data[idx].v = v; \
-        return m->len; \
+        leaf->keys[0] = k; \
+        leaf->vals[0] = v; \
+        m->root = leaf; \
+        m->len = 1; \
+        return 1; \
     } \
-    if (m->len >= m->cap) { \
-        int64_t old_cap = m->cap; \
-        if (old_cap > INT64_MAX / 2) aion_fail("map growth overflow"); \
-        int64_t new_cap = old_cap > 0 ? old_cap * 2 : 8; \
-        size_t new_bytes = aion_checked_mul_size(new_cap, sizeof(NAME##Entry), "map growth overflow"); \
-        size_t old_bytes = (size_t)old_cap * sizeof(NAME##Entry); \
-        aion_mem_track_add((int64_t)(new_bytes - old_bytes)); \
-        m->data = (NAME##Entry*)aion_xrealloc(m->data, new_bytes); \
-        m->cap = new_cap; \
+    if (m->root->is_leaf) { \
+        NAME##Node* leaf = NAME##_node_cow(&m->root); \
+        int found = 0; \
+        int32_t pos = NAME##_node_search(leaf, k, &found); \
+        if (found) { \
+            { VT _v = v; (void)_v; INC_V; } \
+            { VT _v = leaf->vals[pos]; (void)_v; DEC_V; } \
+            leaf->vals[pos] = v; \
+            return m->len; \
+        } \
+        if (leaf->count < AION_BTREE_MAX) { \
+            for (int32_t j = leaf->count; j > pos; j--) { \
+                leaf->keys[j] = leaf->keys[j - 1]; \
+                leaf->vals[j] = leaf->vals[j - 1]; \
+            } \
+            { K _k = k; (void)_k; INC_K; } \
+            { VT _v = v; (void)_v; INC_V; } \
+            leaf->keys[pos] = k; \
+            leaf->vals[pos] = v; \
+            leaf->count++; \
+            m->len++; \
+            return m->len; \
+        } \
     } \
-    if (idx < m->len) memmove(&m->data[idx + 1], &m->data[idx], (size_t)(m->len - idx) * sizeof(NAME##Entry)); \
-    { K _k = k; (void)_k; INC_K; } \
-    { VT _v = v; (void)_v; INC_V; } \
-    m->data[idx].k = k; \
-    m->data[idx].v = v; \
-    m->len++; \
-    return m->len; \
+    NAME##_node_cow(&m->root); \
+    if (m->root->count == AION_BTREE_MAX) { \
+        NAME##Internal* nr = (NAME##Internal*)aion_rc_alloc((int64_t)sizeof(NAME##Internal)); \
+        nr->base.is_leaf = 0; \
+        nr->base.count = 0; \
+        nr->children[0] = m->root; \
+        m->root = &nr->base; \
+        NAME##_split_child(nr, 0); \
+    } \
+    NAME##Node* cur = m->root; \
+    for (;;) { \
+        int found = 0; \
+        int32_t pos = NAME##_node_search(cur, k, &found); \
+        if (found) { \
+            { VT _v = v; (void)_v; INC_V; } \
+            { VT _v = cur->vals[pos]; (void)_v; DEC_V; } \
+            cur->vals[pos] = v; \
+            return m->len; \
+        } \
+        if (cur->is_leaf) { \
+            for (int32_t j = cur->count; j > pos; j--) { \
+                cur->keys[j] = cur->keys[j - 1]; \
+                cur->vals[j] = cur->vals[j - 1]; \
+            } \
+            { K _k = k; (void)_k; INC_K; } \
+            { VT _v = v; (void)_v; INC_V; } \
+            cur->keys[pos] = k; \
+            cur->vals[pos] = v; \
+            cur->count++; \
+            m->len++; \
+            return m->len; \
+        } \
+        NAME##Internal* in = (NAME##Internal*)cur; \
+        NAME##_node_cow(&in->children[pos]); \
+        if (in->children[pos]->count == AION_BTREE_MAX) { \
+            NAME##_split_child(in, pos); \
+            int c = KCMP(in->base.keys[pos], k); \
+            if (c == 0) { \
+                { VT _v = v; (void)_v; INC_V; } \
+                { VT _v = in->base.vals[pos]; (void)_v; DEC_V; } \
+                in->base.vals[pos] = v; \
+                return m->len; \
+            } \
+            if (c < 0) pos++; \
+        } \
+        cur = in->children[pos]; \
+    } \
 } \
 static int64_t NAME##_has(NAME m, K k) { \
-    int found = 0; \
-    NAME##_find(m, k, &found); \
-    return found ? 1 : 0; \
+    if (m == NULL) return 0; \
+    NAME##Node* cur = m->root; \
+    while (cur != NULL) { \
+        int found = 0; \
+        int32_t pos = NAME##_node_search(cur, k, &found); \
+        if (found) return 1; \
+        if (cur->is_leaf) return 0; \
+        cur = ((NAME##Internal*)cur)->children[pos]; \
+    } \
+    return 0; \
 } \
 static VT NAME##_get(NAME m, K k) { \
-    int found = 0; \
-    int64_t idx = NAME##_find(m, k, &found); \
-    if (!found) { ON_MISS; } \
-    return m->data[idx].v; \
+    if (m == NULL) { ON_MISS; } \
+    NAME##Node* cur = m->root; \
+    while (cur != NULL) { \
+        int found = 0; \
+        int32_t pos = NAME##_node_search(cur, k, &found); \
+        if (found) return cur->vals[pos]; \
+        if (cur->is_leaf) { ON_MISS; } \
+        cur = ((NAME##Internal*)cur)->children[pos]; \
+    } \
+    { ON_MISS; } \
 } \
 static int64_t NAME##_del(NAME m, K k) { \
-    if (m == NULL) return 0; \
-    int found = 0; \
-    int64_t idx = NAME##_find(m, k, &found); \
-    if (!found) return 0; \
-    { K _k = m->data[idx].k; (void)_k; DEC_K; } \
-    { VT _v = m->data[idx].v; (void)_v; DEC_V; } \
-    if (idx + 1 < m->len) memmove(&m->data[idx], &m->data[idx + 1], (size_t)(m->len - idx - 1) * sizeof(NAME##Entry)); \
+    if (m == NULL || m->root == NULL || !NAME##_has(m, k)) return 0; \
+    if (m->root->is_leaf) { \
+        NAME##Node* leaf = NAME##_node_cow(&m->root); \
+        int found = 0; \
+        int32_t pos = NAME##_node_search(leaf, k, &found); \
+        if (!found) return 0; \
+        { K _k = leaf->keys[pos]; (void)_k; DEC_K; } \
+        { VT _v = leaf->vals[pos]; (void)_v; DEC_V; } \
+        for (int32_t j = pos + 1; j < leaf->count; j++) { \
+            leaf->keys[j - 1] = leaf->keys[j]; \
+            leaf->vals[j - 1] = leaf->vals[j]; \
+        } \
+        leaf->count--; \
+        if (leaf->count == 0) { \
+            NAME##_node_free_empty(leaf); \
+            m->root = NULL; \
+        } \
+        m->len--; \
+        return 1; \
+    } \
+    NAME##_del_from_node(NAME##_node_cow(&m->root), k); \
+    if (m->root->count == 0) { \
+        NAME##Node* old = m->root; \
+        if (old->is_leaf) { \
+            m->root = NULL; \
+        } else { \
+            m->root = ((NAME##Internal*)old)->children[0]; \
+        } \
+        NAME##_node_free_empty(old); \
+    } \
     m->len--; \
     return 1; \
 } \
 static KSLICE NAME##_keys(NAME m) { \
-    if (m == NULL) return KSLICE##_new(0); \
+    if (m == NULL || m->root == NULL) return KSLICE##_new(0); \
     KSLICE ks = KSLICE##_new(m->len); \
-    for (int64_t i = 0; i < m->len; i++) { \
-        { K _k = m->data[i].k; (void)_k; INC_K; } \
-        ks->data[i] = m->data[i].k; \
-    } \
+    int64_t idx = 0; \
+    NAME##_collect_keys(m->root, ks, &idx); \
     return ks; \
 }
 

@@ -247,6 +247,11 @@ var nopanicLine = regexp.MustCompile(`(?m)^    nopanic.*\n`)
 
 func runStops(t *testing.T, src string) (string, error) {
 	t.Helper()
+	return runStopsCfg(t, src, CompilerConfig{})
+}
+
+func runStopsCfg(t *testing.T, src string, cfg CompilerConfig) (string, error) {
+	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "p.ao")
 	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
@@ -254,6 +259,7 @@ func runStops(t *testing.T, src string) (string, error) {
 	}
 	u, d, err := loadUnit(path, nil)
 	if err == nil && d == nil {
+		u.File.setCfg(cfg)
 		d = checkFile(u.File)
 	}
 	if err == nil && d == nil {
@@ -324,8 +330,8 @@ func TestNopanicFuzz(t *testing.T) {
 		src.WriteString(texts[id])
 	}
 	src.WriteString(stopMain(kept, pre))
-	run := func(how string) {
-		out, err := runStops(t, src.String())
+	run := func(how string, cfg CompilerConfig) {
+		out, err := runStopsCfg(t, src.String(), cfg)
 		if err != nil || !strings.Contains(out, "calls ") {
 			keep := filepath.Join(os.TempDir(), "aion_nopanic_fuzz.ao")
 			_ = os.WriteFile(keep, []byte(src.String()), 0o644)
@@ -333,13 +339,10 @@ func TestNopanicFuzz(t *testing.T) {
 		}
 		t.Logf("%s: %s", how, out[strings.LastIndex(out, "calls "):])
 	}
-	run("as built")
-	prev := noProofOptFlag
-	noProofOptFlag = true
-	run("all checks kept")
-	noProofOptFlag = prev
+	run("as built", CompilerConfig{})
+	run("all checks kept", CompilerConfig{NoProofOpt: true})
 	useSanitizerCC(t)
-	run("under ASan")
+	run("under ASan", CompilerConfig{NoCache: true})
 
 	stopped := 0
 	for _, id := range refused[:min(len(refused), 12)] {

@@ -77,7 +77,7 @@ func collectAddressTakenFns(f *File) map[string]bool {
 
 func computePureRefReaders(f *File) map[string]bool {
 	out := map[string]bool{}
-	if noProofOptFlag || f == nil || unitUsesConcurrency(f) {
+	if f == nil || f.cfg().NoProofOpt || unitUsesConcurrency(f) {
 		return out
 	}
 	addrTaken := collectAddressTakenFns(f)
@@ -310,7 +310,7 @@ func (g *cgen) isStableBorrowedRefExpr(e Expr) bool {
 // canElideBorrowCheckOnRefParam reports whether `ex.X` in a `FieldExpr` is an immutable Ref
 // parameter of a `pureRefReader` function (already checked `borrow_state >= 0` at call entry).
 func (g *cgen) canElideBorrowCheckOnRefParam(ex *FieldExpr) bool {
-	if noProofOptFlag || g.usesConcurrency || g.fn == nil || !g.pureRefReaders[g.fn.Name] {
+	if g.cfg.NoProofOpt || g.usesConcurrency || g.fn == nil || !g.pureRefReaders[g.fn.Name] {
 		return false
 	}
 	id, ok := ex.X.(*IdentExpr)

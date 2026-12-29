@@ -896,6 +896,71 @@ func main(os OS) i64 {
 }
 > refused E112_THREAD_UNSAFE_CAPTURE
 
+== send-interface
+: Interfaces marked `Send` (`§2.2`) are `Send`.
+type Getter interface {
+    Send
+    Get() i64
+}
+type Box struct { v i64 }
+func (b Box) Get() i64 { return b.v }
+func f(n i64) i64 {
+    var g Getter = Box{v: n}
+    ch := make(Chan[Getter], 1)
+    _ = chan_send(ch, g)
+    got, _ := chan_recv(ch)
+    return got.Get()
+}
+> f(42) = 42
+
+== send-interface-rejects-ref
+: A concrete type `C` satisfies a `Send` interface only if `C` itself is `Send`
+type Getter interface {
+    Send
+    Get() i64
+}
+type Box struct { v i64 }
+func (b Box) Get() i64 { return b.v }
+func main() i64 {
+    r := new(Box{v: 1})
+    var g Getter = r
+    return g.Get()
+}
+> refused E112_THREAD_UNSAFE_CAPTURE
+
+== send-interface-rejects-mut-recv
+: none of the interface's methods on `C` take a `mut` or `Ref[C]` receiver
+type Bumper interface {
+    Send
+    Bump() i64
+}
+type Counter struct { v i64 }
+func (c mut Counter) Bump() i64 {
+    c.v = c.v + 1
+    return c.v
+}
+func main() i64 {
+    var b Bumper = Counter{v: 0}
+    return b.Bump()
+}
+> refused E112_THREAD_UNSAFE_CAPTURE
+
+== send-interface-upcast-refused
+: a non-`Send` interface cannot upcast to a `Send` interface
+type Local interface { Get() i64 }
+type Shared interface {
+    Send
+    Get() i64
+}
+type Box struct { v i64 }
+func (b Box) Get() i64 { return b.v }
+func main() i64 {
+    var l Local = Box{v: 1}
+    var s Shared = l
+    return s.Get()
+}
+> refused E112_THREAD_UNSAFE_CAPTURE
+
 == thread-joined-twice
 : trap cleanly at runtime
 func main(os OS) i64 {

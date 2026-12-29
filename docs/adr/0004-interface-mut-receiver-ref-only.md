@@ -18,10 +18,12 @@ rule. Alongside `docs/GO_PORT.md:346` (`mut` receivers on plain `T`), the user e
 - **(b) Non-structs for interfaces:** `var a Any = 5` and `var i I = E.A(7)` pass `aionc check`
   (`exit=0`) and fail late in C at `1:1` (`[E210_BUILD_FAILED] type mismatch: cannot cast "i64" to
   "iface:Any"` / `"enum:E" to "iface:I"`), while `emit-gno` emits Go code for both (`MIGRATION.md`).
-  Interface-to-empty-interface (`var a Any = i`) uses the existing interface-to-interface refusal.
+  Interface-to-interface conversions (including to empty `Any`) are governed by structural interface
+  upcasting (PR #95 / Track 6D), which checks method/contract refinement and preserves `Ref[T]` identity.
   For non-empty interfaces, missing methods report first (keeping `mistakes.txt:8792` unchanged);
   empty interfaces and non-structs with matching methods report the non-struct error. `Weak[T]` is
-  a built-in struct (`SPEC.md:83`) and stays accepted.
+  a built-in struct (`SPEC.md:83`) and stays accepted. Monomorphized generic bounds `[T: I]` invoke
+  methods directly without interface boxing and therefore remain exempt from dynamic-boxing refusals.
 - **(c) Duplicate `T.M`/`Ref[T].M` and `Ref_*` type names:** declaring both `T.m` and `Ref[T].m`
   dispatches `r.m()` and `b.m()` differently (prints `2`); `Ref_*` types collide with internal
   `Ref_<T>` method/C-symbol names (`0` in repo).
@@ -47,8 +49,8 @@ with identical outputs (`r3_runtime_test.go:435-441`, `closure_copy_test.go:123`
    `<T>.<m>` and `Ref_<T>.<m>` in concrete expanders and eager generic template loops (`:752,:783`).
 2. **Interface satisfaction (`checker.go:2929`, `checkIfaceSatisfied`):**
    - Return `nil` early when `concrete.Name == ""`, `concrete.Name == ifaceName`, or `"nil"`.
-   - Interface-to-interface (`c.ifaces[sn] != nil`): drop `&& len(id.Methods) > 0` so empty target
-     interfaces also report `"a value of interface %q cannot become a value of interface %q"`.
+   - Interface-to-interface (`c.ifaces[sn] != nil`): handled by Track 6D structural upcasting
+     (sub-interface -> super-interface / `Any`; incompatible upcasts fail with `E209_MISSING_METHOD`).
    - Empty interface + `c.structs[sn] == nil` -> `E209_MISSING_METHOD`: `"only structs and Ref[Struct] satisfy interfaces"`.
    - Method loop: check missing method first; once `mfn` matches, refuse `c.structs[sn] == nil`,
      then refuse plain `T` (`concrete.Name != "Ref"`) when `mfn.Params[0]` has `ModeMut` or `Ref`.

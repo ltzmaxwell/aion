@@ -2362,6 +2362,16 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 	if _, err := requireMeaning(f, "export-lean"); err != nil {
 		return nil, err
 	}
+	if fileUsesArrays(f) {
+		if err := os.MkdirAll(filepath.Dir(outLeanPath), 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(outLeanPath, []byte("/-! fixed-size arrays [N]T are not yet supported by the Lean 4 exporter -/\n"), 0o644); err != nil {
+			return nil, err
+		}
+		reasons := []exportSkip{{Name: f.Package, Reason: "fixed-size arrays [N]T are not yet supported by the Lean 4 exporter"}}
+		return &leanExportSummary{Untranslatable: reasons}, untranslatableErr("Lean 4", reasons)
+	}
 	if err := os.MkdirAll(filepath.Dir(outLeanPath), 0o755); err != nil {
 		return nil, err
 	}

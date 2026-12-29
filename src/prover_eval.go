@@ -343,6 +343,8 @@ func (p *prover) unknownOf(ty TypeRef) symVal {
 	v := symVal{ty: ty}
 	if scalarType(ty.Name) {
 		v.num, v.hasNum = p.freshOf(ty.Name), true
+	} else if ty.Name == "Array" && ty.ArrayLenName == "" {
+		v.ln, v.hasLen = linConst(ty.ArrayLen), true
 	} else if isSeqType(ty.Name) {
 		v.ln, v.hasLen = p.freshOf(lenTy), true
 	}
@@ -355,6 +357,8 @@ func (p *prover) readPlace(place string, ty TypeRef) symVal {
 	switch {
 	case scalarType(ty.Name):
 		v.num, v.hasNum = p.load(place, ty.Name), true
+	case ty.Name == "Array" && ty.ArrayLenName == "":
+		v.ln, v.hasLen = linConst(ty.ArrayLen), true
 	case isSeqType(ty.Name):
 		v.ln, v.hasLen = p.load("len("+place+")", lenTy), true
 	case !strings.Contains(place, "."):
@@ -363,6 +367,8 @@ func (p *prover) readPlace(place string, ty TypeRef) symVal {
 			for _, f := range sd.Fields {
 				if scalarType(f.Type.Name) {
 					v.flds[f.Name] = p.load(place+"."+f.Name, f.Type.Name)
+				} else if f.Type.Name == "Array" && f.Type.ArrayLenName == "" {
+					v.flds["len("+f.Name+")"] = linConst(f.Type.ArrayLen)
 				} else if isSeqType(f.Type.Name) {
 					v.flds["len("+f.Name+")"] = p.load("len("+place+"."+f.Name+")", lenTy)
 				}
@@ -458,6 +464,9 @@ func (p *prover) convert(v symVal, ty TypeRef) symVal {
 			out.num = p.opaque() // an integer stored in a bool keeps its value
 		}
 		out.hasNum = true
+	case ty.Name == "Array" && ty.ArrayLenName == "":
+		out.ln = linConst(ty.ArrayLen)
+		out.hasLen = true
 	case isSeqType(ty.Name):
 		if v.hasLen && v.ty.Name == ty.Name {
 			out.ln = v.ln
@@ -660,7 +669,7 @@ func (p *prover) eval(e Expr) symVal {
 			base = p.readPlace(v.key, v.ty)
 		}
 		ends := p.evalAll(x.Lo, x.Hi)
-		if t, ok := p.look(x.Base); p.np != nil && !(ok && (t.Name == "Slice" || t.Name == "str")) {
+		if t, ok := p.look(x.Base); p.np != nil && !(ok && (t.Name == "Slice" || t.Name == "Array" || t.Name == "str")) {
 			p.notModelled(x.Span, "slicing this value is not understood by the prover", "assign it to a variable first")
 		}
 		lo, hi := ends[0], ends[1]
@@ -839,7 +848,7 @@ func (p *prover) checkIndex(seq, idx symVal) (inside, confirmed bool) {
 
 // checkSimdRange does the same for [idx .. idx+width-1].
 func (p *prover) checkSimdRange(seq, idx symVal, width int64) (inside, confirmed bool) {
-	if width <= 0 || !seq.hasLen || !idx.hasNum || (seq.ty.Name != "Slice" && seq.ty.Name != "str") || !isIntType(idx.ty.Name) {
+	if width <= 0 || !seq.hasLen || !idx.hasNum || (seq.ty.Name != "Slice" && seq.ty.Name != "Array" && seq.ty.Name != "str") || !isIntType(idx.ty.Name) {
 		return false, false
 	}
 	low := cons{idx.num, ">="}
@@ -1246,6 +1255,35 @@ func (p *prover) builtinCall(x *CallExpr, vals []symVal) symVal {
 		}
 	case x.Callee == sliceLit:
 		return symVal{ty: ty, ln: linConst(int64(len(vals))), hasLen: true}
+	case x.Callee == arrayLit:
+		if ty.ArrayLenName == "" {
+			return symVal{ty: ty, ln: linConst(ty.ArrayLen), hasLen: true}
+		}
+	case x.Callee == zeroBuiltin:
+		switch {
+		case isIntType(ty.Name) || ty.Name == "bool":
+			return numVal(ty, linConst(0))
+		case ty.Name == "str" || ty.Name == "Slice" || ty.Name == "Map":
+			return symVal{ty: ty, ln: linConst(0), hasLen: true}
+		case ty.Name == "Array" && ty.ArrayLenName == "":
+			return symVal{ty: ty, ln: linConst(ty.ArrayLen), hasLen: true}
+		}
+		if sd, ok := p.structDeclOf(ty); ok {
+			out := symVal{ty: ty, flds: map[string]lin{}}
+			for _, f := range sd.Fields {
+				if scalarType(f.Type.Name) {
+					out.flds[f.Name] = linConst(0)
+				} else if f.Type.Name == "Array" {
+					if f.Type.ArrayLenName == "" {
+						out.flds["len("+f.Name+")"] = linConst(f.Type.ArrayLen)
+					}
+				} else if isSeqType(f.Type.Name) {
+					out.flds["len("+f.Name+")"] = linConst(0)
+				}
+			}
+			return out
+		}
+		return p.unknownOf(ty)
 	case x.Callee == "append" && len(vals) == 2 && vals[0].hasLen:
 		p.bx.tighten(cons{vals[0].ln, ">="})
 		return symVal{ty: ty, ln: p.oneLonger(vals[0].ln), hasLen: true}
@@ -1437,7 +1475,7 @@ func (p *prover) bindArg(env map[string]lin, name string, v symVal) {
 	}
 }
 
-func sameType(a, b TypeRef) bool { return a.Name == b.Name && a.DType == b.DType }
+func sameType(a, b TypeRef) bool { return a.Name == b.Name && a.DType == b.DType && a.ArrayLen == b.ArrayLen }
 
 // userCall checks the callee's requires, applies its writes, and uses its checked ensures.
 func (p *prover) userCall(x *CallExpr, fn *FnDecl, vals []symVal) symVal {

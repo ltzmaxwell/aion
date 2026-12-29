@@ -2297,8 +2297,11 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 		for _, arg := range ex.Args {
 			argTypes = append(argTypes, a.walkExpr(arg.Expr))
 		}
-		if ex.Callee == sliceLit {
+		if ex.Callee == sliceLit || ex.Callee == arrayLit || ex.Callee == zeroBuiltin {
 			return *ex.MakeType
+		}
+		if ex.Callee == "zero" && len(ex.TypeArgs) == 1 {
+			return ex.TypeArgs[0]
 		}
 		if strings.HasPrefix(ex.Callee, "make_slice_") {
 			a.addOcc(SymOcc{Span: ex.Span, SymID: "builtin:make", Name: "make", Resolved: true})
@@ -2521,6 +2524,14 @@ func elemTypeOfIndexable(bt TypeRef) TypeRef {
 	if bt.Name == "str" {
 		return TypeRef{Name: "i64"}
 	}
+	if bt.Name == "Array" {
+		if len(bt.Inner) == 1 && bt.Inner[0] != nil {
+			return *bt.Inner[0]
+		}
+		if _, ek, ok := arrayDTypeParts(bt.DType); ok {
+			return parseContainerElemKey(ek, bt.Span)
+		}
+	}
 	if bt.Name == "Slice" && len(bt.Inner) == 1 && bt.Inner[0] != nil && bt.DType != "u8" && bt.DType != "i32" {
 		return *bt.Inner[0]
 	}
@@ -2556,6 +2567,8 @@ func formatTypeRef(ty TypeRef) string {
 		return ""
 	}
 	switch ty.Name {
+	case "Array":
+		return formatArrayTypeRef(ty, formatTypeRef)
 	case "Slice":
 		if strings.HasPrefix(ty.DType, "Ref:") {
 			return "[]Ref[" + strings.TrimPrefix(ty.DType, "Ref:") + "]"
@@ -2612,6 +2625,29 @@ func formatParam(p Param) string {
 	return strings.Join(parts, " ")
 }
 
+func formatTypeParamsList(params []string, bounds []TypeParamBound) string {
+	if len(params) == 0 {
+		return ""
+	}
+	bmap := make(map[string][]TypeRef, len(bounds))
+	for _, tb := range bounds {
+		bmap[tb.Param] = tb.Bounds
+	}
+	parts := make([]string, len(params))
+	for i, tp := range params {
+		if bs := bmap[tp]; len(bs) > 0 {
+			bn := make([]string, len(bs))
+			for j, b := range bs {
+				bn[j] = formatTypeRef(b)
+			}
+			parts[i] = tp + ": " + strings.Join(bn, " + ")
+		} else {
+			parts[i] = tp
+		}
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
+}
+
 func formatFnSig(fn *FnDecl) string {
 	var sb strings.Builder
 	if fn.Attr != "" {
@@ -2631,6 +2667,9 @@ func formatFnSig(fn *FnDecl) string {
 		}
 	}
 	sb.WriteString(name)
+	if fn.Recv == nil && len(fn.TypeParams) > 0 {
+		sb.WriteString(formatTypeParamsList(fn.TypeParams, fn.TypeParamBounds))
+	}
 	sb.WriteByte('(')
 	for i := startIdx; i < len(fn.Params); i++ {
 		if i > startIdx {
@@ -2672,7 +2711,7 @@ func formatIfaceMethodSig(ifaceName string, m *IfaceMethod) string {
 
 func formatStructHeader(sd *StructDecl) string {
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "type %s struct {", sd.Name)
+	fmt.Fprintf(&sb, "type %s%s struct {", sd.Name, formatTypeParamsList(sd.TypeParams, sd.TypeParamBounds))
 	maxFields := len(sd.Fields)
 	if maxFields > 20 {
 		maxFields = 20
@@ -2693,7 +2732,7 @@ func formatStructHeader(sd *StructDecl) string {
 
 func formatEnumHeader(ed *EnumDecl) string {
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "type %s enum {\n", ed.Name)
+	fmt.Fprintf(&sb, "type %s%s enum {\n", ed.Name, formatTypeParamsList(ed.TypeParams, ed.TypeParamBounds))
 	for _, v := range ed.Variants {
 		if v.HasType {
 			fmt.Fprintf(&sb, "    %s(%s)\n", v.Name, formatTypeRef(v.Type))
@@ -2708,6 +2747,9 @@ func formatEnumHeader(ed *EnumDecl) string {
 func formatInterfaceHeader(iface *InterfaceDecl) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "type %s interface {\n", iface.Name)
+	if iface.IsSend {
+		sb.WriteString("\tSend\n")
+	}
 	for idx := range iface.Methods {
 		m := &iface.Methods[idx]
 		var ps []string

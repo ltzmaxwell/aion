@@ -11,12 +11,6 @@ import (
 	"aionc/proofcheck"
 )
 
-var (
-	noProofOptFlag   = false // enabled by default; pass --no-proof-opt to disable
-	viperOptFlag     = false // opt-in --viper-opt: feed Viper-verified safety checks into ProofElisions
-	reportElidedFlag bool
-)
-
 type elisionState uint8
 
 const (
@@ -84,7 +78,7 @@ func newProofElisions(m *Meaning) *ProofElisions {
 }
 
 func (pe *ProofElisions) SummaryStats() ProofElisionStats {
-	if pe == nil || noProofOptFlag || pe.Meaning == nil {
+	if pe == nil || pe.Meaning == nil || pe.Meaning.isNoProofOpt() {
 		return ProofElisionStats{}
 	}
 	return pe.Meaning.SummaryStats()
@@ -136,7 +130,7 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 	if f == nil || f.Meaning == nil || emitted == nil || emitted.SourceMap == nil || info == nil {
 		return 0
 	}
-	if info.Verdict != "verified" || !info.CheckOverflow || !info.Vacuity || !info.StrictAI || info.Dropped > 0 || noProofOptFlag {
+	if info.Verdict != "verified" || !info.CheckOverflow || !info.Vacuity || !info.StrictAI || info.Dropped > 0 || f.cfg().NoProofOpt {
 		return 0
 	}
 	m := f.Meaning

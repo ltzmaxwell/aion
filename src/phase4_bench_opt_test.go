@@ -9,9 +9,6 @@ import (
 )
 
 func TestPhase4a_CowElisionBenchmarksAndNoProofOptGate(t *testing.T) {
-	prev := noProofOptFlag
-	defer func() { noProofOptFlag = prev }()
-
 	for _, tc := range []struct {
 		path       string
 		minCowElid int
@@ -24,7 +21,6 @@ func TestPhase4a_CowElisionBenchmarksAndNoProofOptGate(t *testing.T) {
 			t.Fatal(err)
 		}
 		// With --proof-opt (default): CoW elisions must fire!
-		noProofOptFlag = false
 		fOpt, d := parseFile(tc.path, string(raw))
 		if d != nil || checkAndLower(fOpt) != nil {
 			t.Fatalf("%s opt setup failed", tc.path)
@@ -40,9 +36,12 @@ func TestPhase4a_CowElisionBenchmarksAndNoProofOptGate(t *testing.T) {
 		}
 
 		// With --no-proof-opt: MUST disable all CoW elisions!
-		noProofOptFlag = true
 		fNo, d := parseFile(tc.path, string(raw))
-		if d != nil || checkAndLower(fNo) != nil {
+		if d != nil {
+			t.Fatalf("%s noopt setup failed", tc.path)
+		}
+		fNo.Config = &CompilerConfig{NoProofOpt: true}
+		if checkAndLower(fNo) != nil {
 			t.Fatalf("%s noopt setup failed", tc.path)
 		}
 		if _, pd := proveFile(fNo); pd != nil {
@@ -59,9 +58,6 @@ func TestPhase4a_CowElisionBenchmarksAndNoProofOptGate(t *testing.T) {
 
 // Claude Gate C3 Counterexample Regressions for Phase 4a CoW LICM!
 func TestPhase4a_ClaudeC3CowCounterexamples(t *testing.T) {
-	prev := noProofOptFlag
-	defer func() { noProofOptFlag = prev }()
-
 	// Counterexample 1: `defer` running on `return` inside loop aliases `dst` then mutates it.
 	// `--no-proof-opt` and `--proof-opt` MUST BOTH return 1 (never 9!).
 	srcDefer := `package main
@@ -83,17 +79,14 @@ func main() i64 {
 	return 0
 }
 `
-	noProofOptFlag = false
-	outOpt, err := compileAndRunR4(t, srcDefer, true)
+	outOpt, err := compileAndRunR4Cfg(t, srcDefer, true, false)
 	if err != nil || strings.TrimSpace(outOpt) != "1" {
 		t.Fatalf("C3 #1 defer-in-loop opt failed: err=%v out=%q (want 1)", err, outOpt)
 	}
-	noProofOptFlag = true
-	outNo, err := compileAndRunR4(t, srcDefer, false)
+	outNo, err := compileAndRunR4Cfg(t, srcDefer, false, true)
 	if err != nil || strings.TrimSpace(outNo) != "1" {
 		t.Fatalf("C3 #1 defer-in-loop noopt failed: err=%v out=%q (want 1)", err, outNo)
 	}
-	noProofOptFlag = false
 
 	// Counterexample 2: Earlier RC-dropping assignment before write in loop MUST NOT hoist CoW above `b = c`.
 	srcRCDrop := `package main
@@ -198,29 +191,22 @@ func main() i64 {
 	return 0
 }
 `
-	noProofOptFlag = false
-	outS1, err := compileAndRunR4(t, srcSimdAlias, true)
+	outS1, err := compileAndRunR4Cfg(t, srcSimdAlias, true, false)
 	if err != nil || strings.TrimSpace(outS1) != "4243" {
 		t.Fatalf("SIMD alias opt failed: err=%v out=%q (want 4243)", err, outS1)
 	}
-	noProofOptFlag = true
-	outS2, err := compileAndRunR4(t, srcSimdAlias, false)
+	outS2, err := compileAndRunR4Cfg(t, srcSimdAlias, false, true)
 	if err != nil || strings.TrimSpace(outS2) != "4243" {
 		t.Fatalf("SIMD alias noopt failed: err=%v out=%q (want 4243)", err, outS2)
 	}
-	noProofOptFlag = false
 }
 
 func TestPhase4b_PureRefReaderOptAndSoundness(t *testing.T) {
-	prev := noProofOptFlag
-	defer func() { noProofOptFlag = prev }()
-
 	// 1. Verify Phase 4b fires on 02_tree_arena's check_tree under --proof-opt and is disabled under --no-proof-opt.
 	raw, err := os.ReadFile("../benchmarks/02_tree_arena/main.ao")
 	if err != nil {
 		t.Fatal(err)
 	}
-	noProofOptFlag = false
 	fOpt, d := parseFile("b02.ao", string(raw))
 	if d != nil || checkAndLower(fOpt) != nil {
 		t.Fatal("b02 opt setup failed")
@@ -241,8 +227,8 @@ func TestPhase4b_PureRefReaderOptAndSoundness(t *testing.T) {
 	}
 	t.Logf("Phase 4b optimized check_tree:\n%s", ctBody)
 
-	noProofOptFlag = true
 	fNo, _ := parseFile("b02.ao", string(raw))
+	fNo.Config = &CompilerConfig{NoProofOpt: true}
 	_ = checkAndLower(fNo)
 	_, _ = proveFile(fNo)
 	cNo, _ := genC(fNo)
@@ -250,7 +236,6 @@ func TestPhase4b_PureRefReaderOptAndSoundness(t *testing.T) {
 	if strings.Contains(cNo[ctStartNo:], "aion_ref_check_readable(") {
 		t.Fatalf("Phase 4b must be disabled under --no-proof-opt")
 	}
-	noProofOptFlag = false
 
 	// 2. Exclusivity trap MUST STILL FIRE when a child node is mutably borrowed (`with mut l := root.left`)!
 	srcChildMut := `package main
@@ -342,10 +327,6 @@ func main() i64 {
 	return 0
 }
 `
-	prev := noProofOptFlag
-	noProofOptFlag = false
-	defer func() { noProofOptFlag = prev }()
-
 	f, pd := parseFile("cow_str_concat.ao", src)
 	if pd != nil {
 		t.Fatalf("parse: %s", pd.Message)
@@ -382,9 +363,6 @@ func TestPhase4_GuardMutationSelfTest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("findCCompiler: %v", err)
 	}
-	prev := noProofOptFlag
-	noProofOptFlag = false
-	defer func() { noProofOptFlag = prev }()
 
 	compileAndRunC := func(name, cCode string, asan bool) (string, error) {
 		td := t.TempDir()

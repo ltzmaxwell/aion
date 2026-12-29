@@ -212,18 +212,18 @@ func main() i64 {
 			wantMsg:  `only structs and Ref[Struct] satisfy interfaces`,
 		},
 		{
-			name: "iface_into_empty_iface_uses_iface_msg",
+			name: "incompatible_iface_upcast_uses_iface_msg",
 			src: `package main
-type Any interface {}
-type I interface { get() i64 }
-func f(i I) {
-	var a Any = i
-	_ = a
+type Small interface { get() i64 }
+type Big interface { get() i64; extra() i64 }
+func f(s Small) {
+	var b Big = s
+	_ = b
 }
 func main() i64 { return 0 }
 `,
 			wantCode: "E209_MISSING_METHOD",
-			wantMsg:  `a value of interface "I" cannot become a value of interface "Any"`,
+			wantMsg:  `interface "Small" cannot upcast to interface "Big": missing method "extra"`,
 		},
 		{
 			name: "unresolved_call_into_empty_iface_not_empty_type",
@@ -710,5 +710,95 @@ func main() i64 {
 		if vdiag != nil || vinfo == nil || vinfo.Verdict != "verified" {
 			t.Fatalf("expected Viper to verify process(h Ref[H]) per SPEC §7.2, got diag=%+v info=%+v", vdiag, vinfo)
 		}
+	}
+}
+
+func TestIfaceMutRefUpcastPreservesMutationInCAndGno(t *testing.T) {
+	const src = `package main
+type Small interface { inc() i64 }
+type Big interface {
+	inc() i64
+	get() i64
+}
+type C struct { n i64 }
+func (c mut C) inc() i64 {
+	c.n = wrap_add(c.n, 1)
+	return c.n
+}
+func (c C) get() i64 { return c.n }
+func bump_small(s Small) i64 { return s.inc() }
+func run_mut_upcast() i64 {
+	var r = new(C{n: 10})
+	var b Big = r
+	var s Small = b
+	_ = bump_small(s)
+	return r.n
+}
+func main() i64 {
+	print_i64(run_mut_upcast())
+	return 0
+}
+`
+	// Verify native C execution mutates original Ref[C] through Big -> Small upcast.
+	runsWith(t, src, "11")
+
+	// Verify emit-gno compiles and runs with identical mutation semantics.
+	const gnoSrc = `package main
+type Small interface { inc() i64 }
+type Big interface {
+	inc() i64
+	get() i64
+}
+type C struct { n i64 }
+func (c mut C) inc() i64 {
+	c.n = wrap_add(c.n, 1)
+	return c.n
+}
+func (c C) get() i64 { return c.n }
+func bump_small(s Small) i64 { return s.inc() }
+func run_mut_upcast() i64 {
+	var r = new(C{n: 10})
+	var b Big = r
+	var s Small = b
+	_ = bump_small(s)
+	return r.n
+}
+`
+	dir := t.TempDir()
+	p := filepath.Join(dir, "upcast_mut.ao")
+	if err := os.WriteFile(p, []byte(gnoSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u, d, err := loadUnit(p, nil)
+	if err != nil || d != nil {
+		t.Fatalf("loadUnit: err=%v diag=%+v", err, d)
+	}
+	if d := checkAndLower(u.File); d != nil {
+		t.Fatalf("checkAndLower: %+v", d)
+	}
+	gnoCode, err := emitGnoWithOptions(u.File, GnoEmitOptions{Complete: true})
+	if err != nil {
+		t.Fatalf("emitGnoWithOptions: %v", err)
+	}
+	gnoDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(gnoDir, "upcast.go"), []byte(gnoCode), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	harness := "package main\nimport \"fmt\"\nfunc main() { fmt.Println(run_mut_upcast()) }\n"
+	if err := os.WriteFile(filepath.Join(gnoDir, "main.go"), []byte(harness), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	goBin := findExecOnCommonPath("go")
+	if goBin == "" {
+		goBin = "go"
+	}
+	cmd := exec.Command(goBin, "run", "upcast.go", "main.go")
+	cmd.Dir = gnoDir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go run emitted Gno failed: %v\n%s\n--- source ---\n%s", err, string(out), gnoCode)
+	}
+	if strings.TrimSpace(string(out)) != "11" {
+		t.Fatalf("expected Gno output 11, got %q", strings.TrimSpace(string(out)))
 	}
 }

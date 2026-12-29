@@ -20,14 +20,6 @@ import (
 	"time"
 )
 
-var (
-	testJobsFlag    int
-	testReleaseFlag bool
-	showStatsFlag   bool
-	// testTimeout limits each test; program start and exit get a minute more. 0 means no limit.
-	testTimeout = defaultTestTimeout
-)
-
 const defaultTestTimeout = 5 * time.Minute
 
 // testReportC is linked into every test program. Each test writes "B <n>" when it starts and
@@ -363,7 +355,7 @@ func leaked(r *testRun) bool {
 		strings.Contains("\n"+r.stderr, "\naion leak detected: ")
 }
 
-func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string, sharedCertCache string, vpCfg *ViperConfig, pub ed25519.PublicKey) (res testGroupResult) {
+func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string, sharedCertCache string, vpCfg *ViperConfig, pub ed25519.PublicKey, trCfg TestRunConfig) (res testGroupResult) {
 	origDir := filepath.Dir(testFiles[0])
 	dispDir := origDir
 	if cwd, err := os.Getwd(); err == nil {
@@ -510,7 +502,7 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 		strict = mod.StrictCaps
 	}
 	t0 := time.Now()
-	allCerts, cleanCerts, dd, err := autoProveDepsKeyed(context.Background(), stageDir, depCerts, cacheDir, vpCfg, nil, pub)
+	allCerts, cleanCerts, dd, err := autoProveDepsKeyed(withCompilerConfig(context.Background(), trCfg.Compiler), stageDir, depCerts, cacheDir, vpCfg, nil, pub)
 	defer cleanCerts()
 	if err != nil {
 		res.failed = true
@@ -544,13 +536,21 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 			fn.File = origDir + strings.TrimPrefix(fn.File, stageDir)
 		}
 	}
+	grpCfg := trCfg.Compiler
+	if !trCfg.Release {
+		grpCfg.DevBuild = true
+	}
+	if strict {
+		grpCfg.StrictCaps = true
+	}
+	u.File.setCfg(grpCfg)
 	if cd := checkAndLowerCaps(u.File, strict); cd != nil {
 		res.failed = true
 		res.diag = cd
 		return res
 	}
-	incStore := openIncStore(origDir)
-	obs, pstats, pd := proveFileCtxWithCache(context.Background(), u.File, incStore, testReleaseFlag)
+	incStore := openIncStoreWithCache(origDir, !grpCfg.NoCache)
+	obs, pstats, pd := proveFileCtxWithCache(context.Background(), u.File, incStore, trCfg.Release)
 	res.proveHits = pstats.Hits
 	res.proveMisses = pstats.Misses
 	if pd == nil {
@@ -576,14 +576,14 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 	var dirtyTests []testFn
 	var dirtyStmts []Stmt
 	testKeys := map[string]string{}
-	if incStore != nil && !noCacheFlag && harnessMain != nil && len(harnessMain.Body) == len(tests) {
+	if incStore != nil && !grpCfg.NoCache && harnessMain != nil && len(harnessMain.Body) == len(tests) {
 		dg := buildDefGraph(u.File)
 		cc := os.Getenv("CC")
 		if cc == "" {
 			cc = "cc"
 		}
-		cfgSalt := fmt.Sprintf("atomic=%t|strict=%t|noproof=%t|rel=%t|dev=%t|dbg=%t|leaks=%s|cflags=%s|cc=%s",
-			forceAtomicRC, strict, noProofOptFlag, testReleaseFlag, devBuildFlag, debugInfoFlag,
+		cfgSalt := fmt.Sprintf("%s|rel=%t|leaks=%s|cflags=%s|cc=%s",
+			grpCfg.CacheSalt(), trCfg.Release,
 			os.Getenv("AION_CHECK_LEAKS"), os.Getenv("CFLAGS"), fileFingerprint(cc))
 		for _, cs := range cSources {
 			cfgSalt += "|c:" + filepath.Base(cs)
@@ -643,11 +643,11 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 		return res
 	}
 
-	run := runTestProgram(testBin, tmpParent, len(dirtyTests))
+	run := runTestProgram(testBin, tmpParent, len(dirtyTests), trCfg.Timeout)
 	res.elapsed = time.Since(t0)
 	run.stderr = strings.ReplaceAll(run.stderr, ownMainName, "main")
 	res.stdout, res.stderr = run.stdout, run.stderr
-	res.failures = judgeTestRun(run, dirtyTests, dispDir)
+	res.failures = judgeTestRun(run, dirtyTests, dispDir, trCfg.Timeout)
 	res.failed = len(res.failures) > 0
 	for _, ct := range cachedTests {
 		res.passed = append(res.passed, ct.name)
@@ -657,7 +657,7 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 			res.passed = append(res.passed, dt.name)
 		}
 	}
-	if !res.failed && incStore != nil && !noCacheFlag {
+	if !res.failed && incStore != nil && !grpCfg.NoCache {
 		ms := res.elapsed.Milliseconds()
 		for _, dt := range dirtyTests {
 			if k := testKeys[dt.name]; k != "" {
@@ -849,7 +849,7 @@ type testRun struct {
 }
 
 // runTestProgram runs bin in its own process group and follows its report file.
-func runTestProgram(bin, dir string, n int) *testRun {
+func runTestProgram(bin, dir string, n int, timeout time.Duration) *testRun {
 	r := &testRun{started: make([]bool, n), finished: make([]bool, n), waiting: make([]bool, n),
 		failedChecks: make([][]string, n), current: -1}
 	var files [3]*os.File
@@ -888,11 +888,11 @@ func runTestProgram(bin, dir string, n int) *testRun {
 			inTest = !bytes.HasPrefix(text[bytes.LastIndexByte(text[:seen-1], '\n')+1:], []byte("E "))
 			stepStart = time.Now()
 		}
-		limit := testTimeout
+		limit := timeout
 		if !inTest {
 			limit += time.Minute // a loaded machine can be slow to start a new program
 		}
-		if running && testTimeout > 0 && time.Since(stepStart) > limit {
+		if running && timeout > 0 && time.Since(stepStart) > limit {
 			r.timedOut = true
 			killProcessGroup(cmd.Process.Pid)
 			r.err = <-done
@@ -934,7 +934,7 @@ func (r *testRun) read(report string) {
 }
 
 // judgeTestRun lists every reason why the run is not a pass; an empty list means all tests finished.
-func judgeTestRun(r *testRun, tests []testFn, dispDir string) []Diagnostic {
+func judgeTestRun(r *testRun, tests []testFn, dispDir string, timeout time.Duration) []Diagnostic {
 	var out []Diagnostic
 	add := func(t testFn, format string, args ...any) {
 		out = append(out, Diagnostic{ErrorCode: "E313_TEST_FAILED", File: t.file, Span: t.span, Message: fmt.Sprintf(format, args...)})
@@ -962,7 +962,7 @@ func judgeTestRun(r *testRun, tests []testFn, dispDir string) []Diagnostic {
 	case r.stopped:
 		add(suite, "%s: the test run was interrupted", suite.name)
 	case r.timedOut:
-		add(suite, "%s: stopped after the time limit of %s%s", suite.name, testTimeout, threads)
+		add(suite, "%s: stopped after the time limit of %s%s", suite.name, timeout, threads)
 	case leaked(r):
 		add(suite, "(Perceus RC leak detected)")
 	case r.err != nil:
@@ -1023,8 +1023,9 @@ func stopTestGroups() {
 }
 
 // takeTimeoutFlag removes `--timeout D` from the targets; D is "90s", "2m", or whole seconds.
-func takeTimeoutFlag(targets []string) ([]string, error) {
+func takeTimeoutFlag(targets []string, cur time.Duration) ([]string, time.Duration, error) {
 	var rest []string
+	outTimeout := cur
 	for i := 0; i < len(targets); i++ {
 		val, ok := strings.CutPrefix(targets[i], "--timeout=")
 		if !ok {
@@ -1033,7 +1034,7 @@ func takeTimeoutFlag(targets []string) ([]string, error) {
 				continue
 			}
 			if i++; i == len(targets) {
-				return nil, errors.New("aionc test: --timeout needs a value such as 30s or 2m (0 means no limit)")
+				return nil, cur, errors.New("aionc test: --timeout needs a value such as 30s or 2m (0 means no limit)")
 			}
 			val = targets[i]
 		}
@@ -1042,23 +1043,26 @@ func takeTimeoutFlag(targets []string) ([]string, error) {
 			d, err = time.Duration(secs)*time.Second, nil
 		}
 		if err != nil || d < 0 {
-			return nil, fmt.Errorf("aionc test: invalid --timeout %q; use for example 30s or 2m (0 means no limit)", val)
+			return nil, cur, fmt.Errorf("aionc test: invalid --timeout %q; use for example 30s or 2m (0 means no limit)", val)
 		}
-		testTimeout = d
+		outTimeout = d
 	}
-	return rest, nil
+	return rest, outTimeout, nil
 }
 
 func runTests(targets []string, depCerts []string, cSources []string, verbose bool, asJSON bool) int {
-	return runTestsWith(targets, depCerts, cSources, verbose, asJSON, nil, nil)
+	return runTestsWithConfig(targets, depCerts, cSources, verbose, asJSON, nil, nil, defaultTestRunConfig())
 }
 
 // runTestsWith is runTests with a Viper configuration for what the built-in prover cannot settle.
 func runTestsWith(targets []string, depCerts []string, cSources []string, verbose bool, asJSON bool, vpCfg *ViperConfig, pub ed25519.PublicKey) int {
+	return runTestsWithConfig(targets, depCerts, cSources, verbose, asJSON, vpCfg, pub, defaultTestRunConfig())
+}
+
+func runTestsWithConfig(targets []string, depCerts []string, cSources []string, verbose bool, asJSON bool, vpCfg *ViperConfig, pub ed25519.PublicKey, trCfg TestRunConfig) int {
 	tAll := time.Now()
-	prevTimeout := testTimeout
-	defer func() { testTimeout = prevTimeout }()
-	targets, err := takeTimeoutFlag(targets)
+	var err error
+	targets, trCfg.Timeout, err = takeTimeoutFlag(targets, trCfg.Timeout)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
@@ -1088,14 +1092,7 @@ func runTestsWith(targets []string, depCerts []string, cSources []string, verbos
 		return 1
 	}
 
-	// Default to fast -O0 compilation in `aionc test` unless `--release` was requested.
-	prevDev := devBuildFlag
-	if !testReleaseFlag {
-		devBuildFlag = true
-	}
-	defer func() { devBuildFlag = prevDev }()
-
-	workers := testJobsFlag
+	workers := trCfg.Jobs
 	if workers <= 0 {
 		workers = runtime.NumCPU()
 		if workers > 8 {
@@ -1120,7 +1117,7 @@ func runTestsWith(targets []string, depCerts []string, cSources []string, verbos
 	results := make([]testGroupResult, len(groups))
 	if workers == 1 {
 		for i, tf := range groups {
-			results[i] = runSingleTestGroup(tf, depCerts, cSources, sharedCertCache, vpCfg, pub)
+			results[i] = runSingleTestGroup(tf, depCerts, cSources, sharedCertCache, vpCfg, pub, trCfg)
 		}
 	} else {
 		jobs := make(chan int, len(groups))
@@ -1134,7 +1131,7 @@ func runTestsWith(targets []string, depCerts []string, cSources []string, verbos
 			go func() {
 				defer wg.Done()
 				for idx := range jobs {
-					results[idx] = runSingleTestGroup(groups[idx], depCerts, cSources, sharedCertCache, vpCfg, pub)
+					results[idx] = runSingleTestGroup(groups[idx], depCerts, cSources, sharedCertCache, vpCfg, pub, trCfg)
 				}
 			}()
 		}
@@ -1207,7 +1204,7 @@ func runTestsWith(targets []string, depCerts []string, cSources []string, verbos
 			fmt.Printf("ok  \t%s\t%.3fs\t(%d tests, 0 leaks)\n", r.dispDir, r.elapsed.Seconds(), r.numTests)
 		}
 	}
-	if showStatsFlag {
+	if trCfg.Stats {
 		fmt.Fprintf(os.Stderr, "stats: pkgs=%d jobs=%d tests_ran=%d tests_cached=%d prove_hits=%d prove_misses=%d elapsed=%.3fs\n",
 			len(groups), workers, totalRan, totalCached, totalProveHits, totalProveMisses, time.Since(tAll).Seconds())
 	}
