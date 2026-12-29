@@ -1,0 +1,61 @@
+package html
+
+// Adapted from Go 1.26.5 src/html/escape_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+
+type html_case struct {
+    inp str
+    want str
+}
+
+func test_go_html_unescape() {
+    cases := []html_case{
+        html_case{inp: "A\ttext\nstring", want: "A\ttext\nstring"},
+        html_case{inp: "&amp; &gt; &lt;", want: "& > <"},
+        html_case{inp: "&amp &amp", want: "& &"},
+        html_case{inp: "text &gesl; blah", want: "text \u22db\ufe00 blah"},
+        html_case{inp: "Delta = &#916; ", want: "Delta = Δ "},
+        html_case{inp: "Lambda = &#x3bb; = &#X3Bb ", want: "Lambda = λ = λ "},
+        html_case{inp: "&# &#x &#128;43 &copy = &#169f = &#xa9", want: "&# &#x €43 © = ©f = ©"},
+        html_case{inp: "Footnote&#x87;", want: "Footnote‡"},
+        html_case{inp: "&", want: "&"},
+        html_case{inp: "text &test", want: "text &test"},
+        html_case{inp: "text &#", want: "text &#"},
+        html_case{inp: "&#0; &#xD800; &#x110000; &#99999999999999999999;", want: "\uFFFD \uFFFD \uFFFD \uFFFD"},
+        html_case{inp: "&#9", want: "&#9"},
+        html_case{inp: "&#9;", want: "\t"},
+        html_case{inp: "&#10", want: "\n"},
+        html_case{inp: "&#x9", want: "\t"},
+        html_case{inp: "&#x9;", want: "\t"},
+        html_case{inp: "&#x;", want: "\uFFFD"},
+        html_case{inp: "&#;", want: "&#;"},
+        html_case{inp: "&amp=", want: "&="},
+        html_case{inp: "&notit", want: "¬it"},
+        html_case{inp: "&not;it", want: "¬it"},
+        html_case{inp: "&notin;", want: "∉"},
+        html_case{inp: "&#x1F600;", want: "\U0001F600"},
+    }
+    for _, tc := range cases {
+        got := UnescapeString(tc.inp)
+        assert(got == tc.want, "UnescapeString mismatch: " + tc.inp)
+    }
+}
+
+func test_go_html_escape_and_roundtrip() {
+    assert(EscapeString(`<a href="x&y">'z'</a>`) == `&lt;a href=&#34;x&amp;y&#34;&gt;&#39;z&#39;&lt;/a&gt;`, "EscapeString 5 chars")
+    ss := []str{
+        "",
+        "abc def",
+        "a & b",
+        "a&amp;b",
+        "a &amp b",
+        "&quot;",
+        "\"",
+        "\"<&>\"",
+        "&quot;&lt;&amp;&gt;&quot;",
+        "3&5==1 && 0<1, \"0&lt;1\", a+acute=&aacute;",
+        "The special characters are: <, >, &, ' and \"",
+    }
+    for _, s := range ss {
+        assert(UnescapeString(EscapeString(s)) == s, "UnescapeString(EscapeString(s))")
+    }
+}

@@ -1,0 +1,210 @@
+package html
+
+import "std/utf8"
+
+// Certified zero-GC `std/html`: HTML5 escaping and unescaping matching Go's `html` package.
+
+const LONGEST_NO_SEMI = 6
+
+func win1252_replace(x i64) i64 {
+    switch x {
+    case 0x80: return 0x20AC
+    case 0x81: return 0x0081
+    case 0x82: return 0x201A
+    case 0x83: return 0x0192
+    case 0x84: return 0x201E
+    case 0x85: return 0x2026
+    case 0x86: return 0x2020
+    case 0x87: return 0x2021
+    case 0x88: return 0x02C6
+    case 0x89: return 0x2030
+    case 0x8A: return 0x0160
+    case 0x8B: return 0x2039
+    case 0x8C: return 0x0152
+    case 0x8D: return 0x008D
+    case 0x8E: return 0x017D
+    case 0x8F: return 0x008F
+    case 0x90: return 0x0090
+    case 0x91: return 0x2018
+    case 0x92: return 0x2019
+    case 0x93: return 0x201C
+    case 0x94: return 0x201D
+    case 0x95: return 0x2022
+    case 0x96: return 0x2013
+    case 0x97: return 0x2014
+    case 0x98: return 0x02DC
+    case 0x99: return 0x2122
+    case 0x9A: return 0x0161
+    case 0x9B: return 0x203A
+    case 0x9C: return 0x0153
+    case 0x9D: return 0x009D
+    case 0x9E: return 0x017E
+    case 0x9F: return 0x0178
+    }
+    return x
+}
+
+func append_str_bytes(mut out []u8, s str) {
+    var i i64 = 0
+    for i < len(s) {
+        push(mut out, u8(str_byte(s, i)))
+        i++
+    }
+}
+
+func append_utf8_rune(mut out []u8, r i64) {
+    _ = utf8.AppendRune(mut out, r)
+}
+
+// EscapeString escapes &, ', <, >, and " matching Go's html.EscapeString.
+func EscapeString(s str) str {
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    var n i64 = len(s)
+    for i < n {
+        b := str_byte(s, i)
+        if b == 38 {
+            append_str_bytes(mut out, "&amp;")
+        } else if b == 39 {
+            append_str_bytes(mut out, "&#39;")
+        } else if b == 60 {
+            append_str_bytes(mut out, "&lt;")
+        } else if b == 62 {
+            append_str_bytes(mut out, "&gt;")
+        } else if b == 34 {
+            append_str_bytes(mut out, "&#34;")
+        } else {
+            push(mut out, u8(b))
+        }
+        i++
+    }
+    return bytes_to_str(out)
+}
+
+// UnescapeString unescapes HTML5 named and numeric character references matching Go's html.UnescapeString.
+func UnescapeString(s str) str {
+    if str_find(s, "&") < 0 {
+        return s
+    }
+    var out []u8 = make([]u8, 0)
+    var n i64 = len(s)
+    var pos i64 = 0
+    for pos < n {
+        b := str_byte(s, pos)
+        if b != 38 {
+            push(mut out, u8(b))
+            pos++
+            continue
+        }
+        // pos points at '&'
+        if pos + 1 >= n {
+            push(mut out, u8(38))
+            pos++
+            continue
+        }
+        if str_byte(s, pos + 1) == 35 {
+            // Numeric reference &#... or &#x... (matches Go html/escape.go:70,107)
+            if n - pos <= 3 {
+                push(mut out, u8(38))
+                pos++
+                continue
+            }
+            var j i64 = pos + 2
+            var hex bool = false
+            if j < n && (str_byte(s, j) == 120 || str_byte(s, j) == 88) {
+                hex = true
+                j++
+            }
+            var x i64 = 0
+            for j < n {
+                c := str_byte(s, j)
+                if hex {
+                    if c >= 48 && c <= 57 {
+                        if x <= 0x10FFFF { x = x * 16 + (c - 48) }
+                        j++
+                        continue
+                    }
+                    if c >= 97 && c <= 102 {
+                        if x <= 0x10FFFF { x = x * 16 + (c - 97 + 10) }
+                        j++
+                        continue
+                    }
+                    if c >= 65 && c <= 70 {
+                        if x <= 0x10FFFF { x = x * 16 + (c - 65 + 10) }
+                        j++
+                        continue
+                    }
+                } else if c >= 48 && c <= 57 {
+                    if x <= 0x10FFFF { x = x * 10 + (c - 48) }
+                    j++
+                    continue
+                }
+                if c == 59 {
+                    j++
+                }
+                break
+            }
+            if j - pos <= 3 {
+                push(mut out, u8(38))
+                pos++
+                continue
+            }
+            if x >= 0x80 && x <= 0x9F {
+                x = win1252_replace(x)
+            } else if x == 0 || (x >= 0xD800 && x <= 0xDFFF) || x > 0x10FFFF {
+                x = 0xFFFD
+            }
+            append_utf8_rune(mut out, x)
+            pos = j
+            continue
+        }
+        // Named entity
+        var j i64 = pos + 1
+        for j < n {
+            c := str_byte(s, j)
+            if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) {
+                j++
+                continue
+            }
+            if c == 59 {
+                j++
+            }
+            break
+        }
+        name := str_slice(s, pos + 1, j)
+        if len(name) > 0 {
+            r1, r2 := lookup_entity(name)
+            if r1 != 0 {
+                append_utf8_rune(mut out, r1)
+                if r2 != 0 {
+                    append_utf8_rune(mut out, r2)
+                }
+                pos = j
+                continue
+            }
+            // Legacy prefix match without semicolon (max length 6)
+            var max_len i64 = len(name) - 1
+            if max_len > LONGEST_NO_SEMI {
+                max_len = LONGEST_NO_SEMI
+            }
+            var matched bool = false
+            var k i64 = max_len
+            for k > 1 {
+                pr1, pr2 := lookup_entity(str_slice(name, 0, k))
+                if pr1 != 0 && pr2 == 0 {
+                    append_utf8_rune(mut out, pr1)
+                    pos = pos + 1 + k
+                    matched = true
+                    break
+                }
+                k = k - 1
+            }
+            if matched {
+                continue
+            }
+        }
+        append_str_bytes(mut out, str_slice(s, pos, j))
+        pos = j
+    }
+    return bytes_to_str(out)
+}

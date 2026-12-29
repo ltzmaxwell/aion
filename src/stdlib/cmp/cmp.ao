@@ -1,0 +1,77 @@
+package cmp
+
+// Ordered comparison helpers matching Go's `cmp` package (NaN < non-NaN, NaN == NaN).
+// `OrSlice[T]` awaits `zero[T]()` (Phase 4 ADR 2); typed `OrI64`/`OrF64`/`OrStr` are provided now.
+
+func Less[T](x T, y T) bool {
+    x_nan := x != x
+    y_nan := y != y
+    return (x_nan && !y_nan) || x < y
+}
+
+func Compare[T](x T, y T) i64
+    ensures result >= -1 && result <= 1
+{
+    x_nan := x != x
+    y_nan := y != y
+    if x_nan {
+        if y_nan {
+            return 0
+        }
+        return -1
+    }
+    if y_nan {
+        return 1
+    }
+    if x < y {
+        return -1
+    }
+    if x > y {
+        return 1
+    }
+    return 0
+}
+
+func LessStr(x str, y str) bool {
+    return str_cmp(x, y) < 0
+}
+
+func CompareStr(x str, y str) i64
+    ensures result >= -1 && result <= 1
+{
+    c := str_cmp(x, y)
+    if c < 0 {
+        return -1
+    }
+    if c > 0 {
+        return 1
+    }
+    return 0
+}
+
+func OrI64(vals []i64) i64 {
+    for _, v := range vals {
+        if v != 0 {
+            return v
+        }
+    }
+    return 0
+}
+
+func OrF64(vals []f64) f64 {
+    for _, v := range vals {
+        if v != 0.0 {
+            return v
+        }
+    }
+    return 0.0
+}
+
+func OrStr(vals []str) str {
+    for _, v := range vals {
+        if len(v) > 0 {
+            return v
+        }
+    }
+    return ""
+}
