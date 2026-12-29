@@ -482,6 +482,7 @@ func (rd mut BufReader) read_non_ascii_rune(b0 u8) ([]u8, i64) {
 
 func (s mut Scanner) Scan() bool {
     if s.done {
+        s.tok = make([]u8, 0)
         return false
     }
     if s.mode == SCAN_BYTES {

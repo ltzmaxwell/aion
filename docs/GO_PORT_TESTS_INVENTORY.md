@@ -1,6 +1,6 @@
 # Go 1.26.5 Phase 2 Test Inventory
 
-Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `docs/GO_PORT_LEDGER.md` (620 `Test*` functions total: 212 adapted, 311 deferred to Phase 3, 97 skipped by `SPEC.md` / `docs/DIFFERENCES_FROM_GO.md` / Go-only internals). Verified by `TestGoPortInventoryCoversAllGoTests` in `src/go_port_ledger_test.go`.
+Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `docs/GO_PORT_LEDGER.md` (620 `Test*` functions total: 214 adapted, 310 deferred to Phase 3, 96 skipped by `SPEC.md` / `docs/DIFFERENCES_FROM_GO.md` / Go-only internals). Verified by `TestGoPortInventoryCoversAllGoTests` in `src/go_port_ledger_test.go`.
 
 | Package | Go 1.26.5 file | Go test | Status | Reason |
 | :--- | :--- | :--- | :--- | :--- |
@@ -294,7 +294,7 @@ Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `do
 | `std/bytes` | `src/bytes/buffer_test.go` | `TestPeek` | `deferred` | missing Go bytes/Buffer API: Peek (Phase 3) |
 | `std/bytes` | `src/bytes/buffer_test.go` | `TestGrow` | `deferred` | missing Go bytes/Buffer API: Grow (Phase 3) |
 | `std/bytes` | `src/bytes/buffer_test.go` | `TestGrowOverflow` | `skipped` | SPEC §4.4: requires recover() to assert ErrTooLarge panic |
-| `std/bytes` | `src/bytes/buffer_test.go` | `TestReadEmptyAtEOF` | `deferred` | Buffer.Read(empty) at EOF edge case deferred to Phase 3 (TestReadEmptyAtEOF) |
+| `std/bytes` | `src/bytes/buffer_test.go` | `TestReadEmptyAtEOF` | `adapted` | Read(0) on empty Buffer returns (0, OK) ported via `NewBufferString`, `Read` in go_port_test.ao |
 | `std/bytes` | `src/bytes/buffer_test.go` | `TestUnreadByte` | `deferred` | missing Go bytes/Buffer API: UnreadByte (Phase 3) |
 | `std/bytes` | `src/bytes/buffer_test.go` | `TestBufferGrowth` | `skipped` | Go Buffer internal allocation-growth heuristic test |
 | `std/bytes` | `src/bytes/compare_test.go` | `TestCompare` | `adapted` | core vectors ported via `Compare` in go_port_test.ao |
@@ -528,7 +528,7 @@ Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `do
 | `std/bufio` | `src/bufio/scan_test.go` | `TestScanByte` | `adapted` | byte-scanning checks ported via `NewScanner`, `SetMode`, `Scan`, `Text` in go_port_test.ao |
 | `std/bufio` | `src/bufio/scan_test.go` | `TestScanRune` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): ScanRune (Phase 3) |
 | `std/bufio` | `src/bufio/scan_test.go` | `TestScanWords` | `adapted` | ASCII & Unicode whitespace word-scanning ported via `NewScanner`, `SetMode`, `Scan`, `Text` |
-| `std/bufio` | `src/bufio/scan_test.go` | `TestScanLongLines` | `skipped` | docs/DIFFERENCES_FROM_GO.md: Aion Scanner has no 64 KB token cap |
+| `std/bufio` | `src/bufio/scan_test.go` | `TestScanLongLines` | `adapted` | one-byte-at-a-time growing/shrinking lines ported via `NewScanner`, `Scan`, `Text` in go_port_test.ao |
 | `std/bufio` | `src/bufio/scan_test.go` | `TestScanLineTooLong` | `skipped` | docs/DIFFERENCES_FROM_GO.md: Aion Scanner has no 64 KB token cap |
 | `std/bufio` | `src/bufio/scan_test.go` | `TestScanLineNoNewline` | `adapted` | EOF line without newline ported via `NewScanner`, `Scan`, `Text` in go_port_test.ao |
 | `std/bufio` | `src/bufio/scan_test.go` | `TestScanLineReturnButNoNewline` | `adapted` | trailing CR at EOF ported via `NewScanner`, `Scan`, `Text` in go_port_test.ao |

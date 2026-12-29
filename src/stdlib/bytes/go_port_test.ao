@@ -110,6 +110,9 @@ func test_go_bytes_trim_case_repeat_buffer() {
     assert(bytes_to_str(r2.Data) == "world" && buf.UnreadLen() == 0, "Buffer read rest")
     r3 := buf.Read(1)
     assert(len(r3.Data) == 0 && r3.Err.Code != 0, "Buffer EOF")
+    // Go TestReadEmptyAtEOF: Read(0) on empty Buffer returns (0, OK), not EOF
+    r0 := buf.Read(0)
+    assert(len(r0.Data) == 0 && r0.Err.Code == 0, "TestReadEmptyAtEOF returns OK")
     buf.Reset()
     _ = buf.WriteByte(u8('Z'))
     assert(buf.ToStr() == "Z", "Buffer reset + WriteByte")

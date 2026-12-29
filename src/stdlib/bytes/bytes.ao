@@ -403,15 +403,15 @@ func (b mut Buffer) WriteString(s str) io.WriteResult {
 }
 
 func (b mut Buffer) Read(max_bytes i64) io.ReadResult {
+    if max_bytes <= 0 {
+        return io.ReadResult{Data: make([]u8, 0), Err: errors.OK()}
+    }
     var total i64 = len(b.data)
     if b.off < 0 {
         b.off = 0
     }
     if b.off >= total {
         return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
-    }
-    if max_bytes <= 0 {
-        return io.ReadResult{Data: make([]u8, 0), Err: errors.OK()}
     }
     var avail i64 = total - b.off
     if avail <= 0 {

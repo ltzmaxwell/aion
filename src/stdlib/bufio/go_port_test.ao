@@ -540,13 +540,13 @@ func test_go_bufio_eof_preservation_and_excessive_space() {
     assert(len(mb) == 2 && mb[0] == u8('a') && mb[1] == u8(0xC2), "mid-rune EOF bytes")
     assert(!sc_meof.Scan(), "mid-rune EOF stops scanner")
 
-    // R7 F4: Aion differs from Go bufio.Scanner (ErrBadReadCount) & Reader (panic): accepts oversized inner Read chunks
+    // R7 F4 / R9 F6: Aion differs from Go bufio.Scanner (ErrBadReadCount) & Reader.ReadString (panic): accepts oversized chunks
     var sc_big = NewScanner(new(oversized_chunk_reader{done: false}))
     assert(sc_big.Scan() && len(sc_big.Text()) == 5000, "Scanner accepts oversized inner Read chunk")
     var br_big = NewReader(new(oversized_chunk_reader{done: false}))
-    match br_big.ReadByte() {
-        Ok(b) => { assert(b == u8('z') && br_big.Buffered() == 4999, "BufReader accepts oversized inner Read chunk") }
-        Err(_) => { assert(false, "BufReader oversized chunk err") }
+    match br_big.ReadString(u8('\n')) {
+        Ok(s) => { assert(len(s) == 5000, "BufReader.ReadString accepts oversized inner Read chunk") }
+        Err(_) => { assert(false, "BufReader.ReadString oversized chunk err") }
     }
 
     // R8 F1: Aion differs from Go: NewReader/NewWriter always wraps in a new buffer (no interface type assertion)
@@ -589,5 +589,51 @@ func test_go_bufio_eof_preservation_and_excessive_space() {
     var sc_sp = NewScanner(io.NewStringReader(bytes_to_str(sp) + "word"))
     sc_sp.SetMode(SCAN_WORDS)
     assert(sc_sp.Scan() && sc_sp.Text() == "word", "TestScanWordsExcessiveWhiteSpace")
-    assert(!sc_sp.Scan(), "TestScanWordsExcessiveWhiteSpace done")
+    assert(!sc_sp.Scan() && sc_sp.Text() == "" && len(sc_sp.TokenBytes()) == 0, "TestScanWordsExcessiveWhiteSpace done & cleared")
+
+    // R9 F4: failed large Write returns N=4096 + error with Buffered()==4096
+    var bw_fail = NewWriter(new(failing_writer{calls: 0}))
+    wf := bw_fail.Write(ten_k)
+    assert(wf.N == 4096 && errors.IsCode(wf.Err, errors.ERR_INVALID) && bw_fail.Buffered() == 4096, "failed large Write N=4096")
+
+    // R9 F5: large BufReader.Read(10000) returns buf_size (4096) bytes per call
+    var br_lg = NewReader(io.NewStringReader(bytes_to_str(ten_k)))
+    rlg := br_lg.Read(10000)
+    assert(len(rlg.Data) == 4096 && !errors.IsErr(rlg.Err), "large Read returns buf_size")
+
+    // R9 F1: after Scan() returns false, Text() is "" and TokenBytes() is empty (SCAN_WORDS & SCAN_LINES error)
+    var sc_w_end = NewScanner(io.NewStringReader("7"))
+    sc_w_end.SetMode(SCAN_WORDS)
+    assert(sc_w_end.Scan() && sc_w_end.Text() == "7", "word 7")
+    assert(!sc_w_end.Scan() && sc_w_end.Text() == "" && len(sc_w_end.TokenBytes()) == 0, "SCAN_WORDS clears tok on false")
+    var sc_l_err = NewScanner(new(data_and_err_reader{step: 0, payload: "part"}))
+    assert(sc_l_err.Scan() && sc_l_err.Text() == "part", "SCAN_LINES partial line before err")
+    assert(!sc_l_err.Scan() && sc_l_err.Text() == "" && len(sc_l_err.TokenBytes()) == 0, "SCAN_LINES err clears tok on false")
+    var sc_l_eof = NewScanner(new(data_and_err_reader{step: 0, payload: "line\n"}))
+    assert(sc_l_eof.Scan() && sc_l_eof.Text() == "line", "SCAN_LINES line before err")
+    assert(!sc_l_eof.Scan() && sc_l_eof.Text() == "" && len(sc_l_eof.TokenBytes()) == 0, "SCAN_LINES err clears prior tok")
+
+    // R9 F2: TestScanLongLines (one-byte-at-a-time reader across growing/shrinking lines)
+    var one_byte_in str = "a\nab\nabcdefghij\n" + bytes_to_str(sp) + "\nxy\n"
+    var sc_1b = NewScanner(new(one_byte_reader{src: str_to_bytes(one_byte_in), pos: 0}))
+    assert(sc_1b.Scan() && sc_1b.Text() == "a", "1-byte line 1")
+    assert(sc_1b.Scan() && sc_1b.Text() == "ab", "1-byte line 2")
+    assert(sc_1b.Scan() && sc_1b.Text() == "abcdefghij", "1-byte line 3")
+    assert(sc_1b.Scan() && len(sc_1b.Text()) == 5000, "1-byte 5000-byte line 4")
+    assert(sc_1b.Scan() && sc_1b.Text() == "xy", "1-byte line 5")
+    assert(!sc_1b.Scan() && sc_1b.Text() == "", "1-byte done")
+}
+
+type one_byte_reader struct {
+    src []u8
+    pos i64
+}
+
+func (r mut one_byte_reader) Read(max_bytes i64) io.ReadResult {
+    if r.pos >= len(r.src) {
+        return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+    }
+    var out []u8 = []u8{r.src[r.pos]}
+    r.pos = r.pos + 1
+    return io.ReadResult{Data: out, Err: errors.OK()}
 }

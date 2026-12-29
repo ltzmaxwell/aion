@@ -325,13 +325,27 @@ func TestStdlibDifferencesGoSide(t *testing.T) {
 	if bufio.NewWriter(bw1) != bw1 {
 		t.Errorf("Go bufio.NewWriter(bw) did not return same Writer")
 	}
-	// Large Write into empty default bufio.Writer writes directly with Buffered()==0 in Go.
+	// Large Write into empty default bufio.Writer writes directly with Buffered()==0 in Go (and returns 0, err on failure).
 	var lgDst bytes.Buffer
 	bwLg := bufio.NewWriter(&lgDst)
 	if _, err := bwLg.Write(bytes.Repeat([]byte{'a'}, 10000)); err != nil || bwLg.Buffered() != 0 || lgDst.Len() != 10000 {
 		t.Errorf("Go bufio.Writer 10000B Write: buf=%d dst=%d err=%v", bwLg.Buffered(), lgDst.Len(), err)
 	}
+	bwFail := bufio.NewWriter(&failWriter{err: errBoom})
+	if n, err := bwFail.Write(bytes.Repeat([]byte{'a'}, 10000)); n != 0 || !errors.Is(err, errBoom) || bwFail.Buffered() != 0 {
+		t.Errorf("Go bufio.Writer failed 10000B Write: n=%d buf=%d err=%v", n, bwFail.Buffered(), err)
+	}
+	// Large Read(10000) into empty default bufio.Reader bypasses buffer and returns 10000 bytes in Go.
+	rdLg := bufio.NewReader(strings.NewReader(strings.Repeat("a", 10000)))
+	lgBuf := make([]byte, 10000)
+	if n, err := rdLg.Read(lgBuf); err != nil || n != 10000 {
+		t.Errorf("Go bufio.Reader 10000B Read: n=%d err=%v", n, err)
+	}
 }
+
+type failWriter struct{ err error }
+
+func (w *failWriter) Write(p []byte) (int, error) { return 0, w.err }
 
 type badCountReader struct{}
 
