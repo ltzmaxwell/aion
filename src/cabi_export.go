@@ -147,9 +147,9 @@ func (c *Checker) errAt(sp Span, code, msg string) *Diagnostic {
 	return &Diagnostic{ErrorCode: code, File: c.file, Span: sp, Message: msg}
 }
 
-// checkCExportSafeContractExpr ensures an ingress-checked `requires`, `preserves`, or
-// POD struct `invariant` expression is executable, allocation-free, and does not invoke
-// arbitrary functions or operations that could trap outside the non-trapping C ingress evaluator.
+// checkCExportSafeContractExpr enforces a strict allowlist on ingress-checked `requires`,
+// `preserves`, and POD struct `invariant` expressions so every permitted node is
+// executable, allocation-free, and handled non-trappingly by the C ingress evaluator.
 func (c *Checker) checkCExportSafeContractExpr(owner string, kind string, e Expr, sp Span) *Diagnostic {
 	if isSpecOnlyExpr(e) || exprHasGhostRef(e, c.funcs, nil) {
 		return c.errAt(sp, "E216_C_EXPORT_CONTRACT", fmt.Sprintf("export \"C\" %s has a non-executable `%s` clause that cannot be checked on C ingress", owner, kind))
@@ -160,20 +160,22 @@ func (c *Checker) checkCExportSafeContractExpr(owner string, kind string, e Expr
 			return
 		}
 		switch x := sub.(type) {
+		case *IntLitExpr, *FloatLitExpr, *BoolLitExpr, *StrLitExpr, *IdentExpr, *UnaryExpr, *FieldExpr:
+			return
+		case *IndexExpr:
+			return
+		case *BinaryExpr:
+			if x.Op == "+" && (c.exprTypes[x].Name == "str" || c.exprTypes[x.Left].Name == "str" || c.exprTypes[x.Right].Name == "str") {
+				bad = c.errAt(x.Span, "E216_C_EXPORT_CONTRACT", fmt.Sprintf("export \"C\" %s `%s` cannot concatenate strings with `+` on C ingress (allocates)", owner, kind))
+			}
 		case *CallExpr:
 			switch x.Callee {
 			case "len", "str_byte":
 				return
 			}
 			bad = c.errAt(x.Span, "E216_C_EXPORT_CONTRACT", fmt.Sprintf("export \"C\" %s `%s` cannot call %q on C ingress (only allocation-free expressions, len, and str_byte are permitted)", owner, kind, x.Callee))
-		case *SliceExpr:
-			bad = c.errAt(x.Span, "E216_C_EXPORT_CONTRACT", fmt.Sprintf("export \"C\" %s `%s` cannot slice on C ingress (slicing allocates and could OOM)", owner, kind))
-		case *FnLitExpr:
-			bad = c.errAt(x.Span, "E216_C_EXPORT_CONTRACT", fmt.Sprintf("export \"C\" %s `%s` cannot construct a closure on C ingress", owner, kind))
-		case *BinaryExpr:
-			if x.Op == "+" && (c.exprTypes[x].Name == "str" || c.exprTypes[x.Left].Name == "str" || c.exprTypes[x.Right].Name == "str") {
-				bad = c.errAt(x.Span, "E216_C_EXPORT_CONTRACT", fmt.Sprintf("export \"C\" %s `%s` cannot concatenate strings with `+` on C ingress (allocates)", owner, kind))
-			}
+		default:
+			bad = c.errAt(sub.exprSpan(), "E216_C_EXPORT_CONTRACT", fmt.Sprintf("export \"C\" %s `%s` uses unsupported expression %T on C ingress (must be allocation-free)", owner, kind, sub))
 		}
 	}, nil)
 	return bad

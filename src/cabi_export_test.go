@@ -680,6 +680,21 @@ func TestCABINegativeCompileRefusals(t *testing.T) {
 			src:      "package p\ntype Tag struct { n i64 } invariant (x) \"a\" + \"b\" == \"ab\"\nexport \"C\" func bad(x Tag) i64 { return x.n }\n",
 			wantCode: "E216_C_EXPORT_CONTRACT",
 		},
+		{
+			name:     "struct_lit_in_requires",
+			src:      "package p\ntype Box struct { n i64  xs []i64 }\nexport \"C\" func bad(x i64) i64\n    requires len((Box{n: x}).xs) == 0\n{ return x }\n",
+			wantCode: "E216_C_EXPORT_CONTRACT",
+		},
+		{
+			name:     "struct_lit_in_preserves",
+			src:      "package p\ntype Box struct { n i64  xs []i64 }\nexport \"C\" may_abort func bad(x i64) i64\n    preserves len((Box{n: x}).xs) == 0\n{ return x }\n",
+			wantCode: "E216_C_EXPORT_CONTRACT",
+		},
+		{
+			name:     "struct_lit_in_struct_invariant",
+			src:      "package p\ntype Inner struct { n i64 }\ntype Outer struct { n i64 } invariant (o) (Inner{n: o.n}).n >= 0\nexport \"C\" func bad(o Outer) i64 { return o.n }\n",
+			wantCode: "E216_C_EXPORT_CONTRACT",
+		},
 	}
 
 	for _, tc := range cases {
