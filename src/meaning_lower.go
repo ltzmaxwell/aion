@@ -1482,7 +1482,7 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		return "idmap"
 	case weakNew:
 		return "weak"
-	case sliceLit, arrayLit:
+	case sliceLit, arrayLit, zeroBuiltin:
 		return l.cg.valTy(*ex.MakeType)
 	case weakGet:
 		return argTys[1]

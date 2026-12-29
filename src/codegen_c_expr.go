@@ -664,6 +664,15 @@ func (g *cgen) lazyBool(emit func() string) string {
 	return sb.String()
 }
 
+// zeroLiteral builds `zero[T]()` with proper RC-managed allocation hoisting and 0 leaks.
+func (g *cgen) zeroLiteral(ex *CallExpr) (string, string) {
+	ty := g.valTy(*ex.MakeType)
+	if z := g.zeroInitFieldExpr(ty); z != "" {
+		return z, ty
+	}
+	return g.zeroExprFor(ty), ty
+}
+
 // arrayLiteral builds `[N]T{a, b}` (or `[N]T{}`), element by element, from left to right.
 func (g *cgen) arrayLiteral(ex *CallExpr) (string, string) {
 	at := g.valTy(*ex.MakeType)
@@ -818,6 +827,8 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		return g.sliceLiteral(ex)
 	case arrayLit:
 		return g.arrayLiteral(ex)
+	case zeroBuiltin:
+		return g.zeroLiteral(ex)
 	case weakNew:
 		c, _ := unary()
 		return g.hoistTemp(fmt.Sprintf("aion_weak_new((void*)(%s))", c), "weak"), "weak"

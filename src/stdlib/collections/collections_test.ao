@@ -115,3 +115,32 @@ func test_heap_reuse_after_pop() {
     }
     assert(got == "0bc", got)
 }
+
+func test_deque_str_zero_leaks() {
+    var dq = DequeNew[str]()
+    dq.PushBack("alpha")
+    dq.PushBack("beta")
+    dq.PushFront("zero")
+    dq.PushBack("gamma")
+    dq.PushBack("delta")
+    assert(dq.Count() == 5, "str deque count")
+    assert(result.UnwrapOr(dq.PopFront(), "") == "zero", "pop front")
+    assert(result.UnwrapOr(dq.PopBack(), "") == "delta", "pop back")
+    assert(result.UnwrapOr(dq.PopFront(), "") == "alpha", "pop front 2")
+    assert(dq.Count() == 2, "str deque remaining")
+}
+
+type PosDequeItem struct {
+    v i64
+} invariant (p) p.v > 0
+
+func test_deque_invariant_struct_works() {
+    var dq = DequeNew[PosDequeItem]()
+    dq.PushBack(PosDequeItem{v: 10})
+    dq.PushFront(PosDequeItem{v: 5})
+    match dq.PopFront() {
+        result.Option.Some(p) => { assert(p.v == 5, "pos deque front") }
+        result.Option.None => { assert(false, "expected Some") }
+    }
+    assert(dq.Count() == 1, "pos deque count")
+}

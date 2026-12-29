@@ -2300,8 +2300,11 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 		for _, arg := range ex.Args {
 			argTypes = append(argTypes, a.walkExpr(arg.Expr))
 		}
-		if ex.Callee == sliceLit || ex.Callee == arrayLit {
+		if ex.Callee == sliceLit || ex.Callee == arrayLit || ex.Callee == zeroBuiltin {
 			return *ex.MakeType
+		}
+		if ex.Callee == "zero" && len(ex.TypeArgs) == 1 {
+			return ex.TypeArgs[0]
 		}
 		if strings.HasPrefix(ex.Callee, "make_slice_") {
 			a.addOcc(SymOcc{Span: ex.Span, SymID: "builtin:make", Name: "make", Resolved: true})

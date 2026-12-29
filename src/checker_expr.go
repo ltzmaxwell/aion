@@ -1352,7 +1352,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		if err := c.checkBuiltinArgs(ex, argTypes); err != nil {
 			return TypeRef{}, err
 		}
-		if ex.Callee == sliceLit || ex.Callee == arrayLit {
+		if ex.Callee == sliceLit || ex.Callee == arrayLit || ex.Callee == zeroBuiltin {
 			sl := *ex.MakeType
 			sl.Span = ex.Span
 			return sl, nil

@@ -59,13 +59,13 @@ func set_at[T](mut xs []T, i i64, v T) {
 // --- Deque[T]: O(1) amortized circular ring buffer ---
 
 type Deque[T] struct {
-    buf []T
+    buf []result.Option[T]
     head i64
     size i64
 }
 
 func DequeNew[T]() Deque[T] {
-    return Deque[T]{buf: make([]T, 0), head: 0, size: 0}
+    return Deque[T]{buf: make([]result.Option[T], 0), head: 0, size: 0}
 }
 
 func (d Deque[T]) Count() i64 {
@@ -76,10 +76,10 @@ func (d Deque[T]) IsEmpty() bool {
     return d.size == 0
 }
 
-func (d mut Deque[T]) grow(sample T) {
+func (d mut Deque[T]) grow() {
     var old_cap i64 = len(d.buf)
     var new_cap i64 = next_cap(old_cap)
-    var nb []T = make([]T, 0)
+    var nb []result.Option[T] = make([]result.Option[T], 0)
     var i i64 = 0
     for i < d.size {
         var idx i64 = ring_wrap(d.head + i, old_cap)
@@ -87,7 +87,7 @@ func (d mut Deque[T]) grow(sample T) {
         i++
     }
     for len(nb) < new_cap {
-        push(mut nb, sample)
+        push(mut nb, zero[result.Option[T]]())
     }
     d.buf = nb
     d.head = 0
@@ -95,22 +95,22 @@ func (d mut Deque[T]) grow(sample T) {
 
 func (d mut Deque[T]) PushBack(v T) {
     if d.size >= len(d.buf) {
-        d.grow(v)
+        d.grow()
     }
     var cap i64 = len(d.buf)
     var tail i64 = ring_wrap(d.head + d.size, cap)
-    set_at[T](mut d.buf, tail, v)
+    set_at[result.Option[T]](mut d.buf, tail, result.Option[T].Some(v))
     d.size = d.size + 1
 }
 
 func (d mut Deque[T]) PushFront(v T) {
     if d.size >= len(d.buf) {
-        d.grow(v)
+        d.grow()
     }
     var cap i64 = len(d.buf)
     d.head = ring_wrap(d.head - 1, cap)
     var at i64 = d.head
-    set_at[T](mut d.buf, at, v)
+    set_at[result.Option[T]](mut d.buf, at, result.Option[T].Some(v))
     d.size = d.size + 1
 }
 
@@ -118,7 +118,7 @@ func (d Deque[T]) PeekFront() result.Option[T] {
     if d.size == 0 {
         return result.Option[T].None
     }
-    return result.Option[T].Some(d.buf[d.head])
+    return d.buf[d.head]
 }
 
 func (d Deque[T]) PeekBack() result.Option[T] {
@@ -126,17 +126,19 @@ func (d Deque[T]) PeekBack() result.Option[T] {
         return result.Option[T].None
     }
     var idx i64 = ring_wrap(d.head + d.size - 1, len(d.buf))
-    return result.Option[T].Some(d.buf[idx])
+    return d.buf[idx]
 }
 
 func (d mut Deque[T]) PopFront() result.Option[T] {
     if d.size == 0 {
         return result.Option[T].None
     }
-    var v T = d.buf[d.head]
-    d.head = ring_wrap(d.head + 1, len(d.buf))
+    var old_head i64 = d.head
+    var v result.Option[T] = d.buf[old_head]
+    set_at[result.Option[T]](mut d.buf, old_head, zero[result.Option[T]]())
+    d.head = ring_wrap(old_head + 1, len(d.buf))
     d.size = d.size - 1
-    return result.Option[T].Some(v)
+    return v
 }
 
 func (d mut Deque[T]) PopBack() result.Option[T] {
@@ -144,9 +146,10 @@ func (d mut Deque[T]) PopBack() result.Option[T] {
         return result.Option[T].None
     }
     var idx i64 = ring_wrap(d.head + d.size - 1, len(d.buf))
-    var v T = d.buf[idx]
+    var v result.Option[T] = d.buf[idx]
+    set_at[result.Option[T]](mut d.buf, idx, zero[result.Option[T]]())
     d.size = d.size - 1
-    return result.Option[T].Some(v)
+    return v
 }
 
 func (d Deque[T]) ToSlice() []T {
@@ -157,14 +160,17 @@ func (d Deque[T]) ToSlice() []T {
     }
     var i i64 = 0
     for i < d.size {
-        push(mut out, d.buf[ring_wrap(d.head + i, cap)])
+        match d.buf[ring_wrap(d.head + i, cap)] {
+            result.Option.Some(v) => { push(mut out, v) }
+            result.Option.None => {}
+        }
         i++
     }
     return out
 }
 
 func (d mut Deque[T]) Clear() {
-    d.buf = make([]T, 0)
+    d.buf = make([]result.Option[T], 0)
     d.head = 0
     d.size = 0
 }

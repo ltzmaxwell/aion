@@ -387,7 +387,7 @@ func (n *typeNamer) walk(v reflect.Value) {
 			x.TypeName = n.name(x.TypeName, x.Span, false)
 		}
 		n.walk(v.Elem())
-		if x, ok := p.(*CallExpr); ok && x.MakeType != nil && x.Callee != sliceLit && x.Callee != arrayLit {
+		if x, ok := p.(*CallExpr); ok && x.MakeType != nil && x.Callee != sliceLit && x.Callee != arrayLit && x.Callee != zeroBuiltin {
 			x.Callee = makeCallee(*x.MakeType)
 			n.done(&x.Callee)
 		}

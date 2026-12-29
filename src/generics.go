@@ -1081,7 +1081,7 @@ func (m *monomorphizer) rewriteExpr(e Expr, env map[string]TypeRef, vars map[str
 		if ex.MakeType != nil {
 			mt := m.rewriteType(*ex.MakeType, env)
 			ex.MakeType = &mt
-			if ex.Callee != sliceLit && ex.Callee != arrayLit {
+			if ex.Callee != sliceLit && ex.Callee != arrayLit && ex.Callee != zeroBuiltin {
 				ex.Callee = makeCallee(mt)
 			}
 		}
@@ -1120,7 +1120,7 @@ func (m *monomorphizer) rewriteExpr(e Expr, env map[string]TypeRef, vars map[str
 			}
 		}
 		// 4. Generic function call (explicit `[T, ...]` or inferred from args!)
-		if tmpl, ok := m.fnTemplates[ex.Callee]; ok {
+		if tmpl, ok := m.fnTemplates[ex.Callee]; ok && !(ex.Callee == "zero" && tmpl.Pkg != m.curPkg) {
 			var targs []TypeRef
 			if len(ex.TypeArgs) > 0 {
 				targs = make([]TypeRef, len(ex.TypeArgs))
@@ -1139,8 +1139,20 @@ func (m *monomorphizer) rewriteExpr(e Expr, env map[string]TypeRef, vars map[str
 			ex.TypeArgs = nil
 			return ex
 		}
-		// 5. Reading a generic struct from JSON: `G_from_json[i64](raw)`
+		// 4b. Safe generic zero-value builtin: `zero[T]()` (shadowed only by a generic `func zero[T]` or local var)
 		_, local := vars[ex.Callee]
+		if ex.Callee == "zero" && len(ex.TypeArgs) > 0 && !local {
+			if len(ex.TypeArgs) != 1 || len(ex.Args) != 0 {
+				m.fail(ex.Span, "E200_TYPE_ERROR", fmt.Sprintf("zero[T]() expects 1 type argument and 0 value arguments, got %d type arg(s) and %d value arg(s)", len(ex.TypeArgs), len(ex.Args)))
+				return ex
+			}
+			mt := m.rewriteType(ex.TypeArgs[0], env)
+			ex.Callee = zeroBuiltin
+			ex.MakeType = &mt
+			ex.TypeArgs = nil
+			return ex
+		}
+		// 5. Reading a generic struct from JSON: `G_from_json[i64](raw)`
 		if sd := m.jsonReaders[ex.Callee]; sd != nil && !local && m.concreteFuncs[ex.Callee] == nil {
 			if len(ex.TypeArgs) == 0 {
 				m.fail(ex.Span, "E200_TYPE_ERROR", fmt.Sprintf("%q needs the type to read; write %s[%s](...) with real types", ex.Callee, ex.Callee, strings.Join(sd.TypeParams, ", ")))
@@ -1668,6 +1680,13 @@ func (m *monomorphizer) inferExprType(e Expr, vars map[string]TypeRef) (TypeRef,
 	case *CallExpr:
 		if ex.MakeType != nil {
 			return *ex.MakeType, true
+		}
+		if ex.Callee == "zero" && len(ex.TypeArgs) == 1 && len(ex.Args) == 0 {
+			_, local := vars["zero"]
+			tmpl, hasTmpl := m.fnTemplates["zero"]
+			if !local && (!hasTmpl || tmpl.Pkg != m.curPkg) {
+				return m.rewriteType(ex.TypeArgs[0], nil), true
+			}
 		}
 		if strings.HasPrefix(ex.Callee, "make_slice_") {
 			dt := strings.TrimPrefix(ex.Callee, "make_slice_")

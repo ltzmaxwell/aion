@@ -27,7 +27,7 @@ var cBuiltins = func() map[string]bool {
 		ownsAll readsAll slice_u8 slice_i64 slice_f32 slice_str`) {
 		m[n] = true
 	}
-	m[weakNew], m[weakGet], m[sliceLit], m[arrayLit] = true, true, true, true
+	m[weakNew], m[weakGet], m[sliceLit], m[arrayLit], m[zeroBuiltin] = true, true, true, true, true
 	return m
 }()
 
@@ -126,7 +126,7 @@ func builtinRetType(ce *CallExpr, arg func(int) TypeRef) TypeRef {
 	if isIntType(n) || isFloatType(n) {
 		return TypeRef{Name: n}
 	}
-	if strings.HasPrefix(n, "make_") || n == sliceLit || n == arrayLit {
+	if strings.HasPrefix(n, "make_") || n == sliceLit || n == arrayLit || n == zeroBuiltin {
 		if ce.MakeType != nil {
 			return *ce.MakeType
 		}

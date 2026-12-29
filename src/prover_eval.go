@@ -1216,6 +1216,31 @@ func (p *prover) builtinCall(x *CallExpr, vals []symVal) symVal {
 		if ty.ArrayLenName == "" {
 			return symVal{ty: ty, ln: linConst(ty.ArrayLen), hasLen: true}
 		}
+	case x.Callee == zeroBuiltin:
+		switch {
+		case isIntType(ty.Name) || ty.Name == "bool":
+			return numVal(ty, linConst(0))
+		case ty.Name == "str" || ty.Name == "Slice" || ty.Name == "Map":
+			return symVal{ty: ty, ln: linConst(0), hasLen: true}
+		case ty.Name == "Array" && ty.ArrayLenName == "":
+			return symVal{ty: ty, ln: linConst(ty.ArrayLen), hasLen: true}
+		}
+		if sd, ok := p.structDeclOf(ty); ok {
+			out := symVal{ty: ty, flds: map[string]lin{}}
+			for _, f := range sd.Fields {
+				if scalarType(f.Type.Name) {
+					out.flds[f.Name] = linConst(0)
+				} else if f.Type.Name == "Array" {
+					if f.Type.ArrayLenName == "" {
+						out.flds["len("+f.Name+")"] = linConst(f.Type.ArrayLen)
+					}
+				} else if isSeqType(f.Type.Name) {
+					out.flds["len("+f.Name+")"] = linConst(0)
+				}
+			}
+			return out
+		}
+		return p.unknownOf(ty)
 	case x.Callee == "append" && len(vals) == 2 && vals[0].hasLen:
 		p.bx.tighten(cons{vals[0].ln, ">="})
 		return symVal{ty: ty, ln: p.oneLonger(vals[0].ln), hasLen: true}

@@ -178,6 +178,9 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | array-oob-traps | yes | - | part | refused | yes | refused | refused |
 | array-cap-element-refused | yes | - | - | - | - | - | - |
 | array-stack-limit-refused | yes | - | - | - | - | - | - |
+| zero-generic-value | yes | - | silent | silent | yes | refused | refused |
+| zero-cap-refused | yes | - | - | - | - | - | - |
+| zero-invariant-refused | yes | - | - | - | - | - | - |
 
 - nil-ref-behind-interface, gno: f(2) stops with Gno's own message, and only because get reads a field
 

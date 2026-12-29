@@ -1242,6 +1242,25 @@ func (g *cgen) zeroInitFieldExprSeen(ft string, seen map[string]bool) string {
 			return ""
 		}
 		return fmt.Sprintf("(AionStruct_%s){%s}", sn, strings.Join(subInits, ", "))
+	case strings.HasPrefix(ft, "enum:"):
+		en := strings.TrimPrefix(ft, "enum:")
+		ed, ok := g.enums[en]
+		if !ok || len(ed.Variants) == 0 || !ed.Variants[0].HasType {
+			return ""
+		}
+		if seen == nil {
+			seen = map[string]bool{}
+		}
+		if seen["E:"+en] {
+			return ""
+		}
+		seen["E:"+en] = true
+		defer delete(seen, "E:"+en)
+		v0 := ed.Variants[0]
+		if z := g.zeroInitFieldExprSeen(g.valTy(v0.Type), seen); z != "" {
+			return fmt.Sprintf("(AionEnum_%s){.tag = 0, .u = {.v_%s = %s}}", en, v0.Name, z)
+		}
+		return ""
 	}
 	return ""
 }

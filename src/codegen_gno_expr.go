@@ -711,6 +711,9 @@ func (g *gnogen) call(ex *CallExpr) string {
 			return fmt.Sprintf("%s_%s", ename, vname)
 		}
 	}
+	if ex.Callee == zeroBuiltin && ex.MakeType != nil {
+		return g.gnoZeroValue(*ex.MakeType)
+	}
 	if ex.Callee == sliceLit || ex.Callee == arrayLit {
 		et := g.sliceElemType(*ex.MakeType)
 		var els []string
@@ -1169,6 +1172,108 @@ func (g *gnogen) mapDType(t TypeRef) string {
 		return part(*t.Inner[0]) + ":" + part(*t.Inner[1])
 	}
 	return "str:i64"
+}
+
+func (g *gnogen) gnoArrayLen(t TypeRef) int64 {
+	if t.ArrayLenName != "" {
+		if cv, ok := g.constVals[t.ArrayLenName]; ok && cv.kind == ckInt && cv.ival >= 0 {
+			return cv.ival
+		}
+	}
+	return t.ArrayLen
+}
+
+func (g *gnogen) gnoTypeNeedsMapInit(t TypeRef, seen map[string]bool) bool {
+	switch t.Name {
+	case "Map":
+		return true
+	case "Array":
+		if g.gnoArrayLen(t) == 0 {
+			return false
+		}
+		return g.gnoTypeNeedsMapInit(g.sliceElemType(t), seen)
+	}
+	if sd := g.structs[t.Name]; sd != nil {
+		if seen == nil {
+			seen = map[string]bool{}
+		}
+		if seen[sd.Name] {
+			return false
+		}
+		seen[sd.Name] = true
+		defer delete(seen, sd.Name)
+		for _, fld := range sd.Fields {
+			if g.gnoTypeNeedsMapInit(fld.Type, seen) {
+				return true
+			}
+		}
+	}
+	if ed := g.enums[t.Name]; ed != nil && len(ed.Variants) > 0 && ed.Variants[0].HasType {
+		if seen == nil {
+			seen = map[string]bool{}
+		}
+		if seen["E:"+ed.Name] {
+			return false
+		}
+		seen["E:"+ed.Name] = true
+		defer delete(seen, "E:"+ed.Name)
+		return g.gnoTypeNeedsMapInit(ed.Variants[0].Type, seen)
+	}
+	return false
+}
+
+func (g *gnogen) gnoZeroValue(t TypeRef) string {
+	switch t.Name {
+	case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64":
+		return fmt.Sprintf("%s(0)", g.gnoType(t, false))
+	case "f32", "f64":
+		return fmt.Sprintf("%s(0.0)", g.gnoType(t, false))
+	case "bool":
+		return "false"
+	case "str":
+		return `""`
+	case "Slice", "Map":
+		return fmt.Sprintf("%s{}", g.gnoType(t, false))
+	case "Array":
+		n := g.gnoArrayLen(t)
+		if n > 0 && g.gnoTypeNeedsMapInit(t, nil) {
+			el := g.sliceElemType(t)
+			ez := g.gnoZeroValue(el)
+			els := make([]string, n)
+			for i := range els {
+				els[i] = ez
+			}
+			return fmt.Sprintf("%s{%s}", g.gnoType(t, false), strings.Join(els, ", "))
+		}
+		return fmt.Sprintf("%s{}", g.gnoType(t, false))
+	case "Ref", "Func":
+		return fmt.Sprintf("(%s)(nil)", g.gnoType(t, false))
+	}
+	if g.ifaces[t.Name] {
+		return fmt.Sprintf("(%s)(nil)", g.gnoType(t, false))
+	}
+	if sd := g.structs[t.Name]; sd != nil {
+		if g.gnoTypeNeedsMapInit(t, nil) {
+			var inits []string
+			for _, fld := range sd.Fields {
+				if g.gnoTypeNeedsMapInit(fld.Type, nil) {
+					inits = append(inits, fmt.Sprintf("%s: %s", fld.Name, g.gnoZeroValue(fld.Type)))
+				}
+			}
+			return fmt.Sprintf("%s{%s}", g.gnoType(t, false), strings.Join(inits, ", "))
+		}
+		return fmt.Sprintf("%s{}", g.gnoType(t, false))
+	}
+	if ed := g.enums[t.Name]; ed != nil {
+		if !g.enumHasPayload(ed) {
+			return fmt.Sprintf("%s(0)", g.gnoType(t, false))
+		}
+		if len(ed.Variants) > 0 && ed.Variants[0].HasType && g.gnoTypeNeedsMapInit(ed.Variants[0].Type, nil) {
+			return fmt.Sprintf("%s{p_%s: %s}", g.gnoType(t, false), ed.Variants[0].Name, g.gnoZeroValue(ed.Variants[0].Type))
+		}
+		return fmt.Sprintf("%s{}", g.gnoType(t, false))
+	}
+	return fmt.Sprintf("func() %s { var _z %s; return _z }()", g.gnoType(t, false), g.gnoType(t, false))
 }
 
 func (g *gnogen) sliceElemType(t TypeRef) TypeRef {

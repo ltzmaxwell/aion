@@ -691,8 +691,8 @@ func (c *Checker) checkBuiltinArgs(ex *CallExpr, types []TypeRef) *Diagnostic {
 		}
 		el := c.elemType(*ex.MakeType, ex.Span)
 		if len(types) == 0 && wantN > 0 {
-			if hasInv, why := c.typeHasInvariant(el, nil); hasInv {
-				return c.typeErr(ex.Span, "cannot zero-initialize %s: element type %s has a struct invariant (provide all %d element(s) explicitly)", formatTypeRefShort(*ex.MakeType), why, wantN)
+			if err := c.checkZeroInitializable(el, ex.Span, formatTypeRefShort(*ex.MakeType)); err != nil {
+				return err
 			}
 		}
 		for i, t := range types {
@@ -705,6 +705,11 @@ func (c *Checker) checkBuiltinArgs(ex *CallExpr, types []TypeRef) *Diagnostic {
 			}
 		}
 		return nil
+	case zeroBuiltin:
+		if ex.MakeType == nil || len(types) != 0 {
+			return c.typeErr(ex.Span, "zero[T]() expects 1 type argument and 0 value arguments")
+		}
+		return c.checkZeroInitializable(*ex.MakeType, ex.Span, "zero["+formatTypeRefShort(*ex.MakeType)+"]()")
 	case "assert":
 		if len(types) == 0 || len(types) > 2 {
 			return c.typeErr(ex.Span, "assert expects a condition and an optional message")
@@ -907,7 +912,7 @@ func isPureBuiltin(name string) bool {
 	case "new", "is_nil", "len", "cap", "append", "push",
 		"slice_u8", "slice_i64", "slice_f32", "slice_str",
 		"make_map_str_i64", "make_map_str_str", "map_set", "map_get", "map_has", "map_del", "map_keys",
-		"idmap_new", "idmap_put", "idmap_get", "idmap_len", weakNew, sliceLit, arrayLit,
+		"idmap_new", "idmap_put", "idmap_get", "idmap_len", weakNew, sliceLit, arrayLit, zeroBuiltin,
 		"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
 		"wrap_add", "wrap_sub", "wrap_mul",
 		"rsqrt", "sqrt", "exp", "log", "cos", "sin", "pow",
@@ -1176,7 +1181,7 @@ func (c *Checker) inferExprTypeBestEffort(e Expr, localTypes map[string]TypeRef)
 				return TypeRef{Name: "Ref", DType: argTy.Name, Span: ex.Span}, true
 			}
 		}
-		if ex.Callee == sliceLit || ex.Callee == arrayLit {
+		if ex.Callee == sliceLit || ex.Callee == arrayLit || ex.Callee == zeroBuiltin {
 			return *ex.MakeType, true
 		}
 		if strings.HasPrefix(ex.Callee, "make_slice_") {
