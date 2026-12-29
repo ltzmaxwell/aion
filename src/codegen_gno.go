@@ -3788,7 +3788,14 @@ func (g *gnogen) emitRuntimeHelpers(buf *bytes.Buffer) {
 	// Emit CoW struct deep-clone helpers for structs containing slices/maps.
 	for _, sname := range sortedFnNames(g.needNewStruct) {
 		if g.opts.ForVerify {
-			fmt.Fprintf(buf, "// @ ensures res != nil && *res == v\nfunc _aion_new_%s(v %s) (res *%s) {\n\treturn &v\n}\n\n", sname, sname, sname)
+			clauses := []string{"res != nil"}
+			if sd := g.structs[sname]; sd != nil {
+				for _, fld := range sd.Fields {
+					clauses = append(clauses, fmt.Sprintf("owns(res.%s)", fld.Name))
+				}
+			}
+			clauses = append(clauses, "*res == v")
+			fmt.Fprintf(buf, "// @ nopanic\n// @ ensures %s\nfunc _aion_new_%s(v %s) (res *%s) {\n\treturn &v\n}\n\n", strings.Join(clauses, " && "), sname, sname, sname)
 		} else {
 			fmt.Fprintf(buf, "func _aion_new_%s(v %s) *%s {\n\treturn &v\n}\n\n", sname, sname, sname)
 		}

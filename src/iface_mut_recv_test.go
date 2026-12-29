@@ -545,8 +545,8 @@ func main() i64 { return f(H{n: 1}) }
 	if err != nil {
 		t.Fatalf("emitGno ForVerify num struct failed: %v", err)
 	}
-	if !strings.Contains(gno1, "// @ ensures res != nil && *res == v") || !strings.Contains(gno1, "func _aion_new_H(v H) (res *H)") {
-		t.Fatalf("expected _aion_new_H with Gobra ensures, got:\n%s", gno1)
+	if !strings.Contains(gno1, "// @ nopanic") || !strings.Contains(gno1, "// @ ensures res != nil && owns(res.n) && *res == v") || !strings.Contains(gno1, "func _aion_new_H(v H) (res *H)") {
+		t.Fatalf("expected _aion_new_H with Gobra nopanic + owns + ensures, got:\n%s", gno1)
 	}
 
 	// Struct holding a slice: ForVerify refuses new(h) to prevent false proofs on shallow copy.
