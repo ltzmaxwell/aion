@@ -700,9 +700,14 @@ func main() i64 {
 		t.Fatalf("expected runtime exclusivity violation, err=%v out=%s", err, out)
 	}
 
-	_, vinfo, _, vdiag := runViperVerify(u.File, ViperConfig{Backend: "silicon", CheckOverflow: true, StrictAI: true})
-	if vinfo != nil && vinfo.Available {
-		if vdiag != nil || vinfo.Verdict != "verified" {
+	if findExecOnCommonPath("java") != "" && findViperLocalJar("") != "" {
+		cfg := defaultViperConfig()
+		cfg.Enabled = true
+		cfg.Backend = "silicon"
+		cfg.CheckOverflow = true
+		cfg.StrictAI = true
+		_, vinfo, _, vdiag := runViperVerify(u.File, cfg)
+		if vdiag != nil || vinfo == nil || vinfo.Verdict != "verified" {
 			t.Fatalf("expected Viper to verify process(h Ref[H]) per SPEC §7.2, got diag=%+v info=%+v", vdiag, vinfo)
 		}
 	}
