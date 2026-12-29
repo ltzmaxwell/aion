@@ -299,10 +299,37 @@ func TestStdlibDifferencesGoSide(t *testing.T) {
 	if n, e := rdOneEmpty.Read(oneBuf[:]); n != 0 || e != nil {
 		t.Errorf("Go bufio.Read single empty: n=%d err=%v want 0, nil", n, e)
 	}
-	// bufio.Scanner returns ErrBadReadCount when inner Reader claims n > len(p).
+	// bufio.Scanner returns ErrBadReadCount and bufio.Reader panics when inner Reader claims n > len(p).
 	scBadCount := bufio.NewScanner(&badCountReader{})
 	if scBadCount.Scan() || !errors.Is(scBadCount.Err(), bufio.ErrBadReadCount) {
 		t.Errorf("Go bufio.Scanner oversized read: err=%v want ErrBadReadCount", scBadCount.Err())
+	}
+	rdPanicked := false
+	func() {
+		defer func() {
+			if recover() != nil {
+				rdPanicked = true
+			}
+		}()
+		_, _ = bufio.NewReader(&badCountReader{}).ReadString('\n')
+	}()
+	if !rdPanicked {
+		t.Errorf("Go bufio.Reader oversized read: expected panic")
+	}
+	// bufio.NewReader(br) and bufio.NewWriter(bw) are idempotent in Go.
+	br1 := bufio.NewReader(strings.NewReader("ab"))
+	if bufio.NewReader(br1) != br1 {
+		t.Errorf("Go bufio.NewReader(br) did not return same Reader")
+	}
+	bw1 := bufio.NewWriter(&bytes.Buffer{})
+	if bufio.NewWriter(bw1) != bw1 {
+		t.Errorf("Go bufio.NewWriter(bw) did not return same Writer")
+	}
+	// Large Write into empty default bufio.Writer writes directly with Buffered()==0 in Go.
+	var lgDst bytes.Buffer
+	bwLg := bufio.NewWriter(&lgDst)
+	if _, err := bwLg.Write(bytes.Repeat([]byte{'a'}, 10000)); err != nil || bwLg.Buffered() != 0 || lgDst.Len() != 10000 {
+		t.Errorf("Go bufio.Writer 10000B Write: buf=%d dst=%d err=%v", bwLg.Buffered(), lgDst.Len(), err)
 	}
 }
 

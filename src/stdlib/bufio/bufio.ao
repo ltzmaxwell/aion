@@ -230,7 +230,8 @@ func (b mut BufReader) Peek(n i64) Result[[]u8, errors.Error] {
             b.r = 0
         }
     }
-    return Result[[]u8, errors.Error].Ok(bytes.SliceRange(b.buf, b.r, b.r + n))
+    var take i64 = clamp_peek(len(b.buf) - b.r, n)
+    return Result[[]u8, errors.Error].Ok(bytes.SliceRange(b.buf, b.r, b.r + take))
 }
 
 // ReadBytes reads until the first occurrence of delim in the input, returning

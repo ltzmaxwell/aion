@@ -167,9 +167,10 @@ The same holds for an index: in `xs[i] += f()`, Aion reads `i` before the call, 
 | `io.ReadAll` / `io.Copy` / `io.CopyN` on repeated `(0, OK)` reads | retries indefinitely with no count limit | returns `Err(ERR_INVALID)` after 100 consecutive empty reads without data or error |
 | `bufio.Reader.ReadString` / `ReadBytes` at EOF or non-EOF error | returns `(partial, err)` together (both at EOF and on non-EOF error) | at EOF returns `Ok(partial)` then `Err(EOF)`; on non-EOF error restores partial bytes to buffer and returns only `Err(err)` |
 | `bufio.Reader.Read` on a single `(0, OK)` read | returns `(0, nil)` on a single empty read | retries empty reads inside `fill()` (up to 100) before returning an error |
-| `bufio.Scanner` on an oversized inner `Read` (`len(Data) > len(p)`) | stops with `bufio.ErrBadReadCount` | accepts oversized chunks from inner `Reader.Read` |
+| `bufio.Scanner` / `bufio.Reader` on an oversized inner `Read` (`len(Data) > len(p)`) | `Scanner` stops with `bufio.ErrBadReadCount`; `Reader` panics on slice bounds | both accept oversized chunks from inner `Reader.Read` |
+| `bufio.NewReader(br)` / `bufio.NewWriter(bw)` on an already-buffered value | returns `br`/`bw` unchanged if its buffer is large enough | always allocates a new wrapper buffer (no interface type assertion in Aion) |
 | `bufio.Reader.Peek` edge cases | past EOF: `(partial, io.EOF)`; `Peek(-1)`: `ErrNegativeCount`; `n > buf`: `ErrBufferFull` | past EOF: `Err(EOF)` without partial bytes; `Peek(-1)`: `Ok([])`; `n > buf`: grows buffer |
-| `bufio.NewReaderSize` / `NewWriterSize` small buffer & flush timing | reader size `< 16` becomes `16`; writer keeps `8` (10-byte write flushes); 16-byte write into 16-byte writer stays buffered | both normalize size `< 16` to `4096`; writer flushes immediately when buffer becomes full (`Buffered() == 0`) |
+| `bufio.NewReaderSize` / `NewWriterSize` small buffer, exact fill & large `Write` | reader size `< 16` becomes `16`; writer keeps `8`; 16-byte write into 16-byte writer stays buffered; 10000-byte write into empty 4096 writer writes once with `Buffered() == 0` | both normalize size `< 16` to `4096`; writer flushes at exact fill (`Buffered() == 0`) and chunks a 10000-byte write into 4096-byte flushes leaving `Buffered() == 1808` |
 | `bufio.Scanner` very long lines (> 64 KB) | stops with `bufio.ErrTooLong` at 64 KB by default | no 64 KB token cap |
 
 ## Same spelling, but the program stops

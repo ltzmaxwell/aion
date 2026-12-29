@@ -490,8 +490,8 @@ Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `do
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestWriter` | `adapted` | buffered write/flush checks ported via `NewWriter`, `Write`, `WriteByte`, `Flush`, `Buffered` |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestWriterAppend` | `deferred` | missing Go API: bufio.Writer.AvailableBuffer (Phase 3) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestWriteErrors` | `adapted` | writer error propagation ported via `NewWriterSize`, `WriteString`, `Flush` in go_port_test.ao |
-| `std/bufio` | `src/bufio/bufio_test.go` | `TestNewReaderSizeIdempotent` | `skipped` | docs/DIFFERENCES_FROM_GO.md: Aion normalizes buffer size < 16 to 4096 |
-| `std/bufio` | `src/bufio/bufio_test.go` | `TestNewWriterSizeIdempotent` | `skipped` | docs/DIFFERENCES_FROM_GO.md: Aion normalizes buffer size < 16 to 4096 |
+| `std/bufio` | `src/bufio/bufio_test.go` | `TestNewReaderSizeIdempotent` | `skipped` | docs/DIFFERENCES_FROM_GO.md: no interface type assertion in Aion; NewReader always wraps in a new buffer |
+| `std/bufio` | `src/bufio/bufio_test.go` | `TestNewWriterSizeIdempotent` | `skipped` | docs/DIFFERENCES_FROM_GO.md: no interface type assertion in Aion; NewWriter always wraps in a new buffer |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestWriteString` | `adapted` | string-write checks ported via `NewWriter`, `WriteString`, `Flush` in go_port_test.ao |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestWriteStringStringWriter` | `deferred` | Go io.StringWriter dispatch test deferred to Phase 3 (TestWriteStringStringWriter) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestBufferFull` | `skipped` | docs/DIFFERENCES_FROM_GO.md: Aion Peek/ReadBytes grows buffer instead of ErrBufferFull |

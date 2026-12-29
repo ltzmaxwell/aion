@@ -540,9 +540,44 @@ func test_go_bufio_eof_preservation_and_excessive_space() {
     assert(len(mb) == 2 && mb[0] == u8('a') && mb[1] == u8(0xC2), "mid-rune EOF bytes")
     assert(!sc_meof.Scan(), "mid-rune EOF stops scanner")
 
-    // R7 F4: Aion differs from Go bufio.Scanner (ErrBadReadCount): accepts oversized inner Read chunks
+    // R7 F4: Aion differs from Go bufio.Scanner (ErrBadReadCount) & Reader (panic): accepts oversized inner Read chunks
     var sc_big = NewScanner(new(oversized_chunk_reader{done: false}))
     assert(sc_big.Scan() && len(sc_big.Text()) == 5000, "Scanner accepts oversized inner Read chunk")
+    var br_big = NewReader(new(oversized_chunk_reader{done: false}))
+    match br_big.ReadByte() {
+        Ok(b) => { assert(b == u8('z') && br_big.Buffered() == 4999, "BufReader accepts oversized inner Read chunk") }
+        Err(_) => { assert(false, "BufReader oversized chunk err") }
+    }
+
+    // R8 F1: Aion differs from Go: NewReader/NewWriter always wraps in a new buffer (no interface type assertion)
+    var br_inner = NewReader(io.NewStringReader("ab"))
+    var br_outer = NewReader(br_inner)
+    match br_outer.ReadByte() {
+        Ok(c) => { assert(c == u8('a'), "outer reads a") }
+        Err(_) => { assert(false, "outer ReadByte err") }
+    }
+    match br_inner.ReadByte() {
+        Ok(_) => { assert(false, "inner was drained by outer NewReader wrapper") }
+        Err(e) => { assert(errors.IsEOF(e), "inner EOF after outer drained it") }
+    }
+    var dst_w = bytes.NewBufferString("")
+    var w1 = NewWriter(dst_w)
+    var w2 = NewWriter(w1)
+    _ = w2.WriteString("hi")
+    _ = w2.Flush()
+    assert(dst_w.ToStr() == "" && w1.Buffered() == 2, "w2.Flush writes into w1 buffer, not dst directly")
+
+    // R8 F2: Aion differs from Go: large Write into empty BufWriter chunks by buf_size and buffers remainder
+    var dst_big = bytes.NewBufferString("")
+    var bw_big = NewWriter(dst_big)
+    var ten_k []u8 = make([]u8, 0)
+    var j i64 = 0
+    for j < 10000 {
+        push(mut ten_k, u8('a'))
+        j++
+    }
+    _ = bw_big.Write(ten_k)
+    assert(len(dst_big.ToStr()) == 8192 && bw_big.Buffered() == 1808, "large Write flushes 2x4096 and buffers 1808")
 
     // R7 F5: TestScanWordsExcessiveWhiteSpace (5000 leading spaces then word)
     var sp []u8 = make([]u8, 0)
