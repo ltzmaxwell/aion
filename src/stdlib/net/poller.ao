@@ -120,10 +120,16 @@ func (p Poller) Wait(max_events i64, timeout_ms i64) Result[[]PollEvent, errors.
         return Result[[]PollEvent, errors.Error].Err(errors.Closed())
     }
     var out []PollEvent = make([]PollEvent, 0)
-    var i i64 = 0
-    for i + 1 < len(raw) {
-        push(mut out, PollEvent{Fd: raw[i], Events: raw[i + 1]})
-        i = i + 2
+    var n_raw i64 = len(raw)
+    if n_raw >= 2 {
+        var limit i64 = n_raw - 1
+        var i i64 = 0
+        for i < limit
+            invariant i >= 0 && i <= n_raw
+        {
+            push(mut out, PollEvent{Fd: raw[i], Events: raw[i + 1]})
+            i = i + 2
+        }
     }
     return Result[[]PollEvent, errors.Error].Ok(out)
 }

@@ -716,9 +716,9 @@ static void* aion_timer_loop(void* unused) {
         int64_t now_ns = aion_mono_now_ns();
         int64_t due_ns = aion_timer_heap[0].due_ns;
         if (due_ns > now_ns) {
-            int64_t delta_ns = due_ns - now_ns;
 #ifdef __APPLE__
             // macOS lacks pthread_condattr_setclock(CLOCK_MONOTONIC); use relative monotonic timedwait.
+            int64_t delta_ns = due_ns - now_ns;
             if (delta_ns > 3600LL * 1000000000LL) delta_ns = 3600LL * 1000000000LL;
             struct timespec rel;
             rel.tv_sec = (time_t)(delta_ns / 1000000000LL);

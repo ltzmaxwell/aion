@@ -14,6 +14,7 @@ const Net = `
 #include <netdb.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <errno.h>
 #include <pthread.h>
@@ -1311,7 +1312,7 @@ static AionSliceI64 aion_poller_wait(int64_t phandle, int64_t max_events, int64_
     size_t buf_bytes = (size_t)max_events * sizeof(struct epoll_event);
     aion_mem_track_add((int64_t)buf_bytes);
     struct epoll_event* evs = (struct epoll_event*)aion_xmalloc(buf_bytes);
-    int tmo = timeout_ms < 0 ? -1 : (timeout_ms > INT_MAX ? INT_MAX : (int)timeout_ms);
+    int tmo = timeout_ms < 0 ? -1 : (timeout_ms > (int64_t)INT32_MAX ? (int)INT32_MAX : (int)timeout_ms);
     int n = epoll_wait(pfd, evs, (int)max_events, tmo);
     if (n > 0 && !__atomic_load_n(&pslot->closing, __ATOMIC_ACQUIRE)) {
         for (int i = 0; i < n; i++) {
