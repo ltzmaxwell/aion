@@ -46,6 +46,37 @@ static int64_t live_threads = 0;
 typedef struct { void* (*fn)(void*); void* arg; } ThreadStart;
 typedef int (*CreateFn)(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
 
+#if defined(AION_SANITIZER) || defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define AION_TEST_NO_PTHREAD_INTERPOSE 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define AION_TEST_NO_PTHREAD_INTERPOSE 1
+#endif
+#endif
+
+#ifdef AION_TEST_NO_PTHREAD_INTERPOSE
+// Under ASan/TSan, never interpose pthread_create (which conflicts with sanitizer interceptors
+// on macOS); instead Aion's own thread spawn/exit hooks maintain live_threads cleanly.
+static int real_create(pthread_t* t, const pthread_attr_t* a, void* (*fn)(void*), void* arg) {
+    return pthread_create(t, a, fn, arg);
+}
+
+void aion_test_thread_enter(void) {
+    pthread_mutex_lock(&report_mu);
+    live_threads++;
+    pthread_mutex_unlock(&report_mu);
+}
+
+void aion_test_thread_exit(void) {
+    pthread_mutex_lock(&report_mu);
+    if (live_threads > 0) live_threads--;
+    pthread_cond_broadcast(&report_cv);
+    pthread_mutex_unlock(&report_mu);
+}
+#else
+void aion_test_thread_enter(void) {}
+void aion_test_thread_exit(void) {}
+
 static void* thread_main(void* raw) {
     ThreadStart s = *(ThreadStart*)raw;
     free(raw);
@@ -90,6 +121,7 @@ int pthread_create(pthread_t* t, const pthread_attr_t* a, void* (*fn)(void*), vo
     }
     return rc;
 }
+#endif
 
 static void* watch_runner(void* unused) {
     (void)unused;
@@ -291,6 +323,7 @@ type testGroupResult struct {
 	proveMisses int
 	passed      []string
 	failures    []Diagnostic // failures seen while the tests ran
+	cover       *CoverReport // populated when --cover / --cover-json is active
 	elapsed     time.Duration
 }
 
@@ -537,6 +570,15 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 		}
 	}
 	grpCfg := trCfg.Compiler
+	grpCfg.TestHooks = true
+	if grpCfg.TSan {
+		grpCfg.ForceAtomicRC = true
+	}
+	if trCfg.Cover || trCfg.CoverJSON {
+		grpCfg.Cover = true
+		grpCfg.NoProofOpt = true
+		grpCfg.NoCache = true
+	}
 	if !trCfg.Release {
 		grpCfg.DevBuild = true
 	}
@@ -643,8 +685,17 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 		return res
 	}
 
-	run := runTestProgram(testBin, tmpParent, len(dirtyTests), trCfg.Timeout)
+	coverOut := ""
+	if grpCfg.Cover {
+		coverOut = filepath.Join(tmpParent, "cover.tsv")
+	}
+	run := runTestProgram(testBin, tmpParent, len(dirtyTests), trCfg.Timeout, coverOut, grpCfg.ASan)
 	res.elapsed = time.Since(t0)
+	if coverOut != "" {
+		if rep, cerr := parseCoverTSV(coverOut, origDir); cerr == nil {
+			res.cover = rep
+		}
+	}
 	run.stderr = strings.ReplaceAll(run.stderr, ownMainName, "main")
 	res.stdout, res.stderr = run.stdout, run.stderr
 	res.failures = judgeTestRun(run, dirtyTests, dispDir, trCfg.Timeout)
@@ -849,7 +900,7 @@ type testRun struct {
 }
 
 // runTestProgram runs bin in its own process group and follows its report file.
-func runTestProgram(bin, dir string, n int, timeout time.Duration) *testRun {
+func runTestProgram(bin, dir string, n int, timeout time.Duration, coverOut string, asan bool) *testRun {
 	r := &testRun{started: make([]bool, n), finished: make([]bool, n), waiting: make([]bool, n),
 		failedChecks: make([][]string, n), current: -1}
 	var files [3]*os.File
@@ -865,6 +916,16 @@ func runTestProgram(bin, dir string, n int, timeout time.Duration) *testRun {
 	cmd := exec.Command(bin)
 	cmd.Stdout, cmd.Stderr = files[0], files[1]
 	cmd.Env = append(os.Environ(), "AION_TEST_REPORT="+files[2].Name(), "AION_TEST_PARENT="+strconv.Itoa(os.Getpid()))
+	if coverOut != "" {
+		cmd.Env = append(cmd.Env, "AION_COVER_OUT="+coverOut)
+	}
+	if asan {
+		// Default detect_leaks=0 on Linux ASan (Aion already enforces exact Perceus RC leak checks),
+		// while preserving any caller-supplied ASAN_OPTIONS override.
+		if _, has := os.LookupEnv("ASAN_OPTIONS"); !has {
+			cmd.Env = append(cmd.Env, "ASAN_OPTIONS=detect_leaks=0")
+		}
+	}
 	ownProcessGroup(cmd)
 	if err := testGroupStart(cmd); err != nil {
 		r.err = err
@@ -1176,10 +1237,20 @@ func runTestsWithConfig(targets []string, depCerts []string, cSources []string, 
 					msg := strings.TrimSpace(strings.TrimPrefix(r.errMsg, "FAIL\t"+r.dispDir+"\t"))
 					printDiagnostic(Diagnostic{ErrorCode: "E313_TEST_FAILED", File: r.dispDir, Span: Span{Line: 1, Col: 1}, Message: msg}, true)
 				}
+				if (trCfg.CoverJSON || trCfg.Cover) && r.cover != nil {
+					b, _ := json.Marshal(map[string]any{"status": "fail", "dir": r.dispDir, "coverage": r.cover})
+					fmt.Println(string(b))
+				}
 			default:
 				fmt.Fprint(os.Stderr, r.stderr, r.errMsg)
 				for _, d := range r.failures {
 					fmt.Fprintf(os.Stderr, "FAIL\t%s\t%s\n", r.dispDir, d.Message)
+				}
+				if trCfg.CoverJSON && r.cover != nil {
+					b, _ := json.Marshal(map[string]any{"status": "fail", "dir": r.dispDir, "coverage": r.cover})
+					fmt.Println(string(b))
+				} else if trCfg.Cover && r.cover != nil {
+					fmt.Fprintf(os.Stderr, "coverage: %.1f%% of statements (%d/%d)\n", r.cover.Percent, r.cover.CoveredLines, r.cover.TotalLines)
 				}
 			}
 			failedGroups++
@@ -1191,17 +1262,30 @@ func runTestsWithConfig(targets []string, depCerts []string, cSources []string, 
 		totalTests += r.numTests
 		totalRan += r.ranTests
 		totalCached += r.cachedTests
-		if asJSON {
-			b, _ := json.Marshal(map[string]any{"status": "ok", "dir": r.dispDir, "tests": r.numTests, "cached": r.cachedTests, "seconds": r.elapsed.Seconds()})
+		if asJSON || trCfg.CoverJSON {
+			obj := map[string]any{"status": "ok", "dir": r.dispDir, "tests": r.numTests, "cached": r.cachedTests, "seconds": r.elapsed.Seconds()}
+			if r.cover != nil {
+				obj["coverage"] = r.cover
+			}
+			b, _ := json.Marshal(obj)
 			fmt.Println(string(b))
 			continue
 		}
+		covSuffix := ""
+		if r.cover != nil {
+			covSuffix = fmt.Sprintf(", coverage: %.1f%% (%d/%d)", r.cover.Percent, r.cover.CoveredLines, r.cover.TotalLines)
+		}
 		if r.cachedTests == r.numTests && r.numTests > 0 {
-			fmt.Printf("ok  \t%s\t%.3fs\t(cached: %d tests, 0 leaks)\n", r.dispDir, r.elapsed.Seconds(), r.numTests)
+			fmt.Printf("ok  \t%s\t%.3fs\t(cached: %d tests, 0 leaks%s)\n", r.dispDir, r.elapsed.Seconds(), r.numTests, covSuffix)
 		} else if r.cachedTests > 0 {
-			fmt.Printf("ok  \t%s\t%.3fs\t(%d ran, %d cached, 0 leaks)\n", r.dispDir, r.elapsed.Seconds(), r.ranTests, r.cachedTests)
+			fmt.Printf("ok  \t%s\t%.3fs\t(%d ran, %d cached, 0 leaks%s)\n", r.dispDir, r.elapsed.Seconds(), r.ranTests, r.cachedTests, covSuffix)
 		} else {
-			fmt.Printf("ok  \t%s\t%.3fs\t(%d tests, 0 leaks)\n", r.dispDir, r.elapsed.Seconds(), r.numTests)
+			fmt.Printf("ok  \t%s\t%.3fs\t(%d tests, 0 leaks%s)\n", r.dispDir, r.elapsed.Seconds(), r.numTests, covSuffix)
+		}
+		if r.cover != nil {
+			for _, fnr := range r.cover.Funcs {
+				fmt.Printf("    %s:%s\t%.1f%% (%d/%d)\n", fnr.File, fnr.Func, fnr.Percent, fnr.CoveredLines, fnr.TotalLines)
+			}
 		}
 	}
 	if trCfg.Stats {

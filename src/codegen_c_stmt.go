@@ -159,6 +159,11 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 		if sp := st.stmtSpan(); sp.Line > 0 {
 			if g.fn != nil {
 				g.emitLineDirective(buf, g.fn.File, sp.Line)
+				if g.cover != nil {
+					if cid, ok := g.cover.Lookup(g.fn.File, sp.Line); ok {
+						fmt.Fprintf(buf, "%s__atomic_add_fetch(&aion_cover_hits[%d], 1, __ATOMIC_RELAXED);\n", indent, cid)
+					}
+				}
 			}
 			if g.traceActive && g.stmtNeedsTraceLine(st) {
 				fmt.Fprintf(buf, "%saion_trace_set_line(%dLL);\n", indent, sp.Line)

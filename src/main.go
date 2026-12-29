@@ -63,7 +63,7 @@ type argSpec struct {
 
 const sourceFlags = "--json --report --stats --rc-stats -v --verbose --atomic-rc --strict-caps --proof-opt --no-proof-opt " +
 	"--report-elided -g --debug --dev --release --no-cache --no-auto-certs --target=metal --gnoprove " +
-	"--freestanding --no-main " +
+	"--asan --tsan --freestanding --no-main " +
 	"--viper --viper-opt --gnoprove-auto-fold --viper-auto-fold --gnoprove-auto-frame " +
 	"--gnoprove-local --viper-local --viper-daemon --no-viper-daemon --viper-docker " +
 	"--viper-no-sandbox --gnoprove-incremental --viper-incremental --gnoprove-isolate " +
@@ -80,7 +80,7 @@ var commandArgs = map[string]argSpec{
 	"check":       {sourceFlags, sourceValues, 1, false},
 	"build":       {sourceFlags, sourceValues, 1, false},
 	"run":         {sourceFlags, sourceValues, 1, true},
-	"test":        {sourceFlags, sourceValues + " --timeout", 1 << 30, false},
+	"test":        {sourceFlags + " --cover --cover-json", sourceValues + " --timeout", 1 << 30, false},
 	"verify-cert": {sourceFlags, sourceValues, 2, false},
 	"port-eval":   {sourceFlags, sourceValues, 2, false},
 	"emit-c":      {sourceFlags, sourceValues, 1, false},
@@ -486,6 +486,20 @@ func main() {
 			noAutoCerts = true
 		case "--target=metal":
 			cfg.TargetMetal = true
+		case "--asan":
+			cfg.ASan = true
+		case "--tsan":
+			cfg.TSan = true
+			cfg.ForceAtomicRC = true
+		case "--cover":
+			trCfg.Cover = true
+			cfg.Cover = true
+			cfg.NoProofOpt = true
+		case "--cover-json":
+			trCfg.Cover = true
+			trCfg.CoverJSON = true
+			cfg.Cover = true
+			cfg.NoProofOpt = true
 		case "--freestanding":
 			freestandingFlag = true
 		case "--no-main":
@@ -736,6 +750,10 @@ func main() {
 			os.Exit(2)
 		}
 		trust.PubKey = pk
+	}
+	if cfg.ASan && cfg.TSan {
+		fmt.Fprintln(os.Stderr, "aionc: --asan and --tsan cannot be used together")
+		os.Exit(2)
 	}
 	if cmd == "test" {
 		trCfg.Compiler = cfg

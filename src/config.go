@@ -20,23 +20,29 @@ type CompilerConfig struct {
 	ViperOpt      bool
 	ReportElided  bool
 	SimMode       bool
+	ASan          bool
+	TSan          bool
+	Cover         bool
+	TestHooks     bool
 }
 
 // CacheSalt returns a deterministic fingerprint of every CompilerConfig field
 // that can alter generated code, proof verdicts, or runtime behavior.
 func (c CompilerConfig) CacheSalt() string {
-	return fmt.Sprintf("atomic=%t|strict=%t|noproof=%t|vopt=%t|rep=%t|dev=%t|dbg=%t|rcstats=%t|metal=%t|sim=%t",
+	return fmt.Sprintf("atomic=%t|strict=%t|noproof=%t|vopt=%t|rep=%t|dev=%t|dbg=%t|rcstats=%t|metal=%t|sim=%t|asan=%t|tsan=%t|cover=%t|thooks=%t",
 		c.ForceAtomicRC, c.StrictCaps, c.NoProofOpt, c.ViperOpt, c.ReportElided, c.DevBuild,
-		c.DebugInfo, c.RCStats, c.TargetMetal, c.SimMode)
+		c.DebugInfo, c.RCStats, c.TargetMetal, c.SimMode, c.ASan, c.TSan, c.Cover, c.TestHooks)
 }
 
 // TestRunConfig carries per-invocation `aionc test` runner options.
 type TestRunConfig struct {
-	Compiler CompilerConfig
-	Jobs     int
-	Release  bool
-	Stats    bool
-	Timeout  time.Duration
+	Compiler  CompilerConfig
+	Jobs      int
+	Release   bool
+	Stats     bool
+	Cover     bool
+	CoverJSON bool
+	Timeout   time.Duration
 }
 
 func defaultTestRunConfig() TestRunConfig {

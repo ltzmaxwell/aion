@@ -13,6 +13,17 @@ const Header = `#if defined(__linux__) && !defined(_GNU_SOURCE)
 #include <sys/wait.h>
 #include <poll.h>
 
+#if defined(__SANITIZE_ADDRESS__)
+#define AION_HAS_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define AION_HAS_ASAN 1
+#endif
+#endif
+#ifdef AION_HAS_ASAN
+#include <sanitizer/asan_interface.h>
+#endif
+
 // Zero-GC Perceus-style static RC + escape-safe thread-local bump Arena runtime
 typedef struct AionArenaChunk {
     int64_t live_refs; // 1 for the owning region scope + 1 per live RC object in this slab
@@ -147,11 +158,17 @@ static inline void aion_arena_chunk_release(AionArenaChunk* c) {
     if (!c) return;
 #ifdef AION_SINGLE_THREADED
     if (--c->live_refs == 0) {
+#ifdef AION_HAS_ASAN
+        ASAN_UNPOISON_MEMORY_REGION((void*)(c + 1), c->cap);
+#endif
         aion_mem_track_sub((int64_t)(sizeof(AionArenaChunk) + c->cap));
         free(c);
     }
 #else
     if (__atomic_sub_fetch(&c->live_refs, 1, __ATOMIC_ACQ_REL) == 0) {
+#ifdef AION_HAS_ASAN
+        ASAN_UNPOISON_MEMORY_REGION((void*)(c + 1), c->cap);
+#endif
         aion_mem_track_sub((int64_t)(sizeof(AionArenaChunk) + c->cap));
         free(c);
     }
@@ -225,6 +242,9 @@ static inline void* aion_rc_alloc(int64_t bytes) {
         }
         h = (AionRcHeader*)((uint8_t*)(ac + 1) + ac->used);
         ac->used += need;
+#ifdef AION_HAS_ASAN
+        ASAN_UNPOISON_MEMORY_REGION((void*)h, need);
+#endif
         h->arena = ac;
 #ifdef AION_SINGLE_THREADED
         ac->live_refs++;
@@ -275,16 +295,30 @@ static inline void aion_rc_dec(void* ptr) {
         aion_live_allocs--;
         AION_STAT_INC(aion_stat_rc_frees);
         aion_mem_track_sub(h->size + (int64_t)sizeof(AionRcHeader));
-        if (h->arena != NULL) aion_arena_chunk_release(h->arena);
-        else free(h);
+        if (h->arena != NULL) {
+            AionArenaChunk* ac = h->arena;
+#ifdef AION_HAS_ASAN
+            size_t need = (sizeof(AionRcHeader) + (size_t)h->size + 15U) & ~(size_t)15U;
+            size_t payload = need > sizeof(AionRcHeader) ? need - sizeof(AionRcHeader) : 0U;
+            if (payload > 0U) ASAN_POISON_MEMORY_REGION((void*)(h + 1), payload);
+#endif
+            aion_arena_chunk_release(ac);
+        } else free(h);
     }
 #else
     if (__atomic_sub_fetch(&h->rc, 1, __ATOMIC_ACQ_REL) == 0) {
         __atomic_sub_fetch(&aion_live_allocs, 1, __ATOMIC_RELAXED);
         AION_STAT_INC(aion_stat_rc_frees);
         aion_mem_track_sub(h->size + (int64_t)sizeof(AionRcHeader));
-        if (h->arena != NULL) aion_arena_chunk_release(h->arena);
-        else free(h);
+        if (h->arena != NULL) {
+            AionArenaChunk* ac = h->arena;
+#ifdef AION_HAS_ASAN
+            size_t need = (sizeof(AionRcHeader) + (size_t)h->size + 15U) & ~(size_t)15U;
+            size_t payload = need > sizeof(AionRcHeader) ? need - sizeof(AionRcHeader) : 0U;
+            if (payload > 0U) ASAN_POISON_MEMORY_REGION((void*)(h + 1), payload);
+#endif
+            aion_arena_chunk_release(ac);
+        } else free(h);
     }
 #endif
 }
@@ -743,6 +777,8 @@ static inline void aion_trace_pop(void) {
     if (aion_trace_depth > 0) aion_trace_depth--;
 }
 
+static void (*aion_cover_flush_hook)(void) = NULL;
+
 static void aion_fail(const char* msg) {
     fprintf(stderr, "%s\n", msg);
     if (aion_trace_depth > 0) {
@@ -757,6 +793,7 @@ static void aion_fail(const char* msg) {
             fprintf(stderr, "  ... (%lld more frames)\n", (long long)(aion_trace_depth - 256));
         }
     }
+    if (aion_cover_flush_hook) aion_cover_flush_hook();
     exit(1);
 }
 

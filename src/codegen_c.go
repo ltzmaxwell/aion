@@ -88,6 +88,7 @@ type cgen struct {
 	meaning        *Meaning
 	rules          *rulePlan
 	fnRules        *fnRules        // plan of the function being emitted; nil where no rule is checked
+	cover          *coverCollector // Track 8a statement-line coverage instrumentation
 	deepRule       map[string]bool // memo of holdsRule
 	lent           []string        // checks to run after the C call being emitted
 	arounds        *[]around       // when set, collects the structs a `mut` place goes through
@@ -162,16 +163,28 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 		return err
 	}
 	cfg := f.cfg()
+	if cfg.ASan && cfg.TSan {
+		return fmt.Errorf("--asan and --tsan cannot be enabled simultaneously")
+	}
 	flags := []string{"-O2", "-std=c11", "-ffp-contract=off"}
-	if cfg.DebugInfo {
+	var linkFlags []string
+	if cfg.ASan {
+		flags = []string{"-g", "-O1", "-std=c11", "-ffp-contract=off", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-fno-omit-frame-pointer", "-DAION_SANITIZER=1"}
+		linkFlags = append(linkFlags, "-fsanitize=address,undefined")
+	} else if cfg.TSan {
+		flags = []string{"-g", "-O1", "-std=c11", "-ffp-contract=off", "-fsanitize=thread", "-fno-omit-frame-pointer", "-DAION_SANITIZER=1"}
+		linkFlags = append(linkFlags, "-fsanitize=thread")
+	} else if cfg.DebugInfo {
 		flags = []string{"-g", "-O0", "-std=c11", "-ffp-contract=off"}
 	} else if devBuildFor(f) {
 		flags = []string{"-O0", "-std=c11", "-ffp-contract=off"}
 	}
+	if cfg.TestHooks {
+		flags = append(flags, "-DAION_TEST_HOOKS=1")
+	}
 	if strings.Contains(filepath.Base(cc), "clang") {
 		flags = append(flags, "-Wno-parentheses-equality")
 	}
-	var linkFlags []string
 	if runtime.GOOS != "darwin" {
 		linkFlags = append(linkFlags, "-lm", "-lpthread")
 	}
@@ -368,6 +381,9 @@ func genCSplit(f *File) (string, string, error) {
 		f.Elisions.Stats = ProofElisionStats{NotConfirmed: m.notConfirmed()}
 	}
 	cfg := f.cfg()
+	if cfg.TSan {
+		cfg.ForceAtomicRC = true
+	}
 	g := &cgen{
 		structs:  make(map[string]*StructDecl),
 		enums:    make(map[string]*EnumDecl),
@@ -382,6 +398,9 @@ func genCSplit(f *File) (string, string, error) {
 		cfg:             cfg,
 		usesConcurrency: unitUsesConcurrency(f),
 		pureRefReaders:  computePureRefReaders(f),
+	}
+	if cfg.Cover {
+		g.cover = newCoverCollector(f)
 	}
 	var concreteStructs []*StructDecl
 	for _, sd := range f.Structs {
@@ -448,6 +467,9 @@ func genCSplit(f *File) (string, string, error) {
 	}
 
 	var out bytes.Buffer
+	if g.cover != nil {
+		g.cover.emitC(&out)
+	}
 	for _, mt := range customMaps {
 		cname := mapCType(mt)
 		fmt.Fprintf(&out, "typedef struct %sBody* %s;\n", cname, cname)
@@ -654,24 +676,30 @@ func genCSplit(f *File) (string, string, error) {
 		}
 		simShutdownCall = "    aion_timer_shutdown();\n"
 	}
+	coverInitCall := ""
+	coverFlushCall := ""
+	if g.cover != nil {
+		coverInitCall = "    aion_cover_flush_hook = aion_cover_flush;\n    atexit(aion_cover_flush);\n"
+		coverFlushCall = "    aion_cover_flush();\n"
+	}
 	fmt.Fprintf(&out, `int main(int argc, char** argv) {
     aion_argc = argc;
     aion_argv = argv;
-%s    int64_t code = %s;
+%s%s    int64_t code = %s;
 %s    // A thread that still runs owns memory legitimately, so there is no leak verdict then.
-    if (__atomic_load_n(&aion_threads_running, __ATOMIC_ACQUIRE) == 0 && aion_live_allocs != 0) {
-        fprintf(stderr, "aion leak detected: %%lld live allocs\n", (long long)aion_live_allocs);
-        return 99;
+    if (__atomic_load_n(&aion_threads_running, __ATOMIC_ACQUIRE) == 0 && __atomic_load_n(&aion_live_allocs, __ATOMIC_ACQUIRE) != 0) {
+        fprintf(stderr, "aion leak detected: %%lld live allocs\n", (long long)__atomic_load_n(&aion_live_allocs, __ATOMIC_RELAXED));
+%s        return 99;
     }
 #ifdef AION_RC_STATS
     fprintf(stderr, "[aion rc-stats] allocs=%%lld frees=%%lld incs=%%lld decs=%%lld live=%%lld\n",
         (long long)aion_stat_rc_allocs, (long long)aion_stat_rc_frees,
         (long long)aion_stat_rc_incs, (long long)aion_stat_rc_decs,
-        (long long)aion_live_allocs);
+        (long long)__atomic_load_n(&aion_live_allocs, __ATOMIC_RELAXED));
 #endif
-    return (int)code;
+%s    return (int)code;
 }
-`, simInitCall, mainCall, simShutdownCall)
+`, coverInitCall, simInitCall, mainCall, simShutdownCall, coverFlushCall, coverFlushCall)
 	tailBytes := slices.Insert(out.Bytes(), eqAt, g.eqFns.Bytes()...)
 	needCrypto := bytes.Contains(tailBytes, []byte("aion_ed25519_")) || bytes.Contains(tailBytes, []byte("aion_csprng_bytes"))
 	needGPU := cfg.TargetMetal || bytes.Contains(tailBytes, []byte("aion_cap_gpu_")) || bytes.Contains(tailBytes, []byte("aion_cap_os_gpu("))

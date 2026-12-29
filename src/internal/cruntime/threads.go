@@ -526,6 +526,10 @@ static int64_t aion_chan_free(int64_t id) {
 }
 
 #ifndef AION_SIM_MODE
+#ifdef AION_TEST_HOOKS
+extern void aion_test_thread_enter(void);
+extern void aion_test_thread_exit(void);
+#endif
 typedef struct {
     int64_t (*fn)(void*);
     void* env;
@@ -551,6 +555,9 @@ static void* aion_thread_trampoline(void* raw) {
         a->dec(a->env);
     }
     __atomic_fetch_sub(&aion_threads_running, 1, __ATOMIC_RELEASE);
+#ifdef AION_TEST_HOOKS
+    aion_test_thread_exit();
+#endif
     return NULL;
 }
 
@@ -579,6 +586,9 @@ static int64_t aion_thread_spawn(int64_t (*fn)(void*), void* env, void (*inc)(vo
     aion_mem_track_add((int64_t)AION_THREAD_STACK + (int64_t)sizeof(AionThreadArg));
 #endif
     __atomic_fetch_add(&aion_threads_running, 1, __ATOMIC_RELAXED);
+#ifdef AION_TEST_HOOKS
+    aion_test_thread_enter();
+#endif
     AionThreadArg* a = (AionThreadArg*)aion_xmalloc(sizeof(AionThreadArg));
     a->fn = fn;
     a->env = env;
@@ -595,6 +605,9 @@ static int64_t aion_thread_spawn(int64_t (*fn)(void*), void* env, void (*inc)(vo
         __atomic_fetch_sub(&aion_threads_unjoined, 1, __ATOMIC_RELEASE);
 #endif
         __atomic_fetch_sub(&aion_threads_running, 1, __ATOMIC_RELEASE);
+#ifdef AION_TEST_HOOKS
+        aion_test_thread_exit();
+#endif
         aion_fail("thread_spawn failed");
     }
     return aion_ht_insert(&aion_ht_thread, AION_HTAG_THREAD, a);
