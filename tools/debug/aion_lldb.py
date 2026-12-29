@@ -98,7 +98,7 @@ def _deref_body(valobj):
         addr = raw.GetValueAsUnsigned(0)
         if addr == 0:
             return None, True
-        return raw.Dereference(), False
+        return _non_synth(raw.Dereference()), False
     return raw, False
 
 
@@ -273,7 +273,7 @@ def _collect_btree_entries(body, max_items: int) -> list[tuple]:
         if addr == 0 or addr in visited:
             return
         visited.add(addr)
-        node = ptr_val.Dereference()
+        node = _non_synth(ptr_val.Dereference())
         if not node.IsValid():
             return
         is_leaf_c = node.GetChildMemberWithName("is_leaf")
@@ -325,7 +325,10 @@ def aion_map_summary(valobj, internal_dict) -> str:
         return "len=0 {}"
     entries = _collect_btree_entries(body, MAX_MAP_PREVIEW)
     parts = [f"{_short_value_repr(k)}: {_short_value_repr(v)}" for k, v in entries]
-    suffix = ", ..." if length > len(entries) else ""
+    if length > len(entries):
+        suffix = ", ..." if parts else "..."
+    else:
+        suffix = ""
     return f"len={length} {{{', '.join(parts)}{suffix}}}"
 
 

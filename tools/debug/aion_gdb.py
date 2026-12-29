@@ -1,7 +1,7 @@
 """GDB pretty-printers for Aion runtime types (`AionStr`, `AionSlice*`, `AionMap*`).
 
 Supports:
-  - AionStr       (UTF-8 string display with safe escaping & length cap)
+  - AionStr       (UTF-8 string display with safe error handling & length cap)
   - AionSlice*    (array display hint + length/capacity summary + elements)
   - AionMap*      (CoW B-Tree map display hint + in-order key/value traversal)
 
@@ -27,51 +27,14 @@ BTREE_MAX_KEYS = 31
 
 
 def format_aion_str_bytes(raw: bytes, total_len: int | None = None, max_bytes: int = MAX_STR_PREVIEW) -> str:
-    """Format raw AionStr bytes as a safely escaped UTF-8 string (without outer quotes for GDB)."""
+    """Decode raw AionStr bytes cleanly without double-escaping printable characters."""
     if total_len is None:
         total_len = len(raw)
     if total_len < 0:
         return f"<invalid AionStr len={total_len}>"
     truncated = total_len > len(raw) or len(raw) > max_bytes
     chunk = raw[:max_bytes]
-    out = []
-    i = 0
-    n = len(chunk)
-    while i < n:
-        b = chunk[i]
-        if b == 0x0A:
-            out.append("\\n")
-            i += 1
-        elif b == 0x0D:
-            out.append("\\r")
-            i += 1
-        elif b == 0x09:
-            out.append("\\t")
-            i += 1
-        elif b == 0x00:
-            out.append("\\x00")
-            i += 1
-        elif 0x20 <= b <= 0x7E:
-            out.append(chr(b))
-            i += 1
-        else:
-            decoded = None
-            for seq_len in (2, 3, 4):
-                if i + seq_len <= n:
-                    try:
-                        ch = chunk[i : i + seq_len].decode("utf-8")
-                        if len(ch) == 1:
-                            decoded = (ch, seq_len)
-                            break
-                    except UnicodeDecodeError:
-                        pass
-            if decoded is not None:
-                out.append(decoded[0])
-                i += decoded[1]
-            else:
-                out.append(f"\\x{b:02x}")
-                i += 1
-    text = "".join(out)
+    text = chunk.decode("utf-8", errors="replace")
     if truncated:
         return f"{text}... (len={total_len})"
     return text
@@ -84,11 +47,34 @@ def _is_pointer(val) -> bool:
 
 
 def _deref_body(val):
+    try:
+        if _is_pointer(val):
+            if int(val) == 0:
+                return None, True, None
+            return val.dereference(), False, None
+        return val, False, None
+    except Exception as exc:
+        return None, False, f"<unreadable: {exc}>"
+
+
+def _has_struct_fields(val, names: tuple[str, ...]) -> bool:
+    try:
+        t = val.type.strip_typedefs()
+        if _is_pointer(val):
+            t = t.target().strip_typedefs()
+        if hasattr(t, "fields"):
+            fnames = {getattr(f, "name", None) for f in t.fields()}
+            return all(n in fnames for n in names)
+    except Exception:
+        pass
+    # Fallback for mock objects without `.fields()`
     if _is_pointer(val):
-        if int(val) == 0:
-            return None, True
-        return val.dereference(), False
-    return val, False
+        deref = getattr(val, "_deref", None)
+        if deref is not None and hasattr(deref, "_fields"):
+            return all(n in deref._fields for n in names)
+    elif hasattr(val, "_fields"):
+        return all(n in val._fields for n in names)
+    return True
 
 
 class AionStrPrinter:
@@ -96,29 +82,43 @@ class AionStrPrinter:
 
     def __init__(self, val):
         self.val = val
+        self._is_valid_str = False
+
+    def _inspect(self):
+        body, is_null, err = _deref_body(self.val)
+        if err is not None:
+            return False, err
+        if is_null or body is None:
+            return False, "<null AionStr>"
+        try:
+            length = int(body["len"])
+            if length < 0:
+                return False, f"<invalid AionStr len={length}>"
+            if length == 0:
+                return True, ""
+            data_ptr = body["data"]
+            ptr_addr = int(data_ptr)
+            if ptr_addr == 0:
+                return False, f"<null AionStr len={length}>"
+            to_read = min(length, MAX_STR_PREVIEW)
+            if gdb is not None:
+                if length <= MAX_STR_PREVIEW and hasattr(data_ptr, "lazy_string"):
+                    return True, data_ptr.lazy_string(encoding="utf-8", length=length)
+                mem = gdb.selected_inferior().read_memory(ptr_addr, to_read)
+                raw = mem.tobytes()
+            else:
+                raw = bytes(data_ptr.read_bytes(to_read))
+            return True, format_aion_str_bytes(raw, total_len=length)
+        except Exception as exc:
+            return False, f"<unreadable AionStr: {exc}>"
 
     def display_hint(self):
-        return "string"
+        ok, _ = self._inspect()
+        return "string" if ok else None
 
     def to_string(self):
-        body, is_null = _deref_body(self.val)
-        if is_null or body is None:
-            return "<null AionStr>"
-        length = int(body["len"])
-        if length < 0:
-            return f"<invalid AionStr len={length}>"
-        if length == 0:
-            return ""
-        data_ptr = body["data"]
-        if int(data_ptr) == 0:
-            return f"<null AionStr len={length}>"
-        to_read = min(length, MAX_STR_PREVIEW)
-        if gdb is not None:
-            mem = gdb.selected_inferior().read_memory(int(data_ptr), to_read)
-            raw = mem.tobytes()
-        else:
-            raw = bytes(data_ptr.read_bytes(to_read))
-        return format_aion_str_bytes(raw, total_len=length)
+        _, res = self._inspect()
+        return res
 
 
 class AionSlicePrinter:
@@ -131,33 +131,47 @@ class AionSlicePrinter:
         return "array"
 
     def to_string(self):
-        body, is_null = _deref_body(self.val)
+        body, is_null, err = _deref_body(self.val)
+        if err is not None:
+            return f"<unreadable AionSlice: {err}>"
         if is_null or body is None:
             return "nil"
-        length = int(body["len"])
-        cap = int(body["cap"])
+        try:
+            length = int(body["len"])
+            cap = int(body["cap"])
+        except Exception as exc:
+            return f"<unreadable AionSlice: {exc}>"
         if length < 0:
             return f"<invalid AionSlice len={length}>"
         cap_desc = f"mmap={-cap}" if cap < 0 else f"cap={cap}"
         return f"AionSlice(len={length}, {cap_desc})"
 
     def children(self):
-        body, is_null = _deref_body(self.val)
-        if is_null or body is None:
+        body, is_null, err = _deref_body(self.val)
+        if err is not None or is_null or body is None:
             return
-        length = int(body["len"])
-        if length <= 0:
-            return
-        data_ptr = body["data"]
-        if int(data_ptr) == 0:
+        try:
+            length = int(body["len"])
+            if length <= 0:
+                return
+            data_ptr = body["data"]
+            if int(data_ptr) == 0:
+                return
+        except Exception:
             return
         limit = min(length, MAX_SLICE_CHILDREN)
         for i in range(limit):
-            yield f"[{i}]", data_ptr[i]
+            try:
+                yield f"[{i}]", data_ptr[i]
+            except Exception:
+                return
 
 
 def _lookup_internal_type(node_ptr):
-    target_t = node_ptr.type.strip_typedefs().target()
+    try:
+        target_t = node_ptr.type.strip_typedefs().target()
+    except Exception:
+        return None
     tag = (getattr(target_t, "tag", None) or getattr(target_t, "name", None) or "").strip()
     if tag.endswith("Node"):
         internal_name = tag[:-4] + "Internal"
@@ -175,7 +189,10 @@ def _lookup_internal_type(node_ptr):
 
 
 def _walk_btree(root_ptr, max_items: int) -> list[tuple]:
-    if int(root_ptr) == 0:
+    try:
+        if int(root_ptr) == 0:
+            return []
+    except Exception:
         return []
     internal_ptr_type = _lookup_internal_type(root_ptr)
     entries: list[tuple] = []
@@ -184,29 +201,41 @@ def _walk_btree(root_ptr, max_items: int) -> list[tuple]:
     def walk(ptr, depth: int):
         if len(entries) >= max_items or depth > MAX_BTREE_DEPTH:
             return
-        addr = int(ptr)
-        if addr == 0 or addr in visited:
+        try:
+            addr = int(ptr)
+            if addr == 0 or addr in visited:
+                return
+            visited.add(addr)
+            node = ptr.dereference()
+            is_leaf = int(node["is_leaf"])
+            count = int(node["count"])
+            if count < 0 or count > BTREE_MAX_KEYS:
+                return
+            keys = node["keys"]
+            vals = node["vals"]
+            children = None
+            if is_leaf == 0 and internal_ptr_type is not None:
+                internal_node = ptr.cast(internal_ptr_type).dereference()
+                children = internal_node["children"]
+        except Exception:
             return
-        visited.add(addr)
-        node = ptr.dereference()
-        is_leaf = int(node["is_leaf"])
-        count = int(node["count"])
-        if count < 0 or count > BTREE_MAX_KEYS:
-            return
-        keys = node["keys"]
-        vals = node["vals"]
-        children = None
-        if is_leaf == 0 and internal_ptr_type is not None:
-            internal_node = ptr.cast(internal_ptr_type).dereference()
-            children = internal_node["children"]
         for i in range(count):
             if children is not None and len(entries) < max_items:
-                walk(children[i], depth + 1)
+                try:
+                    walk(children[i], depth + 1)
+                except Exception:
+                    return
             if len(entries) >= max_items:
                 return
-            entries.append((keys[i], vals[i]))
+            try:
+                entries.append((keys[i], vals[i]))
+            except Exception:
+                return
         if children is not None and len(entries) < max_items:
-            walk(children[count], depth + 1)
+            try:
+                walk(children[count], depth + 1)
+            except Exception:
+                return
 
     walk(root_ptr, 0)
     return entries
@@ -222,19 +251,28 @@ class AionMapPrinter:
         return "map"
 
     def to_string(self):
-        body, is_null = _deref_body(self.val)
+        body, is_null, err = _deref_body(self.val)
+        if err is not None:
+            return f"<unreadable AionMap: {err}>"
         if is_null or body is None:
             return "nil"
-        length = int(body["len"])
+        try:
+            length = int(body["len"])
+        except Exception as exc:
+            return f"<unreadable AionMap: {exc}>"
         if length < 0:
             return f"<invalid AionMap len={length}>"
         return f"AionMap(len={length})"
 
     def children(self):
-        body, is_null = _deref_body(self.val)
-        if is_null or body is None:
+        body, is_null, err = _deref_body(self.val)
+        if err is not None or is_null or body is None:
             return
-        entries = _walk_btree(body["root"], MAX_MAP_CHILDREN)
+        try:
+            root = body["root"]
+        except Exception:
+            return
+        entries = _walk_btree(root, MAX_MAP_CHILDREN)
         for i, (k, v) in enumerate(entries):
             yield f"key[{i}]", k
             yield f"val[{i}]", v
@@ -262,11 +300,10 @@ def lookup_aion_printer(val):
     if name == "AionStr":
         return AionStrPrinter(val)
     if re.match(SLICE_TYPE_REGEX, name):
-        # Match Body structs and slice handle pointers, not Node/Internal helpers.
-        if not name.endswith(("Node", "Node*", "Internal", "Internal*")):
+        if _has_struct_fields(val, ("len", "cap", "data")):
             return AionSlicePrinter(val)
     if re.match(MAP_TYPE_REGEX, name):
-        if not name.endswith(("Node", "Node*", "Internal", "Internal*", "GetRes")):
+        if _has_struct_fields(val, ("len", "root")):
             return AionMapPrinter(val)
     return None
 
