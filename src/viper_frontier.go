@@ -361,9 +361,9 @@ func (g *vipergen) structImplementsIface(sn string, id *InterfaceDecl) bool {
 // Ref to it: called through id, such a method stops when the Ref is nil.
 func (g *vipergen) ifaceReadsStruct(sn string, id *InterfaceDecl) bool {
 	for _, m := range id.Methods {
-		mfn := g.funcs["Ref_"+sn+"."+m.Name]
+		mfn := g.funcs[sn+"."+m.Name]
 		if mfn == nil {
-			mfn = g.funcs[sn+"."+m.Name]
+			mfn = g.funcs["Ref_"+sn+"."+m.Name]
 		}
 		if mfn == nil || mfn.Params[0].Type.Name != "Ref" {
 			return true

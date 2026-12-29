@@ -35,7 +35,32 @@ var b = append(a[0:1], 9)
 print_str(i64_to_str(a[1]) + " " + i64_to_str(len(b))) // prints 2 2
 ```
 
-For the same reason `cap(a[0:1])` is the room of that slice alone, not of all of `a`.
+For the same reason `cap(a[0:1])` is the room of that slice alone, not of all of `a`, and passing a struct holding a slice behind a `Ref[T]` to a `mut`-method interface copies the slice on entry:
+
+```go
+type Sorter interface { Swap(i, j int) }
+type ByAge struct { xs []int64 }
+func (b *ByAge) Swap(i, j int) { b.xs[i], b.xs[j] = b.xs[j], b.xs[i] }
+func doSort(s Sorter) { s.Swap(0, 1) }
+func main() {
+    people := []int64{3, 1}
+    doSort(&ByAge{xs: people})
+    fmt.Print(people[0])
+} // prints 1
+```
+```aion
+type Sorter interface { Swap(i i64, j i64) }
+type ByAge struct { xs []i64 }
+func (b mut ByAge) Swap(i i64, j i64) { b.xs[i], b.xs[j] = b.xs[j], b.xs[i] }
+func do_sort(s Sorter) { s.Swap(0, 1) }
+func main() {
+    var people = []i64{3, 1}
+    do_sort(new(ByAge{xs: people}))
+    print_i64(people[0])
+} // prints 3
+```
+
+To keep the changes, give the `Ref` a name (`r := new(ByAge{xs: people})`), call `do_sort(r)`, and read the slice back: `people = r.xs`.
 
 To share, put the slice in a struct behind a `Ref[T]`, or pass it as `mut`.
 A function that writes to a slice parameter without `mut` is refused (`E103_IMMUTABLE_MUT`).
@@ -132,7 +157,7 @@ The message says why. A stop ends the whole program: no `defer` runs, and there 
 | `x + 1`, `x` the largest `i64` | wraps around | stops: `integer overflow` (§3.1); write `wrap_add(x, 1)` |
 | `-x`, `x / -1`, `x` the smallest `i64` | gives `x` | stops: `integer overflow` (§3.1) |
 | `x << n`, `n` 64 or more | gives 0 | stops: `shift count out of range` (§3.3) |
-| `s := r`, `s.v = 3` in a call that has the `Ref` `r` | changes `r.v` | stops: `exclusivity violation` (§5.5); make `r` a `mut` parameter and write `r.v = 3` |
+| `s := r`, `s.v = 3` in a call that has the `Ref` `r` | changes `r.v` | stops: `exclusivity violation` (§5.5); make `r` a `mut` parameter and write `r.v = 3`. The same call lock applies when any function or method holding a `Ref[T]` parameter or receiver (`h Ref[H]` or `mut h Ref[H]`) passes `h` to an interface whose `mut` method is called (even with `mut`, because the outer call holds the lock): take the interface parameter directly (`func process(s Swapper)`), split concrete field work from the interface call at the owner holding the local `Ref`, or inside a `mut H` method copy in/out every changed field before any `?` or `return` |
 | `map_get(m, k)` on a missing key where `V` has no zero value (e.g. `Result[T, E]`) | Go `m[k]` gives zero value | stops: `map key not found` (§2.2); check `map_has(m, k)` first |
 | more than 2048 calls inside each other | goes on | stops: `stack overflow` (§4.4) |
 
@@ -155,6 +180,7 @@ You cannot miss these, so this is only a list of what to write.
 | `func f() (n int, err error)` | `func f() Result[i64, str]`: results have no names |
 | `f := x.m`, where `m` changes `x` | `f := func(n i64) i64 { return x.m(n) }` |
 | `var a A = b`, both interfaces | make the `A` from the value of its own type |
+| `var s I = x` where `I`'s method on `T` has a `mut` or `Ref[T]` receiver (or `x` is a non-struct) | declare `var x = new(T{...})` and pass `Ref[T]` (Go also refuses plain `T` for `*T` interface methods, though Go allows direct `t.M()`); wrap non-structs in a struct |
 | `chan int`, `c <- v`, `<-c`, `v, ok := <-c`, `close(c)`, `len(c)` | `Chan[i64]`, `chan_send(c, v)`, `chan_recv(c)`, `v, ok := chan_recv(c)`, `chan_close(c)`, `chan_len(c)` |
 | `T{}`, `make([]T, n)`, `make(Mutex[T])`, `r, ok = <-c` for a type without a zero value (e.g. `Result[T, E]`) | refused (`E200_TYPE_ERROR`): initialize every such field, use `make([]T, 0)` or a slice literal, `make(Mutex[T], init)`, and fresh `v, ok := chan_recv(c)` |
 | `go f(x)` | `_ = thread_spawn(func() i64 { … })` with `f(x)` and `return 0` in it; the closure may not use a variable that changes |

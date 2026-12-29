@@ -259,7 +259,7 @@ func sum(s Store) (i64, Err) {
     return map_get(m, "a"), Bad{why: ""}
 }
 func main() i64 {
-    var s Store = M{v: 1, names: []str{"x", "y" + "z"}}
+    var s Store = new(M{v: 1, names: []str{"x", "y" + "z"}})
     a, b := s.Get(3)
     if b { print_i64(a) }
     var t str = ""

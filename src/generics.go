@@ -83,9 +83,20 @@ func checkDuplicateDecls(f *File) *Diagnostic {
 		}
 	}
 	types, funcs := map[string]Span{}, map[string]Span{}
+	methods := map[string]Span{}   // by base "Type.method" (stripping Ref[])
 	cNames := map[string]*FnDecl{} // by name in the generated C
 	fields := map[string]Span{}    // by "Type.field"
+	checkRefPrefix := func(file, name string, sp Span) {
+		local := name
+		if dot := strings.LastIndexByte(local, '.'); dot >= 0 {
+			local = local[dot+1:]
+		}
+		if strings.HasPrefix(local, "Ref_") {
+			refuse(file, sp, fmt.Sprintf("type name %q cannot start with \"Ref_\" (reserved for Ref[T] methods)", name), "choose a type name without the `Ref_` prefix")
+		}
+	}
 	for _, sd := range f.Structs {
+		checkRefPrefix(sd.File, sd.Name, sd.Span)
 		once(sd.File, types, "type", sd.Name, sd.Span)
 		typeParams(sd.File, sd.TypeParams, sd.Span)
 		seen := map[string]Span{}
@@ -95,6 +106,7 @@ func checkDuplicateDecls(f *File) *Diagnostic {
 		}
 	}
 	for _, ed := range f.Enums {
+		checkRefPrefix(ed.File, ed.Name, ed.Span)
 		once(ed.File, types, "type", ed.Name, ed.Span)
 		typeParams(ed.File, ed.TypeParams, ed.Span)
 		seen := map[string]Span{}
@@ -103,6 +115,7 @@ func checkDuplicateDecls(f *File) *Diagnostic {
 		}
 	}
 	for _, id := range f.Interfaces {
+		checkRefPrefix(id.File, id.Name, id.Span)
 		once(id.File, types, "type", id.Name, id.Span)
 		seen := map[string]Span{}
 		for _, im := range id.Methods {
@@ -114,7 +127,15 @@ func checkDuplicateDecls(f *File) *Diagnostic {
 		}
 	}
 	for _, fn := range f.Funcs {
+		_, sameName := funcs[fn.Name]
 		once(fn.File, funcs, "function", fn.Name, fn.Span)
+		if key := methodBaseKey(fn); key != "" {
+			if prev, dup := methods[key]; dup && !sameName {
+				base := key[:strings.LastIndexByte(key, '.')]
+				refuse(fn.File, fn.Span, fmt.Sprintf("duplicate method %q (first declared at line %d): a type cannot define the same method on both %s and Ref[%s]", key, prev.Line, base, base), "keep only one receiver form for this method")
+			}
+			methods[key] = fn.Span
+		}
 		if at, both := fields[fn.Name]; both && fn.Recv != nil && !fn.Derived {
 			refuse(fn.File, fn.NameSpan, fmt.Sprintf("%s has the name of a field (line %d)", declName(fn), at.Line), "rename one of them")
 		}
@@ -134,6 +155,26 @@ func checkDuplicateDecls(f *File) *Diagnostic {
 		params(fn.File, fn.Params)
 	}
 	return found
+}
+
+// methodBaseKey returns "BaseType.method" for a method declaration, stripping Ref[...].
+func methodBaseKey(fn *FnDecl) string {
+	if fn.Recv == nil {
+		return ""
+	}
+	base := fn.Recv.Type.Name
+	if base == "Ref" {
+		if len(fn.Recv.Type.Inner) == 1 && fn.Recv.Type.Inner[0].Name != "" {
+			base = fn.Recv.Type.Inner[0].Name
+		} else {
+			base = fn.Recv.Type.DType
+		}
+	}
+	dot := strings.LastIndexByte(fn.Name, '.')
+	if dot < 0 || base == "" {
+		return ""
+	}
+	return base + fn.Name[dot:]
 }
 
 func monomorphizeFile(f *File) *Diagnostic {

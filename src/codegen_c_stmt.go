@@ -144,6 +144,8 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 }
 
 func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
+	prevSpan := g.curStmtSpan
+	defer func() { g.curStmtSpan = prevSpan }()
 	if scoped {
 		g.push()
 	}
@@ -157,6 +159,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			continue
 		}
 		if sp := st.stmtSpan(); sp.Line > 0 {
+			g.curStmtSpan = sp
 			if g.fn != nil {
 				g.emitLineDirective(buf, g.fn.File, sp.Line)
 				if g.cover != nil {
@@ -1185,9 +1188,17 @@ func (g *cgen) coerce(c, t, want string) string {
 			return g.hoistTemp(fmt.Sprintf("aion_iface_%s_from_iface_%s(%s)", iname, sn, c), want)
 		case strings.HasPrefix(t, "struct:"):
 			sn := strings.TrimPrefix(t, "struct:")
+			if mfn, mname := ifaceNeedsRef(g.funcs, sn, g.ifaces[iname]); mfn != nil {
+				g.fail(Span{}, "type %q does not implement interface %q: method %q requires Ref[%s]", sn, iname, mname, sn)
+				return "0"
+			}
 			return g.hoistTemp(fmt.Sprintf("aion_iface_%s_from_%s(%s)", iname, sn, c), want)
 		case strings.HasPrefix(t, "structptr:"):
 			sn := strings.TrimPrefix(t, "structptr:")
+			if mfn, mname := ifaceNeedsRef(g.funcs, sn, g.ifaces[iname]); mfn != nil {
+				g.fail(Span{}, "type %q does not implement interface %q: method %q requires Ref[%s]", sn, iname, mname, sn)
+				return "0"
+			}
 			return g.hoistTemp(fmt.Sprintf("aion_iface_%s_from_%s(*%s)", iname, sn, c), want)
 		case strings.HasPrefix(t, "ref:"):
 			sn := strings.TrimPrefix(t, "ref:")
