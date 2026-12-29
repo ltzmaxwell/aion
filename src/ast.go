@@ -110,6 +110,7 @@ func (id *InterfaceDecl) method(name string) *IfaceMethod {
 
 type InterfaceDecl struct {
 	Name     string
+	IsSend   bool
 	Methods  []IfaceMethod
 	Span     Span
 	NameSpan Span

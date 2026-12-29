@@ -784,6 +784,15 @@ func (c *Checker) checkIfaceSatisfied(concrete TypeRef, ifaceName string, sp Spa
 		sn = concrete.DType
 	}
 	if sub := c.ifaces[sn]; sub != nil {
+		if id.IsSend && !sub.IsSend {
+			return &Diagnostic{
+				ErrorCode:     "E112_THREAD_UNSAFE_CAPTURE",
+				File:          c.file,
+				Span:          sp,
+				Message:       fmt.Sprintf("non-Send interface %q cannot upcast to Send interface %q", sn, ifaceName),
+				SuggestedEdit: fmt.Sprintf("add `Send` to interface `%s`, or target a non-Send interface", sn),
+			}
+		}
 		for _, m := range id.Methods {
 			sm := sub.method(m.Name)
 			// A private method counts only for an interface of the same package.
@@ -857,6 +866,17 @@ func (c *Checker) checkIfaceSatisfied(concrete TypeRef, ifaceName string, sp Spa
 		}
 		return nil
 	}
+	if id.IsSend {
+		if ns, why := c.typeIsNonSend(concrete, nil); ns {
+			return &Diagnostic{
+				ErrorCode:     "E112_THREAD_UNSAFE_CAPTURE",
+				File:          c.file,
+				Span:          sp,
+				Message:       fmt.Sprintf("non-Send type %q (%s) cannot implement Send interface %q", formatTypeRefShort(concrete), why, ifaceName),
+				SuggestedEdit: fmt.Sprintf("remove non-Send fields (`Ref[T]`, `Weak[T]`, `IdMap`, `Rand`, non-Send interfaces) from `%s`; note `Mutex[T]` also requires a Send payload `T`", sn),
+			}
+		}
+	}
 	for _, m := range id.Methods {
 		mfn := c.findMethod(sn, m.Name)
 		// A private method counts only for an interface of the same package.
@@ -875,6 +895,15 @@ func (c *Checker) checkIfaceSatisfied(concrete TypeRef, ifaceName string, sp Spa
 				Span:          sp,
 				Message:       fmt.Sprintf("type %q does not implement interface %q: missing method %q", sn, ifaceName, m.Name),
 				SuggestedEdit: fmt.Sprintf("implement `func (x %s) %s(...)`", sn, m.Name),
+			}
+		}
+		if id.IsSend && len(mfn.Params) > 0 && (mfn.Params[0].Mode == ModeMut || mfn.Params[0].Type.Name == "Ref") {
+			return &Diagnostic{
+				ErrorCode:     "E112_THREAD_UNSAFE_CAPTURE",
+				File:          c.file,
+				Span:          sp,
+				Message:       fmt.Sprintf("type %q method %q uses a mutable or Ref receiver and cannot implement Send interface %q", sn, m.Name, ifaceName),
+				SuggestedEdit: fmt.Sprintf("use a value receiver on `%s.%s` and guard mutable state with `Mutex[T]`", sn, m.Name),
 			}
 		}
 		for i, mp := range m.Params {

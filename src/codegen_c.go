@@ -1361,6 +1361,9 @@ func (g *cgen) ifaceUpcastsTo(sub, sup *InterfaceDecl) bool {
 	if sub == nil || sup == nil || sub.Name == sup.Name {
 		return false
 	}
+	if sup.IsSend && !sub.IsSend {
+		return false
+	}
 	for _, m := range sup.Methods {
 		if !isPublic(m.Name) && sub.Pkg != sup.Pkg {
 			return false
@@ -1387,13 +1390,83 @@ func (g *cgen) ifaceUpcastsTo(sub, sup *InterfaceDecl) bool {
 	return true
 }
 
+func (g *cgen) typeIsNonSend(ty TypeRef, seen map[string]bool) bool {
+	if ty.Scoped || ty.NonSend {
+		return true
+	}
+	switch ty.Name {
+	case "Rand", "Ref", "IdMap":
+		return true
+	case "Slice", "Array":
+		if len(ty.Inner) > 0 && ty.Inner[0] != nil {
+			return g.typeIsNonSend(*ty.Inner[0], seen)
+		}
+		if ty.DType != "" {
+			return g.typeIsNonSend(TypeRef{Name: ty.DType}, seen)
+		}
+		return false
+	case "Map":
+		if len(ty.Inner) > 1 && ty.Inner[1] != nil {
+			return g.typeIsNonSend(*ty.Inner[1], seen)
+		}
+		if ty.DType != "" {
+			if idx := strings.LastIndex(ty.DType, ":"); idx >= 0 {
+				return g.typeIsNonSend(TypeRef{Name: ty.DType[idx+1:]}, seen)
+			}
+			return g.typeIsNonSend(TypeRef{Name: ty.DType}, seen)
+		}
+		return false
+	}
+	if id, ok := g.ifaces[ty.Name]; ok {
+		return !id.IsSend
+	}
+	if sd, ok := g.structs[ty.Name]; ok {
+		if seen == nil {
+			seen = map[string]bool{}
+		}
+		if seen["S:"+sd.Name] {
+			return false
+		}
+		seen["S:"+sd.Name] = true
+		if sd.WeakOf != nil {
+			return true
+		}
+		for _, fld := range sd.Fields {
+			if g.typeIsNonSend(fld.Type, seen) {
+				return true
+			}
+		}
+	}
+	if ed, ok := g.enums[ty.Name]; ok {
+		if seen == nil {
+			seen = map[string]bool{}
+		}
+		if seen["E:"+ed.Name] {
+			return false
+		}
+		seen["E:"+ed.Name] = true
+		for _, v := range ed.Variants {
+			if v.HasType && g.typeIsNonSend(v.Type, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (g *cgen) willEmitIfaceImpl(id *InterfaceDecl, sd *StructDecl, reach map[string]bool) bool {
 	if !g.implementsIface(sd.Name, id) {
+		return false
+	}
+	if id.IsSend && g.typeIsNonSend(TypeRef{Name: sd.Name}, nil) {
 		return false
 	}
 	for _, m := range id.Methods {
 		mfn := g.findIfaceMethod(sd.Name, m.Name)
 		if mfn == nil || !reach[mfn.Name] {
+			return false
+		}
+		if id.IsSend && len(mfn.Params) > 0 && (mfn.Params[0].Mode == ModeMut || mfn.Params[0].Type.Name == "Ref") {
 			return false
 		}
 	}

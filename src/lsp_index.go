@@ -2750,6 +2750,9 @@ func formatEnumHeader(ed *EnumDecl) string {
 func formatInterfaceHeader(iface *InterfaceDecl) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "type %s interface {\n", iface.Name)
+	if iface.IsSend {
+		sb.WriteString("\tSend\n")
+	}
 	for idx := range iface.Methods {
 		m := &iface.Methods[idx]
 		var ps []string

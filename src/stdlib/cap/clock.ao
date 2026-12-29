@@ -5,9 +5,10 @@ import "std/context"
 // M86 Testable Capability Model — ClockCap, SystemClock, and deterministic FakeClock.
 // Both SystemClock and FakeClock satisfy ClockCap and are 100% Viper-verified
 // via Liskov behavioral subtyping (`__iface_refines_ClockCap_*`).
-// Note: interfaces are `!Send`; pass concrete `SystemClock` / `FakeClock` across threads.
+// `ClockCap` is marked `Send` so polymorphic clock interfaces safely cross threads.
 
 type ClockCap interface {
+    Send
     NowMs() i64
         ensures result >= 0
     SleepMs(ms i64)

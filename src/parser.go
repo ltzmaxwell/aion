@@ -652,6 +652,22 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 	}
 	id := &InterfaceDecl{Name: nameTok.Text, Span: kw.Span, NameSpan: nameTok.Span}
 	for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF {
+		if p.peek().Kind == TokIdent && p.peek().Text == "Send" && p.peekAt(1).Kind != TokLParen {
+			tok := p.next()
+			if id.IsSend {
+				return nil, &Diagnostic{
+					ErrorCode: "E001_PARSE_ERROR",
+					File:      p.file,
+					Span:      tok.Span,
+					Message:   fmt.Sprintf("duplicate `Send` marker in interface %q", id.Name),
+				}
+			}
+			if p.peek().Kind == TokSemi {
+				p.next()
+			}
+			id.IsSend = true
+			continue
+		}
 		mPure := false
 		if p.peek().Kind == TokAt && p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "pure" {
 			p.next()

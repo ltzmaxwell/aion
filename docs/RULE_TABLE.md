@@ -448,6 +448,10 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | closure-loop-promise | yes | - | silent | silent | refused | refused | refused |
 | scoped-escapes | yes | - | - | - | - | - | - |
 | not-send | yes | - | - | - | - | - | - |
+| send-interface | yes | - | silent | silent | refused | refused | refused |
+| send-interface-rejects-ref | yes | - | - | - | - | - | - |
+| send-interface-rejects-mut-recv | yes | - | - | - | - | - | - |
+| send-interface-upcast-refused | yes | - | - | - | - | - | - |
 | thread-joined-twice | yes | - | - | - | - | - | - |
 | channel-closed | yes | - | silent | silent | refused | refused | refused |
 | with-ref-double-lock | yes | - | part | part | refused | refused | refused |

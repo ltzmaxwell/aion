@@ -193,7 +193,10 @@ func (c *Checker) typeIsNonSend(ty TypeRef, seen map[string]bool) (bool, string)
 	if ty.Name == "Map" && ty.DType != "" {
 		return c.typeIsNonSend(c.mapValType(ty.DType, ty.Span), seen)
 	}
-	if _, isIface := c.ifaces[ty.Name]; isIface {
+	if id, isIface := c.ifaces[ty.Name]; isIface {
+		if id.IsSend {
+			return false, ""
+		}
 		return true, "interface " + ty.Name
 	}
 	if sd, ok := c.structs[ty.Name]; ok {

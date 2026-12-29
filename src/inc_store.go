@@ -1016,6 +1016,9 @@ func hashInterfaceDecl(id *InterfaceDecl) string {
 	var buf bytes.Buffer
 	buf.WriteString("iface:")
 	buf.WriteString(id.Name)
+	if id.IsSend {
+		buf.WriteString("[Send]")
+	}
 	buf.WriteByte('{')
 	for _, m := range id.Methods {
 		if m.Pure {
