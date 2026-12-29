@@ -108,10 +108,13 @@ func (g *cgen) reachableFrom(seeds []string, includeStructRules bool, stdAllowed
 	var visit func(name string)
 	visit = func(name string) {
 		fn, ok := g.funcs[name]
-		if !ok || reach[name] || fn.ExternABI != "" || fn.Ghost {
+		if !ok || reach[name] || fn.Ghost {
 			return
 		}
 		reach[name] = true
+		if fn.ExternABI != "" {
+			return
+		}
 		onCall := func(c *CallExpr) {
 			if callee, ok := g.funcs[c.Callee]; ok {
 				if !callee.Ghost {
