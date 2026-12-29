@@ -376,7 +376,7 @@ func (c *CheckNode) MarkProven() {
 
 // IsProven reports whether this exact check node may be elided from generated C.
 func (c *CheckNode) IsProven() bool {
-	return c != nil && (c.owner == nil || !c.owner.isNoProofOpt()) && c.State == elisionProven
+	return c != nil && c.owner != nil && !c.owner.isNoProofOpt() && c.State == elisionProven
 }
 
 // ArithMeaning makes arithmetic width, overflow mode, div/mod edge rules, and checks explicit.

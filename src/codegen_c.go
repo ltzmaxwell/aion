@@ -402,7 +402,7 @@ func genCSplit(f *File) (string, string, error) {
 		g.funcs[fn.Name] = fn
 	}
 	reach := g.reachable()
-	customMaps, customChans, customMutexes, customSlices, fnSigs, closures, fnWraps := g.collectMapsAndClosures(f, reach)
+	customMaps, customChans, customMutexes, customSlices, customArrays, fnSigs, closures, fnWraps := g.collectMapsAndClosures(f, reach)
 
 	var head bytes.Buffer
 	if cfg.SimMode {
@@ -500,9 +500,16 @@ func genCSplit(f *File) (string, string, error) {
 	for _, st := range fnSigs {
 		g.emitFnSigType(&out, st)
 	}
-	// Emit struct and enum value-type definitions in combined topological dependency order so
-	// structs embedding enums, enums carrying structs, and enums carrying enums all compile in C11.
-	orderedStructs, orderedEnums, orderedDecls := topoSortValueTypes(concreteStructs, concreteEnums)
+	for _, at := range customArrays {
+		cname := arrCType(at)
+		fmt.Fprintf(&out, "typedef struct %s %s;\n", cname, cname)
+		fmt.Fprintf(&out, "static inline void %s_inc(%s a);\n", cname, cname)
+		fmt.Fprintf(&out, "static inline void %s_dec(%s a);\n", cname, cname)
+		fmt.Fprintf(&out, "static inline %s %s_zero(void);\n", cname, cname)
+	}
+	// Emit struct, enum, and fixed-size array value-type definitions in combined topological dependency order so
+	// structs embedding enums/arrays, enums carrying structs/arrays, and nested arrays all compile in C11.
+	orderedStructs, orderedEnums, orderedDecls := topoSortValueTypes(concreteStructs, concreteEnums, customArrays, g)
 	for _, item := range orderedDecls {
 		if item.sd != nil {
 			sd := item.sd
@@ -513,9 +520,18 @@ func genCSplit(f *File) (string, string, error) {
 			for _, fld := range sd.Fields {
 				fmt.Fprintf(&out, "    %s %s;\n", cType(g.valTy(fld.Type)), cIdent(fld.Name))
 			}
-			fmt.Fprintf(&out, "};\n\n")
+			fmt.Fprintf(&out, "};\n")
+			for _, fld := range sd.Fields {
+				if typeRefContainsArray(fld.Type) {
+					fmt.Fprintf(&out, "_Static_assert(sizeof(AionStruct_%s) <= %d, \"Aion struct embedding stack arrays exceeds 64 KiB limit\");\n", sd.Name, maxArrayBytes)
+					break
+				}
+			}
+			fmt.Fprintf(&out, "\n")
 		} else if item.ed != nil {
 			g.emitEnumStructDef(&out, item.ed)
+		} else if item.arrTy != "" {
+			g.emitArrayStructDef(&out, item.arrTy)
 		}
 	}
 	for _, sd := range orderedStructs {
@@ -539,6 +555,9 @@ func genCSplit(f *File) (string, string, error) {
 	}
 	for _, mut := range customMutexes {
 		g.emitMutexDef(&out, mut)
+	}
+	for _, at := range customArrays {
+		g.emitArrayHelpers(&out, at)
 	}
 	for _, id := range f.Interfaces {
 		for _, m := range id.Methods {
@@ -572,7 +591,7 @@ func genCSplit(f *File) (string, string, error) {
 		}
 	}
 	out.WriteString("\n")
-	g.emitRuleFns(&out, orderedStructs, orderedEnums, true)
+	g.emitRuleFns(&out, orderedStructs, orderedEnums, customArrays, true)
 	// Emit concrete-type vtable trampolines & boxing helpers for every (interface, struct) pair.
 	for _, id := range f.Interfaces {
 		for _, sd := range concreteStructs {
@@ -586,7 +605,7 @@ func genCSplit(f *File) (string, string, error) {
 		g.emitClosure(&out, closures[cid], cid)
 	}
 
-	g.emitRuleFns(&out, orderedStructs, orderedEnums, false)
+	g.emitRuleFns(&out, orderedStructs, orderedEnums, customArrays, false)
 	for _, fn := range f.Funcs {
 		if fn.Ghost {
 			continue
@@ -942,6 +961,8 @@ func (g *cgen) sliceValTyFromDType(dt string) string {
 	switch {
 	case strings.HasPrefix(dt, "Slice:"):
 		return "slice:" + g.sliceValTyFromDType(strings.TrimPrefix(dt, "Slice:"))
+	case strings.HasPrefix(dt, "Array:"):
+		return "slice:" + g.elemValTyFromKey(dt)
 	case strings.HasPrefix(dt, "Ref:"):
 		return "slice:ref:" + strings.TrimPrefix(dt, "Ref:")
 	case strings.HasPrefix(dt, "Chan:"):
@@ -955,6 +976,19 @@ func (g *cgen) sliceValTyFromDType(dt string) string {
 	}
 }
 
+func (g *cgen) sliceValTyOfElem(elemValTy string) string {
+	switch {
+	case strings.HasPrefix(elemValTy, "struct:"):
+		return "slice:" + strings.TrimPrefix(elemValTy, "struct:")
+	case strings.HasPrefix(elemValTy, "enum:"):
+		return "slice:" + strings.TrimPrefix(elemValTy, "enum:")
+	case strings.HasPrefix(elemValTy, "iface:"):
+		return "slice:" + strings.TrimPrefix(elemValTy, "iface:")
+	default:
+		return "slice:" + elemValTy
+	}
+}
+
 func (g *cgen) valTy(t TypeRef) string {
 	if isCapType(t.Name) {
 		return "cap:" + t.Name
@@ -965,13 +999,24 @@ func (g *cgen) valTy(t TypeRef) string {
 	if t.Name == "Ref" {
 		return "ref:" + t.DType
 	}
+	if t.Name == "Array" {
+		var elemTy string
+		if len(t.Inner) == 1 && t.Inner[0] != nil {
+			elemTy = g.valTy(*t.Inner[0])
+		} else if _, ek, ok := arrayDTypeParts(t.DType); ok {
+			elemTy = g.elemValTyFromKey(ek)
+		} else {
+			elemTy = "i64"
+		}
+		return fmt.Sprintf("arr:%d:%s", t.ArrayLen, elemTy)
+	}
 	if t.Name == "Slice" {
 		if len(t.Inner) == 1 && t.Inner[0] != nil {
 			in := *t.Inner[0]
 			if in.Name == "Func" {
 				return "slice:" + g.fnValTyOf(in)
 			}
-			if in.Name == "Slice" {
+			if in.Name == "Slice" || in.Name == "Array" {
 				return "slice:" + g.valTy(in)
 			}
 		}
@@ -1025,8 +1070,27 @@ func (g *cgen) structHasRCSeen(name string, seen map[string]bool) bool {
 				return true
 			}
 		}
+		if strings.HasPrefix(ft, "arr:") {
+			if g.arrHasRCSeen(ft, seen) {
+				return true
+			}
+		}
 	}
 	return false
+}
+
+func (g *cgen) arrHasRCSeen(ty string, seen map[string]bool) bool {
+	n, et, ok := arrayValTyParts(ty)
+	if !ok || n == 0 {
+		return false
+	}
+	if strings.HasPrefix(et, "struct:") {
+		return g.structHasRCSeen(strings.TrimPrefix(et, "struct:"), seen)
+	}
+	if strings.HasPrefix(et, "arr:") {
+		return g.arrHasRCSeen(et, seen)
+	}
+	return g.isManagedRC(et)
 }
 
 func (g *cgen) structHasRC(name string) bool {
@@ -1040,12 +1104,15 @@ func (g *cgen) isManagedRC(ty string) bool {
 	if strings.HasPrefix(ty, "struct:") {
 		return g.structHasRC(strings.TrimPrefix(ty, "struct:"))
 	}
+	if strings.HasPrefix(ty, "arr:") {
+		return g.arrHasRCSeen(ty, map[string]bool{})
+	}
 	return false
 }
 
 func (g *cgen) sliceElemValTy(sliceTy string) string {
 	dt := strings.TrimPrefix(sliceTy, "slice:")
-	if strings.HasPrefix(dt, "slice:") || strings.HasPrefix(dt, "map:") || strings.HasPrefix(dt, "fn:") || strings.HasPrefix(dt, "ref:") || strings.HasPrefix(dt, "chan:") || strings.HasPrefix(dt, "mutex:") {
+	if strings.HasPrefix(dt, "slice:") || strings.HasPrefix(dt, "arr:") || strings.HasPrefix(dt, "map:") || strings.HasPrefix(dt, "fn:") || strings.HasPrefix(dt, "ref:") || strings.HasPrefix(dt, "chan:") || strings.HasPrefix(dt, "mutex:") {
 		return dt
 	}
 	switch dt {
@@ -1088,6 +1155,8 @@ func (g *cgen) rcInc(expr, ty string) string {
 		return fmt.Sprintf("%s_inc(%s)", fnCType(ty), expr)
 	case strings.HasPrefix(ty, "struct:"):
 		return fmt.Sprintf("aion_struct_%s_inc(%s)", strings.TrimPrefix(ty, "struct:"), expr)
+	case strings.HasPrefix(ty, "arr:"):
+		return fmt.Sprintf("%s_inc(%s)", arrCType(ty), expr)
 	}
 	return "(void)0"
 }
@@ -1116,6 +1185,8 @@ func (g *cgen) rcDec(expr, ty string) string {
 		return fmt.Sprintf("%s_dec(%s)", fnCType(ty), expr)
 	case strings.HasPrefix(ty, "struct:"):
 		return fmt.Sprintf("aion_struct_%s_dec(%s)", strings.TrimPrefix(ty, "struct:"), expr)
+	case strings.HasPrefix(ty, "arr:"):
+		return fmt.Sprintf("%s_dec(%s)", arrCType(ty), expr)
 	}
 	return "(void)0"
 }
@@ -1142,6 +1213,11 @@ func (g *cgen) zeroInitFieldExprSeen(ft string, seen map[string]bool) string {
 		return g.hoistTemp(fmt.Sprintf("%s_new()", cType(ft)), ft)
 	case ft == "idmap":
 		return g.hoistTemp("AionIdMap_new()", ft)
+	case strings.HasPrefix(ft, "arr:"):
+		if g.isManagedRC(ft) {
+			return g.hoistTemp(fmt.Sprintf("%s_zero()", arrCType(ft)), ft)
+		}
+		return fmt.Sprintf("%s_zero()", arrCType(ft))
 	case strings.HasPrefix(ft, "struct:"):
 		sn := strings.TrimPrefix(ft, "struct:")
 		sd, ok := g.structs[sn]
@@ -1406,11 +1482,12 @@ func (g *cgen) emitStructHelpers(out *bytes.Buffer, sd *StructDecl) {
 }
 
 type valueTypeDecl struct {
-	sd *StructDecl
-	ed *EnumDecl
+	sd    *StructDecl
+	ed    *EnumDecl
+	arrTy string
 }
 
-func topoSortValueTypes(structs []*StructDecl, enums []*EnumDecl) ([]*StructDecl, []*EnumDecl, []valueTypeDecl) {
+func topoSortValueTypes(structs []*StructDecl, enums []*EnumDecl, arrays []string, g *cgen) ([]*StructDecl, []*EnumDecl, []valueTypeDecl) {
 	sByName := make(map[string]*StructDecl, len(structs))
 	for _, sd := range structs {
 		sByName[sd.Name] = sd
@@ -1419,18 +1496,52 @@ func topoSortValueTypes(structs []*StructDecl, enums []*EnumDecl) ([]*StructDecl
 	for _, ed := range enums {
 		eByName[ed.Name] = ed
 	}
-	visited := make(map[string]int, len(structs)+len(enums))
+	aSet := make(map[string]bool, len(arrays))
+	for _, at := range arrays {
+		aSet[at] = true
+	}
+	visited := make(map[string]int, len(structs)+len(enums)+len(arrays))
 	outS := make([]*StructDecl, 0, len(structs))
 	outE := make([]*EnumDecl, 0, len(enums))
-	outAll := make([]valueTypeDecl, 0, len(structs)+len(enums))
+	outAll := make([]valueTypeDecl, 0, len(structs)+len(enums)+len(arrays))
 	var visitS func(sd *StructDecl)
 	var visitE func(ed *EnumDecl)
+	var visitA func(at string)
 	visitTypeName := func(nm string) {
 		if depS, ok := sByName[nm]; ok {
 			visitS(depS)
 		} else if depE, ok := eByName[nm]; ok {
 			visitE(depE)
 		}
+	}
+	visitTypeRef := func(t TypeRef) {
+		if t.Name == "Array" && g != nil {
+			visitA(g.valTy(t))
+			return
+		}
+		visitTypeName(t.Name)
+	}
+	visitA = func(at string) {
+		if !aSet[at] {
+			return
+		}
+		k := "A:" + at
+		if visited[k] != 0 {
+			return
+		}
+		visited[k] = 1
+		if _, et, ok := arrayValTyParts(at); ok {
+			switch {
+			case strings.HasPrefix(et, "struct:"):
+				visitTypeName(strings.TrimPrefix(et, "struct:"))
+			case strings.HasPrefix(et, "enum:"):
+				visitTypeName(strings.TrimPrefix(et, "enum:"))
+			case strings.HasPrefix(et, "arr:"):
+				visitA(et)
+			}
+		}
+		visited[k] = 2
+		outAll = append(outAll, valueTypeDecl{arrTy: at})
 	}
 	visitS = func(sd *StructDecl) {
 		k := "S:" + sd.Name
@@ -1439,7 +1550,7 @@ func topoSortValueTypes(structs []*StructDecl, enums []*EnumDecl) ([]*StructDecl
 		}
 		visited[k] = 1
 		for _, fld := range sd.Fields {
-			visitTypeName(fld.Type.Name)
+			visitTypeRef(fld.Type)
 		}
 		visited[k] = 2
 		outS = append(outS, sd)
@@ -1453,7 +1564,7 @@ func topoSortValueTypes(structs []*StructDecl, enums []*EnumDecl) ([]*StructDecl
 		visited[k] = 1
 		for _, v := range ed.Variants {
 			if v.HasType {
-				visitTypeName(v.Type.Name)
+				visitTypeRef(v.Type)
 			}
 		}
 		visited[k] = 2
@@ -1465,6 +1576,9 @@ func topoSortValueTypes(structs []*StructDecl, enums []*EnumDecl) ([]*StructDecl
 	}
 	for _, ed := range enums {
 		visitE(ed)
+	}
+	for _, at := range arrays {
+		visitA(at)
 	}
 	return outS, outE, outAll
 }
@@ -1568,6 +1682,9 @@ func cType(ty string) string {
 	}
 	if strings.HasPrefix(ty, "mutex:") {
 		return mutexCType(ty)
+	}
+	if strings.HasPrefix(ty, "arr:") {
+		return arrCType(ty)
 	}
 	if strings.HasPrefix(ty, "slice:ref:") {
 		return "AionSlice_Ref_" + strings.TrimPrefix(ty, "slice:ref:")

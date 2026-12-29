@@ -245,6 +245,8 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			hi = hiTmp
 		} else if bt == "str" {
 			hi = fmt.Sprintf("((%s).len)", bref)
+		} else if n, _, ok := arrayValTyParts(bt); ok {
+			hi = fmt.Sprintf("INT64_C(%d)", n)
 		} else {
 			hi = fmt.Sprintf("((%s) != NULL ? (%s)->len : 0LL)", bref, bref)
 		}
@@ -253,6 +255,10 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		}
 		if strings.HasPrefix(bt, "slice:") {
 			return g.hoistTemp(fmt.Sprintf("%s_subslice(%s, %s, %s)", cType(bt), bref, lo, hi), bt), bt
+		}
+		if _, et, ok := arrayValTyParts(bt); ok {
+			sliceTy := g.sliceValTyOfElem(et)
+			return g.hoistTemp(fmt.Sprintf("%s_slice(%s, %s, %s)", arrCType(bt), bref, lo, hi), sliceTy), sliceTy
 		}
 		g.fail(ex.Span, "cannot slice %q of type %q", ex.Base, bt)
 		return "0", "i64"
@@ -368,6 +374,38 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			}
 			return fmt.Sprintf("%s%s(%s, %s)", cType(bt), getFn, bc, idxExpr), g.sliceElemValTy(bt)
 		}
+		if n, et, ok := arrayValTyParts(bt); ok {
+			ic, it := g.expr(ex.Index)
+			idxExpr := g.val(ic, it, "i64")
+			if _, isId := ex.Index.(*IdentExpr); !isId {
+				if _, isLit := ex.Index.(*IntLitExpr); !isLit {
+					g.tempSeq++
+					ixTmp := fmt.Sprintf("_ix_%d", g.tempSeq)
+					fmt.Fprintf(&g.stmtPre, "int64_t %s = %s;\n", ixTmp, idxExpr)
+					idxExpr = ixTmp
+				}
+			}
+			im := g.meaning.Indexes[ex]
+			if im == nil || im.Check == nil {
+				g.fail(ex.Span, "internal: missing lowered array bounds check")
+				return "0", "i64"
+			}
+			elided := im.Check.IsProven()
+			if g.elisions != nil {
+				if elided {
+					g.elisions.Stats.BoundsElided++
+				} else {
+					g.elisions.Stats.BoundsKept++
+				}
+			}
+			if n == 0 {
+				return fmt.Sprintf("(aion_arr_chk(%s, 0), %s)", idxExpr, g.zeroExprFor(et)), et
+			}
+			if elided {
+				return fmt.Sprintf("((%s).data[%s])", bc, idxExpr), et
+			}
+			return fmt.Sprintf("((%s).data[aion_arr_chk(%s, %d)])", bc, idxExpr, n), et
+		}
 		g.fail(ex.Span, "cannot index expression of type %q", bt)
 		return "0", "i64"
 	case *BinaryExpr:
@@ -402,6 +440,9 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		}
 		if strings.HasPrefix(lt, "struct:") && lt == rt && (ex.Op == "==" || ex.Op == "!=") {
 			return fmt.Sprintf("(%s(%s, %s) %s 1)", g.structEq(lt), lc, rc, ex.Op), "bool"
+		}
+		if strings.HasPrefix(lt, "arr:") && lt == rt && (ex.Op == "==" || ex.Op == "!=") {
+			return fmt.Sprintf("(%s(%s, %s) %s 1)", g.arrayEq(lt), lc, rc, ex.Op), "bool"
 		}
 		if lt == "str" && rt == "str" {
 			switch ex.Op {
@@ -623,6 +664,35 @@ func (g *cgen) lazyBool(emit func() string) string {
 	return sb.String()
 }
 
+// arrayLiteral builds `[N]T{a, b}` (or `[N]T{}`), element by element, from left to right.
+func (g *cgen) arrayLiteral(ex *CallExpr) (string, string) {
+	at := g.valTy(*ex.MakeType)
+	n, et, _ := arrayValTyParts(at)
+	cname := arrCType(at)
+	if len(ex.Args) == 0 || n == 0 {
+		if g.isManagedRC(at) {
+			return g.hoistTemp(fmt.Sprintf("%s_zero()", cname), at), at
+		}
+		return fmt.Sprintf("%s_zero()", cname), at
+	}
+	g.tempSeq++
+	name := fmt.Sprintf("_arr_%d", g.tempSeq)
+	fmt.Fprintf(&g.stmtPre, "%s %s = {0};\n", cname, name)
+	if g.isManagedRC(at) {
+		g.stmtTemps = append(g.stmtTemps, rcTemp{name: name, ty: at})
+	}
+	managedElem := g.isManagedRC(et)
+	for i, a := range ex.Args {
+		vc, vt := g.expr(a.Expr)
+		v := g.coerce(vc, vt, et)
+		fmt.Fprintf(&g.stmtPre, "%s.data[%d] = %s;\n", name, i, v)
+		if managedElem {
+			fmt.Fprintf(&g.stmtPre, "%s;\n", g.rcInc(fmt.Sprintf("%s.data[%d]", name, i), et))
+		}
+	}
+	return name, at
+}
+
 // sliceLiteral builds `[]T{a, b}`, element by element, from left to right.
 func (g *cgen) sliceLiteral(ex *CallExpr) (string, string) {
 	st := g.valTy(*ex.MakeType)
@@ -746,6 +816,8 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		return g.hoistTemp(fmt.Sprintf("aion_ref_%s_new(%s)", sn, vc), "ref:"+sn), "ref:" + sn
 	case sliceLit:
 		return g.sliceLiteral(ex)
+	case arrayLit:
+		return g.arrayLiteral(ex)
 	case weakNew:
 		c, _ := unary()
 		return g.hoistTemp(fmt.Sprintf("aion_weak_new((void*)(%s))", c), "weak"), "weak"
@@ -906,6 +978,9 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		switch {
 		case t == "str":
 			return fmt.Sprintf("(%s).len", c), "i64"
+		case strings.HasPrefix(t, "arr:"):
+			n, _, _ := arrayValTyParts(t)
+			return fmt.Sprintf("((void)(%s), INT64_C(%d))", c, n), "i64"
 		case strings.HasPrefix(t, "slice:"), strings.HasPrefix(t, "map:"):
 			return fmt.Sprintf("({ %s _lv = (%s); _lv != NULL ? _lv->len : 0LL; })", cType(t), c), "i64"
 		default:
@@ -2101,6 +2176,22 @@ func (g *cgen) lvalueAddrWithRefHook(e Expr, isMut bool, lockScope *cscope, onRe
 			fmt.Fprintf(&g.stmtPre, "if (%s == NULL || %s < 0 || %s >= %s->len) aion_fail_oob(\"slice\", %s, (%s != NULL ? %s->len : 0LL));\n", ws, wi, wi, ws, wi, ws, ws)
 			elemTy := g.sliceElemStorageTy(bt)
 			fmt.Fprintf(&g.stmtPre, "%s* %s = &%s->data[%s];\n", cType(elemTy), wp, ws, wi)
+			return wp, elemTy, true
+		}
+		if ok && strings.HasPrefix(bt, "arr:") {
+			n, elemTy, _ := arrayValTyParts(bt)
+			ic, it := g.expr(ex.Index)
+			idx := g.val(ic, it, "i64")
+			g.tempSeq++
+			wi := fmt.Sprintf("_wi_%d", g.tempSeq)
+			wp := fmt.Sprintf("_wp_%d", g.tempSeq)
+			fmt.Fprintf(&g.stmtPre, "int64_t %s = %s;\n", wi, idx)
+			fmt.Fprintf(&g.stmtPre, "aion_arr_chk(%s, %d);\n", wi, n)
+			if n == 0 {
+				fmt.Fprintf(&g.stmtPre, "%s* %s = NULL;\n", cType(elemTy), wp)
+			} else {
+				fmt.Fprintf(&g.stmtPre, "%s* %s = &((*(%s)).data[%s]);\n", cType(elemTy), wp, baseAddr, wi)
+			}
 			return wp, elemTy, true
 		}
 	}

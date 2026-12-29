@@ -181,6 +181,9 @@ func emitViperWithSourceMap(f *File, opts ViperEmitOptions) (*ViperEmitResult, e
 	if err != nil {
 		return nil, err
 	}
+	if fileUsesArrays(f) {
+		return nil, fmt.Errorf("emit-vpr: fixed-size arrays [N]T are not yet supported by the Viper backend")
+	}
 	g := &vipergen{
 		file:                 f,
 		meaning:              m,

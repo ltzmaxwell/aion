@@ -569,7 +569,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{}, &Diagnostic{ErrorCode: "E101_USE_AFTER_MOVE", File: c.file, Span: ex.Span,
 				Message: fmt.Sprintf("use of moved variable %q", ex.Base)}
 		}
-		if vi.ty.Name != "Slice" && vi.ty.Name != "str" {
+		if vi.ty.Name != "Slice" && vi.ty.Name != "str" && vi.ty.Name != "Array" {
 			return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
 				Message: fmt.Sprintf("cannot slice %q of type %s", ex.Base, writtenType(vi.ty))}
 		}
@@ -588,6 +588,11 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				SuggestedEdit: "access it through the `with mut` projection variable instead",
 			}
 		}
+		if vi.ty.Name == "Array" {
+			el := c.elemType(vi.ty, ex.Span)
+			ec := el
+			return TypeRef{Name: "Slice", DType: containerElemKey(el), Inner: []*TypeRef{&ec}, Span: ex.Span}, nil
+		}
 		return vi.ty, nil
 
 	case *IndexExpr:
@@ -605,7 +610,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			if bty.Name == "str" {
 				return TypeRef{Name: "i64", Span: ex.Span}, nil
 			}
-			if bty.Name == "Slice" {
+			if bty.Name == "Slice" || bty.Name == "Array" {
 				return c.elemType(bty, ex.Span), nil
 			}
 			return TypeRef{}, &Diagnostic{ErrorCode: "E205_NOT_A_TENSOR", File: c.file, Span: ex.Span,
@@ -726,12 +731,8 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				return TypeRef{}, err
 			}
 			elemTy := TypeRef{Name: "i64", Span: ex.Span}
-			if colTy.Name == "Slice" {
-				if len(colTy.Inner) > 0 && colTy.Inner[0] != nil {
-					elemTy = *colTy.Inner[0]
-				} else if colTy.DType != "" {
-					elemTy = TypeRef{Name: colTy.DType, Span: ex.Span}
-				}
+			if colTy.Name == "Slice" || colTy.Name == "Array" {
+				elemTy = c.elemType(colTy, ex.Span)
 			}
 			if ex.ValVar != "" {
 				c.vars[ex.KeyVar] = &varInfo{ty: TypeRef{Name: "i64", Span: ex.Span}}
@@ -1351,7 +1352,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		if err := c.checkBuiltinArgs(ex, argTypes); err != nil {
 			return TypeRef{}, err
 		}
-		if ex.Callee == sliceLit {
+		if ex.Callee == sliceLit || ex.Callee == arrayLit {
 			sl := *ex.MakeType
 			sl.Span = ex.Span
 			return sl, nil
@@ -1780,7 +1781,7 @@ func (c *Checker) indexableVar(name string, sp Span, write bool) (*varInfo, *Dia
 		return nil, &Diagnostic{ErrorCode: "E101_USE_AFTER_MOVE", File: c.file, Span: sp,
 			Message: fmt.Sprintf("use of moved variable %q (moved at line %d)", name, vi.movedAt.Line)}
 	}
-	if vi.ty.Name == "Slice" || (!write && (vi.ty.Name == "str" || c.specMap(vi.ty))) {
+	if vi.ty.Name == "Slice" || vi.ty.Name == "Array" || (!write && (vi.ty.Name == "str" || c.specMap(vi.ty))) {
 		return vi, nil
 	}
 	return nil, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: sp,

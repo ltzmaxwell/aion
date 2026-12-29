@@ -162,6 +162,9 @@ func (g *gnogen) expr(e Expr) string {
 			if bt.Name == "Slice" {
 				return g.wrapSubslice(baseRef, loStr, hiStr, g.sliceElemType(bt))
 			}
+			if bt.Name == "Array" {
+				return g.wrapSubslice(baseRef+"[:]", loStr, hiStr, g.sliceElemType(bt))
+			}
 		}
 		lo, hi := "", ""
 		if ex.Lo != nil {
@@ -708,7 +711,7 @@ func (g *gnogen) call(ex *CallExpr) string {
 			return fmt.Sprintf("%s_%s", ename, vname)
 		}
 	}
-	if ex.Callee == sliceLit {
+	if ex.Callee == sliceLit || ex.Callee == arrayLit {
 		et := g.sliceElemType(*ex.MakeType)
 		var els []string
 		for _, a := range ex.Args {
@@ -1171,6 +1174,11 @@ func (g *gnogen) mapDType(t TypeRef) string {
 func (g *gnogen) sliceElemType(t TypeRef) TypeRef {
 	if len(t.Inner) == 1 && t.Inner[0] != nil {
 		return *t.Inner[0]
+	}
+	if t.Name == "Array" {
+		if _, ek, ok := arrayDTypeParts(t.DType); ok {
+			return parseContainerElemKey(ek, t.Span)
+		}
 	}
 	if strings.HasPrefix(t.DType, "Ref:") {
 		return TypeRef{Name: "Ref", DType: strings.TrimPrefix(t.DType, "Ref:")}

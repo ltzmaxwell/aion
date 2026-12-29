@@ -731,6 +731,11 @@ static AION_NORETURN_COLD void aion_fail_oob(const char* kind, int64_t idx, int6
     aion_fail(buf);
 }
 
+static inline int64_t aion_arr_chk(int64_t idx, int64_t n) {
+    if (AION_UNLIKELY(idx < 0 || idx >= n)) aion_fail_oob("array", idx, n);
+    return idx;
+}
+
 // CLI args, string compare, byte file IO, and clean stdout printing.
 static int aion_argc = 0;
 static char** aion_argv = NULL;

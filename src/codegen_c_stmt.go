@@ -129,7 +129,7 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 		fmt.Fprintf(&buf, "    return (AionRet_%s){0};\n", mangleIdent(fn.Name))
 	} else if rt := g.valTy(fn.RetType); strings.HasPrefix(rt, "slice:") || strings.HasPrefix(rt, "map:") || strings.HasPrefix(rt, "chan:") || strings.HasPrefix(rt, "mutex:") || strings.HasPrefix(rt, "ref:") || rt == "cap:Rand" || rt == "idmap" || rt == "weak" {
 		buf.WriteString("    return NULL;\n")
-	} else if strings.HasPrefix(rt, "struct:") || strings.HasPrefix(rt, "enum:") || strings.HasPrefix(rt, "iface:") || strings.HasPrefix(rt, "fn:") || strings.HasPrefix(rt, "cap:") || rt == "str" {
+	} else if strings.HasPrefix(rt, "struct:") || strings.HasPrefix(rt, "arr:") || strings.HasPrefix(rt, "enum:") || strings.HasPrefix(rt, "iface:") || strings.HasPrefix(rt, "fn:") || strings.HasPrefix(rt, "cap:") || rt == "str" {
 		fmt.Fprintf(&buf, "    return (%s){0};\n", cType(rt))
 	} else {
 		buf.WriteString("    return 0;\n")
@@ -383,6 +383,45 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 					vcv := g.coerce(vc, vt, et)
 					g.flushPre(indent)
 					fmt.Fprintf(buf, "%s{ int64_t _ix = %s; %s _iv = %s; %s%s(%s_cow(%s), _ix, _iv); }\n", indent, idx, cType(et), vcv, cType(bt), setFn, cType(bt), addr)
+				}
+				g.flushTemps(indent)
+				break
+			}
+			if n, et, ok := arrayValTyParts(bt); ok {
+				unpin := g.pinExprs(s.Index, s.Value)
+				ic, it := g.expr(s.Index)
+				vc, vt := g.expr(s.Value)
+				unpin()
+				idx := g.val(ic, it, "i64")
+				addr := g.find(s.Base).addr()
+				im := g.meaning.Indexes[s]
+				if im == nil || im.Check == nil {
+					g.fail(s.Span, "internal: missing lowered bounds check for array index assignment")
+				}
+				elided := im != nil && im.Check.IsProven()
+				if g.elisions != nil {
+					if elided {
+						g.elisions.Stats.BoundsElided++
+					} else {
+						g.elisions.Stats.BoundsKept++
+					}
+				}
+				vcv := g.coerce(vc, vt, et)
+				g.flushPre(indent)
+				if n == 0 {
+					fmt.Fprintf(buf, "%s{ int64_t _ix = %s; %s _iv = %s; (void)_iv; aion_arr_chk(_ix, 0); }\n", indent, idx, cType(et), vcv)
+				} else {
+					ixUse := fmt.Sprintf("aion_arr_chk(_ix, %d)", n)
+					if elided {
+						ixUse = "_ix"
+					}
+					if g.isManagedRC(et) {
+						fmt.Fprintf(buf, "%s{ int64_t _ix = %s; %s _iv = %s; %s* _slot = &((*(%s)).data[%s]); %s; %s _old = *_slot; *_slot = _iv; %s; }\n",
+							indent, idx, cType(et), vcv, cType(et), addr, ixUse, g.rcInc("_iv", et), cType(et), g.rcDec("_old", et))
+					} else {
+						fmt.Fprintf(buf, "%s{ int64_t _ix = %s; %s _iv = %s; (*(%s)).data[%s] = _iv; }\n",
+							indent, idx, cType(et), vcv, addr, ixUse)
+					}
 				}
 				g.flushTemps(indent)
 				break

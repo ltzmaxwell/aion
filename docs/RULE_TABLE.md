@@ -173,6 +173,11 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | function-type-several-results-one-value | yes | - | - | - | - | - | - |
 | function-type-several-results-type-parameter | yes | - | - | - | - | - | - |
 | function-type-several-results-promise | yes | - | silent | yes | refused | refused | refused |
+| array-value-copy-and-eq | yes | - | silent | refused | yes | refused | refused |
+| array-slice-copy | yes | - | silent | refused | yes | refused | refused |
+| array-oob-traps | yes | - | part | refused | yes | refused | refused |
+| array-cap-element-refused | yes | - | - | - | - | - | - |
+| array-stack-limit-refused | yes | - | - | - | - | - | - |
 
 - nil-ref-behind-interface, gno: f(2) stops with Gno's own message, and only because get reads a field
 

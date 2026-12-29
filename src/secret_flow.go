@@ -265,6 +265,8 @@ func (c *Checker) handles(ty TypeRef, out, seen map[string]bool) {
 		if ty.DType != "" {
 			c.handles(c.elemTypeFromKey(ty.DType, ty.Span), out, seen)
 		}
+	case "Array":
+		c.handles(c.elemType(ty, ty.Span), out, seen)
 		return
 	case "Map":
 		if ty.DType != "" {
@@ -387,6 +389,8 @@ func (c *Checker) carriesSecret(ty TypeRef, seen map[string]bool) bool {
 	switch ty.Name {
 	case "Ref", "Mutex", "Chan", "Slice":
 		return ty.DType != "" && c.carriesSecret(c.elemTypeFromKey(ty.DType, ty.Span), seen)
+	case "Array":
+		return c.carriesSecret(c.elemType(ty, ty.Span), seen)
 	case "Map":
 		return ty.DType != "" && c.carriesSecret(c.mapValType(ty.DType, ty.Span), seen)
 	}
@@ -540,8 +544,22 @@ func (sf *secretFlow) sinks(e Expr, pc bool) *Diagnostic {
 		if d := each(x.BaseExpr, x.Index); d != nil {
 			return d
 		}
+		var bty TypeRef
+		if x.BaseExpr != nil {
+			bty = sf.typeOf(x.BaseExpr)
+		} else {
+			bty = sf.types[x.Base]
+		}
+		if bty.Name == "Array" && sf.secret(x.Index) {
+			return sf.leak(x.Index.exprSpan(), "declassify the index or avoid secret-dependent indexing into stack arrays",
+				"cannot index fixed-size array with `@secret` value (timing and bounds-error side channel)")
+		}
 		return each(x.Rest...)
 	case *SliceExpr:
+		if sf.types[x.Base].Name == "Array" && (sf.secret(x.Lo) || sf.secret(x.Hi)) {
+			return sf.leak(x.Span, "declassify slice bounds before slicing a fixed-size array",
+				"cannot slice fixed-size array with `@secret` bounds")
+		}
 		return each(x.Lo, x.Hi)
 	case *StructLitExpr:
 		sd := sf.c.structs[x.TypeName]
@@ -810,6 +828,10 @@ func (sf *secretFlow) stmt(st Stmt, pc bool) *Diagnostic {
 				"cannot flow `@secret` data into non-secret field `%s.%s`", s.Base, s.Field)
 		}
 	case *IndexAssignStmt:
+		if sf.types[s.Base].Name == "Array" && sf.secret(s.Index) {
+			return sf.leak(s.Index.exprSpan(), "declassify the index or avoid secret-dependent indexing into stack arrays",
+				"cannot index fixed-size array with `@secret` value (timing and bounds-error side channel)")
+		}
 		secret := pc
 		for _, e := range append([]Expr{s.Index, s.Value}, s.Rest...) {
 			if d := sf.sinks(e, pc); d != nil {

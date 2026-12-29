@@ -133,6 +133,9 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 	if err := c.checkSecretFlow(fn); err != nil {
 		return err
 	}
+	if err := c.checkFuncStackArrays(fn); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -202,7 +205,7 @@ func usesAny(st Stmt, names map[string]bool) bool {
 // idmapInContainer reports an IdMap used as a slice/map/channel element (unsupported).
 func idmapInContainer(tr TypeRef) bool {
 	switch tr.Name {
-	case "Slice", "Map", "Chan", "Mutex":
+	case "Slice", "Array", "Map", "Chan", "Mutex":
 		for _, part := range strings.Split(tr.DType, ":") {
 			if part == "IdMap" {
 				return true
@@ -655,6 +658,9 @@ func formatTypeRefShort(t TypeRef) string {
 		}
 		return out
 	}
+	if t.Name == "Array" {
+		return formatArrayTypeRef(t, formatTypeRefShort)
+	}
 	if holdsFunc(t) { // the short key says only "Func"
 		var in []string
 		for _, x := range t.Inner {
@@ -727,6 +733,10 @@ func (c *Checker) checkAssignType(got, want TypeRef, sp Span, where string) *Dia
 		}
 	case "Map", "Slice":
 		if got.Name != want.Name || (want.DType != "" && got.DType != "" && got.DType != want.DType) {
+			return mismatch("")
+		}
+	case "Array":
+		if got.Name != "Array" || got.ArrayLen != want.ArrayLen || (want.DType != "" && got.DType != "" && got.DType != want.DType) {
 			return mismatch("")
 		}
 	case "str", "Func", "IdMap", weakCell:
@@ -1116,6 +1126,13 @@ func (c *Checker) elemTypeFromKey(key string, sp Span) TypeRef {
 	}
 	if strings.HasPrefix(key, "Slice:") {
 		return TypeRef{Name: "Slice", DType: strings.TrimPrefix(key, "Slice:"), Span: sp}
+	}
+	if strings.HasPrefix(key, "Array:") {
+		rest := strings.TrimPrefix(key, "Array:")
+		if n, _, ok := parseArrayDType(rest); ok {
+			return TypeRef{Name: "Array", ArrayLen: n, DType: rest, Span: sp}
+		}
+		return TypeRef{Name: "Array", DType: rest, Span: sp}
 	}
 	if strings.HasPrefix(key, "Map:") {
 		return TypeRef{Name: "Map", DType: strings.TrimPrefix(key, "Map:"), Span: sp}

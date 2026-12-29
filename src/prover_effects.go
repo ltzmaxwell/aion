@@ -27,7 +27,7 @@ var cBuiltins = func() map[string]bool {
 		ownsAll readsAll slice_u8 slice_i64 slice_f32 slice_str`) {
 		m[n] = true
 	}
-	m[weakNew], m[weakGet], m[sliceLit] = true, true, true
+	m[weakNew], m[weakGet], m[sliceLit], m[arrayLit] = true, true, true, true
 	return m
 }()
 
@@ -93,6 +93,13 @@ func (p *prover) resolveCallee(ce *CallExpr, look typeLookup) (calleeKind, *FnDe
 }
 
 func elemTypeOfKey(key string) TypeRef {
+	if strings.HasPrefix(key, "Array:") {
+		rest := strings.TrimPrefix(key, "Array:")
+		if n, _, ok := parseArrayDType(rest); ok {
+			return TypeRef{Name: "Array", ArrayLen: n, DType: rest}
+		}
+		return TypeRef{Name: "Array", DType: rest}
+	}
 	for _, n := range []string{"Ref", "Slice", "Map", "Chan", "Mutex"} {
 		if strings.HasPrefix(key, n+":") {
 			return TypeRef{Name: n, DType: key[len(n)+1:]}
@@ -119,7 +126,7 @@ func builtinRetType(ce *CallExpr, arg func(int) TypeRef) TypeRef {
 	if isIntType(n) || isFloatType(n) {
 		return TypeRef{Name: n}
 	}
-	if strings.HasPrefix(n, "make_") || n == sliceLit {
+	if strings.HasPrefix(n, "make_") || n == sliceLit || n == arrayLit {
 		if ce.MakeType != nil {
 			return *ce.MakeType
 		}
@@ -232,8 +239,25 @@ func (p *prover) typeOf(e Expr, look typeLookup) TypeRef {
 		if base.Name == "Slice" && base.DType != "" {
 			return elemTypeOfKey(base.DType)
 		}
+		if base.Name == "Array" {
+			if len(base.Inner) == 1 && base.Inner[0] != nil {
+				return *base.Inner[0]
+			}
+			if _, ek, ok := arrayDTypeParts(base.DType); ok {
+				return elemTypeOfKey(ek)
+			}
+		}
 	case *SliceExpr:
 		if ty, ok := look(x.Base); ok {
+			if ty.Name == "Array" {
+				if len(ty.Inner) == 1 && ty.Inner[0] != nil {
+					ec := *ty.Inner[0]
+					return TypeRef{Name: "Slice", DType: containerElemKey(ec), Inner: []*TypeRef{&ec}}
+				}
+				if _, ek, has := arrayDTypeParts(ty.DType); has {
+					return TypeRef{Name: "Slice", DType: ek}
+				}
+			}
 			return ty
 		}
 	case *CallExpr:

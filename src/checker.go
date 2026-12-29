@@ -100,6 +100,11 @@ func (c *Checker) checkTypeKnown(t TypeRef, sp Span) *Diagnostic {
 		if t.Name == "Map" {
 			m := parseContainerElemKey("Map:"+t.DType, sp)
 			inner = m.Inner
+		} else if t.Name == "Array" {
+			if _, ek, ok := arrayDTypeParts(t.DType); ok {
+				el := parseContainerElemKey(ek, sp)
+				inner = []*TypeRef{&el}
+			}
 		} else {
 			el := parseContainerElemKey(t.DType, sp)
 			inner = []*TypeRef{&el}
@@ -107,6 +112,38 @@ func (c *Checker) checkTypeKnown(t TypeRef, sp Span) *Diagnostic {
 	}
 	switch t.Name {
 	case "", "bool", "str", "f32", "f64", "u8x16", "u8x32", "f32x4", "i32x4", "IdMap", weakCell:
+		return nil
+	case "Array":
+		if t.ArrayLenName != "" {
+			return c.typeErr(sp, "unknown array length constant %q", t.ArrayLenName)
+		}
+		if t.ArrayLen < 0 {
+			return c.typeErr(sp, "array length %d must be non-negative", t.ArrayLen)
+		}
+		if t.ArrayLen > maxArrayElems {
+			return c.typeErr(sp, "array length %d exceeds stack array element limit (%d); use a slice `[]T` instead", t.ArrayLen, maxArrayElems)
+		}
+		if idmapInContainer(t) {
+			return c.typeErr(sp, "IdMap cannot be an element of an array, slice, map or channel")
+		}
+		if len(inner) == 0 {
+			return c.typeErr(sp, "array type needs an element type, e.g. `[4]i64`")
+		}
+		if err := c.checkTypeKnown(*inner[0], sp); err != nil {
+			return err
+		}
+		if !c.lenient && c.typeContainsCap(*inner[0], nil) {
+			return &Diagnostic{
+				ErrorCode:     "E107_CAPABILITY_FORGE",
+				File:          c.file,
+				Span:          sp,
+				Message:       fmt.Sprintf("Array cannot hold capability-bearing type %q: its zero/copy semantics would forge or duplicate a ticket", formatTypeRefShort(*inner[0])),
+				SuggestedEdit: "keep capability tickets in struct fields or function parameters",
+			}
+		}
+		if sz, ok := c.estTypeBytes(t, nil); !ok || sz > maxArrayBytes {
+			return c.typeErr(sp, "stack array %s exceeds maximum stack size limit (%d bytes); use a heap-allocated slice `[]T` instead", formatTypeRefShort(t), maxArrayBytes)
+		}
 		return nil
 	case "Slice", "Ref", "Chan", "Mutex", "Map":
 		if idmapInContainer(t) {
@@ -286,6 +323,8 @@ func (c *Checker) noEquality(t TypeRef, field string) string {
 	switch {
 	case isNumType(t.Name), t.Name == "bool", t.Name == "str", t.Name == "Ref", t.Name == "Chan", t.Name == "Mutex":
 		return ""
+	case t.Name == "Array":
+		return c.noEquality(c.elemType(t, t.Span), field)
 	case sd == nil || sd.WeakOf != nil:
 		if field == "" {
 			return "compare the parts instead"
@@ -400,6 +439,10 @@ func (c *Checker) binaryType(ex *BinaryExpr, lt, rt TypeRef) (TypeRef, *Diagnost
 			c.noteNil(ex.Left, rt)
 			c.noteNil(ex.Right, lt)
 		case l == r && (l == "Ref" || l == "Chan" || l == "Mutex") && lt.DType == rt.DType:
+		case l == r && l == "Array" && lt.DType == rt.DType && lt.ArrayLen == rt.ArrayLen:
+			if why := c.noEquality(lt, ""); why != "" {
+				return boolTy, c.typeErr(ex.Span, "operator %s does not apply to %s: %s", ex.Op, formatTypeRefShort(lt), why)
+			}
 		case l == r && c.structs[l] != nil:
 			if why := c.noEquality(lt, ""); why != "" {
 				return boolTy, c.typeErr(ex.Span, "operator %s does not apply to %s: %s", ex.Op, formatTypeRefShort(lt), why)
@@ -490,6 +533,14 @@ func (c *Checker) elemType(t TypeRef, sp Span) TypeRef {
 	}
 	if t.Name == "Map" {
 		return withElems(c.mapValType(t.DType, sp), in)
+	}
+	if t.Name == "Array" {
+		if in != nil {
+			return *in
+		}
+		if _, ek, ok := arrayDTypeParts(t.DType); ok {
+			return c.elemTypeFromKey(ek, sp)
+		}
 	}
 	return withElems(c.elemTypeFromKey(t.DType, sp), in)
 }
@@ -630,6 +681,30 @@ func (c *Checker) checkBuiltinArgs(ex *CallExpr, types []TypeRef) *Diagnostic {
 			}
 		}
 		return nil
+	case arrayLit:
+		if err := c.checkTypeKnown(*ex.MakeType, ex.Span); err != nil {
+			return err
+		}
+		wantN := ex.MakeType.ArrayLen
+		if len(types) != 0 && int64(len(types)) != wantN {
+			return c.typeErr(ex.Span, "array literal %s expects either 0 or %d element(s), got %d", formatTypeRefShort(*ex.MakeType), wantN, len(types))
+		}
+		el := c.elemType(*ex.MakeType, ex.Span)
+		if len(types) == 0 && wantN > 0 {
+			if hasInv, why := c.typeHasInvariant(el, nil); hasInv {
+				return c.typeErr(ex.Span, "cannot zero-initialize %s: element type %s has a struct invariant (provide all %d element(s) explicitly)", formatTypeRefShort(*ex.MakeType), why, wantN)
+			}
+		}
+		for i, t := range types {
+			what := fmt.Sprintf("element %d of the array", i)
+			if err := c.checkStore(ex.Args[i].Expr, t, el, ex.Args[i].Span, what); err != nil {
+				return err
+			}
+			if err := c.checkNotScopedEscape(t, ex.Args[i].Span, what); err != nil {
+				return err
+			}
+		}
+		return nil
 	case "assert":
 		if len(types) == 0 || len(types) > 2 {
 			return c.typeErr(ex.Span, "assert expects a condition and an optional message")
@@ -673,7 +748,7 @@ func (c *Checker) checkBuiltinArgs(ex *CallExpr, types []TypeRef) *Diagnostic {
 	}
 	switch name {
 	case "len":
-		return need(types[0].Name == "str" || types[0].Name == "Slice" || types[0].Name == "Map", "a str, slice or map")
+		return need(types[0].Name == "str" || types[0].Name == "Slice" || types[0].Name == "Array" || types[0].Name == "Map", "a str, slice, array or map")
 	case "is_nil":
 		return need(c.nullable(types[0]), "a Ref, slice, map or handle")
 	case "new":
@@ -832,7 +907,7 @@ func isPureBuiltin(name string) bool {
 	case "new", "is_nil", "len", "cap", "append", "push",
 		"slice_u8", "slice_i64", "slice_f32", "slice_str",
 		"make_map_str_i64", "make_map_str_str", "map_set", "map_get", "map_has", "map_del", "map_keys",
-		"idmap_new", "idmap_put", "idmap_get", "idmap_len", weakNew, sliceLit,
+		"idmap_new", "idmap_put", "idmap_get", "idmap_len", weakNew, sliceLit, arrayLit,
 		"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
 		"wrap_add", "wrap_sub", "wrap_mul",
 		"rsqrt", "sqrt", "exp", "log", "cos", "sin", "pow",
@@ -887,6 +962,8 @@ func (c *Checker) typeContainsCap(ty TypeRef, seen map[string]bool) bool {
 			return c.typeContainsCap(c.elemTypeFromKey(ty.DType, ty.Span), seen)
 		}
 		return false
+	case "Array":
+		return c.typeContainsCap(c.elemType(ty, ty.Span), seen)
 	case "Map":
 		if ty.DType != "" {
 			return c.typeContainsCap(c.mapValType(ty.DType, ty.Span), seen)
@@ -939,6 +1016,11 @@ func (c *Checker) zeroHasCap(ty TypeRef, seen map[string]bool) bool {
 		return false
 	case "Mutex":
 		return c.typeContainsCap(ty, nil)
+	case "Array":
+		if ty.ArrayLen == 0 {
+			return false
+		}
+		return c.zeroHasCap(c.elemType(ty, ty.Span), seen)
 	}
 	if isCapType(ty.Name) {
 		return true
@@ -1081,7 +1163,7 @@ func (c *Checker) inferExprTypeBestEffort(e Expr, localTypes map[string]TypeRef)
 			baseTy, ok = localTypes[ex.Base]
 		}
 		if ok {
-			if baseTy.Name == "Slice" {
+			if baseTy.Name == "Slice" || baseTy.Name == "Array" {
 				return c.elemType(baseTy, ex.Span), true
 			}
 			if baseTy.Name == "Map" {
@@ -1094,7 +1176,7 @@ func (c *Checker) inferExprTypeBestEffort(e Expr, localTypes map[string]TypeRef)
 				return TypeRef{Name: "Ref", DType: argTy.Name, Span: ex.Span}, true
 			}
 		}
-		if ex.Callee == sliceLit {
+		if ex.Callee == sliceLit || ex.Callee == arrayLit {
 			return *ex.MakeType, true
 		}
 		if strings.HasPrefix(ex.Callee, "make_slice_") {
@@ -1479,6 +1561,9 @@ func checkFileRaw(f *File, strictCaps bool) *Diagnostic {
 		return err
 	}
 	if err := c.checkDeclTypes(f); err != nil {
+		return err
+	}
+	if err := c.checkStructAndEnumArraySizes(f); err != nil {
 		return err
 	}
 	for _, fn := range f.Funcs {

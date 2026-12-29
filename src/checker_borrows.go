@@ -187,6 +187,9 @@ func (c *Checker) typeIsNonSend(ty TypeRef, seen map[string]bool) (bool, string)
 	if ty.Name == "Slice" && ty.DType != "" {
 		return c.typeIsNonSend(c.elemTypeFromKey(ty.DType, ty.Span), seen)
 	}
+	if ty.Name == "Array" {
+		return c.typeIsNonSend(c.elemType(ty, ty.Span), seen)
+	}
 	if ty.Name == "Map" && ty.DType != "" {
 		return c.typeIsNonSend(c.mapValType(ty.DType, ty.Span), seen)
 	}
@@ -326,6 +329,18 @@ func (c *Checker) checkThreadSpawnArg(arg CallArg, aty TypeRef, where string) *D
 func (c *Checker) checkRecursiveValueTypes(f *File) *Diagnostic {
 	state := map[string]int{} // 0=unvisited, 1=visiting, 2=done
 	var dfs func(key string, sp Span, displayName string) *Diagnostic
+	unwrapArray := func(t TypeRef) TypeRef {
+		for t.Name == "Array" {
+			if len(t.Inner) == 1 && t.Inner[0] != nil {
+				t = *t.Inner[0]
+			} else if _, ek, ok := arrayDTypeParts(t.DType); ok {
+				t = parseContainerElemKey(ek, t.Span)
+			} else {
+				break
+			}
+		}
+		return t
+	}
 	dfs = func(key string, sp Span, displayName string) *Diagnostic {
 		if state[key] == 2 {
 			return nil
@@ -344,7 +359,7 @@ func (c *Checker) checkRecursiveValueTypes(f *File) *Diagnostic {
 			sn := strings.TrimPrefix(key, "S:")
 			if sd, ok := c.structs[sn]; ok {
 				for _, fld := range sd.Fields {
-					fn := fld.Type.Name
+					fn := unwrapArray(fld.Type).Name
 					if _, isS := c.structs[fn]; isS {
 						if err := dfs("S:"+fn, fld.Span, fn); err != nil {
 							return err
@@ -363,7 +378,7 @@ func (c *Checker) checkRecursiveValueTypes(f *File) *Diagnostic {
 					if !v.HasType {
 						continue
 					}
-					vn := v.Type.Name
+					vn := unwrapArray(v.Type).Name
 					if _, isS := c.structs[vn]; isS {
 						if err := dfs("S:"+vn, v.Span, vn); err != nil {
 							return err

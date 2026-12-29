@@ -78,13 +78,18 @@ func (g *cgen) elemKey(t TypeRef) string {
 		return g.fnValTyOf(t)
 	case "Slice", "Map", "Chan", "Mutex":
 		return t.Name + ":" + g.containerKey(t)
+	case "Array":
+		if len(t.Inner) == 1 && t.Inner[0] != nil {
+			return fmt.Sprintf("Array:%d:%s", t.ArrayLen, g.elemKey(*t.Inner[0]))
+		}
+		return "Array:" + t.DType
 	}
 	return containerElemKey(t)
 }
 
 func lossyDType(t TypeRef) bool {
 	switch t.Name {
-	case "Slice", "Map", "Chan", "Mutex":
+	case "Slice", "Array", "Map", "Chan", "Mutex":
 	default:
 		return false
 	}
@@ -130,6 +135,12 @@ func (g *cgen) elemValTyFromKey(v string) string {
 	}
 	if strings.HasPrefix(v, "Slice:") {
 		return g.sliceValTyFromDType(strings.TrimPrefix(v, "Slice:"))
+	}
+	if strings.HasPrefix(v, "Array:") {
+		rest := strings.TrimPrefix(v, "Array:")
+		if n, ek, ok := parseArrayDType(rest); ok {
+			return fmt.Sprintf("arr:%d:%s", n, g.elemValTyFromKey(ek))
+		}
 	}
 	if strings.HasPrefix(v, "Map:") {
 		return "map:" + strings.TrimPrefix(v, "Map:")
@@ -181,6 +192,8 @@ func (g *cgen) zeroExprFor(ty string) string {
 		return `aion_str_lit("")`
 	case strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "map:") || strings.HasPrefix(ty, "chan:") || strings.HasPrefix(ty, "mutex:") || ty == "cap:Dir" || ty == "cap:Rand" || ty == "idmap" || ty == "weak":
 		return "NULL"
+	case strings.HasPrefix(ty, "arr:"):
+		return fmt.Sprintf("%s_zero()", arrCType(ty))
 	default:
 		return fmt.Sprintf("((%s){0})", cType(ty))
 	}
@@ -215,12 +228,13 @@ func (g *cgen) fnValTyOfLit(fl *FnLitExpr) string {
 }
 
 // collectMapsAndClosures discovers every custom Map[K,V], Chan[T], Mutex[T], custom Slice,
-// every distinct fn: signature, every FnLitExpr, and every top-level function referenced as a first-class value.
-func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string, []string, []string, []string, []string, []*FnLitExpr, []string) {
+// fixed-size Array, every distinct fn: signature, every FnLitExpr, and every top-level function referenced as a first-class value.
+func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string, []string, []string, []string, []string, []string, []*FnLitExpr, []string) {
 	mapSet := map[string]bool{}
 	chanSet := map[string]bool{}
 	mutexSet := map[string]bool{}
 	sliceSet := map[string]bool{}
+	arrSet := map[string]bool{}
 	sigSet := map[string]bool{}
 	wrapSet := map[string]bool{}
 	var lits []*FnLitExpr
@@ -248,6 +262,20 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 		}
 	}
 
+	var addArrValTy func(at string)
+	addArrValTy = func(at string) {
+		if !strings.HasPrefix(at, "arr:") || arrSet[at] {
+			return
+		}
+		arrSet[at] = true
+		if _, et, ok := arrayValTyParts(at); ok {
+			if strings.HasPrefix(et, "arr:") {
+				addArrValTy(et)
+			}
+			addSliceValTy(g.sliceValTyOfElem(et))
+		}
+	}
+
 	addMap := func(mt string) {
 		mapSet[mt] = true
 		if kt, _ := g.mapKeyValTy(mt); kt != "str" {
@@ -257,6 +285,9 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 
 	var addType func(t TypeRef)
 	addType = func(t TypeRef) {
+		if t.Name == "Array" {
+			addArrValTy(g.valTy(t))
+		}
 		if t.Name == "Slice" {
 			addSliceValTy(g.valTy(t))
 		}
@@ -524,6 +555,10 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 	for sl := range sliceSet {
 		slices = append(slices, sl)
 	}
+	var arrays []string
+	for ar := range arrSet {
+		arrays = append(arrays, ar)
+	}
 	for s := range sigSet {
 		sigs = append(sigs, s)
 	}
@@ -541,6 +576,14 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 		}
 		return slices[i] < slices[j]
 	})
+	sort.Slice(arrays, func(i, j int) bool {
+		di := strings.Count(arrays[i], "arr:")
+		dj := strings.Count(arrays[j], "arr:")
+		if di != dj {
+			return di < dj
+		}
+		return arrays[i] < arrays[j]
+	})
 	// A signature that mentions another one is defined after it.
 	sort.Slice(sigs, func(i, j int) bool {
 		di, dj := strings.Count(sigs[i], "->"), strings.Count(sigs[j], "->")
@@ -550,7 +593,112 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 		return sigs[i] < sigs[j]
 	})
 	sort.Strings(wraps)
-	return maps, chans, mutexes, slices, sigs, lits, wraps
+	return maps, chans, mutexes, slices, arrays, sigs, lits, wraps
+}
+
+func (g *cgen) emitArrayStructDef(out *bytes.Buffer, arrTy string) {
+	n, et, ok := arrayValTyParts(arrTy)
+	if !ok {
+		return
+	}
+	cname := arrCType(arrTy)
+	fmt.Fprintf(out, "struct %s {\n", cname)
+	if n == 0 {
+		fmt.Fprintf(out, "    uint8_t _empty;\n")
+	} else {
+		fmt.Fprintf(out, "    %s data[%d];\n", cType(et), n)
+	}
+	fmt.Fprintf(out, "};\n_Static_assert(sizeof(%s) <= %d, \"Aion stack array exceeds 64 KiB limit\");\n\n", cname, maxArrayBytes)
+}
+
+// zeroExprInline builds a self-contained C expression for zero-initializing a value of type ft
+// inside a static helper function (no stmtPre hoisting). Returns "" when `{0}` is already valid.
+func (g *cgen) zeroExprInline(ft string, seen map[string]bool) string {
+	switch {
+	case ft == "str":
+		return `aion_str_lit("")`
+	case strings.HasPrefix(ft, "slice:"):
+		return fmt.Sprintf("%s_new(0)", cType(ft))
+	case strings.HasPrefix(ft, "map:"):
+		return fmt.Sprintf("%s_new()", cType(ft))
+	case ft == "idmap":
+		return "AionIdMap_new()"
+	case strings.HasPrefix(ft, "arr:"):
+		return fmt.Sprintf("%s_zero()", arrCType(ft))
+	case strings.HasPrefix(ft, "struct:"):
+		sn := strings.TrimPrefix(ft, "struct:")
+		sd, ok := g.structs[sn]
+		if !ok {
+			return ""
+		}
+		if seen == nil {
+			seen = map[string]bool{}
+		}
+		if seen[sn] {
+			return ""
+		}
+		seen[sn] = true
+		defer delete(seen, sn)
+		var subInits []string
+		for _, sf := range sd.Fields {
+			if z := g.zeroExprInline(g.valTy(sf.Type), seen); z != "" {
+				subInits = append(subInits, fmt.Sprintf(".%s = %s", cIdent(sf.Name), z))
+			}
+		}
+		if len(subInits) == 0 {
+			return ""
+		}
+		return fmt.Sprintf("(AionStruct_%s){%s}", sn, strings.Join(subInits, ", "))
+	}
+	return ""
+}
+
+func (g *cgen) emitArrayHelpers(out *bytes.Buffer, arrTy string) {
+	n, et, ok := arrayValTyParts(arrTy)
+	if !ok {
+		return
+	}
+	cname := arrCType(arrTy)
+	managed := g.isManagedRC(et)
+
+	// _inc
+	fmt.Fprintf(out, "static inline void %s_inc(%s a) {\n", cname, cname)
+	if managed && n > 0 {
+		fmt.Fprintf(out, "    for (int64_t _i = 0; _i < %d; _i++) { %s; }\n", n, g.rcInc("a.data[_i]", et))
+	} else {
+		fmt.Fprintf(out, "    (void)a;\n")
+	}
+	fmt.Fprintf(out, "}\n")
+
+	// _dec
+	fmt.Fprintf(out, "static inline void %s_dec(%s a) {\n", cname, cname)
+	if managed && n > 0 {
+		fmt.Fprintf(out, "    for (int64_t _i = 0; _i < %d; _i++) { %s; }\n", n, g.rcDec("a.data[_i]", et))
+	} else {
+		fmt.Fprintf(out, "    (void)a;\n")
+	}
+	fmt.Fprintf(out, "}\n")
+
+	// _zero
+	fmt.Fprintf(out, "static inline %s %s_zero(void) {\n    %s a = {0};\n", cname, cname, cname)
+	if n > 0 {
+		if z := g.zeroExprInline(et, nil); z != "" {
+			fmt.Fprintf(out, "    for (int64_t _i = 0; _i < %d; _i++) { a.data[_i] = %s; }\n", n, z)
+		}
+	}
+	fmt.Fprintf(out, "    return a;\n}\n")
+
+	// _slice (produces a fresh heap-owned []T copy so stack arrays never escape as dangling pointers)
+	sliceTy := g.sliceValTyOfElem(et)
+	sliceC := cType(sliceTy)
+	fmt.Fprintf(out, "static inline %s %s_slice(%s a, int64_t lo, int64_t hi) {\n", sliceC, cname, cname)
+	fmt.Fprintf(out, "    (void)a;\n")
+	fmt.Fprintf(out, "    if (lo < 0) lo = 0;\n    if (hi > %d) hi = %d;\n    if (hi < lo) hi = lo;\n", n, n)
+	fmt.Fprintf(out, "    %s out = %s_new(0);\n", sliceC, sliceC)
+	if n > 0 {
+		fmt.Fprintf(out, "    for (int64_t _i = lo; _i < hi; _i++) { %s_push(out, a.data[_i]); }\n", sliceC)
+	}
+	fmt.Fprintf(out, "    return out;\n}\n\n")
 }
 
 func (g *cgen) emitCustomSliceDef(out *bytes.Buffer, sliceTy string) {
@@ -948,11 +1096,44 @@ func (g *cgen) structEq(ty string) string {
 			same += fmt.Sprintf(" && aion_str_eq_s(a.%s, b.%s)", c, c)
 		case strings.HasPrefix(ft, "struct:"):
 			same += fmt.Sprintf(" && %s(a.%s, b.%s)", g.structEq(ft), c, c)
+		case strings.HasPrefix(ft, "arr:"):
+			same += fmt.Sprintf(" && %s(a.%s, b.%s)", g.arrayEq(ft), c, c)
 		default:
 			same += fmt.Sprintf(" && a.%s == b.%s", c, c)
 		}
 	}
 	fmt.Fprintf(&g.eqFns, "static int %s(AionStruct_%s a, AionStruct_%s b) {\n    (void)a; (void)b;\n    return %s;\n}\n", fn, name, name, same)
+	return fn
+}
+
+// arrayEq names the C function that compares two fixed-size arrays element-by-element.
+func (g *cgen) arrayEq(ty string) string {
+	cname := arrCType(ty)
+	fn := "aion_eq_" + cname
+	if g.eqs[fn] {
+		return fn
+	}
+	if g.eqs == nil {
+		g.eqs = map[string]bool{}
+	}
+	g.eqs[fn] = true
+	n, et, ok := arrayValTyParts(ty)
+	if !ok || n == 0 {
+		fmt.Fprintf(&g.eqFns, "static int %s(%s a, %s b) {\n    (void)a; (void)b;\n    return 1;\n}\n", fn, cname, cname)
+		return fn
+	}
+	var cond string
+	switch {
+	case et == "str":
+		cond = "aion_str_eq_s(a.data[_i], b.data[_i])"
+	case strings.HasPrefix(et, "struct:"):
+		cond = fmt.Sprintf("%s(a.data[_i], b.data[_i])", g.structEq(et))
+	case strings.HasPrefix(et, "arr:"):
+		cond = fmt.Sprintf("%s(a.data[_i], b.data[_i])", g.arrayEq(et))
+	default:
+		cond = "(a.data[_i] == b.data[_i])"
+	}
+	fmt.Fprintf(&g.eqFns, "static int %s(%s a, %s b) {\n    for (int64_t _i = 0; _i < %d; _i++) {\n        if (!%s) return 0;\n    }\n    return 1;\n}\n", fn, cname, cname, n, cond)
 	return fn
 }
 

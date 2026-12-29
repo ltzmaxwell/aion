@@ -155,7 +155,7 @@ func (p *prover) walkStmt(st Stmt) bool {
 		p.flush()
 		if t := p.lookVar(s.Base); t == nil {
 			p.forget(&effects{all: true})
-		} else if t.ty.Name != "Slice" {
+		} else if t.ty.Name != "Slice" && t.ty.Name != "Array" {
 			p.forget(p.spread(&effects{places: map[string]bool{t.key: true}, fields: map[string]bool{}}))
 		}
 	case *ExprStmt:

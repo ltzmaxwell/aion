@@ -1010,10 +1010,16 @@ func innerKey(t TypeRef) string {
 	switch {
 	case t.Name == "Map" && len(t.Inner) == 2:
 		k, v := t.Inner[0], t.Inner[1]
-		if (v.Name == "Ref" || v.Name == "Slice") && v.DType != "" {
+		if (v.Name == "Ref" || v.Name == "Slice" || v.Name == "Array") && v.DType != "" {
 			return k.Name + ":" + v.Name + ":" + v.DType
 		}
 		return k.Name + ":" + v.Name
+	case t.Name == "Array" && len(t.Inner) == 1:
+		lenPart := strconv.FormatInt(t.ArrayLen, 10)
+		if t.ArrayLenName != "" {
+			lenPart = t.ArrayLenName
+		}
+		return lenPart + ":" + containerElemKey(*t.Inner[0])
 	case len(t.Inner) != 1:
 		return t.DType
 	case t.Name == "Ref":
@@ -1050,6 +1056,10 @@ func containerElemKey(t TypeRef) string {
 	case "Slice":
 		if t.DType != "" {
 			return "Slice:" + t.DType
+		}
+	case "Array":
+		if t.DType != "" {
+			return "Array:" + t.DType
 		}
 	case "Map":
 		if t.DType != "" {
@@ -1089,6 +1099,31 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 	defer func() { p.depth-- }()
 	if p.peek().Kind == TokLBracket {
 		lb := p.next()
+		if p.peek().Kind == TokRBracket {
+			p.next()
+			elem, err := p.parseType()
+			if err != nil {
+				return TypeRef{}, err
+			}
+			dt := containerElemKey(elem)
+			elemCopy := elem
+			return TypeRef{Name: "Slice", DType: dt, Inner: []*TypeRef{&elemCopy}, Span: lb.Span}, nil
+		}
+		var arrLen int64
+		var arrLenName string
+		switch p.peek().Kind {
+		case TokInt:
+			nt := p.next()
+			val, perr := strconv.ParseInt(strings.ReplaceAll(nt.Text, "_", ""), 0, 64)
+			if perr != nil || val < 0 {
+				return TypeRef{}, p.fail(nt.Span, "E200_TYPE_ERROR", fmt.Sprintf("invalid fixed array length %q: must be a non-negative integer constant", nt.Text))
+			}
+			arrLen = val
+		case TokIdent:
+			arrLenName = p.next().Text
+		default:
+			return TypeRef{}, p.fail(p.peek().Span, "E001_PARSE_ERROR", fmt.Sprintf("expected ']' or non-negative array length constant, got %q", p.peek().Text))
+		}
 		if _, err := p.expectKind(TokRBracket, "]"); err != nil {
 			return TypeRef{}, err
 		}
@@ -1096,9 +1131,16 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 		if err != nil {
 			return TypeRef{}, err
 		}
-		dt := containerElemKey(elem)
 		elemCopy := elem
-		return TypeRef{Name: "Slice", DType: dt, Inner: []*TypeRef{&elemCopy}, Span: lb.Span}, nil
+		arrTy := TypeRef{
+			Name:         "Array",
+			ArrayLen:     arrLen,
+			ArrayLenName: arrLenName,
+			Inner:        []*TypeRef{&elemCopy},
+			Span:         lb.Span,
+		}
+		arrTy.DType = innerKey(arrTy)
+		return arrTy, nil
 	}
 	t, err := p.expectIdent()
 	if err != nil {
@@ -2532,21 +2574,29 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 		}
 		expr = e
 	case TokLBracket:
-		if p.peekAt(1).Kind != TokRBracket {
+		isSlice := p.peekAt(1).Kind == TokRBracket
+		isArray := (p.peekAt(1).Kind == TokInt || p.peekAt(1).Kind == TokIdent) && p.peekAt(2).Kind == TokRBracket
+		if !isSlice && !isArray {
 			return nil, p.fail(t.Span, "E001_PARSE_ERROR", "a slice is written with the type of its elements: `[]i64{1, 2}`")
 		}
 		ty, err := p.parseType()
 		if err != nil {
 			return nil, err
 		}
-		if p.peek().Kind == TokLParen && ty.DType == "u8" {
+		if p.peek().Kind == TokLParen && ty.Name == "Slice" && ty.DType == "u8" {
 			return nil, p.fail(t.Span, "E001_PARSE_ERROR", "a type is not a function here: to turn a str into bytes, write `str_to_bytes(s)`")
 		}
 		if p.peek().Kind != TokLBrace {
 			return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", fmt.Sprintf("expected '{' with the elements after %s, got %q", formatTypeRef(ty), p.peek().Text))
 		}
-		if expr, err = p.parseSliceLit(ty, t.Span); err != nil {
-			return nil, err
+		if ty.Name == "Array" {
+			if expr, err = p.parseArrayLit(ty, t.Span); err != nil {
+				return nil, err
+			}
+		} else {
+			if expr, err = p.parseSliceLit(ty, t.Span); err != nil {
+				return nil, err
+			}
 		}
 	default:
 		return nil, p.fail(t.Span, "E001_PARSE_ERROR", fmt.Sprintf("unexpected token %q", t.Text))
@@ -2825,7 +2875,17 @@ func (p *Parser) parseSliceLit(ty TypeRef, sp Span) (Expr, *Diagnostic) {
 	return &CallExpr{Callee: sliceLit, MakeType: &ty, Args: args, Span: sp, EndSpan: end.Span}, nil
 }
 
-// parseElement parses one element of a slice literal whose elements have type elem.
+// parseArrayLit parses the `{a, b}` of a fixed-size array of type ty.
+func (p *Parser) parseArrayLit(ty TypeRef, sp Span) (Expr, *Diagnostic) {
+	e, err := p.parseSliceLit(ty, sp)
+	if err != nil {
+		return nil, err
+	}
+	e.(*CallExpr).Callee = arrayLit
+	return e, nil
+}
+
+// parseElement parses one element of a slice or array literal whose elements have type elem.
 func (p *Parser) parseElement(elem TypeRef) (Expr, *Diagnostic) {
 	at := p.peek().Span
 	if p.peek().Kind != TokLBrace {
@@ -2837,6 +2897,9 @@ func (p *Parser) parseElement(elem TypeRef) (Expr, *Diagnostic) {
 	defer func() { p.depth-- }()
 	if elem.Name == "Slice" {
 		return p.parseSliceLit(elem, at)
+	}
+	if elem.Name == "Array" {
+		return p.parseArrayLit(elem, at)
 	}
 	if isBuiltinType(elem.Name) {
 		return nil, p.fail(at, "E001_PARSE_ERROR", fmt.Sprintf("write the element out: `{…}` alone stands for a struct or a slice, not for %s", formatTypeRef(elem)))

@@ -1331,3 +1331,52 @@ func f(a i64) i64 {
     return b * c
 }
 > f(5) = 6
+
+== array-value-copy-and-eq
+: Fixed-size stack arrays `[N]T` have value semantics and element-wise equality
+func f(x i64) i64 {
+    var a [3]i64 = [3]i64{x, x + 1, x + 2}
+    var b [3]i64 = a
+    b[0] = 99
+    if a == b { return -1 }
+    var c [3]i64 = [3]i64{x, x + 1, x + 2}
+    if a != c { return -2 }
+    return a[0] + b[0] + len(a)
+}
+> f(5) = 107
+
+== array-slice-copy
+: Slicing `[N]T` yields a fresh owned `[]T` copy
+func f(x i64) i64 {
+    var a [4]i64 = [4]i64{x, x + 1, x + 2, x + 3}
+    s := a[1:3]
+    a[1] = 0
+    return len(s) * 100 + s[0] + s[1]
+}
+> f(10) = 223
+
+== array-oob-traps
+: Out-of-bounds array indexing traps cleanly
+func get(a [3]i64, i i64) i64 { return a[i] }
+func f(i i64) i64 {
+    var a [3]i64 = [3]i64{1, 2, 3}
+    return get(a, i)
+}
+> f(1) = 2
+> f(3) stops
+
+== array-cap-element-refused
+: Capabilities cannot be stored in `[N]T`
+func main(os OS) i64 {
+    var a [2]IO = [2]IO{}
+    return len(a)
+}
+> refused E107_CAPABILITY_FORGE
+
+== array-stack-limit-refused
+: Stack arrays exceeding 64 KiB are refused
+func main() i64 {
+    var big [10000]i64 = [10000]i64{}
+    return len(big)
+}
+> refused E200_TYPE_ERROR

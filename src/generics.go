@@ -331,6 +331,11 @@ func mangleTypeRef(tr TypeRef) string {
 			return "Slice_" + mangleTypeRef(*tr.Inner[0])
 		}
 		return "Slice_" + strings.ReplaceAll(tr.DType, ":", "_")
+	case "Array":
+		if len(tr.Inner) == 1 {
+			return fmt.Sprintf("Arr_%d_%s", tr.ArrayLen, mangleTypeRef(*tr.Inner[0]))
+		}
+		return "Arr_" + strings.ReplaceAll(tr.DType, ":", "_")
 	case "Ref":
 		if len(tr.Inner) == 1 {
 			return "Ref_" + mangleTypeRef(*tr.Inner[0])
@@ -431,6 +436,14 @@ func parseContainerElemKey(key string, sp Span) TypeRef {
 	case strings.HasPrefix(key, "Slice:"):
 		inner := parseContainerElemKey(strings.TrimPrefix(key, "Slice:"), sp)
 		return TypeRef{Name: "Slice", DType: containerElemKey(inner), Inner: []*TypeRef{&inner}, Span: sp}
+	case strings.HasPrefix(key, "Array:"):
+		rest := strings.TrimPrefix(key, "Array:")
+		if n, ek, ok := parseArrayDType(rest); ok {
+			inner := parseContainerElemKey(ek, sp)
+			arr := TypeRef{Name: "Array", ArrayLen: n, Inner: []*TypeRef{&inner}, Span: sp}
+			arr.DType = innerKey(arr)
+			return arr
+		}
 	case strings.HasPrefix(key, "Chan:"):
 		inner := parseContainerElemKey(strings.TrimPrefix(key, "Chan:"), sp)
 		return TypeRef{Name: "Chan", DType: containerElemKey(inner), Inner: []*TypeRef{&inner}, Span: sp}
@@ -469,6 +482,27 @@ func (m *monomorphizer) rewriteType(tr TypeRef, env map[string]TypeRef) TypeRef 
 		}
 		elemCopy := elem
 		return TypeRef{Name: "Slice", DType: containerElemKey(elem), Inner: []*TypeRef{&elemCopy}, Span: tr.Span}
+	case "Array":
+		var elem TypeRef
+		arrLen := tr.ArrayLen
+		arrLenName := tr.ArrayLenName
+		if arrLenName != "" && env != nil {
+			if rep, ok := env[arrLenName]; ok && strings.HasPrefix(rep.Name, "#const:") {
+				if v, err := strconv.ParseInt(strings.TrimPrefix(rep.Name, "#const:"), 10, 64); err == nil && v >= 0 {
+					arrLen = v
+					arrLenName = ""
+				}
+			}
+		}
+		if len(tr.Inner) == 1 {
+			elem = m.rewriteType(*tr.Inner[0], env)
+		} else if _, ek, ok := arrayDTypeParts(tr.DType); ok {
+			elem = m.rewriteType(parseContainerElemKey(ek, tr.Span), env)
+		}
+		elemCopy := elem
+		out := TypeRef{Name: "Array", ArrayLen: arrLen, ArrayLenName: arrLenName, Inner: []*TypeRef{&elemCopy}, Span: tr.Span}
+		out.DType = innerKey(out)
+		return out
 	case "Ref":
 		var elem TypeRef
 		if len(tr.Inner) == 1 {
@@ -1047,7 +1081,7 @@ func (m *monomorphizer) rewriteExpr(e Expr, env map[string]TypeRef, vars map[str
 		if ex.MakeType != nil {
 			mt := m.rewriteType(*ex.MakeType, env)
 			ex.MakeType = &mt
-			if ex.Callee != sliceLit {
+			if ex.Callee != sliceLit && ex.Callee != arrayLit {
 				ex.Callee = makeCallee(mt)
 			}
 		}
@@ -1247,7 +1281,7 @@ func (m *monomorphizer) resolvePostfix(ex *CallExpr, vars map[string]TypeRef) {
 		}
 		synth(name, ret, nil, ty.FnContracts, call)
 	case ".[:]":
-		if ty.Name != "Slice" && ty.Name != "str" {
+		if ty.Name != "Slice" && ty.Name != "str" && ty.Name != "Array" {
 			m.fail(ex.Span, "E200_TYPE_ERROR", fmt.Sprintf("cannot slice a value of type %s", formatTypeRefShort(ty)))
 			return
 		}
@@ -1258,7 +1292,18 @@ func (m *monomorphizer) resolvePostfix(ex *CallExpr, vars map[string]TypeRef) {
 			sl.Hi = arg(ModeValue, "hi", i64).Expr
 			name = "slice__" + mangleTypeRef(ty)
 		}
-		synth(name, ty, nil, nil, sl)
+		retTy := ty
+		if ty.Name == "Array" {
+			var elem TypeRef
+			if len(ty.Inner) == 1 && ty.Inner[0] != nil {
+				elem = *ty.Inner[0]
+			} else if _, ek, ok := arrayDTypeParts(ty.DType); ok {
+				elem = parseContainerElemKey(ek, ex.Span)
+			}
+			ec := elem
+			retTy = TypeRef{Name: "Slice", DType: containerElemKey(elem), Inner: []*TypeRef{&ec}, Span: ex.Span}
+		}
+		synth(name, retTy, nil, nil, sl)
 	default:
 		meth := op[1:]
 		if fn := m.methodOf(ty, meth); fn != nil && len(fn.Params) > 0 {
@@ -1332,6 +1377,28 @@ func (m *monomorphizer) unifyType(pat, actual TypeRef, tpSet map[string]bool, in
 	if pat.Name == "Slice" && actual.Name == "Slice" {
 		pe := sliceElemRef(pat)
 		ae := sliceElemRef(actual)
+		m.unifyType(pe, ae, tpSet, inferred)
+		return
+	}
+	if pat.Name == "Array" && actual.Name == "Array" {
+		if pat.ArrayLenName != "" && tpSet[pat.ArrayLenName] {
+			if _, exists := inferred[pat.ArrayLenName]; !exists {
+				inferred[pat.ArrayLenName] = TypeRef{Name: "#const:" + strconv.FormatInt(actual.ArrayLen, 10), Span: actual.Span}
+			}
+		} else if pat.ArrayLen != actual.ArrayLen {
+			return
+		}
+		var pe, ae TypeRef
+		if len(pat.Inner) == 1 && pat.Inner[0] != nil {
+			pe = *pat.Inner[0]
+		} else if _, ek, ok := arrayDTypeParts(pat.DType); ok {
+			pe = parseContainerElemKey(ek, pat.Span)
+		}
+		if len(actual.Inner) == 1 && actual.Inner[0] != nil {
+			ae = *actual.Inner[0]
+		} else if _, ek, ok := arrayDTypeParts(actual.DType); ok {
+			ae = parseContainerElemKey(ek, actual.Span)
+		}
 		m.unifyType(pe, ae, tpSet, inferred)
 		return
 	}
@@ -1585,6 +1652,14 @@ func (m *monomorphizer) inferExprType(e Expr, vars map[string]TypeRef) (TypeRef,
 		}
 		if ok && baseTy.Name == "Slice" {
 			return sliceElemRef(baseTy), true
+		}
+		if ok && baseTy.Name == "Array" {
+			if len(baseTy.Inner) == 1 && baseTy.Inner[0] != nil {
+				return *baseTy.Inner[0], true
+			}
+			if _, ek, has := arrayDTypeParts(baseTy.DType); has {
+				return parseContainerElemKey(ek, ex.Span), true
+			}
 		}
 		if ok && baseTy.Name == "str" {
 			return TypeRef{Name: "i64"}, true

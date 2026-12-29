@@ -2300,7 +2300,7 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 		for _, arg := range ex.Args {
 			argTypes = append(argTypes, a.walkExpr(arg.Expr))
 		}
-		if ex.Callee == sliceLit {
+		if ex.Callee == sliceLit || ex.Callee == arrayLit {
 			return *ex.MakeType
 		}
 		if strings.HasPrefix(ex.Callee, "make_slice_") {
@@ -2524,6 +2524,14 @@ func elemTypeOfIndexable(bt TypeRef) TypeRef {
 	if bt.Name == "str" {
 		return TypeRef{Name: "i64"}
 	}
+	if bt.Name == "Array" {
+		if len(bt.Inner) == 1 && bt.Inner[0] != nil {
+			return *bt.Inner[0]
+		}
+		if _, ek, ok := arrayDTypeParts(bt.DType); ok {
+			return parseContainerElemKey(ek, bt.Span)
+		}
+	}
 	if bt.Name == "Slice" && len(bt.Inner) == 1 && bt.Inner[0] != nil && bt.DType != "u8" && bt.DType != "i32" {
 		return *bt.Inner[0]
 	}
@@ -2559,6 +2567,8 @@ func formatTypeRef(ty TypeRef) string {
 		return ""
 	}
 	switch ty.Name {
+	case "Array":
+		return formatArrayTypeRef(ty, formatTypeRef)
 	case "Slice":
 		if strings.HasPrefix(ty.DType, "Ref:") {
 			return "[]Ref[" + strings.TrimPrefix(ty.DType, "Ref:") + "]"

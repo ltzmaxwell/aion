@@ -1119,6 +1119,12 @@ func writeCanonType(buf *bytes.Buffer, t TypeRef) {
 		buf.WriteString("capcap ")
 	}
 	buf.WriteString(t.Name)
+	if t.Name == "Array" || t.ArrayLen != 0 {
+		fmt.Fprintf(buf, "[%d]", t.ArrayLen)
+	}
+	if t.ArrayLenName != "" {
+		fmt.Fprintf(buf, "[#%s]", t.ArrayLenName)
+	}
 	if t.DType != "" {
 		buf.WriteByte('<')
 		buf.WriteString(t.DType)

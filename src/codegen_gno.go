@@ -808,6 +808,14 @@ func (g *gnogen) gnoType(t TypeRef, asParam bool) string {
 		return "string"
 	case "Ref":
 		return "*" + t.DType
+	case "Array":
+		var elem TypeRef
+		if len(t.Inner) == 1 && t.Inner[0] != nil {
+			elem = *t.Inner[0]
+		} else if _, ek, ok := arrayDTypeParts(t.DType); ok {
+			elem = parseContainerElemKey(ek, t.Span)
+		}
+		return fmt.Sprintf("[%d]%s", t.ArrayLen, g.gnoType(elem, false))
 	case "Slice":
 		if len(t.Inner) == 1 && t.Inner[0] != nil {
 			return "[]" + g.gnoType(*t.Inner[0], false)
