@@ -3499,6 +3499,11 @@ func (g *cgen) multiCall(ce *CallExpr, n int, indent string) (string, []string, 
 			if g.valTyHasEnum(ty) {
 				fmt.Fprintf(g.buf, "%sif (AION_UNLIKELY(!%s(&%s.r%d))) aion_fail(AION_MSG_INVALID_ENUM_TAG);\n", indent, enumValidFn(ty), mr, i)
 			}
+			if g.fnRules != nil && g.holdsRule(ty) {
+				if line := g.deepRuleCheck(fmt.Sprintf("&%s.r%d", mr, i), ty, ruleKey{node: ce, name: fmt.Sprintf("r%d", i)}, ce.Span); line != "" {
+					fmt.Fprintf(g.buf, "%s%s\n", indent, line)
+				}
+			}
 		}
 	}
 	return mr, tys, true

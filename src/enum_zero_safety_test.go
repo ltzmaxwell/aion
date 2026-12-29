@@ -684,6 +684,28 @@ func main() i64 { return 0 }`, true},
 func take(m Map[str, i64]) i64 { return len(m) }
 func g(f func() Map[str, i64]) i64 { return take(f()) }
 func main() i64 { return 0 }`, true},
+		{"indirect-fn-contracted-map-return-passes", `package main
+func take(m Map[str, i64]) i64 { return len(m) }
+func g(f func() Map[str, i64] ensures len(result) >= 0) i64 { return take(f()) }
+func main() i64 { return 0 }`, true},
+		{"indirect-fn-distinct-slice-width-stubs", `package main
+func g(a func() []u8, b func() []i64) i64 {
+    x := a()
+    y := b()
+    if len(x) > 0 { return 1 }
+    if len(y) > 0 { return 2 }
+    return 0
+}
+func main() i64 { return 0 }`, true},
+		{"indirect-fn-distinct-map-width-stubs", `package main
+func g(a func() Map[str, u8], b func() Map[str, i64]) i64 {
+    x := a()
+    y := b()
+    if len(x) > 0 { return 1 }
+    if len(y) > 0 { return 2 }
+    return 0
+}
+func main() i64 { return 0 }`, true},
 		{"nopanic-map-get-discharged-by-viper", `package main
 func get_or(m Map[str, Result[i64, str]], k str) i64 nopanic {
     if map_has(m, k) {
@@ -800,14 +822,67 @@ func main() i64 {
 	if out, errOut, code := runAionc(t, dir2, "run", "--c-src", "multi.c", "bad.ao"); code == 0 || !strings.Contains(errOut, "invalid enum tag") {
 		t.Fatalf("F2 multi-return invalid tag should trap, got exit=%d stdout=%q stderr=%q", code, out, errOut)
 	}
+	// R2 F1: multi-return extern C must check struct invariants on returned structs and nested enums.
+	cRuleSrc := `#include <stdint.h>
+typedef struct { int64_t v_N; } Pos;
+typedef struct { Pos r0; int64_t r1; } PosPair;
+PosPair two_pos(void) { PosPair p = {{-100000}, 0}; return p; }
+typedef struct { int32_t tag; union { int64_t _dummy; Pos v_Ok; int64_t v_Err; } u; } PosRes;
+typedef struct { PosRes r0; int64_t r1; } PosResPair;
+PosResPair two_pos_enum(void) { PosResPair p = {{0, {.v_Ok = {-5}}}, 0}; return p; }
+`
+	if err := os.WriteFile(filepath.Join(dir2, "rule_multi.c"), []byte(cRuleSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ruleStructSrc := `package main
+type Pos struct { N i64 } invariant (p) p.N >= 0
+extern "C" func two_pos() (Pos, i64)
+func f(xs []i64) i64 {
+    p, n := two_pos()
+    if len(xs) == 10 && p.N < 10 {
+        return xs[p.N] + n
+    }
+    return 0
+}
+func main() i64 {
+    print_i64(f(make([]i64, 10)))
+    return 0
+}
+`
+	if err := os.WriteFile(filepath.Join(dir2, "rule_struct.ao"), []byte(ruleStructSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, extra := range [][]string{{}, {"--no-proof-opt"}} {
+		args := append([]string{"run", "--c-src", "rule_multi.c"}, append(extra, "rule_struct.ao")...)
+		if out, errOut, code := runAionc(t, dir2, args...); code == 0 || !strings.Contains(errOut, "struct invariant of Pos failed") {
+			t.Fatalf("R2 F1 (%v) expected struct invariant failure, got exit=%d stdout=%q stderr=%q", extra, code, out, errOut)
+		}
+	}
+	ruleEnumSrc := `package main
+type Pos struct { N i64 } invariant (p) p.N >= 0
+enum PosRes { Ok(Pos), Err(i64) }
+extern "C" func two_pos_enum() (PosRes, i64)
+func main() i64 {
+    r, n := two_pos_enum()
+    _ = r
+    return n
+}
+`
+	if err := os.WriteFile(filepath.Join(dir2, "rule_enum.ao"), []byte(ruleEnumSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, errOut, code := runAionc(t, dir2, "run", "--c-src", "rule_multi.c", "rule_enum.ao"); code == 0 || !strings.Contains(errOut, "struct invariant of Pos failed") {
+		t.Fatalf("R2 F1 enum expected struct invariant failure, got exit=%d stdout=%q stderr=%q", code, out, errOut)
+	}
 }
 
 func TestEnumZeroSafetyViperOptMapRuledGuard(t *testing.T) {
 	if !hasLiveNativeSilicon(t) {
 		t.Skip("no live Viper")
 	}
-	// F3: --viper-opt must not elide checks relying on an unchecked Map[K, Ruled] entry assumption.
-	src := `package main
+	// F3 / R2 F4: --viper-opt must keep bounds check under unchecked Map[str, Ruled] assumption (bounds=0/1),
+	// while the twin unruled program with explicit p.N >= 0 elides the bounds check (bounds=1/1).
+	ruledSrc := `package main
 type Pos struct { N i64 } invariant (p) p.N > 0
 func f(m Map[str, Pos], xs []i64) i64 {
     if map_has(m, "k") && len(xs) == 10 {
@@ -818,15 +893,44 @@ func f(m Map[str, Pos], xs []i64) i64 {
     }
     return 0
 }
-func main() i64 { return 0 }
+func main() i64 {
+    m := make(Map[str, Pos])
+    xs := make([]i64, 10)
+    return f(m, xs)
+}
 `
-	dir := writeTree(t, map[string]string{"main.ao": src})
-	out, errOut, code := runAionc(t, dir, "build", "--viper-opt", "--report-elided", "-o", "bin_f3", "main.ao")
-	if code != 0 {
-		t.Fatalf("F3 build --viper-opt failed: stdout=%q stderr=%q", out, errOut)
+	dir1 := writeTree(t, map[string]string{"main.ao": ruledSrc})
+	out1, err1, code1 := runAionc(t, dir1, "build", "--viper-opt", "--report-elided", "-o", "bin_f3_ruled", "main.ao")
+	if code1 != 0 {
+		t.Fatalf("F3 ruled build --viper-opt failed: stdout=%q stderr=%q", out1, err1)
 	}
-	// Bounds check inside f must NOT be elided by Viper because Map[str, Pos] carries an unchecked map-value rule assumption.
-	if strings.Contains(out+errOut, "bounds=1/1") {
-		t.Fatalf("F3 --viper-opt unexpectedly elided bounds check under unchecked Map[str, Pos] rule:\nstdout=%s\nstderr=%s", out, errOut)
+	if !strings.Contains(out1+err1, "bounds=0/1") {
+		t.Fatalf("F3 expected bounds=0/1 for Map[str, Pos], got:\nstdout=%s\nstderr=%s", out1, err1)
+	}
+
+	twinSrc := `package main
+type Pos struct { N i64 }
+func f(m Map[str, Pos], xs []i64) i64 {
+    if map_has(m, "k") && len(xs) == 10 {
+        p := map_get(m, "k")
+        if p.N >= 0 && p.N < 10 {
+            return xs[p.N]
+        }
+    }
+    return 0
+}
+func main() i64 {
+    m := make(Map[str, Pos])
+    xs := make([]i64, 10)
+    return f(m, xs)
+}
+`
+	dir2 := writeTree(t, map[string]string{"main.ao": twinSrc})
+	out2, err2, code2 := runAionc(t, dir2, "build", "--viper-opt", "--report-elided", "-o", "bin_f3_twin", "main.ao")
+	if code2 != 0 {
+		t.Fatalf("F3 twin build --viper-opt failed: stdout=%q stderr=%q", out2, err2)
+	}
+	if !strings.Contains(out2+err2, "bounds=1/1") {
+		t.Fatalf("F3 twin expected bounds=1/1 when no unchecked Map rule exists, got:\nstdout=%s\nstderr=%s", out2, err2)
 	}
 }

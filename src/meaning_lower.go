@@ -1338,7 +1338,13 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		retTy := l.cg.valTy(fn.RetType)
 		if fn.ExternABI != "" {
 			if l.fnRules != nil {
-				if !l.fnRules.lazy[ex] && l.cg.holdsRule(retTy) {
+				if len(fn.RetTypes) > 1 {
+					for i, rt := range fn.RetTypes {
+						if l.cg.holdsRule(l.cg.valTy(rt)) {
+							l.lowerRuleCheck(ruleKey{node: ex, name: fmt.Sprintf("r%d", i)}, ex.Span)
+						}
+					}
+				} else if !l.fnRules.lazy[ex] && l.cg.holdsRule(retTy) {
 					l.lowerRuleCheck(ruleKey{node: ex}, ex.Span)
 				}
 				for i, a := range ex.Args {

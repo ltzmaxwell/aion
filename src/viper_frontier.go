@@ -826,9 +826,7 @@ func (g *vipergen) emitContractedClosureCallStub(buf *bytes.Buffer, ind string, 
 	var enss []string
 	if retVTy != "" {
 		stubRets = []viperTypedParam{{name: "_res", vtype: retVTy}}
-		if wp := viperIntWidthPred(retTy.Name); wp != "" {
-			enss = append(enss, fmt.Sprintf("%s(_res)", wp))
-		}
+		enss = append(enss, g.valueTypeBoundsClauses(retTy, "_res")...)
 	}
 	savedSubst := g.quantSubst
 	savedTypes := g.quantTypes

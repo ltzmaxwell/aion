@@ -5322,7 +5322,7 @@ func (g *vipergen) evalCallExpr(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 			retTy = *entry.ty.FnRet
 		}
 		retVTy := g.viperType(retTy)
-		sname := "__aion_call_fn_" + strings.Join(sigParts, "_") + "_R_" + viperTypeTag(retVTy) + "_" + viperSanitizeRaw(retTy.Name)
+		sname := "__aion_call_fn_" + strings.Join(sigParts, "_") + "_R_" + viperTypeTag(retVTy) + "_" + viperSanitizeRaw(viperFullTypeKey(retTy))
 		var stubRets []viperTypedParam
 		var enss []string
 		if retVTy != "" {

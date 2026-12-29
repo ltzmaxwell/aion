@@ -6,6 +6,22 @@ import (
 	"strings"
 )
 
+func viperFullTypeKey(t TypeRef) string {
+	var b strings.Builder
+	b.WriteString(t.Name)
+	if t.DType != "" {
+		b.WriteByte('_')
+		b.WriteString(t.DType)
+	}
+	for _, in := range t.Inner {
+		if in != nil {
+			b.WriteByte('_')
+			b.WriteString(viperFullTypeKey(*in))
+		}
+	}
+	return b.String()
+}
+
 // enumHasZero reports whether an enum's tag-0 variant is a valid zero value (no payload).
 func enumHasZero(ed *EnumDecl) bool {
 	return ed != nil && len(ed.Variants) > 0 && !ed.Variants[0].HasType
