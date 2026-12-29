@@ -464,7 +464,7 @@ func (c *Checker) checkStore(e Expr, got, want TypeRef, sp Span, where string) *
 		d.SuggestedEdit = fmt.Sprintf("write the conversion out: `%s(...)`", want.Name)
 		return d
 	}
-	if err := c.checkIfaceSatisfied(got, want.Name, sp); err != nil {
+	if err := c.checkIfaceSatisfied(e, got, want.Name, sp); err != nil {
 		return err
 	}
 	c.noteStore(e, got, want, sp)
@@ -2927,19 +2927,56 @@ func (c *Checker) checkAssignType(got, want TypeRef, sp Span, where string) *Dia
 	return nil
 }
 
-func (c *Checker) checkIfaceSatisfied(concrete TypeRef, ifaceName string, sp Span) *Diagnostic {
+// ifaceNeedsRef returns the first implementing method of struct sn for interface id
+// that requires a Ref[sn] receiver (mut receiver or Ref[sn] receiver), or nil if plain sn suffices.
+func ifaceNeedsRef(funcs map[string]*FnDecl, sn string, id *InterfaceDecl) (*FnDecl, string) {
+	if id == nil {
+		return nil, ""
+	}
+	for _, m := range id.Methods {
+		mfn := funcs[sn+"."+m.Name]
+		if mfn == nil {
+			mfn = funcs["Ref_"+sn+"."+m.Name]
+		}
+		if mfn == nil || len(mfn.Params) == 0 {
+			continue
+		}
+		if mfn.Params[0].Mode == ModeMut {
+			return mfn, m.Name
+		}
+		if mfn.Params[0].Type.Name == "Ref" {
+			return mfn, m.Name
+		}
+	}
+	return nil, ""
+}
+
+// isMutRootExpr reports whether e accesses a `mut` parameter or receiver (including fields, elements, or `with mut` projections).
+func (c *Checker) isMutRootExpr(e Expr) bool {
+	id := rootIdent(e)
+	if id == nil {
+		return false
+	}
+	vi := c.vars[id.Name]
+	for vi != nil && vi.scopedProj && vi.projRoot != "" {
+		vi = c.vars[vi.projRoot]
+	}
+	return vi != nil && vi.isMutParam
+}
+
+func (c *Checker) checkIfaceSatisfied(e Expr, concrete TypeRef, ifaceName string, sp Span) *Diagnostic {
 	id, ok := c.ifaces[ifaceName]
 	if !ok {
 		return nil
 	}
-	if concrete.Name == ifaceName || concrete.Name == "nil" {
+	if concrete.Name == "" || concrete.Name == ifaceName || concrete.Name == "nil" {
 		return nil
 	}
 	sn := concrete.Name
 	if concrete.Name == "Ref" {
 		sn = concrete.DType
 	}
-	if c.ifaces[sn] != nil && len(id.Methods) > 0 {
+	if c.ifaces[sn] != nil {
 		return &Diagnostic{
 			ErrorCode:     "E209_MISSING_METHOD",
 			File:          c.file,
@@ -2947,6 +2984,19 @@ func (c *Checker) checkIfaceSatisfied(concrete TypeRef, ifaceName string, sp Spa
 			Message:       fmt.Sprintf("a value of interface %q cannot become a value of interface %q", sn, ifaceName),
 			SuggestedEdit: fmt.Sprintf("make the %s from the value of its own type, or take a %s here", ifaceName, sn),
 		}
+	}
+	nonStructDiag := func() *Diagnostic {
+		w := writtenType(concrete)
+		return &Diagnostic{
+			ErrorCode:     "E209_MISSING_METHOD",
+			File:          c.file,
+			Span:          sp,
+			Message:       fmt.Sprintf("type %q cannot implement interface %q: only structs and Ref[Struct] satisfy interfaces", w, ifaceName),
+			SuggestedEdit: fmt.Sprintf("wrap %s in a struct to satisfy %s", w, ifaceName),
+		}
+	}
+	if len(id.Methods) == 0 && c.structs[sn] == nil {
+		return nonStructDiag()
 	}
 	for _, m := range id.Methods {
 		mfn := c.findMethod(sn, m.Name)
@@ -2966,6 +3016,27 @@ func (c *Checker) checkIfaceSatisfied(concrete TypeRef, ifaceName string, sp Spa
 				Span:          sp,
 				Message:       fmt.Sprintf("type %q does not implement interface %q: missing method %q", sn, ifaceName, m.Name),
 				SuggestedEdit: fmt.Sprintf("implement `func (x %s) %s(...)`", sn, m.Name),
+			}
+		}
+		if c.structs[sn] == nil {
+			return nonStructDiag()
+		}
+		if concrete.Name != "Ref" && len(mfn.Params) > 0 && (mfn.Params[0].Mode == ModeMut || mfn.Params[0].Type.Name == "Ref") {
+			w := writtenType(concrete)
+			recvDesc := "a mut receiver"
+			if mfn.Params[0].Mode != ModeMut {
+				recvDesc = fmt.Sprintf("a Ref[%s] receiver", w)
+			}
+			hint := fmt.Sprintf("declare the value as a Ref (`var x = new(%s{...})`) at the owner (`new(v)` copies `v`), do not forward a Ref parameter into a mut-method interface, and read updated slice fields back from the Ref", w)
+			if c.isMutRootExpr(e) {
+				hint = fmt.Sprintf("take `%s` directly or hold `Ref[%s]` at the owner (required for foreign structs with private fields and hot loops); as a last resort, allocate `r := new(v)`, call the interface, and copy back every changed field before any `?` or `return` (copies slice fields per call)", ifaceName, w)
+			}
+			return &Diagnostic{
+				ErrorCode:     "E209_MISSING_METHOD",
+				File:          c.file,
+				Span:          sp,
+				Message:       fmt.Sprintf("type %q does not implement interface %q: method %q has %s (use Ref[%s])", w, ifaceName, m.Name, recvDesc, w),
+				SuggestedEdit: hint,
 			}
 		}
 		for i, mp := range m.Params {
@@ -6790,7 +6861,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				return TypeRef{}, err
 			}
 			if argTypes[0].Name == "Slice" {
-				if err := c.checkIfaceSatisfied(argTypes[1], argTypes[0].DType, args[1].Span); err != nil {
+				if err := c.checkIfaceSatisfied(args[1].Expr, argTypes[1], argTypes[0].DType, args[1].Span); err != nil {
 					return TypeRef{}, err
 				}
 			}
@@ -6810,7 +6881,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				}
 			}
 			if len(argTypes) >= 2 && argTypes[0].Name == "Slice" {
-				if err := c.checkIfaceSatisfied(argTypes[1], argTypes[0].DType, args[1].Span); err != nil {
+				if err := c.checkIfaceSatisfied(args[1].Expr, argTypes[1], argTypes[0].DType, args[1].Span); err != nil {
 					return TypeRef{}, err
 				}
 			}

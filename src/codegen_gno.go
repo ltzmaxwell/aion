@@ -73,6 +73,7 @@ func emitGnoOnce(f *File, opts GnoEmitOptions, noMain string) (*GnoEmitResult, s
 		needMapHas:      map[string]bool{},
 		needMapGet:      map[string][2]string{},
 		ifaces:          map[string]bool{},
+		ifaceDecls:      map[string]*InterfaceDecl{},
 		keepIfaces:      map[string]bool{},
 		varMapTypes:     map[string]string{},
 		varTypes:        map[string]TypeRef{},
@@ -84,6 +85,7 @@ func emitGnoOnce(f *File, opts GnoEmitOptions, noMain string) (*GnoEmitResult, s
 		needMapAt:       map[string][2]TypeRef{},
 		needMapFill:     map[string][2]TypeRef{},
 		needStructClone: map[string]bool{},
+		needNewStruct:   map[string]bool{},
 		needSubslice:    map[string]TypeRef{},
 		needRules:       map[string]bool{},
 		needDeref:       map[string]string{},
@@ -105,6 +107,7 @@ func emitGnoOnce(f *File, opts GnoEmitOptions, noMain string) (*GnoEmitResult, s
 	}
 	for _, id := range f.Interfaces {
 		g.ifaces[id.Name] = true
+		g.ifaceDecls[id.Name] = id
 	}
 	for _, fn := range f.Funcs {
 		if len(fn.TypeParams) > 0 {
@@ -467,6 +470,7 @@ type gnogen struct {
 	needMapHas      map[string]bool
 	needMapGet      map[string][2]string
 	ifaces          map[string]bool
+	ifaceDecls      map[string]*InterfaceDecl
 	keepIfaces      map[string]bool
 	read            map[*string]bool  // declarations of the current function that are read
 	varMapTypes     map[string]string // var/field -> "str:i64", "str:str", "i64:i64", etc.
@@ -478,6 +482,7 @@ type gnogen struct {
 	needMapFill     map[string][2]TypeRef
 	mutMapParams    map[string]bool
 	needStructClone map[string]bool
+	needNewStruct   map[string]bool
 	needSubslice    map[string]TypeRef
 	needDeref       map[string]string // helper tag -> Go pointer type, see deref
 	needIfaceNonNil map[string]bool
@@ -3262,6 +3267,9 @@ func (g *gnogen) exprType(e Expr) TypeRef {
 				if sl, ok := ex.Args[0].Expr.(*StructLitExpr); ok {
 					return TypeRef{Name: "Ref", DType: sl.TypeName}
 				}
+				if at := g.exprType(ex.Args[0].Expr); at.Name != "" {
+					return TypeRef{Name: "Ref", DType: at.Name}
+				}
 			}
 		case "map_get":
 			if len(ex.Args) == 2 {
@@ -3415,7 +3423,15 @@ func (g *gnogen) coerceExpr(e Expr, target TypeRef) string {
 		return g.checked(e, target, s, false)
 	}
 	// Methods take a pointer, so a struct is boxed as a pointer to its own copy.
-	if from := g.exprType(e); g.ifaces[target.Name] && g.structs[from.Name] != nil {
+	if from := g.exprType(e); g.ifaces[target.Name] && from.Name != "" && from.Name != target.Name && from.Name != "nil" && from.Name != "Ref" {
+		if g.structs[from.Name] == nil {
+			g.failf("type %q cannot implement interface %q: only structs and Ref[Struct] satisfy interfaces", from.Name, target.Name)
+			return "nil"
+		}
+		if mfn, mname := ifaceNeedsRef(g.funcs, from.Name, g.ifaceDecls[target.Name]); mfn != nil {
+			g.failf("type %q does not implement interface %q: method %q requires Ref[%s]", from.Name, target.Name, mname, from.Name)
+			return "nil"
+		}
 		return fmt.Sprintf("func(_v %s) *%s { return &_v }(%s)", from.Name, from.Name, g.coerceExpr(e, from))
 	}
 	// Preserve Aion copy-on-write value semantics for slices and maps in executable Gno.
@@ -3770,6 +3786,13 @@ func (g *gnogen) emitRuntimeHelpers(buf *bytes.Buffer) {
 		}
 	}
 	// Emit CoW struct deep-clone helpers for structs containing slices/maps.
+	for _, sname := range sortedFnNames(g.needNewStruct) {
+		if g.opts.ForVerify {
+			fmt.Fprintf(buf, "// @ ensures res != nil && *res == v\nfunc _aion_new_%s(v %s) (res *%s) {\n\treturn &v\n}\n\n", sname, sname, sname)
+		} else {
+			fmt.Fprintf(buf, "func _aion_new_%s(v %s) *%s {\n\treturn &v\n}\n\n", sname, sname, sname)
+		}
+	}
 	for _, sname := range sortedFnNames(g.needStructClone) {
 		sd := g.structs[sname]
 		if sd == nil {

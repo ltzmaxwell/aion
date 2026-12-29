@@ -438,7 +438,7 @@ type A struct { v i64 }
 func (a mut A) inc() i64 { a.v = a.v + 1 return 0 }
 func (a mut A) dec() i64 { a.v = a.v - 10 return 0 }
 func (a A) get() i64 { return a.v }
-func main() i64 { var c C = A{v: 1} _ = c.inc() _ = c.inc() print_i64(c.get()) _ = c.dec() print_i64(c.get()) return 0 }`, want: "3-7"},
+func main() i64 { var c C = new(A{v: 1}) _ = c.inc() _ = c.inc() print_i64(c.get()) _ = c.dec() print_i64(c.get()) return 0 }`, want: "3-7"},
 		{name: "nested_fn_types", src: `
 func inc(x i64) i64 { return x + 1 }
 func tw(f func(i64) i64) i64 { return f(f(1)) }

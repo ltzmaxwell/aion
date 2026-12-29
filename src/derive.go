@@ -750,6 +750,16 @@ func expandDerivesWithRecord(f *File, postMono bool, outSnippets *[]string) (int
 			file = f.Path
 		}
 		for _, target := range sd.Derives {
+			if target == "Debug" {
+				if d := de.checkDeriveMethodConflict(file, sd.DeriveSpan, "Debug", sd.Name, "debug"); d != nil {
+					return de.addedFns, d
+				}
+			}
+			if target == "Json" {
+				if d := de.checkDeriveMethodConflict(file, sd.DeriveSpan, "Json", sd.Name, "to_json"); d != nil {
+					return de.addedFns, d
+				}
+			}
 			for _, fld := range sd.Fields {
 				if fld.Secret {
 					return de.addedFns, &Diagnostic{
@@ -781,6 +791,11 @@ func expandDerivesWithRecord(f *File, postMono bool, outSnippets *[]string) (int
 			file = f.Path
 		}
 		for _, target := range ed.Derives {
+			if target == "Debug" {
+				if d := de.checkDeriveMethodConflict(file, ed.DeriveSpan, "Debug", ed.Name, "debug"); d != nil {
+					return de.addedFns, d
+				}
+			}
 			if target == "Json" {
 				return de.addedFns, &Diagnostic{
 					ErrorCode:     "E200_TYPE_ERROR",
@@ -1068,10 +1083,18 @@ func (de *deriveExpander) debugExprStmts(valExpr string, ty TypeRef, outVar stri
 	}
 }
 
+func (de *deriveExpander) checkDeriveMethodConflict(file string, sp Span, deriveName, typeName, meth string) *Diagnostic {
+	for _, name := range []string{typeName + "." + meth, "Ref_" + typeName + "." + meth} {
+		if de.funcs[name] != nil {
+			return diagAt(file, sp, "E200_TYPE_ERROR", fmt.Sprintf("@derive(%s) conflicts with existing method %q", deriveName, name))
+		}
+	}
+	return nil
+}
+
 func (de *deriveExpander) expandStructDebug(sd *StructDecl, file string) *Diagnostic {
-	methName := sd.Name + ".debug"
-	if de.funcs[methName] != nil {
-		return diagAt(file, sd.DeriveSpan, "E200_TYPE_ERROR", fmt.Sprintf("@derive(Debug) conflicts with existing method %q", methName))
+	if d := de.checkDeriveMethodConflict(file, sd.DeriveSpan, "Debug", sd.Name, "debug"); d != nil {
+		return d
 	}
 	for _, fld := range sd.Fields {
 		if d := de.checkDeriveSecurity(file, fld.Span, "Debug", sd.Name, fld.Type, fld.Name, fld.Secret, map[string]bool{}); d != nil {
@@ -1102,9 +1125,8 @@ func (de *deriveExpander) expandStructDebug(sd *StructDecl, file string) *Diagno
 }
 
 func (de *deriveExpander) expandEnumDebug(ed *EnumDecl, file string) *Diagnostic {
-	methName := ed.Name + ".debug"
-	if de.funcs[methName] != nil {
-		return diagAt(file, ed.DeriveSpan, "E200_TYPE_ERROR", fmt.Sprintf("@derive(Debug) conflicts with existing method %q", methName))
+	if d := de.checkDeriveMethodConflict(file, ed.DeriveSpan, "Debug", ed.Name, "debug"); d != nil {
+		return d
 	}
 	for _, v := range ed.Variants {
 		if v.HasType {
@@ -1511,12 +1533,11 @@ func jsonReaderName(sd *StructDecl) string {
 }
 
 func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnostic {
-	toJsonName := sd.Name + ".to_json"
 	fromJsonName := jsonReaderName(sd)
 	posFnName := "_aion_json_from_pos_" + sd.Name
 	writeFnName := "_aion_json_write_" + sd.Name
-	if de.funcs[toJsonName] != nil {
-		return diagAt(file, sd.DeriveSpan, "E200_TYPE_ERROR", fmt.Sprintf("@derive(Json) conflicts with existing method %q", toJsonName))
+	if d := de.checkDeriveMethodConflict(file, sd.DeriveSpan, "Json", sd.Name, "to_json"); d != nil {
+		return d
 	}
 	if de.funcs[fromJsonName] != nil {
 		return diagAt(file, sd.DeriveSpan, "E200_TYPE_ERROR", fmt.Sprintf("@derive(Json) conflicts with existing function %q", fromJsonName))

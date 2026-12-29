@@ -463,6 +463,85 @@ func main() i64 {
 }
 > refused E209_MISSING_METHOD
 
+== interface-plain-mut-refused
+: if any required method has a `mut` or `Ref[T]` receiver, `Ref[T]` is required
+type Counter interface { inc() i64 }
+type C struct { n i64 }
+func (c mut C) inc() i64 {
+    c.n = wrap_add(c.n, 1)
+    return c.n
+}
+func bump(x Counter) i64 { return x.inc() }
+func main() i64 {
+    var c = C{n: 1}
+    return bump(c)
+}
+> refused E209_MISSING_METHOD "has a mut receiver"
+
+== interface-plain-ref-recv-refused
+type Getter interface { get() i64 }
+type C struct { n i64 }
+func (c Ref[C]) get() i64 { return c.n }
+func read(x Getter) i64 { return x.get() }
+func main() i64 {
+    var c = C{n: 1}
+    return read(c)
+}
+> refused E209_MISSING_METHOD "has a Ref[C] receiver"
+
+== interface-ref-mut-accepted
+type Counter interface { inc() i64 }
+type C struct { n i64 }
+func (c mut C) inc() i64 {
+    c.n = wrap_add(c.n, 1)
+    return c.n
+}
+func bump(x Counter) i64 { return x.inc() }
+func f(a i64) i64 {
+    var r = new(C{n: a})
+    _ = bump(r)
+    return r.n
+}
+> f(1) = 2
+> f(10) = 11
+
+== interface-plain-unrelated-mut-accepted
+: A plain struct `T` satisfies an interface only when every required method resolves to a non-`mut` value-receiver method
+type Shape interface { area() i64 }
+type Sq struct { w i64 }
+func (s Sq) area() i64 { return wrap_mul(s.w, s.w) }
+func (s mut Sq) grow() { s.w = wrap_add(s.w, 1) }
+func measure(sh Shape) i64 { return sh.area() }
+func f(a i64) i64 {
+    var s = Sq{w: a}
+    return measure(s)
+}
+> f(4) = 16
+
+== interface-non-struct-refused
+: Only structs and `Ref[Struct]` satisfy an interface
+type Valuer interface { val() i64 }
+enum E { A(i64), B }
+func (e E) val() i64 {
+    match e {
+        A(x) => { return x }
+        B => { return 0 }
+    }
+}
+func main() i64 {
+    var v Valuer = E.A(7)
+    return v.val()
+}
+> refused E209_MISSING_METHOD "only structs and Ref[Struct] satisfy interfaces"
+
+== interface-duplicate-t-and-ref-method
+: A type cannot declare the same method on both `T` and `Ref[T]`
+type C struct { n i64 }
+func (c C) get() i64 { return c.n }
+func (c Ref[C]) get() i64 { return wrap_add(c.n, 1) }
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "duplicate method"
+
 == ref-shares
 : Perceus-RC heap-allocated struct pointers
 type C struct { v i64 }

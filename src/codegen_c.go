@@ -850,6 +850,7 @@ type cgen struct {
 	usePre         bool
 	inEnsures      bool
 	traceActive    bool
+	curStmtSpan    Span
 	err            error
 	stmtPre        bytes.Buffer
 	stmtTemps      []rcTemp
@@ -2147,7 +2148,9 @@ func (g *cgen) emitIfaceImpl(out *bytes.Buffer, id *InterfaceDecl, sd *StructDec
 		entries = append(entries, tname)
 	}
 	fmt.Fprintf(out, "static const AionVTable_%s aion_vt_%s_%s = { %s };\n", id.Name, id.Name, sd.Name, strings.Join(entries, ", "))
-	fmt.Fprintf(out, "static inline AionIface_%s aion_iface_%s_from_%s(AionStruct_%s v) { return (AionIface_%s){ (void*)aion_ref_%s_new(v), &aion_vt_%s_%s }; }\n", id.Name, id.Name, sd.Name, sd.Name, id.Name, sd.Name, id.Name, sd.Name)
+	if mfn, _ := ifaceNeedsRef(g.funcs, sd.Name, id); mfn == nil {
+		fmt.Fprintf(out, "static inline AionIface_%s aion_iface_%s_from_%s(AionStruct_%s v) { return (AionIface_%s){ (void*)aion_ref_%s_new(v), &aion_vt_%s_%s }; }\n", id.Name, id.Name, sd.Name, sd.Name, id.Name, sd.Name, id.Name, sd.Name)
+	}
 	fmt.Fprintf(out, "static inline AionIface_%s aion_iface_%s_from_Ref_%s(AionStruct_%s* p) { aion_ref_%s_inc(p); return (AionIface_%s){ (void*)p, &aion_vt_%s_%s }; }\n\n", id.Name, id.Name, sd.Name, sd.Name, sd.Name, id.Name, id.Name, sd.Name)
 }
 
@@ -2439,7 +2442,14 @@ func cType(ty string) string {
 
 func (g *cgen) fail(sp Span, format string, a ...any) {
 	if g.err == nil {
-		g.err = fmt.Errorf("%d:%d: codegen: %s", sp.Line, sp.Col, fmt.Sprintf(format, a...))
+		if sp.Line == 0 && g.curStmtSpan.Line > 0 {
+			sp = g.curStmtSpan
+		}
+		msg := fmt.Sprintf(format, a...)
+		if g.fn != nil && g.fn.File != "" && g.fn.File != g.mainPath {
+			msg = fmt.Sprintf("%s: %s", g.fn.File, msg)
+		}
+		g.err = fmt.Errorf("%d:%d: codegen: %s", sp.Line, sp.Col, msg)
 	}
 }
 
@@ -2865,6 +2875,8 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 }
 
 func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
+	prevSpan := g.curStmtSpan
+	defer func() { g.curStmtSpan = prevSpan }()
 	if scoped {
 		g.push()
 	}
@@ -2878,6 +2890,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			continue
 		}
 		if sp := st.stmtSpan(); sp.Line > 0 {
+			g.curStmtSpan = sp
 			if g.fn != nil {
 				g.emitLineDirective(buf, g.fn.File, sp.Line)
 			}
@@ -3855,9 +3868,17 @@ func (g *cgen) coerce(c, t, want string) string {
 			return fmt.Sprintf("((AionIface_%s){0})", iname)
 		case strings.HasPrefix(t, "struct:"):
 			sn := strings.TrimPrefix(t, "struct:")
+			if mfn, mname := ifaceNeedsRef(g.funcs, sn, g.ifaces[iname]); mfn != nil {
+				g.fail(Span{}, "type %q does not implement interface %q: method %q requires Ref[%s]", sn, iname, mname, sn)
+				return "0"
+			}
 			return g.hoistTemp(fmt.Sprintf("aion_iface_%s_from_%s(%s)", iname, sn, c), want)
 		case strings.HasPrefix(t, "structptr:"):
 			sn := strings.TrimPrefix(t, "structptr:")
+			if mfn, mname := ifaceNeedsRef(g.funcs, sn, g.ifaces[iname]); mfn != nil {
+				g.fail(Span{}, "type %q does not implement interface %q: method %q requires Ref[%s]", sn, iname, mname, sn)
+				return "0"
+			}
 			return g.hoistTemp(fmt.Sprintf("aion_iface_%s_from_%s(*%s)", iname, sn, c), want)
 		case strings.HasPrefix(t, "ref:"):
 			sn := strings.TrimPrefix(t, "ref:")
