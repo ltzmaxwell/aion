@@ -25,6 +25,7 @@ for ((idx=0; idx<${#EXTRA_FLAGS[@]}; idx++)); do
             ;;
     esac
 done
+[ "$EXPECTED_BACKEND" = both ] && EXPECTED_BACKEND="silicon+carbon"
 
 if [ ! -x "$AIONC" ]; then
     echo "error: $AIONC not found (run \`make build\` first)" >&2

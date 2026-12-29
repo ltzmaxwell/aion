@@ -344,5 +344,36 @@ func bad_closure() i64
 		if bDiag == nil || (bInfo != nil && bInfo.Verdict == "verified") {
 			t.Fatalf("expected live Silicon to reject broken recursive-struct invariant after by-ref closure write, got info=%+v\n--- VPR ---\n%s", bInfo, vpr)
 		}
+		if !strings.Contains(bDiag.Error(), "Postcondition of bad_closure might not hold") {
+			t.Fatalf("expected Postcondition failure on bad_closure, got: %v", bDiag)
+		}
+
+		// Positive counterpart: when the closure preserves `n.val >= 0` and restores it,
+		// Silicon verifies `good_closure` cleanly.
+		goodSrc := `package rec_inv_clos_good
+
+type Node struct {
+	val i64
+	kids []Node
+} invariant (n) n.val >= 0
+
+func good_closure() i64
+	ensures result >= 0
+{
+	var n Node = Node{val: 1, kids: make([]Node, 0)}
+	f := func() {
+		n.val = 2
+	}
+	f()
+	if n.val < 0 {
+		return 0
+	}
+	return n.val
+}
+`
+		gInfo, gDiag, gvpr := runLiveSiliconSrc(t, "rec_inv_clos_good.ao", goodSrc)
+		if gDiag != nil || gInfo == nil || gInfo.Verdict != "verified" {
+			t.Fatalf("expected live Silicon to verify valid recursive-struct closure, got diag=%v info=%+v\n--- VPR ---\n%s", gDiag, gInfo, gvpr)
+		}
 	}
 }
