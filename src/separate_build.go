@@ -103,7 +103,7 @@ func canSeparateBuild(f *File, cc string, storeRoot string) bool {
 
 // reachableFrom computes the transitive set of reachable functions starting from seeds,
 // scoped to the functions, structs, and interfaces present on g.
-func (g *cgen) reachableFrom(seeds []string, includeStructRules bool) map[string]bool {
+func (g *cgen) reachableFrom(seeds []string, includeStructRules bool, stdOnly bool) map[string]bool {
 	reach := map[string]bool{}
 	var visit func(name string)
 	visit = func(name string) {
@@ -120,6 +120,9 @@ func (g *cgen) reachableFrom(seeds []string, includeStructRules bool) map[string
 			} else if dot := strings.IndexByte(c.Callee, '.'); dot > 0 {
 				suffix := c.Callee[dot:]
 				for fname, cand := range g.funcs {
+					if stdOnly && stdPkgKey(cand.File) == "" && cand.Pkg != preludeOriginPkg {
+						continue
+					}
 					if cand.Recv != nil && strings.HasSuffix(fname, suffix) {
 						visit(fname)
 					}
@@ -936,11 +939,11 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 	for _, pk := range pkgKeys {
 		fns := stdPkgFns[pk]
 		sort.Strings(fns)
-		tuReach := stdPlanG.reachableFrom(fns, true)
+		tuReach := stdPlanG.reachableFrom(fns, true, true)
 		safe := true
 		for rname := range tuReach {
 			rfn := planG.funcs[rname]
-			if rfn == nil || (!rfn.Imported && rfn.ExternABI == "") {
+			if rfn == nil || (stdPkgKey(rfn.File) == "" && rfn.Pkg != preludeOriginPkg && rfn.ExternABI == "") {
 				safe = false
 				break
 			}
