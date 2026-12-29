@@ -232,3 +232,128 @@ func test_go_bufio_transient_err_empty_reads_and_writer_err() {
     _ = rd_small.ReadByte()
     assert(rd_small.Buffered() == 19, "NewReaderSize(8) normalized to 4096 and read all 20 bytes")
 }
+
+type data_and_err_reader struct {
+    step i64
+    payload str
+}
+
+func (r mut data_and_err_reader) Read(max_bytes i64) io.ReadResult {
+    r.step = r.step + 1
+    if r.step == 1 {
+        return io.ReadResult{Data: str_to_bytes(r.payload), Err: errors.Invalid("disk full")}
+    }
+    return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+}
+
+type full_disk_writer struct {
+    n i64
+}
+
+func (w mut full_disk_writer) Write(data []u8) io.WriteResult {
+    return io.WriteResult{N: 2, Err: errors.Invalid("disk full")}
+}
+
+type split_utf8_err_reader struct {
+    step i64
+}
+
+func (r mut split_utf8_err_reader) Read(max_bytes i64) io.ReadResult {
+    r.step = r.step + 1
+    if r.step == 1 { return io.ReadResult{Data: []u8{u8('a'), u8(0xC2)}, Err: errors.OK()} }
+    if r.step == 2 { return io.ReadResult{Data: make([]u8, 0), Err: errors.Timeout("mid-rune")} }
+    if r.step == 3 { return io.ReadResult{Data: []u8{u8(0x85), u8('b')}, Err: errors.OK()} }
+    return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+}
+
+func test_go_bufio_data_with_err_and_mid_rune_err() {
+    // 1. Read: delivers data, then reports non-EOF error (never silently lost as EOF)
+    var br1 = NewReader(new(data_and_err_reader{step: 0, payload: "ab"}))
+    r1 := br1.Read(1)
+    assert(bytes_to_str(r1.Data) == "a" && !errors.IsErr(r1.Err), "Read 1st byte")
+    r2 := br1.Read(1)
+    assert(bytes_to_str(r2.Data) == "b" && !errors.IsErr(r2.Err), "Read 2nd byte")
+    r3 := br1.Read(1)
+    assert(len(r3.Data) == 0 && errors.IsCode(r3.Err, errors.ERR_INVALID), "Read delivers stored err")
+
+    // 2. ReadByte: delivers bytes, then reports error
+    var br2 = NewReader(new(data_and_err_reader{step: 0, payload: "x"}))
+    match br2.ReadByte() {
+        Ok(b) => { assert(b == u8('x'), "ReadByte x") }
+        Err(_) => { assert(false, "ReadByte x err") }
+    }
+    match br2.ReadByte() {
+        Ok(_) => { assert(false, "ReadByte should report stored err") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "ReadByte stored err") }
+    }
+
+    // 3. Peek beyond available bytes reports error
+    var br3 = NewReader(new(data_and_err_reader{step: 0, payload: "xy"}))
+    match br3.Peek(5) {
+        Ok(_) => { assert(false, "Peek(5) should fail with stored err") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "Peek(5) stored err") }
+    }
+
+    // 4. ReadString with TeeReader (data + non-EOF error in same Read)
+    tee := io.NewTeeReader(io.NewStringReader("a\nb\n"), new(full_disk_writer{n: 0}))
+    var br4 = NewReader(tee)
+    match br4.ReadString(u8('\n')) {
+        Ok(s) => { assert(s == "a\n", "TeeReader line 1") }
+        Err(_) => { assert(false, "TeeReader line 1 err") }
+    }
+    match br4.ReadString(u8('\n')) {
+        Ok(_) => { assert(false, "TeeReader line 2 must report disk full") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "TeeReader line 2 disk full") }
+    }
+
+    // 5. ReadString with LimitReader at limit boundary (data + error, next read would be EOF)
+    lim := io.NewLimitReader(new(data_and_err_reader{step: 0, payload: "a\n"}), 2)
+    var br5 = NewReader(lim)
+    match br5.ReadString(u8('\n')) {
+        Ok(s) => { assert(s == "a\n", "LimitReader line 1") }
+        Err(_) => { assert(false, "LimitReader line 1 err") }
+    }
+    match br5.ReadString(u8('\n')) {
+        Ok(_) => { assert(false, "LimitReader must report error after limit") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "LimitReader stored err") }
+    }
+
+    // 6. Scanner in all three modes reports error arriving with data
+    var sc_l = NewScanner(new(data_and_err_reader{step: 0, payload: "hi\n"}))
+    assert(sc_l.Scan() && sc_l.Text() == "hi", "SCAN_LINES token")
+    assert(!sc_l.Scan(), "SCAN_LINES stops on err")
+    match sc_l.ScanErr() {
+        Ok(_) => { assert(false, "SCAN_LINES must report err") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "SCAN_LINES err") }
+    }
+
+    var sc_w = NewScanner(new(data_and_err_reader{step: 0, payload: "hi"}))
+    sc_w.SetMode(SCAN_WORDS)
+    assert(sc_w.Scan() && sc_w.Text() == "hi", "SCAN_WORDS token")
+    assert(!sc_w.Scan(), "SCAN_WORDS stops on err")
+    match sc_w.ScanErr() {
+        Ok(_) => { assert(false, "SCAN_WORDS must report err") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "SCAN_WORDS err") }
+    }
+
+    var sc_b = NewScanner(new(data_and_err_reader{step: 0, payload: "z"}))
+    sc_b.SetMode(SCAN_BYTES)
+    assert(sc_b.Scan() && sc_b.Text() == "z", "SCAN_BYTES token")
+    assert(!sc_b.Scan(), "SCAN_BYTES stops on err")
+    match sc_b.ScanErr() {
+        Ok(_) => { assert(false, "SCAN_BYTES must report err") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "SCAN_BYTES err") }
+    }
+
+    // 7. SCAN_WORDS error falling inside a multi-byte UTF-8 sequence is never dropped
+    var sc_mid = NewScanner(new(split_utf8_err_reader{step: 0}))
+    sc_mid.SetMode(SCAN_WORDS)
+    assert(sc_mid.Scan(), "mid-rune first token")
+    got_b := sc_mid.TokenBytes()
+    assert(len(got_b) == 2 && got_b[0] == u8('a') && got_b[1] == u8(0xC2), "mid-rune token bytes")
+    assert(!sc_mid.Scan(), "mid-rune scan ends on timeout")
+    match sc_mid.ScanErr() {
+        Ok(_) => { assert(false, "mid-rune must report timeout") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_TIMEOUT), "mid-rune timeout err") }
+    }
+}

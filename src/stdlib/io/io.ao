@@ -243,16 +243,19 @@ func copy_counted(dst Writer, src Reader) (i64, errors.Error) {
         if len(res.Data) > 0 {
             empty_reads = 0
             wr := dst.Write(res.Data)
-            if wr.N < 0 || wr.N > len(res.Data) {
-                return written, errors.Invalid("invalid write result")
-            }
-            if wr.N > 0 && written <= 9223372036854775807 - wr.N {
-                written = written + wr.N
-            } else if wr.N > 0 {
-                written = 9223372036854775807
+            var valid_n bool = wr.N >= 0 && wr.N <= len(res.Data)
+            if valid_n && wr.N > 0 {
+                if written <= 9223372036854775807 - wr.N {
+                    written = written + wr.N
+                } else {
+                    written = 9223372036854775807
+                }
             }
             if errors.IsErr(wr.Err) {
                 return written, wr.Err
+            }
+            if !valid_n {
+                return written, errors.Invalid("invalid write result")
             }
             if wr.N != len(res.Data) {
                 return written, errors.ShortWrite()

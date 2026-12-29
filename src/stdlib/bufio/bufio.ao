@@ -134,15 +134,20 @@ func (b mut BufReader) fill() Result[Unit, errors.Error] {
             push(mut b.buf, res.Data[i])
             i++
         }
+        if len(res.Data) > 0 {
+            if errors.IsEOF(res.Err) {
+                b.eof = true
+            } else if errors.IsErr(res.Err) {
+                b.last_err = res.Err
+            }
+            return Result[Unit, errors.Error].Ok(Unit{})
+        }
         if errors.IsEOF(res.Err) {
             b.eof = true
             return Result[Unit, errors.Error].Err(errors.EOF())
         }
         if errors.IsErr(res.Err) {
             return Result[Unit, errors.Error].Err(res.Err)
-        }
-        if len(res.Data) > 0 {
-            return Result[Unit, errors.Error].Ok(Unit{})
         }
         tries++
     }
@@ -459,13 +464,23 @@ func (rd mut BufReader) read_non_ascii_rune(b0 u8) ([]u8, i64) {
                 if len(p) == 1 && p[0] >= u8(0x80) && p[0] <= u8(0xBF) {
                     match rd.ReadByte() {
                         Ok(nb) => { push(mut bs, nb) }
-                        Err(_) => { break }
+                        Err(e) => {
+                            if !errors.IsEOF(e) {
+                                rd.last_err = e
+                            }
+                            break
+                        }
                     }
                 } else {
                     break
                 }
             }
-            Err(_) => { break }
+            Err(e) => {
+                if !errors.IsEOF(e) {
+                    rd.last_err = e
+                }
+                break
+            }
         }
         k++
     }

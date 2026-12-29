@@ -164,6 +164,7 @@ The same holds for an index: in `xs[i] += f()`, Aion reads `i` before the call, 
 | `strconv.Atoi` / `ParseInt` / `ParseFloat` overflow | returns clamped `MaxInt64`/`MinInt64`/`+Inf` with `ErrRange` | returns `(0, false)` / `(0.0, false)` |
 | `encoding/json` nesting limit and invalid UTF-8 | max depth `10000`; invalid UTF-8 replaced by U+FFFD | max depth `128`; invalid UTF-8 bytes preserved in strings |
 | `io.CopyN(dst, src, 10)` on 3-byte `src` | returns `(3, io.EOF)` (count and error together) | returns `Err(EOF)` (partial byte count is not in the error) |
+| `io.ReadAll` / `io.Copy` / `io.CopyN` on repeated `(0, OK)` reads | retries indefinitely with no count limit | returns `Err(ERR_INVALID)` after 100 consecutive empty reads without data or error |
 | `bufio.Reader.ReadString` / `ReadBytes` at EOF or non-EOF error | returns `(partial, err)` together (both at EOF and on non-EOF error) | at EOF returns `Ok(partial)` then `Err(EOF)`; on non-EOF error restores partial bytes to buffer and returns only `Err(err)` |
 | `bufio.Reader.Peek` edge cases | past EOF: `(partial, io.EOF)`; `Peek(-1)`: `ErrNegativeCount`; `n > buf`: `ErrBufferFull` | past EOF: `Err(EOF)` without partial bytes; `Peek(-1)`: `Ok([])`; `n > buf`: grows buffer |
 | `bufio.NewReaderSize` / `NewWriterSize` small buffer & flush timing | reader size `< 16` becomes `16`; writer keeps `8` (10-byte write flushes); 16-byte write into 16-byte writer stays buffered | both normalize size `< 16` to `4096`; writer flushes immediately when buffer becomes full (`Buffered() == 0`) |

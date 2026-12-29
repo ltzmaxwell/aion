@@ -297,16 +297,20 @@ func (r *errAfterReader) Read(p []byte) (int, error) {
 	return 0, r.err
 }
 
-// TestGoPortInventoryCoversAllGoTests verifies every Test* function in all 31
-// Go 1.26.5 test files cited in docs/GO_PORT_LEDGER.md is listed in docs/GO_PORT_TESTS_INVENTORY.md.
+// TestGoPortInventoryCoversAllGoTests verifies docs/GO_PORT_TESTS_INVENTORY.md
+// integrity on every Go version (format, 620 rows across 33 files, concrete
+// reasons, and adapted rows referencing real exports called in go_port_test.ao),
+// and cross-checks GOROOT/src when running on Go 1.26.5 (or AION_CHECK_GOROOT=1).
 func TestGoPortInventoryCoversAllGoTests(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile("../docs/GO_PORT_TESTS_INVENTORY.md")
+	// Load ledger exports per package so adapted rows are verified against real calls.
+	ledgerRaw, err := os.ReadFile("../docs/GO_PORT_LEDGER.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	listed := map[string]bool{}
-	for _, line := range strings.Split(string(raw), "\n") {
+	reTick := regexp.MustCompile("`([A-Za-z0-9_]+)`")
+	ledgerExports := map[string]map[string]bool{}
+	for _, line := range strings.Split(string(ledgerRaw), "\n") {
 		if !strings.HasPrefix(line, "| `std/") {
 			continue
 		}
@@ -314,9 +318,61 @@ func TestGoPortInventoryCoversAllGoTests(t *testing.T) {
 		if len(cols) < 6 {
 			continue
 		}
+		pkg := strings.Trim(strings.TrimSpace(cols[1]), "`")
+		m := map[string]bool{}
+		for _, sm := range reTick.FindAllStringSubmatch(cols[3], -1) {
+			m[sm[1]] = true
+		}
+		ledgerExports[pkg] = m
+	}
+
+	raw, err := os.ReadFile("../docs/GO_PORT_TESTS_INVENTORY.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]bool{}
+	filesSeen := map[string]bool{}
+	totalRows := 0
+	for _, line := range strings.Split(string(raw), "\n") {
+		if !strings.HasPrefix(line, "| `std/") {
+			continue
+		}
+		cols := strings.Split(line, "|")
+		if len(cols) < 6 {
+			t.Fatalf("malformed inventory row: %s", line)
+		}
+		pkg := strings.Trim(strings.TrimSpace(cols[1]), "`")
 		goFile := strings.Trim(strings.TrimSpace(cols[2]), "`")
 		fn := strings.Trim(strings.TrimSpace(cols[3]), "`")
-		listed[goFile+":"+fn] = true
+		status := strings.Trim(strings.TrimSpace(cols[4]), "`")
+		reason := strings.TrimSpace(cols[5])
+		key := goFile + ":" + fn
+		if listed[key] {
+			t.Errorf("duplicate inventory entry: %s", key)
+		}
+		listed[key] = true
+		filesSeen[goFile] = true
+		totalRows++
+		if status != "adapted" && status != "deferred" && status != "skipped" {
+			t.Errorf("invalid status %q for %s", status, key)
+		}
+		if reason == "" || strings.Contains(reason, "Phase 3 missing API or Go-internal helper test") {
+			t.Errorf("vague or empty reason for %s: %q", key, reason)
+		}
+		if status == "adapted" {
+			exports := ledgerExports[pkg]
+			refs := reTick.FindAllStringSubmatch(reason, -1)
+			matched := false
+			for _, r := range refs {
+				if exports[r[1]] {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				t.Errorf("adapted row %s (%s) must name at least one called export from docs/GO_PORT_LEDGER.md, got reason: %q", key, pkg, reason)
+			}
+		}
 	}
 	goFiles := []string{
 		"strings/strings_test.go",
@@ -328,7 +384,7 @@ func TestGoPortInventoryCoversAllGoTests(t *testing.T) {
 		"sort/sort_test.go", "sort/search_test.go",
 		"slices/slices_test.go", "slices/sort_test.go",
 		"maps/maps_test.go",
-		"bytes/bytes_test.go", "bytes/buffer_test.go",
+		"bytes/bytes_test.go", "bytes/buffer_test.go", "bytes/compare_test.go",
 		"encoding/base64/base64_test.go",
 		"encoding/hex/hex_test.go",
 		"net/url/url_test.go",
@@ -338,8 +394,20 @@ func TestGoPortInventoryCoversAllGoTests(t *testing.T) {
 		"regexp/all_test.go", "regexp/find_test.go",
 		"encoding/json/scanner_test.go", "encoding/json/decode_test.go",
 	}
+	if totalRows != 620 {
+		t.Errorf("expected 620 inventory rows across 33 Go 1.26.5 files, got %d", totalRows)
+	}
+	for _, gf := range goFiles {
+		if !filesSeen["src/"+gf] {
+			t.Errorf("expected Go file src/%s in docs/GO_PORT_TESTS_INVENTORY.md", gf)
+		}
+	}
+	if runtime.Version() != "go1.26.5" && os.Getenv("AION_CHECK_GOROOT") != "1" {
+		return
+	}
 	reTest := regexp.MustCompile(`(?m)^func (Test[A-Za-z0-9_]+)\(`)
 	missing := 0
+	found := map[string]bool{}
 	for _, gf := range goFiles {
 		b, rerr := os.ReadFile(filepath.Join(runtime.GOROOT(), "src", filepath.FromSlash(gf)))
 		if rerr != nil {
@@ -347,12 +415,18 @@ func TestGoPortInventoryCoversAllGoTests(t *testing.T) {
 		}
 		for _, m := range reTest.FindAllStringSubmatch(string(b), -1) {
 			key := "src/" + gf + ":" + m[1]
+			found[key] = true
 			if !listed[key] {
 				if missing < 10 {
 					t.Errorf("unlisted Go test in docs/GO_PORT_TESTS_INVENTORY.md: %s", key)
 				}
 				missing++
 			}
+		}
+	}
+	for key := range listed {
+		if !found[key] {
+			t.Errorf("extra test in docs/GO_PORT_TESTS_INVENTORY.md not in Go 1.26.5: %s", key)
 		}
 	}
 	if missing > 0 {

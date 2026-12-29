@@ -232,4 +232,10 @@ func test_go_io_empty_reads_tee_err_multi_err_and_bad_writer() {
         Ok(_) => { assert(false, "CopyReadErrWriteErr should fail") }
         Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "CopyReadErrWriteErr prefers write err") }
     }
+
+    // Writer returning out-of-range N together with wr.Err preserves wr.Err (matching Go io.Copy)
+    match Copy(new(broken_writer{n: -1, err: errors.Closed()}), NewStringReader("abc")) {
+        Ok(_) => { assert(false, "Copy should fail with writer err") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_CLOSED), "Copy preserves wr.Err over invalid N") }
+    }
 }
