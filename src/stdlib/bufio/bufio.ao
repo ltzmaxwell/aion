@@ -111,18 +111,12 @@ func (b mut BufReader) compact() {
 const max_empty_reads = 100
 
 func (b mut BufReader) fill() Result[Unit, errors.Error] {
-    if b.eof {
-        return Result[Unit, errors.Error].Err(errors.EOF())
-    }
     if errors.IsErr(b.last_err) {
         err := b.last_err
         b.last_err = errors.OK()
         return Result[Unit, errors.Error].Err(err)
     }
-    if b.r > 0 && b.r >= len(b.buf) {
-        b.buf = make([]u8, 0)
-        b.r = 0
-    }
+    b.compact()
     rd := b.rd
     var tries i64 = 0
     for tries < max_empty_reads
@@ -136,14 +130,13 @@ func (b mut BufReader) fill() Result[Unit, errors.Error] {
         }
         if len(res.Data) > 0 {
             if errors.IsEOF(res.Err) {
-                b.eof = true
+                b.last_err = errors.EOF()
             } else if errors.IsErr(res.Err) {
                 b.last_err = res.Err
             }
             return Result[Unit, errors.Error].Ok(Unit{})
         }
         if errors.IsEOF(res.Err) {
-            b.eof = true
             return Result[Unit, errors.Error].Err(errors.EOF())
         }
         if errors.IsErr(res.Err) {
@@ -353,18 +346,22 @@ func (w mut BufWriter) Flush() Result[Unit, errors.Error] {
     if len(w.buf) == 0 {
         return Result[Unit, errors.Error].Ok(Unit{})
     }
+    var orig_len i64 = len(w.buf)
     dst := w.wr
     res := dst.Write(w.buf)
+    if res.N > 0 && res.N < orig_len {
+        w.buf = bytes.SliceRange(w.buf, res.N, orig_len)
+    } else if res.N >= orig_len {
+        w.buf = make([]u8, 0)
+    }
     if errors.IsErr(res.Err) {
         w.err = res.Err
         return Result[Unit, errors.Error].Err(res.Err)
     }
-    if res.N < len(w.buf) {
-        w.buf = bytes.SliceRange(w.buf, res.N, len(w.buf))
+    if res.N < orig_len {
         w.err = errors.ShortWrite()
         return Result[Unit, errors.Error].Err(w.err)
     }
-    w.buf = make([]u8, 0)
     return Result[Unit, errors.Error].Ok(Unit{})
 }
 

@@ -1,6 +1,6 @@
 # Go 1.26.5 Phase 2 Test Inventory
 
-Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `docs/GO_PORT_LEDGER.md` (620 `Test*` functions total: 209 adapted, 316 deferred to Phase 3, 95 skipped by `SPEC.md` / `docs/DIFFERENCES_FROM_GO.md` / Go-only internals). Verified by `TestGoPortInventoryCoversAllGoTests` in `src/go_port_ledger_test.go`.
+Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `docs/GO_PORT_LEDGER.md` (620 `Test*` functions total: 211 adapted, 312 deferred to Phase 3, 97 skipped by `SPEC.md` / `docs/DIFFERENCES_FROM_GO.md` / Go-only internals). Verified by `TestGoPortInventoryCoversAllGoTests` in `src/go_port_ledger_test.go`.
 
 | Package | Go 1.26.5 file | Go test | Status | Reason |
 | :--- | :--- | :--- | :--- | :--- |
@@ -63,17 +63,17 @@ Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `do
 | `std/strconv` | `src/internal/strconv/itoa_test.go` | `TestItoa` | `adapted` | core vectors ported via `Itoa`, `FormatInt` in go_port_test.ao |
 | `std/strconv` | `src/internal/strconv/itoa_test.go` | `TestUitoa` | `adapted` | core vectors ported via `FormatUint` in go_port_test.ao |
 | `std/strconv` | `src/internal/strconv/itoa_test.go` | `TestFormatUintVarlen` | `deferred` | missing Go strconv API or bit-size table: FormatUintVarlen (Phase 3) |
-| `std/strconv` | `src/internal/strconv/atof_test.go` | `TestParseFloatPrefix` | `deferred` | missing Go strconv API or bit-size table: ParseFloatPrefix (Phase 3) |
+| `std/strconv` | `src/internal/strconv/atof_test.go` | `TestParseFloatPrefix` | `deferred` | ParseFloat prefix/syntax edge-case table deferred to Phase 3 (TestParseFloatPrefix) |
 | `std/strconv` | `src/internal/strconv/atof_test.go` | `TestAtof` | `adapted` | core vectors ported via `ParseFloat` (overflow difference in docs/DIFFERENCES_FROM_GO.md) |
 | `std/strconv` | `src/internal/strconv/atof_test.go` | `TestAtofSlow` | `deferred` | randomized/bulk float accuracy sweep deferred to Phase 3 (TestAtofSlow) |
 | `std/strconv` | `src/internal/strconv/atof_test.go` | `TestAtofRandom` | `deferred` | randomized/bulk float accuracy sweep deferred to Phase 3 (TestAtofRandom) |
 | `std/strconv` | `src/internal/strconv/atof_test.go` | `TestRoundTrip` | `adapted` | core roundtrip checks ported via `ParseFloat`, `FormatFloat` in go_port_test.ao |
-| `std/strconv` | `src/internal/strconv/atof_test.go` | `TestRoundTrip32` | `deferred` | missing Go strconv API or bit-size table: RoundTrip32 (Phase 3) |
-| `std/strconv` | `src/internal/strconv/atof_test.go` | `TestParseFloatIncorrectBitSize` | `deferred` | missing Go strconv API or bit-size table: ParseFloatIncorrectBitSize (Phase 3) |
+| `std/strconv` | `src/internal/strconv/atof_test.go` | `TestRoundTrip32` | `deferred` | float32 ParseFloat/FormatFloat roundtrip sweep deferred to Phase 3 (TestRoundTrip32) |
+| `std/strconv` | `src/internal/strconv/atof_test.go` | `TestParseFloatIncorrectBitSize` | `deferred` | ParseFloat invalid bitSize error table deferred to Phase 3 (TestParseFloatIncorrectBitSize) |
 | `std/strconv` | `src/internal/strconv/ftoa_test.go` | `TestFtoa` | `adapted` | core vectors ported via `FormatFloat` in go_port_test.ao |
 | `std/strconv` | `src/internal/strconv/ftoa_test.go` | `TestFtoaPowersOfTwo` | `adapted` | core powers-of-two checks ported via `FormatFloat` in go_port_test.ao |
 | `std/strconv` | `src/internal/strconv/ftoa_test.go` | `TestFtoaRandom` | `deferred` | randomized/bulk float accuracy sweep deferred to Phase 3 (TestFtoaRandom) |
-| `std/strconv` | `src/internal/strconv/ftoa_test.go` | `TestFormatFloatInvalidBitSize` | `deferred` | missing Go strconv API or bit-size table: FormatFloatInvalidBitSize (Phase 3) |
+| `std/strconv` | `src/internal/strconv/ftoa_test.go` | `TestFormatFloatInvalidBitSize` | `deferred` | FormatFloat invalid bitSize error table deferred to Phase 3 (TestFormatFloatInvalidBitSize) |
 | `std/strconv` | `src/strconv/quote_test.go` | `TestIsPrint` | `deferred` | missing Go strconv API or bit-size table: IsPrint (Phase 3) |
 | `std/strconv` | `src/strconv/quote_test.go` | `TestIsGraphic` | `deferred` | missing Go strconv API or bit-size table: IsGraphic (Phase 3) |
 | `std/strconv` | `src/strconv/quote_test.go` | `TestQuote` | `adapted` | core vectors ported via `Quote` in go_port_test.ao |
@@ -84,7 +84,7 @@ Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `do
 | `std/strconv` | `src/strconv/quote_test.go` | `TestQuoteRuneToGraphic` | `deferred` | missing Go strconv API or bit-size table: QuoteRuneToGraphic (Phase 3) |
 | `std/strconv` | `src/strconv/quote_test.go` | `TestCanBackquote` | `deferred` | missing Go strconv API or bit-size table: CanBackquote (Phase 3) |
 | `std/strconv` | `src/strconv/quote_test.go` | `TestUnquote` | `adapted` | core vectors ported via `Unquote` in go_port_test.ao |
-| `std/strconv` | `src/strconv/quote_test.go` | `TestUnquoteInvalidUTF8` | `deferred` | missing Go strconv API or bit-size table: UnquoteInvalidUTF8 (Phase 3) |
+| `std/strconv` | `src/strconv/quote_test.go` | `TestUnquoteInvalidUTF8` | `deferred` | Unquote invalid-UTF-8 edge cases deferred to Phase 3 (TestUnquoteInvalidUTF8) |
 | `std/utf8` | `src/unicode/utf8/utf8_test.go` | `TestConstants` | `skipped` | Go-specific exported RuneSelf/MaxRune/UTFMax constant assertions |
 | `std/utf8` | `src/unicode/utf8/utf8_test.go` | `TestFullRune` | `adapted` | core vectors ported via `FullRune` in go_port_test.ao |
 | `std/utf8` | `src/unicode/utf8/utf8_test.go` | `TestEncodeRune` | `adapted` | core vectors ported via `EncodeRune` in go_port_test.ao |
@@ -237,8 +237,8 @@ Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `do
 | `std/bytes` | `src/bytes/bytes_test.go` | `TestIndexByteBig` | `deferred` | large/exhaustive bytes or Buffer stress test deferred to Phase 3 (TestIndexByteBig) |
 | `std/bytes` | `src/bytes/bytes_test.go` | `TestIndexByteSmall` | `deferred` | large/exhaustive bytes or Buffer stress test deferred to Phase 3 (TestIndexByteSmall) |
 | `std/bytes` | `src/bytes/bytes_test.go` | `TestIndexRune` | `deferred` | missing Go bytes/Buffer API: IndexRune (Phase 3) |
-| `std/bytes` | `src/bytes/bytes_test.go` | `TestCountByte` | `deferred` | missing Go bytes/Buffer API: CountByte (Phase 3) |
-| `std/bytes` | `src/bytes/bytes_test.go` | `TestCountByteNoMatch` | `deferred` | missing Go bytes/Buffer API: CountByteNoMatch (Phase 3) |
+| `std/bytes` | `src/bytes/bytes_test.go` | `TestCountByte` | `deferred` | bulk Count single-byte sweep deferred to Phase 3 (TestCountByte) |
+| `std/bytes` | `src/bytes/bytes_test.go` | `TestCountByteNoMatch` | `deferred` | bulk Count no-match sweep deferred to Phase 3 (TestCountByteNoMatch) |
 | `std/bytes` | `src/bytes/bytes_test.go` | `TestSplit` | `adapted` | core vectors ported via `Split` in go_port_test.ao |
 | `std/bytes` | `src/bytes/bytes_test.go` | `TestSplitAfter` | `deferred` | missing Go bytes/Buffer API: SplitAfter (Phase 3) |
 | `std/bytes` | `src/bytes/bytes_test.go` | `TestFields` | `deferred` | missing Go bytes/Buffer API: Fields (Phase 3) |
@@ -270,7 +270,7 @@ Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `do
 | `std/bytes` | `src/bytes/bytes_test.go` | `TestContainsFunc` | `deferred` | missing Go bytes/Buffer API: ContainsFunc (Phase 3) |
 | `std/bytes` | `src/bytes/bytes_test.go` | `TestClone` | `deferred` | missing Go bytes/Buffer API: Clone (Phase 3) |
 | `std/bytes` | `src/bytes/buffer_test.go` | `TestNewBuffer` | `deferred` | missing Go bytes/Buffer API: NewBuffer (Phase 3) |
-| `std/bytes` | `src/bytes/buffer_test.go` | `TestNewBufferShallow` | `deferred` | missing Go bytes/Buffer API: NewBufferShallow (Phase 3) |
+| `std/bytes` | `src/bytes/buffer_test.go` | `TestNewBufferShallow` | `deferred` | NewBuffer backing-slice aliasing test deferred to Phase 3 (TestNewBufferShallow) |
 | `std/bytes` | `src/bytes/buffer_test.go` | `TestNewBufferString` | `adapted` | core vectors ported via `NewBufferString`, `ToStr` in go_port_test.ao |
 | `std/bytes` | `src/bytes/buffer_test.go` | `TestBasicOperations` | `adapted` | core Buffer ops ported via `WriteString`, `WriteByte`, `Read`, `ReadByte`, `Reset`, `UnreadLen` |
 | `std/bytes` | `src/bytes/buffer_test.go` | `TestLargeStringWrites` | `deferred` | large/exhaustive bytes or Buffer stress test deferred to Phase 3 (TestLargeStringWrites) |
@@ -285,7 +285,7 @@ Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `do
 | `std/bytes` | `src/bytes/buffer_test.go` | `TestReadFromPanicReader` | `skipped` | SPEC §4.4: requires recover() to catch panic inside Reader |
 | `std/bytes` | `src/bytes/buffer_test.go` | `TestReadFromNegativeReader` | `deferred` | missing Go bytes/Buffer API: ReadFromNegativeReader (Phase 3) |
 | `std/bytes` | `src/bytes/buffer_test.go` | `TestWriteTo` | `deferred` | missing Go bytes/Buffer API: WriteTo (Phase 3) |
-| `std/bytes` | `src/bytes/buffer_test.go` | `TestWriteAppend` | `deferred` | missing Go bytes/Buffer API: WriteAppend (Phase 3) |
+| `std/bytes` | `src/bytes/buffer_test.go` | `TestWriteAppend` | `deferred` | Buffer multi-write append test deferred to Phase 3 (TestWriteAppend) |
 | `std/bytes` | `src/bytes/buffer_test.go` | `TestRuneIO` | `deferred` | missing Go bytes/Buffer API: RuneIO (Phase 3) |
 | `std/bytes` | `src/bytes/buffer_test.go` | `TestWriteInvalidRune` | `deferred` | missing Go bytes/Buffer API: WriteInvalidRune (Phase 3) |
 | `std/bytes` | `src/bytes/buffer_test.go` | `TestNext` | `deferred` | missing Go bytes/Buffer API: Next (Phase 3) |
@@ -294,7 +294,7 @@ Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `do
 | `std/bytes` | `src/bytes/buffer_test.go` | `TestPeek` | `deferred` | missing Go bytes/Buffer API: Peek (Phase 3) |
 | `std/bytes` | `src/bytes/buffer_test.go` | `TestGrow` | `deferred` | missing Go bytes/Buffer API: Grow (Phase 3) |
 | `std/bytes` | `src/bytes/buffer_test.go` | `TestGrowOverflow` | `skipped` | SPEC §4.4: requires recover() to assert ErrTooLarge panic |
-| `std/bytes` | `src/bytes/buffer_test.go` | `TestReadEmptyAtEOF` | `deferred` | missing Go bytes/Buffer API: ReadEmptyAtEOF (Phase 3) |
+| `std/bytes` | `src/bytes/buffer_test.go` | `TestReadEmptyAtEOF` | `deferred` | Buffer.Read(empty) at EOF edge case deferred to Phase 3 (TestReadEmptyAtEOF) |
 | `std/bytes` | `src/bytes/buffer_test.go` | `TestUnreadByte` | `deferred` | missing Go bytes/Buffer API: UnreadByte (Phase 3) |
 | `std/bytes` | `src/bytes/buffer_test.go` | `TestBufferGrowth` | `skipped` | Go Buffer internal allocation-growth heuristic test |
 | `std/bytes` | `src/bytes/compare_test.go` | `TestCompare` | `adapted` | core vectors ported via `Compare` in go_port_test.ao |
@@ -342,18 +342,18 @@ Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `do
 | `std/url` | `src/net/url/url_test.go` | `TestResolveReference` | `deferred` | missing Go net/url API or Values multi-map test: ResolveReference (Phase 3) |
 | `std/url` | `src/net/url/url_test.go` | `TestQueryValues` | `deferred` | missing Go net/url API or Values multi-map test: QueryValues (Phase 3) |
 | `std/url` | `src/net/url/url_test.go` | `TestParseQuery` | `adapted` | query parse vectors ported via `ParseQuery` (last-value-wins & error differences in docs/DIFFERENCES_FROM_GO.md) |
-| `std/url` | `src/net/url/url_test.go` | `TestParseQueryLimits` | `deferred` | missing Go net/url API or Values multi-map test: ParseQueryLimits (Phase 3) |
+| `std/url` | `src/net/url/url_test.go` | `TestParseQueryLimits` | `deferred` | ParseQuery large-input stress test deferred to Phase 3 (TestParseQueryLimits) |
 | `std/url` | `src/net/url/url_test.go` | `TestRequestURI` | `deferred` | missing Go net/url API or Values multi-map test: RequestURI (Phase 3) |
 | `std/url` | `src/net/url/url_test.go` | `TestParseFailure` | `adapted` | invalid URL checks ported via `Parse` in go_port_test.ao |
 | `std/url` | `src/net/url/url_test.go` | `TestParseErrors` | `adapted` | invalid URL error checks ported via `Parse` in go_port_test.ao |
-| `std/url` | `src/net/url/url_test.go` | `TestStarRequest` | `deferred` | missing Go net/url API or Values multi-map test: StarRequest (Phase 3) |
+| `std/url` | `src/net/url/url_test.go` | `TestStarRequest` | `deferred` | Parse("*") request-target edge case deferred to Phase 3 (TestStarRequest) |
 | `std/url` | `src/net/url/url_test.go` | `TestShouldEscape` | `skipped` | Go unexported shouldEscape internal helper test |
 | `std/url` | `src/net/url/url_test.go` | `TestURLErrorImplementsNetError` | `skipped` | Go net.Error interface assertion (Aion uses errors.Error) |
 | `std/url` | `src/net/url/url_test.go` | `TestURLHostnameAndPort` | `adapted` | host/port extraction ported via `Parse` in go_port_test.ao |
 | `std/url` | `src/net/url/url_test.go` | `TestJSON` | `skipped` | Go encoding/json.Marshaler reflection interface test |
 | `std/url` | `src/net/url/url_test.go` | `TestGob` | `skipped` | Go encoding/gob.GobEncoder interface test (refused in docs/GO_PORT.md) |
-| `std/url` | `src/net/url/url_test.go` | `TestNilUser` | `deferred` | missing Go net/url API or Values multi-map test: NilUser (Phase 3) |
-| `std/url` | `src/net/url/url_test.go` | `TestInvalidUserPassword` | `deferred` | missing Go net/url API or Values multi-map test: InvalidUserPassword (Phase 3) |
+| `std/url` | `src/net/url/url_test.go` | `TestNilUser` | `deferred` | URL.Userinfo nil-receiver formatting test deferred to Phase 3 (TestNilUser) |
+| `std/url` | `src/net/url/url_test.go` | `TestInvalidUserPassword` | `deferred` | URL.UserPassword edge-case test deferred to Phase 3 (TestInvalidUserPassword) |
 | `std/url` | `src/net/url/url_test.go` | `TestRejectControlCharacters` | `adapted` | control-char rejection ported via `Parse` in go_port_test.ao |
 | `std/url` | `src/net/url/url_test.go` | `TestJoinPath` | `deferred` | missing Go net/url API or Values multi-map test: JoinPath (Phase 3) |
 | `std/url` | `src/net/url/url_test.go` | `TestParseStrictIpv6` | `adapted` | IPv6 literal checks ported via `Parse` in go_port_test.ao |
@@ -419,25 +419,25 @@ Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `do
 | `std/math` | `src/math/all_test.go` | `TestYn` | `deferred` | missing Go math API or extended range table: Yn (Phase 3) |
 | `std/math` | `src/math/all_test.go` | `TestFMA` | `deferred` | missing Go math API or extended range table: FMA (Phase 3) |
 | `std/math` | `src/math/all_test.go` | `TestFMANegativeArgs` | `deferred` | missing Go math API or extended range table: FMANegativeArgs (Phase 3) |
-| `std/math` | `src/math/all_test.go` | `TestLargeCos` | `deferred` | missing Go math API or extended range table: LargeCos (Phase 3) |
-| `std/math` | `src/math/all_test.go` | `TestLargeSin` | `deferred` | missing Go math API or extended range table: LargeSin (Phase 3) |
+| `std/math` | `src/math/all_test.go` | `TestLargeCos` | `deferred` | huge-argument Cos range-reduction table deferred to Phase 3 (TestLargeCos) |
+| `std/math` | `src/math/all_test.go` | `TestLargeSin` | `deferred` | huge-argument Sin range-reduction table deferred to Phase 3 (TestLargeSin) |
 | `std/math` | `src/math/all_test.go` | `TestLargeSincos` | `deferred` | missing Go math API or extended range table: LargeSincos (Phase 3) |
-| `std/math` | `src/math/all_test.go` | `TestLargeTan` | `deferred` | missing Go math API or extended range table: LargeTan (Phase 3) |
+| `std/math` | `src/math/all_test.go` | `TestLargeTan` | `deferred` | huge-argument Tan range-reduction table deferred to Phase 3 (TestLargeTan) |
 | `std/math` | `src/math/all_test.go` | `TestTrigReduce` | `skipped` | Go unexported trigReduce internal helper test |
 | `std/math` | `src/math/all_test.go` | `TestFloatMinMax` | `adapted` | IEEE-754 min/max checks ported via `Min`, `Max` in go_port_test.ao |
 | `std/math` | `src/math/all_test.go` | `TestFloatMinima` | `skipped` | Go SmallestNonzeroFloat32/Float64 constant table test |
-| `std/math` | `src/math/all_test.go` | `TestFloat32Sqrt` | `deferred` | missing Go math API or extended range table: Float32Sqrt (Phase 3) |
+| `std/math` | `src/math/all_test.go` | `TestFloat32Sqrt` | `deferred` | float32 Sqrt table deferred to Phase 3 (TestFloat32Sqrt) |
 | `std/io` | `src/io/io_test.go` | `TestCopy` | `adapted` | core copy vectors ported via `Copy` in go_port_test.ao |
 | `std/io` | `src/io/io_test.go` | `TestCopyNegative` | `adapted` | negative-n checks ported via `CopyN` in go_port_test.ao |
 | `std/io` | `src/io/io_test.go` | `TestCopyBuffer` | `deferred` | missing Go io API (CopyBuffer/ReadAtLeast/MultiReader/SectionReader/OffsetWriter/NopCloser): CopyBuffer (Phase 3) |
 | `std/io` | `src/io/io_test.go` | `TestCopyBufferNil` | `deferred` | missing Go io API (CopyBuffer/ReadAtLeast/MultiReader/SectionReader/OffsetWriter/NopCloser): CopyBufferNil (Phase 3) |
-| `std/io` | `src/io/io_test.go` | `TestCopyReadFrom` | `deferred` | missing Go io API (CopyBuffer/ReadAtLeast/MultiReader/SectionReader/OffsetWriter/NopCloser): CopyReadFrom (Phase 3) |
-| `std/io` | `src/io/io_test.go` | `TestCopyWriteTo` | `deferred` | missing Go io API (CopyBuffer/ReadAtLeast/MultiReader/SectionReader/OffsetWriter/NopCloser): CopyWriteTo (Phase 3) |
-| `std/io` | `src/io/io_test.go` | `TestCopyPriority` | `deferred` | missing Go io API (CopyBuffer/ReadAtLeast/MultiReader/SectionReader/OffsetWriter/NopCloser): CopyPriority (Phase 3) |
+| `std/io` | `src/io/io_test.go` | `TestCopyReadFrom` | `deferred` | Go io.ReaderFrom fast-path optimization test deferred to Phase 3 (TestCopyReadFrom) |
+| `std/io` | `src/io/io_test.go` | `TestCopyWriteTo` | `deferred` | Go io.WriterTo fast-path optimization test deferred to Phase 3 (TestCopyWriteTo) |
+| `std/io` | `src/io/io_test.go` | `TestCopyPriority` | `deferred` | Go ReaderFrom/WriterTo dispatch-priority test deferred to Phase 3 (TestCopyPriority) |
 | `std/io` | `src/io/io_test.go` | `TestCopyReadErrWriteErr` | `adapted` | error-precedence & invalid-N checks ported via `Copy` in go_port_test.ao |
 | `std/io` | `src/io/io_test.go` | `TestCopyN` | `adapted` | core CopyN & wantedAndErrReader checks ported via `CopyN` in go_port_test.ao |
-| `std/io` | `src/io/io_test.go` | `TestCopyNReadFrom` | `deferred` | missing Go io API (CopyBuffer/ReadAtLeast/MultiReader/SectionReader/OffsetWriter/NopCloser): CopyNReadFrom (Phase 3) |
-| `std/io` | `src/io/io_test.go` | `TestCopyNWriteTo` | `deferred` | missing Go io API (CopyBuffer/ReadAtLeast/MultiReader/SectionReader/OffsetWriter/NopCloser): CopyNWriteTo (Phase 3) |
+| `std/io` | `src/io/io_test.go` | `TestCopyNReadFrom` | `deferred` | Go CopyN ReaderFrom optimization test deferred to Phase 3 (TestCopyNReadFrom) |
+| `std/io` | `src/io/io_test.go` | `TestCopyNWriteTo` | `deferred` | Go CopyN WriterTo optimization test deferred to Phase 3 (TestCopyNWriteTo) |
 | `std/io` | `src/io/io_test.go` | `TestCopyNEOF` | `adapted` | short-source EOF check ported via `CopyN` (partial-count difference in docs/DIFFERENCES_FROM_GO.md) |
 | `std/io` | `src/io/io_test.go` | `TestReadAtLeast` | `deferred` | missing Go io API (CopyBuffer/ReadAtLeast/MultiReader/SectionReader/OffsetWriter/NopCloser): ReadAtLeast (Phase 3) |
 | `std/io` | `src/io/io_test.go` | `TestReadAtLeastWithDataAndEOF` | `deferred` | missing Go io API (CopyBuffer/ReadAtLeast/MultiReader/SectionReader/OffsetWriter/NopCloser): ReadAtLeastWithDataAndEOF (Phase 3) |
@@ -447,7 +447,7 @@ Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `do
 | `std/io` | `src/io/io_test.go` | `TestSectionReader_Seek` | `deferred` | missing Go io API (CopyBuffer/ReadAtLeast/MultiReader/SectionReader/OffsetWriter/NopCloser): SectionReader_Seek (Phase 3) |
 | `std/io` | `src/io/io_test.go` | `TestSectionReader_Size` | `deferred` | missing Go io API (CopyBuffer/ReadAtLeast/MultiReader/SectionReader/OffsetWriter/NopCloser): SectionReader_Size (Phase 3) |
 | `std/io` | `src/io/io_test.go` | `TestSectionReader_Max` | `deferred` | missing Go io API (CopyBuffer/ReadAtLeast/MultiReader/SectionReader/OffsetWriter/NopCloser): SectionReader_Max (Phase 3) |
-| `std/io` | `src/io/io_test.go` | `TestCopyLargeWriter` | `deferred` | missing Go io API (CopyBuffer/ReadAtLeast/MultiReader/SectionReader/OffsetWriter/NopCloser): CopyLargeWriter (Phase 3) |
+| `std/io` | `src/io/io_test.go` | `TestCopyLargeWriter` | `adapted` | oversized-writer N > len(data) check ported via `Copy` in go_port_test.ao |
 | `std/io` | `src/io/io_test.go` | `TestNopCloserWriterToForwarding` | `deferred` | missing Go io API (CopyBuffer/ReadAtLeast/MultiReader/SectionReader/OffsetWriter/NopCloser): NopCloserWriterToForwarding (Phase 3) |
 | `std/io` | `src/io/io_test.go` | `TestOffsetWriter_Seek` | `deferred` | missing Go io API (CopyBuffer/ReadAtLeast/MultiReader/SectionReader/OffsetWriter/NopCloser): OffsetWriter_Seek (Phase 3) |
 | `std/io` | `src/io/io_test.go` | `TestOffsetWriter_WriteAt` | `deferred` | missing Go io API (CopyBuffer/ReadAtLeast/MultiReader/SectionReader/OffsetWriter/NopCloser): OffsetWriter_WriteAt (Phase 3) |
@@ -485,23 +485,23 @@ Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `do
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestUnreadRuneError` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): UnreadRuneError (Phase 3) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestUnreadRuneAtEOF` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): UnreadRuneAtEOF (Phase 3) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestReadWriteRune` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): ReadWriteRune (Phase 3) |
-| `std/bufio` | `src/bufio/bufio_test.go` | `TestWriteInvalidRune` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): WriteInvalidRune (Phase 3) |
+| `std/bufio` | `src/bufio/bufio_test.go` | `TestWriteInvalidRune` | `deferred` | BufWriter.WriteRune invalid-rune test deferred to Phase 3 (TestWriteInvalidRune) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestReadStringAllocs` | `skipped` | SPEC §4.2: Go testing.AllocsPerRun runtime allocation counter |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestWriter` | `adapted` | buffered write/flush checks ported via `NewWriter`, `Write`, `WriteByte`, `Flush`, `Buffered` |
-| `std/bufio` | `src/bufio/bufio_test.go` | `TestWriterAppend` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): WriterAppend (Phase 3) |
+| `std/bufio` | `src/bufio/bufio_test.go` | `TestWriterAppend` | `deferred` | BufWriter multi-write append test deferred to Phase 3 (TestWriterAppend) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestWriteErrors` | `adapted` | writer error propagation ported via `NewWriterSize`, `WriteString`, `Flush` in go_port_test.ao |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestNewReaderSizeIdempotent` | `skipped` | docs/DIFFERENCES_FROM_GO.md: Aion normalizes buffer size < 16 to 4096 |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestNewWriterSizeIdempotent` | `skipped` | docs/DIFFERENCES_FROM_GO.md: Aion normalizes buffer size < 16 to 4096 |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestWriteString` | `adapted` | string-write checks ported via `NewWriter`, `WriteString`, `Flush` in go_port_test.ao |
-| `std/bufio` | `src/bufio/bufio_test.go` | `TestWriteStringStringWriter` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): WriteStringStringWriter (Phase 3) |
+| `std/bufio` | `src/bufio/bufio_test.go` | `TestWriteStringStringWriter` | `deferred` | Go io.StringWriter dispatch test deferred to Phase 3 (TestWriteStringStringWriter) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestBufferFull` | `skipped` | docs/DIFFERENCES_FROM_GO.md: Aion Peek/ReadBytes grows buffer instead of ErrBufferFull |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestPeek` | `adapted` | peek & error checks ported via `NewReader`, `Peek` (differences in docs/DIFFERENCES_FROM_GO.md) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestPeekThenUnreadRune` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): PeekThenUnreadRune (Phase 3) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestReadLine` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): ReadLine (Phase 3) |
-| `std/bufio` | `src/bufio/bufio_test.go` | `TestLineTooLong` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): LineTooLong (Phase 3) |
-| `std/bufio` | `src/bufio/bufio_test.go` | `TestReadAfterLines` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): ReadAfterLines (Phase 3) |
-| `std/bufio` | `src/bufio/bufio_test.go` | `TestReadEmptyBuffer` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): ReadEmptyBuffer (Phase 3) |
-| `std/bufio` | `src/bufio/bufio_test.go` | `TestLinesAfterRead` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): LinesAfterRead (Phase 3) |
+| `std/bufio` | `src/bufio/bufio_test.go` | `TestLineTooLong` | `deferred` | ReadLine isPrefix test deferred to Phase 3 (TestLineTooLong) |
+| `std/bufio` | `src/bufio/bufio_test.go` | `TestReadAfterLines` | `deferred` | ReadLine/Read interaction test deferred to Phase 3 (TestReadAfterLines) |
+| `std/bufio` | `src/bufio/bufio_test.go` | `TestReadEmptyBuffer` | `deferred` | Reader.Read edge case on empty buffer deferred to Phase 3 (TestReadEmptyBuffer) |
+| `std/bufio` | `src/bufio/bufio_test.go` | `TestLinesAfterRead` | `deferred` | ReadLine/Read interaction test deferred to Phase 3 (TestLinesAfterRead) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestReadLineNonNilLineOrError` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): ReadLineNonNilLineOrError (Phase 3) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestReadLineNewlines` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): ReadLineNewlines (Phase 3) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestReaderWriteTo` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): ReaderWriteTo (Phase 3) |
@@ -515,7 +515,7 @@ Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `do
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestWriterReadFromUntilEOF` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): WriterReadFromUntilEOF (Phase 3) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestWriterReadFromErrNoProgress` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): WriterReadFromErrNoProgress (Phase 3) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestWriterReadFromWithBufferedData` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): WriterReadFromWithBufferedData (Phase 3) |
-| `std/bufio` | `src/bufio/bufio_test.go` | `TestReadZero` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): ReadZero (Phase 3) |
+| `std/bufio` | `src/bufio/bufio_test.go` | `TestReadZero` | `skipped` | docs/DIFFERENCES_FROM_GO.md: Aion BufReader.Read retries a single empty (0, OK) read inside fill() instead of returning (0, nil) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestReaderReset` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): ReaderReset (Phase 3) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestWriterReset` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): WriterReset (Phase 3) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestReaderDiscard` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): ReaderDiscard (Phase 3) |
@@ -534,19 +534,19 @@ Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `do
 | `std/bufio` | `src/bufio/scan_test.go` | `TestScanLineReturnButNoNewline` | `adapted` | trailing CR at EOF ported via `NewScanner`, `Scan`, `Text` in go_port_test.ao |
 | `std/bufio` | `src/bufio/scan_test.go` | `TestScanLineEmptyFinalLine` | `adapted` | empty final line ported via `NewScanner`, `Scan`, `Text` in go_port_test.ao |
 | `std/bufio` | `src/bufio/scan_test.go` | `TestScanLineEmptyFinalLineWithCR` | `adapted` | empty final CR line ported via `NewScanner`, `Scan`, `Text` in go_port_test.ao |
-| `std/bufio` | `src/bufio/scan_test.go` | `TestSplitError` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): SplitError (Phase 3) |
-| `std/bufio` | `src/bufio/scan_test.go` | `TestErrAtEOF` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): ErrAtEOF (Phase 3) |
+| `std/bufio` | `src/bufio/scan_test.go` | `TestSplitError` | `deferred` | custom SplitFunc error-handling test deferred to Phase 3 (TestSplitError) |
+| `std/bufio` | `src/bufio/scan_test.go` | `TestErrAtEOF` | `deferred` | custom SplitFunc ErrFinalToken/EOF test deferred to Phase 3 (TestErrAtEOF) |
 | `std/bufio` | `src/bufio/scan_test.go` | `TestNonEOFWithEmptyRead` | `adapted` | empty non-EOF read checks ported via `NewReader`, `ReadString` in go_port_test.ao |
-| `std/bufio` | `src/bufio/scan_test.go` | `TestBadReader` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): BadReader (Phase 3) |
-| `std/bufio` | `src/bufio/scan_test.go` | `TestScanWordsExcessiveWhiteSpace` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): ScanWordsExcessiveWhiteSpace (Phase 3) |
-| `std/bufio` | `src/bufio/scan_test.go` | `TestEmptyTokens` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): EmptyTokens (Phase 3) |
-| `std/bufio` | `src/bufio/scan_test.go` | `TestWithNoEmptyTokens` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): WithNoEmptyTokens (Phase 3) |
-| `std/bufio` | `src/bufio/scan_test.go` | `TestDontLoopForever` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): DontLoopForever (Phase 3) |
+| `std/bufio` | `src/bufio/scan_test.go` | `TestBadReader` | `adapted` | endless empty-read Scanner check ported via `NewScanner`, `Scan`, `ScanErr` in go_port_test.ao |
+| `std/bufio` | `src/bufio/scan_test.go` | `TestScanWordsExcessiveWhiteSpace` | `deferred` | large-whitespace Scanner stress test deferred to Phase 3 (TestScanWordsExcessiveWhiteSpace) |
+| `std/bufio` | `src/bufio/scan_test.go` | `TestEmptyTokens` | `deferred` | custom SplitFunc empty-token test deferred to Phase 3 (TestEmptyTokens) |
+| `std/bufio` | `src/bufio/scan_test.go` | `TestWithNoEmptyTokens` | `deferred` | custom SplitFunc empty-token test deferred to Phase 3 (TestWithNoEmptyTokens) |
+| `std/bufio` | `src/bufio/scan_test.go` | `TestDontLoopForever` | `deferred` | custom SplitFunc zero-advance guard test deferred to Phase 3 (TestDontLoopForever) |
 | `std/bufio` | `src/bufio/scan_test.go` | `TestBlankLines` | `adapted` | blank-line checks ported via `NewScanner`, `Scan`, `Text` in go_port_test.ao |
 | `std/bufio` | `src/bufio/scan_test.go` | `TestEmptyLinesOK` | `adapted` | empty-line checks ported via `NewScanner`, `Scan`, `Text` in go_port_test.ao |
 | `std/bufio` | `src/bufio/scan_test.go` | `TestHugeBuffer` | `skipped` | docs/DIFFERENCES_FROM_GO.md: Aion Scanner has no MaxScanTokenSize / Buffer() cap API |
 | `std/bufio` | `src/bufio/scan_test.go` | `TestNegativeEOFReader` | `skipped` | Aion ReadResult.Data slice has non-negative length (cannot return negative count) |
-| `std/bufio` | `src/bufio/scan_test.go` | `TestLargeReader` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): LargeReader (Phase 3) |
+| `std/bufio` | `src/bufio/scan_test.go` | `TestLargeReader` | `skipped` | docs/DIFFERENCES_FROM_GO.md: Aion BufReader accepts oversized inner Read chunks instead of ErrBadReadCount |
 | `std/regexp` | `src/regexp/all_test.go` | `TestGoodCompile` | `adapted` | valid-pattern checks ported via `Compile` in go_port_test.ao |
 | `std/regexp` | `src/regexp/all_test.go` | `TestBadCompile` | `adapted` | invalid-pattern checks ported via `Compile` in go_port_test.ao |
 | `std/regexp` | `src/regexp/all_test.go` | `TestMatch` | `adapted` | match checks ported via `Match`, `MatchStr` (POSIX longest-match difference in docs/DIFFERENCES_FROM_GO.md) |

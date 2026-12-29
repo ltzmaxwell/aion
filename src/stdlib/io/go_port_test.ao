@@ -202,10 +202,18 @@ func test_go_io_empty_reads_tee_err_multi_err_and_bad_writer() {
         Ok(n) => { assert(n == 4 && dst_p.Str() == "abcd", "CopyN pausing reader") }
         Err(_) => { assert(false, "CopyN pausing reader err") }
     }
-    // 100 consecutive empty reads returns no-progress error
+    // 100 consecutive empty reads returns ERR_INVALID in ReadAll, Copy, and CopyN
     match ReadAll(new(empty_forever_reader{calls: 0})) {
         Ok(_) => { assert(false, "ReadAll empty forever should error") }
-        Err(_) => {}
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "ReadAll empty forever ERR_INVALID") }
+    }
+    match Copy(NewDiscard(), new(empty_forever_reader{calls: 0})) {
+        Ok(_) => { assert(false, "Copy empty forever should error") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "Copy empty forever ERR_INVALID") }
+    }
+    match CopyN(NewDiscard(), new(empty_forever_reader{calls: 0}), 5) {
+        Ok(_) => { assert(false, "CopyN empty forever should error") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "CopyN empty forever ERR_INVALID") }
     }
 
     // TeeReader failing writer returns only wr.N bytes (0 on broken writer)
@@ -213,7 +221,13 @@ func test_go_io_empty_reads_tee_err_multi_err_and_bad_writer() {
     tr := tee.Read(6)
     assert(len(tr.Data) == 0 && errors.IsErr(tr.Err), "TeeReader broken writer returns 0 bytes")
 
-    // MultiWriter error & short write
+    // MultiWriter error, short write, and Copy into MultiWriter (TestMultiWriterCopy)
+    w_copy1 := new_rec_writer()
+    w_copy2 := new_rec_writer()
+    match Copy(NewMultiWriter([]Writer{w_copy1, w_copy2}), NewStringReader("fanout")) {
+        Ok(n) => { assert(n == 6 && bytes_to_str(w_copy1.buf) == "fanout" && bytes_to_str(w_copy2.buf) == "fanout", "MultiWriterCopy") }
+        Err(_) => { assert(false, "MultiWriterCopy err") }
+    }
     var mw_err = NewMultiWriter([]Writer{new_rec_writer(), new(broken_writer{n: 0, err: errors.Invalid("boom")})})
     wr_e := mw_err.Write(str_to_bytes("hello"))
     assert(errors.IsErr(wr_e.Err), "MultiWriter propagates write error")
@@ -221,10 +235,14 @@ func test_go_io_empty_reads_tee_err_multi_err_and_bad_writer() {
     wr_s := mw_short.Write(str_to_bytes("hello"))
     assert(errors.IsErr(wr_s.Err), "MultiWriter detects short write")
 
-    // Faulty writer claiming N > len(data) must fail CopyN (not report Ok)
+    // Faulty writer claiming N > len(data) fails both Copy (TestCopyLargeWriter) and CopyN
+    match Copy(new(broken_writer{n: 10, err: errors.OK()}), NewStringReader("abc")) {
+        Ok(_) => { assert(false, "Copy must reject writer returning N > len(data)") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "CopyLargeWriter ERR_INVALID") }
+    }
     match CopyN(new(broken_writer{n: 10, err: errors.OK()}), NewStringReader("abc"), 10) {
         Ok(_) => { assert(false, "CopyN must reject writer returning N > len(data)") }
-        Err(_) => {}
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "CopyN large writer ERR_INVALID") }
     }
 
     // Copy with read error and write error returns write error first

@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -280,6 +283,40 @@ func TestStdlibDifferencesGoSide(t *testing.T) {
 	if gotLine != "abc" || !errors.Is(gotErr, errBoom) {
 		t.Errorf("Go bufio.ReadString non-EOF err: line=%q err=%v", gotLine, gotErr)
 	}
+	// io.ReadAll and io.Copy succeed in Go after >100 empty (0, nil) reads (no limit).
+	gotAll, errAll := io.ReadAll(&manyEmptyReader{empties: 105, data: "ok"})
+	if errAll != nil || string(gotAll) != "ok" {
+		t.Errorf("Go io.ReadAll >100 empties: got=%q err=%v", gotAll, errAll)
+	}
+	var dst bytes.Buffer
+	gotCopy, errCopy := io.Copy(&dst, &manyEmptyReader{empties: 105, data: "ok"})
+	if errCopy != nil || gotCopy != 2 || dst.String() != "ok" {
+		t.Errorf("Go io.Copy >100 empties: n=%d dst=%q err=%v", gotCopy, dst.String(), errCopy)
+	}
+	// bufio.Reader.Read returns (0, nil) on a single empty read in Go.
+	rdOneEmpty := bufio.NewReader(&manyEmptyReader{empties: 1, data: "x"})
+	var oneBuf [4]byte
+	if n, e := rdOneEmpty.Read(oneBuf[:]); n != 0 || e != nil {
+		t.Errorf("Go bufio.Read single empty: n=%d err=%v want 0, nil", n, e)
+	}
+}
+
+type manyEmptyReader struct {
+	empties int
+	data    string
+	done    bool
+}
+
+func (r *manyEmptyReader) Read(p []byte) (int, error) {
+	if r.empties > 0 {
+		r.empties--
+		return 0, nil
+	}
+	if !r.done {
+		r.done = true
+		return copy(p, r.data), nil
+	}
+	return 0, io.EOF
 }
 
 type errAfterReader struct {
@@ -402,7 +439,18 @@ func TestGoPortInventoryCoversAllGoTests(t *testing.T) {
 			t.Errorf("expected Go file src/%s in docs/GO_PORT_TESTS_INVENTORY.md", gf)
 		}
 	}
+	keys := make([]string, 0, len(listed))
+	for k := range listed {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	sum := sha256.Sum256([]byte(strings.Join(keys, "\n")))
+	const wantGo1265KeysSHA256 = "dcdf513ad28ed85a23a2918f90324a825718a23c105c5f822abf5804f97830cf"
+	if got := hex.EncodeToString(sum[:]); got != wantGo1265KeysSHA256 {
+		t.Errorf("inventory key set SHA-256 mismatch: got %s want %s", got, wantGo1265KeysSHA256)
+	}
 	if runtime.Version() != "go1.26.5" && os.Getenv("AION_CHECK_GOROOT") != "1" {
+		t.Logf("skipping live GOROOT/src scan on %s (inventory targets go1.26.5; SHA-256 checked)", runtime.Version())
 		return
 	}
 	reTest := regexp.MustCompile(`(?m)^func (Test[A-Za-z0-9_]+)\(`)
