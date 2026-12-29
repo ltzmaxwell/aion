@@ -502,7 +502,7 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 		strict = mod.StrictCaps
 	}
 	t0 := time.Now()
-	allCerts, cleanCerts, dd, err := autoProveDepsKeyed(withNoCache(context.Background(), trCfg.Compiler.NoCache), stageDir, depCerts, cacheDir, vpCfg, nil, pub)
+	allCerts, cleanCerts, dd, err := autoProveDepsKeyed(withCompilerConfig(context.Background(), trCfg.Compiler), stageDir, depCerts, cacheDir, vpCfg, nil, pub)
 	defer cleanCerts()
 	if err != nil {
 		res.failed = true

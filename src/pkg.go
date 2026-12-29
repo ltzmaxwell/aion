@@ -947,12 +947,15 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 		// std/fs.write_file under --dir-ro) must not reject the import. The root unit's check
 		// enforces the policy on every transitively reachable imported function.
 		du.File.Sandbox = nil
+		depCfg := ctxCompilerConfig(ctx)
+		depCfg.StrictCaps = false
+		du.File.setCfg(depCfg)
 		cd := checkAndLowerEx(du.File, false)
 		if cd != nil {
 			return cd, nil
 		}
 		var depStore *IncStore
-		if pol == nil && !ctxNoCache(ctx) {
+		if pol == nil && !depCfg.NoCache {
 			depStore = openIncStore(depDir)
 		}
 		obs, _, pd := proveFileCtxWithCache(ctx, du.File, depStore, false)

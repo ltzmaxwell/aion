@@ -751,7 +751,7 @@ func main() {
 		if autoMod {
 			cacheDir = filepath.Join(mod.Root, ".aion", "certs")
 		}
-		proveCtx := withNoCache(context.Background(), cfg.NoCache)
+		proveCtx := withCompilerConfig(context.Background(), cfg)
 		if cmd != "run" && len(depCerts) == 0 && !autoMod {
 			proveCtx = context.WithValue(proveCtx, stdOnlyKey{}, true) // other packages need a certificate or a module
 		}

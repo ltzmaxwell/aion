@@ -42,7 +42,7 @@ type ProveAssistOptions struct {
 	Backend       string
 	MaxCandidates int
 	SandboxOnly   bool
-	StrictCaps    bool
+	Config        CompilerConfig
 	Sandbox       *SandboxPolicy  // policy the source is loaded and checked under (implies SandboxOnly)
 	Ctx           context.Context // cancels the solver runs; nil means never
 }
@@ -1149,7 +1149,8 @@ func loadProveAssistFile(filename, src string, opts ProveAssistOptions) (*File, 
 		if d := lowerUnit(pf); d != nil {
 			return nil, fmt.Errorf("%s: %s", d.ErrorCode, d.Message)
 		}
-		if cd := checkAndLowerEx(pf, sandboxOnly || opts.StrictCaps || hasOSMain(pf)); cd != nil {
+		pf.setCfg(opts.Config)
+		if cd := checkAndLowerEx(pf, sandboxOnly || opts.Config.StrictCaps || hasOSMain(pf)); cd != nil {
 			return nil, fmt.Errorf("%s: %s", cd.ErrorCode, cd.Message)
 		}
 		return pf, nil
@@ -1195,7 +1196,8 @@ func loadProveAssistFile(filename, src string, opts ProveAssistOptions) (*File, 
 	if ld != nil {
 		return nil, fmt.Errorf("%s: %s", ld.ErrorCode, ld.Message)
 	}
-	if cd := checkAndLowerEx(u.File, sandboxOnly || opts.StrictCaps || hasOSMain(u.File)); cd != nil {
+	u.File.setCfg(opts.Config)
+	if cd := checkAndLowerEx(u.File, sandboxOnly || opts.Config.StrictCaps || hasOSMain(u.File)); cd != nil {
 		return nil, fmt.Errorf("%s: %s", cd.ErrorCode, cd.Message)
 	}
 	return u.File, nil

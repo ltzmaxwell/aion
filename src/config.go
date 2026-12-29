@@ -25,8 +25,8 @@ type CompilerConfig struct {
 // CacheSalt returns a deterministic fingerprint of every CompilerConfig field
 // that can alter generated code, proof verdicts, or runtime behavior.
 func (c CompilerConfig) CacheSalt() string {
-	return fmt.Sprintf("atomic=%t|strict=%t|noproof=%t|vopt=%t|dev=%t|dbg=%t|rcstats=%t|metal=%t|sim=%t",
-		c.ForceAtomicRC, c.StrictCaps, c.NoProofOpt, c.ViperOpt, c.DevBuild,
+	return fmt.Sprintf("atomic=%t|strict=%t|noproof=%t|vopt=%t|rep=%t|dev=%t|dbg=%t|rcstats=%t|metal=%t|sim=%t",
+		c.ForceAtomicRC, c.StrictCaps, c.NoProofOpt, c.ViperOpt, c.ReportElided, c.DevBuild,
 		c.DebugInfo, c.RCStats, c.TargetMetal, c.SimMode)
 }
 
@@ -45,20 +45,35 @@ func defaultTestRunConfig() TestRunConfig {
 	}
 }
 
-type noCacheCtxKey struct{}
+type compilerCfgCtxKey struct{}
+
+func withCompilerConfig(ctx context.Context, cfg CompilerConfig) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, compilerCfgCtxKey{}, cfg)
+}
+
+func ctxCompilerConfig(ctx context.Context) CompilerConfig {
+	if ctx != nil {
+		if cfg, ok := ctx.Value(compilerCfgCtxKey{}).(CompilerConfig); ok {
+			return cfg
+		}
+	}
+	return CompilerConfig{}
+}
 
 func withNoCache(ctx context.Context, noCache bool) context.Context {
 	if !noCache {
 		return ctx
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, noCacheCtxKey{}, true)
+	cfg := ctxCompilerConfig(ctx)
+	cfg.NoCache = true
+	return withCompilerConfig(ctx, cfg)
 }
 
 func ctxNoCache(ctx context.Context) bool {
-	return ctx != nil && ctx.Value(noCacheCtxKey{}) != nil
+	return ctxCompilerConfig(ctx).NoCache
 }
 
 func (f *File) cfg() CompilerConfig {
