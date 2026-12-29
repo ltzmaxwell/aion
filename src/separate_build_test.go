@@ -664,4 +664,60 @@ func main() i64 {
 			t.Fatalf("std_io cache key changed when mylib changed: %s vs %s", ioObj1, ioObj2)
 		}
 	})
+
+	// 6. Std generic instantiated with a user type (`sync.RwLock[Ref[Node]].Write`) shares a
+	// std File path AND a method name `.Write` with `io.Writer`; it must NOT leak into `std_io_*.o`.
+	t.Run("std_generic_with_user_type_method_collision_no_leak", func(t *testing.T) {
+		store := t.TempDir()
+		buildCase := func(extraField string, binName string) string {
+			src := fmt.Sprintf(`package main
+import "std/bytes"
+import "std/io"
+import "std/sync"
+
+type Node struct {
+    v i64
+    %s
+}
+
+func main() i64 {
+    var rw = sync.RwLockNew[Node](Node{v: 42})
+    rw.Write(Node{v: 99})
+    var b Ref[bytes.Buffer] = bytes.NewBuffer(make([]u8, 0))
+    var w io.Writer = b
+    match io.WriteString(w, "hello") {
+        Ok(n) => {
+            if n != 5 { return 1 }
+        }
+        Err(_) => { return 2 }
+    }
+    var got Node = rw.Read()
+    if got.v != 99 { return 3 }
+    return 0
+}
+`, extraField)
+			f := loadCheckedForSeparateBuild(t, src, CompilerConfig{DevBuild: true})
+			bin := filepath.Join(t.TempDir(), binName)
+			used, stats, serr := buildNativeSeparate(context.Background(), f, bin, nil, cc, flags, linkFlags, store)
+			if serr != nil || !used {
+				t.Fatalf("buildNativeSeparate(%s) failed: used=%v err=%v", binName, used, serr)
+			}
+			if out, rerr := exec.Command(bin).CombinedOutput(); rerr != nil {
+				t.Fatalf("run(%s) failed: %v\n%s", binName, rerr, string(out))
+			}
+			for _, obj := range stats.StdObjs {
+				if strings.Contains(filepath.Base(obj), "std_io_") {
+					return obj
+				}
+			}
+			t.Fatalf("expected std_io object in StdObjs: %v", stats.StdObjs)
+			return ""
+		}
+
+		ioObj1 := buildCase("", "p1")
+		ioObj2 := buildCase("extra i64", "p2")
+		if ioObj1 != ioObj2 {
+			t.Fatalf("std_io cache key changed when Node gained a field: %s vs %s", ioObj1, ioObj2)
+		}
+	})
 }
