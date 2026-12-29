@@ -343,7 +343,7 @@ func fnUsesOnlyStdTypes(fn *FnDecl, typeIsStd func(TypeRef) bool) bool {
 	return true
 }
 
-func emitRuntimePrelude(cfg CompilerConfig, singleThreaded, hasStructInvs, needCrypto, needGPU, needSimd bool) string {
+func emitRuntimePrelude(cfg CompilerConfig, singleThreaded, hasStructInvs, needCrypto, needTLS, needGPU, needSimd bool) string {
 	var head bytes.Buffer
 	if cfg.SimMode {
 		head.WriteString("#define AION_SIM_MODE 1\n")
@@ -365,6 +365,9 @@ func emitRuntimePrelude(cfg CompilerConfig, singleThreaded, hasStructInvs, needC
 	}
 	if needCrypto {
 		head.WriteString(aionCCryptoRuntime)
+	}
+	if needTLS {
+		head.WriteString(aionCTlsOpenSSLRuntime)
 	}
 	if needGPU {
 		head.WriteString(aionCGPURuntime)
@@ -1036,10 +1039,13 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 		return false, nil, err
 	}
 
-	needCrypto, needGPU, needSimd := false, false, false
+	needCrypto, needTLS, needGPU, needSimd := false, false, false, false
 	checkRuntimeNeeds := func(s string) {
 		if strings.Contains(s, "aion_ed25519_") || strings.Contains(s, "aion_csprng_bytes") {
 			needCrypto = true
+		}
+		if strings.Contains(s, "aion_tls_sys_") {
+			needTLS = true
 		}
 		if strings.Contains(s, "aion_cap_gpu_") || strings.Contains(s, "aion_cap_os_gpu(") {
 			needGPU = true
@@ -1053,6 +1059,18 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 	}
 	checkRuntimeNeeds(userBody)
 
+	if needTLS {
+		if cfg.SimMode {
+			return false, nil, fmt.Errorf("std/tls/sys (OpenSSL) is not supported in deterministic --sim mode")
+		}
+		sslCfg, sslErr := resolveOpenSSLConfig()
+		if sslErr != nil {
+			return false, nil, sslErr
+		}
+		flags = append(append([]string{}, flags...), sslCfg.CFlags...)
+		linkFlags = append(append([]string{}, linkFlags...), sslCfg.LDFlags...)
+	}
+
 	// Adjust Darwin Accelerate framework flags if GPU is used.
 	if runtime.GOOS == "darwin" && needGPU {
 		if !slices.Contains(flags, "-DAION_USE_ACCELERATE=1") {
@@ -1063,7 +1081,7 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 		}
 	}
 
-	runtimePrelude := emitRuntimePrelude(cfg, singleThreaded, hasStructInvs, needCrypto, needGPU, needSimd)
+	runtimePrelude := emitRuntimePrelude(cfg, singleThreaded, hasStructInvs, needCrypto, needTLS, needGPU, needSimd)
 	profileHash := computeRuntimeProfileHash(cc, flags, cfg, runtimePrelude)
 
 	// Substitute actual profile hash stamp into every TU body.

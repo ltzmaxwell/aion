@@ -21,20 +21,20 @@ const (
 
 // HttpFramer holds the unread bytes of a connection and the message being assembled from them.
 type HttpFramer struct {
-    buf         []u8
-    pos         i64
-    stage       i64
-    need        i64
-    max_body    i64
+    buf []u8
+    pos i64
+    stage i64
+    need i64
+    max_body i64
     is_response bool
-    no_body     bool
-    http10      bool
-    expects     bool
-    skipped     bool
-    head        str
-    headers     Map[str, str]
-    cookies     []str
-    body        []u8
+    no_body bool
+    http10 bool
+    expects bool
+    skipped bool
+    head str
+    headers Map[str, str]
+    cookies []str
+    body []u8
 } invariant (f) f.pos >= 0 && f.pos <= len(f.buf) && f.need >= 0 && f.max_body >= -2
 
 // body_limit: a missing length counts as -1, so -2 acts like every smaller limit.
@@ -59,6 +59,42 @@ func ResponseFramer(max_body i64, no_body bool) HttpFramer
     nopanic
 {
     return HttpFramer{buf: make([]u8, 0), max_body: body_limit(max_body), is_response: true, no_body: no_body, headers: make(Map[str, str]), cookies: make([]str, 0), body: make([]u8, 0)}
+}
+
+func (f HttpFramer) Stage() i64
+    nopanic
+{
+    return f.stage
+}
+
+func (f HttpFramer) BufferedLen() i64
+    nopanic
+    ensures result >= 0
+{
+    return len(f.buf) - f.pos
+}
+
+func (f HttpFramer) HeadLen() i64
+    nopanic
+    ensures result >= 0
+{
+    return len(f.head)
+}
+
+func (f HttpFramer) IsHTTP10() bool
+    nopanic
+{
+    return f.http10
+}
+
+func (f mut HttpFramer) TakeExpectContinue() bool
+    nopanic
+{
+    if f.expects && f.stage != STAGE_HEAD {
+        f.expects = false
+        return true
+    }
+    return false
 }
 
 func (f mut HttpFramer) Feed(data []u8)

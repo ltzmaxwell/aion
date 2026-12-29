@@ -222,6 +222,17 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 		flags = append(flags, "-DAION_USE_METAL=1")
 		linkFlags = append(linkFlags, "-framework", "Metal", "-framework", "Foundation")
 	}
+	if strings.Contains(body, "aion_tls_sys_") {
+		if cfg.SimMode {
+			return fmt.Errorf("std/tls/sys (OpenSSL) is not supported in deterministic --sim mode")
+		}
+		sslCfg, sslErr := resolveOpenSSLConfig()
+		if sslErr != nil {
+			return sslErr
+		}
+		flags = append(flags, sslCfg.CFlags...)
+		linkFlags = append(linkFlags, sslCfg.LDFlags...)
+	}
 
 	// Content-addressed native build cache under `AION_CACHE_DIR` or `<UserCacheDir>/aion/build`,
 	// never in the project (resolveCacheRoot). Always bypassed in sandbox mode or debug (-g) builds,
@@ -717,10 +728,17 @@ func genCSplit(f *File) (string, string, error) {
 `, coverInitCall, simInitCall, mainCall, simShutdownCall, coverFlushCall, coverFlushCall)
 	tailBytes := slices.Insert(out.Bytes(), eqAt, g.eqFns.Bytes()...)
 	needCrypto := bytes.Contains(tailBytes, []byte("aion_ed25519_")) || bytes.Contains(tailBytes, []byte("aion_csprng_bytes"))
+	needTLS := bytes.Contains(tailBytes, []byte("aion_tls_sys_"))
 	needGPU := cfg.TargetMetal || bytes.Contains(tailBytes, []byte("aion_cap_gpu_")) || bytes.Contains(tailBytes, []byte("aion_cap_os_gpu("))
 	needSimd := bytes.Contains(tailBytes, []byte("aion_simd_")) || bytes.Contains(tailBytes, []byte("AionU8x")) || bytes.Contains(tailBytes, []byte("AionF32x4")) || bytes.Contains(tailBytes, []byte("AionI32x4"))
+	if needTLS && cfg.SimMode {
+		return "", "", fmt.Errorf("std/tls/sys (OpenSSL) is not supported in deterministic --sim mode")
+	}
 	if needCrypto {
 		head.WriteString(aionCCryptoRuntime)
+	}
+	if needTLS {
+		head.WriteString(aionCTlsOpenSSLRuntime)
 	}
 	if needGPU {
 		head.WriteString(aionCGPURuntime)
