@@ -1068,6 +1068,7 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 		cty := g.valTy(capInfo.Ty)
 		v := g.declare(capInfo.Name, cty)
 		v.byRef = capInfo.ByRef
+		v.mutRef = capInfo.MutRef
 		if !capInfo.ByRef {
 			fmt.Fprintf(&bodyBuf, "    %s %s = _e->%s;\n", cType(cty), v.c, v.c)
 		}

@@ -305,9 +305,13 @@ func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) 
 		if !gi.Available {
 			notCovSet["gnoprove:unavailable"] = true
 		}
-		if gi.Verdict != "" && gi.Verdict != "verified" {
+		if gi.Verdict != "verified" {
 			viperFailed = true
-			refusedSet["gnoprove:"+gi.Verdict] = true
+			vLabel := gi.Verdict
+			if vLabel == "" {
+				vLabel = "missing_verdict"
+			}
+			refusedSet["gnoprove:"+vLabel] = true
 		}
 		if gi.Dropped > 0 {
 			viperDropped += gi.Dropped
@@ -326,9 +330,25 @@ func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) 
 			proverArgs = append(proverArgs, "--no-strict-ai")
 			notCovSet["gnoprove:no_strict_ai"] = true
 		}
-		for _, fn := range trustListedFns(c.TrustSummary) {
-			// Gno declares a method `T.m` as `m`.
-			if !slices.Contains(gi.VerifiedFns, fn) && !slices.Contains(gi.VerifiedFns, fn[strings.LastIndex(fn, ".")+1:]) {
+		listedFns := trustListedFns(c.TrustSummary)
+		suffixCount := map[string]int{}
+		for _, fn := range listedFns {
+			if dot := strings.LastIndex(fn, "."); dot >= 0 {
+				suffixCount[fn[dot+1:]]++
+			}
+		}
+		for _, fn := range listedFns {
+			// Gno declares a method `T.m` as `m`; allow bare suffix fallback only when unambiguous.
+			matched := slices.Contains(gi.VerifiedFns, fn)
+			if !matched {
+				if dot := strings.LastIndex(fn, "."); dot >= 0 {
+					bare := fn[dot+1:]
+					if suffixCount[bare] == 1 && slices.Contains(gi.VerifiedFns, bare) {
+						matched = true
+					}
+				}
+			}
+			if !matched {
 				notCovSet["gnoprove_unverified:"+fn] = true
 			}
 		}
@@ -351,11 +371,14 @@ func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) 
 	invariants := toSorted(invSet)
 
 	// 4. Radical Honesty Verdict (mirrors GnoSight's on-chain registry rule).
+	// Only a certificate verified against an explicit caller-trusted --pubkey may export as PROVED;
+	// both unsigned (--allow-unsigned) and self-signed (no --pubkey) certs cap at PARTIAL.
+	untrustedSigner := !sigVerified && !unsigned
 	verdict := "PROVED"
 	if len(refused) > 0 || viperFailed {
 		verdict = "REFUSED"
 	} else if scope != "package" || c.Status != "proven" || !c.FullyProven || c.TrustSummary == nil ||
-		len(notCovered) > 0 || len(assumed) > 0 || len(proved) == 0 || viperDropped > 0 {
+		len(notCovered) > 0 || len(assumed) > 0 || len(proved) == 0 || viperDropped > 0 || !sigVerified {
 		verdict = "PARTIAL"
 	} else if c.ProverInfo != nil && (c.ProverInfo.ObligationsUnknown > 0 || c.ProverInfo.ObligationsTier2Pending > 0) {
 		verdict = "PARTIAL"
@@ -365,6 +388,9 @@ func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) 
 	summary := fmt.Sprintf("aionc %s (%s): %s [%s]", aionVersion, c.Prover, verdict, cov)
 	if sigVerified {
 		summary += " · Ed25519-signed"
+	}
+	if untrustedSigner {
+		summary += " · UNTRUSTED SIGNER (pass --pubkey to verify)"
 	}
 	if unsigned {
 		summary += " · UNSIGNED (exported with --allow-unsigned)"

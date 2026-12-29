@@ -219,7 +219,19 @@ func serveMCPSandbox(in io.Reader, out io.Writer, policy *SandboxPolicy) int {
 						Error:   &mcpError{Code: -32700, Message: "parse error: " + jerr.Error()},
 					})
 				} else {
-					if resp := handleMCPRequest(&req, policy); resp != nil {
+					resp := func() (r *mcpResponse) {
+						defer func() {
+							if rec := recover(); rec != nil {
+								r = &mcpResponse{
+									JSONRPC: "2.0",
+									ID:      req.ID,
+									Error:   &mcpError{Code: -32603, Message: fmt.Sprintf("internal error: %v", rec)},
+								}
+							}
+						}()
+						return handleMCPRequest(&req, policy)
+					}()
+					if resp != nil {
 						_ = enc.Encode(resp)
 					}
 				}
@@ -382,9 +394,13 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 		}
 		switch params.Name {
 		case "aion_sandbox_policy":
+			sm := policy.summaryMap()
+			if dr, ok := sm["dir_root"].(string); ok && dr != "" {
+				sm["dir_root"] = redactHostPaths(dr)
+			}
 			b, _ := json.MarshalIndent(map[string]any{
 				"ok":     true,
-				"policy": policy.summaryMap(),
+				"policy": sm,
 			}, "", "  ")
 			return &mcpResponse{
 				JSONRPC: "2.0",
@@ -578,8 +594,8 @@ func runMCPCheckProof(code string, policy *SandboxPolicy) map[string]any {
 	}
 
 	autoCerts, cleanDeps, d, err := autoProveDepsSandbox(ctx, aoPath, policy)
+	defer cleanDeps()
 	if r := timedOut("load"); r != nil {
-		cleanDeps()
 		return r
 	}
 	if err != nil {
