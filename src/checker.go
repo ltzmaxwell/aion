@@ -2995,8 +2995,9 @@ var builtinSlotSigs = map[string]string{
 	"print_str": "s", "args_get": "n", "sleep_ms": "n",
 	"str_to_f64": "s", "str_to_i64": "s", "str_to_bytes": "s", "str_eq": "ss", "str_cmp": "ss",
 	"str_concat": "ss", "str_find": "ss", "str_slice": "snn", "str_byte": "sn",
-	"tcp_listen": "n", "tcp_port": "n", "tcp_accept": "n", "tcp_close": "n", "tcp_read": "nn",
-	"tcp_write": "nx", "tcp_connect": "xn", "tcp_set_timeout": "nn", "tcp_accept_timeout": "nn",
+	"tcp_listen": "n", "tcp_listen_addr": "sn", "tcp_port": "n", "tcp_peer_addr": "n",
+	"tcp_accept": "n", "tcp_close": "n", "tcp_shutdown": "n", "tcp_read": "nn",
+	"tcp_write": "nx", "tcp_connect": "xn", "tcp_connect_timeout": "xnn", "tcp_set_timeout": "nn", "tcp_accept_timeout": "nn",
 	"mutex_lock": "n", "mutex_unlock": "n", "mutex_free": "n",
 	"chan_new": "n", "chan_send_str": "nx", "chan_recv_str": "n", "chan_close": "c", "chan_free": "n",
 	"chan_recv_timeout": "xn", "chan_select": "n", "thread_join": "n",
@@ -6400,7 +6401,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
 		case "str_cmp":
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
-		case "args_get", "str_concat", "str_slice", "i64_to_str", "bytes_to_str", "sha256_hex", "ed25519_pubkey", "ed25519_sign", "tcp_read", "file_read_text", "chan_recv_str", "env_get":
+		case "args_get", "str_concat", "str_slice", "i64_to_str", "bytes_to_str", "sha256_hex", "ed25519_pubkey", "ed25519_sign", "tcp_read", "tcp_peer_addr", "file_read_text", "chan_recv_str", "env_get":
 			return TypeRef{Name: "str", Span: ex.Span}, nil
 		case "env_has":
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
@@ -7144,9 +7145,9 @@ var builtinSigs = map[string]builtinSig{
 	"ed25519_verify": {"str str str", "bool"}, "csprng_bytes": {"i64", "bytes"},
 	"time_ms": {"", "i64"}, "sleep_ms": {"i64", "i64"},
 	"sig_trap_shutdown": {"", "i64"}, "sig_shutdown_requested": {"", "bool"},
-	"tcp_listen": {"i64", "i64"}, "tcp_port": {"i64", "i64"}, "tcp_accept": {"i64", "i64"},
-	"tcp_read": {"i64 i64", "str"}, "tcp_write": {"i64 str", "i64"}, "tcp_close": {"i64", "i64"},
-	"tcp_connect": {"str i64", "i64"}, "tcp_set_timeout": {"i64 i64", "i64"}, "tcp_accept_timeout": {"i64 i64", "i64"},
+	"tcp_listen": {"i64", "i64"}, "tcp_listen_addr": {"str i64", "i64"}, "tcp_port": {"i64", "i64"}, "tcp_peer_addr": {"i64", "str"}, "tcp_accept": {"i64", "i64"},
+	"tcp_read": {"i64 i64", "str"}, "tcp_write": {"i64 str", "i64"}, "tcp_close": {"i64", "i64"}, "tcp_shutdown": {"i64", "i64"},
+	"tcp_connect": {"str i64", "i64"}, "tcp_connect_timeout": {"str i64 i64", "i64"}, "tcp_set_timeout": {"i64 i64", "i64"}, "tcp_accept_timeout": {"i64 i64", "i64"},
 	"mutex_new": {"", "i64"}, "mutex_lock": {"i64", "i64"}, "mutex_unlock": {"i64", "i64"}, "mutex_free": {"i64", "i64"},
 	"chan_new": {"i64", "i64"}, "chan_send_str": {"i64 str", "i64"}, "chan_recv_str": {"i64", "str"}, "chan_free": {"i64", "i64"},
 	"thread_spawn": {"any", "i64"}, "thread_join": {"i64", "i64"},
