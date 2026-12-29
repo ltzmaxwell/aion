@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -553,6 +554,170 @@ func main() i64 {
 		}
 		if out, err := exec.Command(bin).CombinedOutput(); err != nil {
 			t.Fatalf("fallback binary failed: %v\n%s", err, string(out))
+		}
+	})
+
+	// 5. Non-std imported package implementing a std interface (io.Writer) with Ref[Node]
+	// must NEVER leak its methods/types into std_io's .o TU or change std_io's cache key.
+	t.Run("imported_pkg_impl_std_iface_ref_node_no_leak", func(t *testing.T) {
+		proj := t.TempDir()
+		libDir := filepath.Join(proj, "mylib")
+		if err := os.MkdirAll(libDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeLib := func(delta int) {
+			libSrc := fmt.Sprintf(`package mylib
+import "std/errors"
+import "std/io"
+
+type Node struct {
+    v i64
+}
+
+func touch(n Ref[Node]) i64 {
+    return n.v + %d
+}
+
+type Sink struct {
+    n Ref[Node]
+    total i64
+}
+
+func NewSink(v i64) Ref[Sink] {
+    return new(Sink{n: new(Node{v: v}), total: 0})
+}
+
+func (s mut Sink) Write(data []u8) io.WriteResult {
+    s.total = s.total + len(data) + touch(s.n)
+    return io.WriteResult{N: len(data), Err: errors.OK()}
+}
+`, delta)
+			if err := os.WriteFile(filepath.Join(libDir, "mylib.ao"), []byte(libSrc), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mainSrc := `package main
+import "std/io"
+import "./mylib"
+
+func main() i64 {
+    var s Ref[mylib.Sink] = mylib.NewSink(10)
+    var w io.Writer = s
+    match io.WriteString(w, "hello") {
+        Ok(n) => {
+            if n != 5 {
+                return 1
+            }
+        }
+        Err(_) => {
+            return 2
+        }
+    }
+    return 0
+}
+`
+		mainPath := filepath.Join(proj, "main.ao")
+		if err := os.WriteFile(mainPath, []byte(mainSrc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		store := t.TempDir()
+		buildOnce := func(delta int, binName string) string {
+			writeLib(delta)
+			cfg := CompilerConfig{DevBuild: true}
+			certs, clean, d, err := autoProveDepsKeyed(withCompilerConfig(context.Background(), cfg), mainPath, nil, "", nil, nil, nil)
+			if err != nil || d != nil {
+				t.Fatalf("autoProveDepsKeyed: err=%v diag=%+v", err, d)
+			}
+			defer clean()
+			u, ld, err := loadUnitTrusted(mainPath, certs, nil, DepTrust{})
+			if err != nil || ld != nil {
+				t.Fatalf("loadUnitTrusted: err=%v diag=%+v", err, ld)
+			}
+			u.File.setCfg(cfg)
+			if cd := checkAndLower(u.File); cd != nil {
+				t.Fatalf("checkAndLower: %+v", cd)
+			}
+			if _, _, pd := proveFileCtxWithCache(context.Background(), u.File, nil, false); pd != nil {
+				t.Fatalf("proveFile: %+v", pd)
+			}
+			bin := filepath.Join(t.TempDir(), binName)
+			used, stats, serr := buildNativeSeparate(context.Background(), u.File, bin, nil, cc, flags, linkFlags, store)
+			if serr != nil || !used {
+				t.Fatalf("buildNativeSeparate(delta=%d) failed: used=%v err=%v", delta, used, serr)
+			}
+			if out, rerr := exec.Command(bin).CombinedOutput(); rerr != nil {
+				t.Fatalf("run(delta=%d) failed: %v\n%s", delta, rerr, string(out))
+			}
+			for _, obj := range stats.StdObjs {
+				if strings.Contains(filepath.Base(obj), "std_io_") {
+					return obj
+				}
+			}
+			t.Fatalf("expected std_io object in StdObjs: %v", stats.StdObjs)
+			return ""
+		}
+
+		ioObj1 := buildOnce(1, "p1")
+		ioObj2 := buildOnce(2, "p2")
+		if ioObj1 != ioObj2 {
+			t.Fatalf("std_io cache key changed when mylib changed: %s vs %s", ioObj1, ioObj2)
+		}
+	})
+
+	// 6. Std generic instantiated with a user type (`sync.RwLock[Ref[Node]].Write`) shares a
+	// std File path AND a method name `.Write` with `io.Writer`; it must NOT leak into `std_io_*.o`.
+	t.Run("std_generic_with_user_type_method_collision_no_leak", func(t *testing.T) {
+		store := t.TempDir()
+		buildCase := func(extraField string, binName string) string {
+			src := fmt.Sprintf(`package main
+import "std/bytes"
+import "std/io"
+import "std/sync"
+
+type Node struct {
+    v i64
+    %s
+}
+
+func main() i64 {
+    var rw = sync.RwLockNew[Node](Node{v: 42})
+    rw.Write(Node{v: 99})
+    var b Ref[bytes.Buffer] = bytes.NewBuffer(make([]u8, 0))
+    var w io.Writer = b
+    match io.WriteString(w, "hello") {
+        Ok(n) => {
+            if n != 5 { return 1 }
+        }
+        Err(_) => { return 2 }
+    }
+    var got Node = rw.Read()
+    if got.v != 99 { return 3 }
+    return 0
+}
+`, extraField)
+			f := loadCheckedForSeparateBuild(t, src, CompilerConfig{DevBuild: true})
+			bin := filepath.Join(t.TempDir(), binName)
+			used, stats, serr := buildNativeSeparate(context.Background(), f, bin, nil, cc, flags, linkFlags, store)
+			if serr != nil || !used {
+				t.Fatalf("buildNativeSeparate(%s) failed: used=%v err=%v", binName, used, serr)
+			}
+			if out, rerr := exec.Command(bin).CombinedOutput(); rerr != nil {
+				t.Fatalf("run(%s) failed: %v\n%s", binName, rerr, string(out))
+			}
+			for _, obj := range stats.StdObjs {
+				if strings.Contains(filepath.Base(obj), "std_io_") {
+					return obj
+				}
+			}
+			t.Fatalf("expected std_io object in StdObjs: %v", stats.StdObjs)
+			return ""
+		}
+
+		ioObj1 := buildCase("", "p1")
+		ioObj2 := buildCase("extra i64", "p2")
+		if ioObj1 != ioObj2 {
+			t.Fatalf("std_io cache key changed when Node gained a field: %s vs %s", ioObj1, ioObj2)
 		}
 	})
 }

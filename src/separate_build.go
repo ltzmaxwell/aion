@@ -103,7 +103,7 @@ func canSeparateBuild(f *File, cc string, storeRoot string) bool {
 
 // reachableFrom computes the transitive set of reachable functions starting from seeds,
 // scoped to the functions, structs, and interfaces present on g.
-func (g *cgen) reachableFrom(seeds []string, includeStructRules bool) map[string]bool {
+func (g *cgen) reachableFrom(seeds []string, includeStructRules bool, stdAllowed func(*FnDecl) bool) map[string]bool {
 	reach := map[string]bool{}
 	var visit func(name string)
 	visit = func(name string) {
@@ -120,6 +120,9 @@ func (g *cgen) reachableFrom(seeds []string, includeStructRules bool) map[string
 			} else if dot := strings.IndexByte(c.Callee, '.'); dot > 0 {
 				suffix := c.Callee[dot:]
 				for fname, cand := range g.funcs {
+					if stdAllowed != nil && !stdAllowed(cand) {
+						continue
+					}
 					if cand.Recv != nil && strings.HasSuffix(fname, suffix) {
 						visit(fname)
 					}
@@ -168,7 +171,7 @@ func (g *cgen) reachableFrom(seeds []string, includeStructRules bool) map[string
 
 // computeStdOnlyTypes computes the closed set of concrete structs, enums, and interfaces
 // that belong strictly to stdlib (or built-in prelude) and never reference any user type.
-func computeStdOnlyTypes(f *File) (map[string]bool, map[string]bool, map[string]bool) {
+func computeStdOnlyTypes(f *File) (map[string]bool, map[string]bool, map[string]bool, func(TypeRef) bool) {
 	isStdDecl := func(file string) bool {
 		return file == "" || stdPkgKey(file) != ""
 	}
@@ -311,7 +314,30 @@ func computeStdOnlyTypes(f *File) (map[string]bool, map[string]bool, map[string]
 			}
 		}
 	}
-	return stdS, stdE, stdI
+	return stdS, stdE, stdI, typeIsStd
+}
+
+func fnUsesOnlyStdTypes(fn *FnDecl, typeIsStd func(TypeRef) bool) bool {
+	if fn == nil {
+		return false
+	}
+	if fn.Recv != nil && !typeIsStd(fn.Recv.Type) {
+		return false
+	}
+	for _, p := range fn.Params {
+		if !typeIsStd(p.Type) {
+			return false
+		}
+	}
+	if fn.RetType.Name != "" && !typeIsStd(fn.RetType) {
+		return false
+	}
+	for _, rt := range fn.RetTypes {
+		if !typeIsStd(rt) {
+			return false
+		}
+	}
+	return true
 }
 
 func emitRuntimePrelude(cfg CompilerConfig, singleThreaded, hasStructInvs, needCrypto, needTLS, needGPU, needSimd bool) string {
@@ -864,7 +890,16 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 		return false, nil, nil
 	}
 
-	stdSMap, stdEMap, stdIMap := computeStdOnlyTypes(f)
+	stdSMap, stdEMap, stdIMap, typeIsStd := computeStdOnlyTypes(f)
+	stdAllowed := func(fn *FnDecl) bool {
+		if fn == nil {
+			return false
+		}
+		if stdPkgKey(fn.File) == "" && fn.Pkg != preludeOriginPkg && fn.ExternABI == "" {
+			return false
+		}
+		return fnUsesOnlyStdTypes(fn, typeIsStd)
+	}
 	var stdStructs []*StructDecl
 	for _, sd := range allStructs {
 		if stdSMap[sd.Name] {
@@ -939,11 +974,11 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 	for _, pk := range pkgKeys {
 		fns := stdPkgFns[pk]
 		sort.Strings(fns)
-		tuReach := stdPlanG.reachableFrom(fns, true)
+		tuReach := stdPlanG.reachableFrom(fns, true, stdAllowed)
 		safe := true
 		for rname := range tuReach {
 			rfn := planG.funcs[rname]
-			if rfn == nil || (!rfn.Imported && rfn.ExternABI == "") {
+			if !stdAllowed(rfn) {
 				safe = false
 				break
 			}

@@ -72,6 +72,7 @@ func emitGnoOnce(f *File, opts GnoEmitOptions, noMain string) (*GnoEmitResult, s
 		needMapHas:      map[string]bool{},
 		needMapGet:      map[string][2]string{},
 		ifaces:          map[string]bool{},
+		ifaceDecls:      map[string]*InterfaceDecl{},
 		keepIfaces:      map[string]bool{},
 		varMapTypes:     map[string]string{},
 		varTypes:        map[string]TypeRef{},
@@ -83,6 +84,7 @@ func emitGnoOnce(f *File, opts GnoEmitOptions, noMain string) (*GnoEmitResult, s
 		needMapAt:       map[string][2]TypeRef{},
 		needMapFill:     map[string][2]TypeRef{},
 		needStructClone: map[string]bool{},
+		needNewStruct:   map[string]bool{},
 		needSubslice:    map[string]TypeRef{},
 		needRules:       map[string]bool{},
 		needDeref:       map[string]string{},
@@ -104,6 +106,7 @@ func emitGnoOnce(f *File, opts GnoEmitOptions, noMain string) (*GnoEmitResult, s
 	}
 	for _, id := range f.Interfaces {
 		g.ifaces[id.Name] = true
+		g.ifaceDecls[id.Name] = id
 	}
 	for _, fn := range f.Funcs {
 		if len(fn.TypeParams) > 0 {
@@ -466,6 +469,7 @@ type gnogen struct {
 	needMapHas      map[string]bool
 	needMapGet      map[string][2]string
 	ifaces          map[string]bool
+	ifaceDecls      map[string]*InterfaceDecl
 	keepIfaces      map[string]bool
 	read            map[*string]bool  // declarations of the current function that are read
 	varMapTypes     map[string]string // var/field -> "str:i64", "str:str", "i64:i64", etc.
@@ -477,6 +481,7 @@ type gnogen struct {
 	needMapFill     map[string][2]TypeRef
 	mutMapParams    map[string]bool
 	needStructClone map[string]bool
+	needNewStruct   map[string]bool
 	needSubslice    map[string]TypeRef
 	needDeref       map[string]string // helper tag -> Go pointer type, see deref
 	needIfaceNonNil map[string]bool

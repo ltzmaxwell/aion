@@ -1747,7 +1747,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				return TypeRef{}, err
 			}
 			if argTypes[0].Name == "Slice" {
-				if err := c.checkIfaceSatisfied(argTypes[1], argTypes[0].DType, args[1].Span); err != nil {
+				if err := c.checkIfaceSatisfied(args[1].Expr, argTypes[1], argTypes[0].DType, args[1].Span); err != nil {
 					return TypeRef{}, err
 				}
 			}
@@ -1767,7 +1767,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				}
 			}
 			if len(argTypes) >= 2 && argTypes[0].Name == "Slice" {
-				if err := c.checkIfaceSatisfied(argTypes[1], argTypes[0].DType, args[1].Span); err != nil {
+				if err := c.checkIfaceSatisfied(args[1].Expr, argTypes[1], argTypes[0].DType, args[1].Span); err != nil {
 					return TypeRef{}, err
 				}
 			}

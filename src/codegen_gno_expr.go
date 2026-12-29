@@ -1511,6 +1511,9 @@ func (g *gnogen) exprType(e Expr) TypeRef {
 				if sl, ok := ex.Args[0].Expr.(*StructLitExpr); ok {
 					return TypeRef{Name: "Ref", DType: sl.TypeName}
 				}
+				if at := g.exprType(ex.Args[0].Expr); at.Name != "" {
+					return TypeRef{Name: "Ref", DType: at.Name}
+				}
 			}
 		case "map_get":
 			if len(ex.Args) == 2 {
@@ -1664,7 +1667,16 @@ func (g *gnogen) coerceExpr(e Expr, target TypeRef) string {
 		return g.checked(e, target, s, false)
 	}
 	// Methods take a pointer, so a struct is boxed as a pointer to its own copy.
-	if from := g.exprType(e); g.ifaces[target.Name] && g.structs[from.Name] != nil {
+	// Interface-to-interface upcast (Track 6D) is a direct Go interface conversion.
+	if from := g.exprType(e); g.ifaces[target.Name] && from.Name != "" && from.Name != target.Name && from.Name != "nil" && from.Name != "Ref" && !g.ifaces[from.Name] {
+		if g.structs[from.Name] == nil {
+			g.failf("type %q cannot implement interface %q: only structs and Ref[Struct] satisfy interfaces", from.Name, target.Name)
+			return "nil"
+		}
+		if mfn, mname := ifaceNeedsRef(g.funcs, from.Name, g.ifaceDecls[target.Name]); mfn != nil {
+			g.failf("type %q does not implement interface %q: method %q requires Ref[%s]", from.Name, target.Name, mname, from.Name)
+			return "nil"
+		}
 		return fmt.Sprintf("func(_v %s) *%s { return &_v }(%s)", from.Name, from.Name, g.coerceExpr(e, from))
 	}
 	// Preserve Aion copy-on-write value semantics for slices and maps in executable Gno.
@@ -2019,6 +2031,20 @@ func (g *gnogen) emitRuntimeHelpers(buf *bytes.Buffer) {
 		}
 	}
 	// Emit CoW struct deep-clone helpers for structs containing slices/maps.
+	for _, sname := range sortedFnNames(g.needNewStruct) {
+		if g.opts.ForVerify {
+			clauses := []string{"res != nil"}
+			if sd := g.structs[sname]; sd != nil {
+				for _, fld := range sd.Fields {
+					clauses = append(clauses, fmt.Sprintf("owns(res.%s)", fld.Name))
+				}
+			}
+			clauses = append(clauses, "*res == v")
+			fmt.Fprintf(buf, "// @ nopanic\n// @ ensures %s\nfunc _aion_new_%s(v %s) (res *%s) {\n\treturn &v\n}\n\n", strings.Join(clauses, " && "), sname, sname, sname)
+		} else {
+			fmt.Fprintf(buf, "func _aion_new_%s(v %s) *%s {\n\treturn &v\n}\n\n", sname, sname, sname)
+		}
+	}
 	for _, sname := range sortedFnNames(g.needStructClone) {
 		sd := g.structs[sname]
 		if sd == nil {

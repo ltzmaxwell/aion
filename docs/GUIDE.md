@@ -501,7 +501,7 @@ func main(os OS) i64 {
 Aion blends Go's cleanest abstractions with algebraic safety:
 
 - **Methods (`func (v mut Vault) credit(...)`):** explicit `mut` on the receiver just like any parameter.
-- **Structural Interfaces:** any struct with matching methods satisfies an interface automatically (no `implements` boilerplate).
+- **Structural Interfaces:** a struct with non-`mut` value methods satisfies an interface directly (no `implements` boilerplate); when any implementing method has a `mut` or `Ref[T]` receiver, pass `Ref[T]` (`new(T{...})`).
 - **Tagged `enum` + Exhaustive `match`:** every variant must be handled (`E208_NON_EXHAUSTIVE_MATCH`), eliminating nil-pointer / unhandled-case bugs.
 - **Deterministic `Map[K,V]`:** keys are always stored in deterministic sorted order (so iterating a map never produces random order like Go!). A key is a `str`, a `bool`, an integer or a struct of those: `make(Map[Pos, i64])`.
 - **`defer`:** runs in LIFO order on every exit path, cleanly releasing resources and RC values.

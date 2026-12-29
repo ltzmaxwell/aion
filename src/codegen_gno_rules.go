@@ -107,14 +107,27 @@ func (g *gnogen) checkedLit(ex *StructLitExpr, sd *StructDecl, s string) string 
 	return s
 }
 
-// litPtr is the address of a literal; a tested one is a call result, which has no address.
+// litPtr allocates a fresh heap copy for `new(e)`, matching C's `aion_ref_<T>_new`.
 func (g *gnogen) litPtr(e Expr) string {
-	s := g.expr(e)
-	if _, ok := e.(*StructLitExpr); ok && strings.HasPrefix(s, "_aion_") {
-		t := g.exprType(e).Name
-		return fmt.Sprintf("func(_v %s) *%s { return &_v }(%s)", t, t, s)
+	if _, ok := e.(*StructLitExpr); ok {
+		s := g.expr(e)
+		if strings.HasPrefix(s, "_aion_") {
+			t := g.exprType(e).Name
+			g.needNewStruct[t] = true
+			return fmt.Sprintf("_aion_new_%s(%s)", t, s)
+		}
+		return "&" + s
 	}
-	return "&" + s
+	stTy := g.exprType(e)
+	if stTy.Name != "" && g.structs[stTy.Name] != nil {
+		if g.opts.ForVerify && g.structNeedsClone(stTy.Name) {
+			g.failf("new() on a non-literal struct holding a slice or map is unsupported in --gnoprove mode")
+			return "nil"
+		}
+		g.needNewStruct[stTy.Name] = true
+		return fmt.Sprintf("_aion_new_%s(%s)", stTy.Name, g.coerceExpr(e, stTy))
+	}
+	return "&" + g.expr(e)
 }
 
 // checkedLen tests the zero value that `make` puts in a slice of n elements.

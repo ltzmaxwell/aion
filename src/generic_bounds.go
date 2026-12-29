@@ -121,7 +121,7 @@ func (c *Checker) checkGenericBounds(f *File) *Diagnostic {
 					return diagAt(c.file, mb.Span, "E200_TYPE_ERROR",
 						fmt.Sprintf("generic bound %q on %s.%s is not a known interface", sourceType(b.Name), plainTypeName(mb.TemplateName), mb.TypeParam))
 				}
-				if err := c.checkIfaceSatisfied(mb.Concrete, b.Name, mb.Span); err != nil {
+				if err := c.checkIfaceSatisfiedMode(nil, mb.Concrete, b.Name, mb.Span, true); err != nil {
 					return err
 				}
 				c.recordIfaceRefinements(f, mb.Concrete, id, fmt.Sprintf("generic bound %s on %s.%s", sourceType(b.Name), plainTypeName(mb.TemplateName), mb.TypeParam), mb.Span)

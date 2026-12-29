@@ -293,8 +293,8 @@ func TestDifferencesFromGo(t *testing.T) {
 		t.Fatal(err)
 	}
 	blocks := regexp.MustCompile("(?s)```(go|aion)\n(.*?) // prints ([^\n]*)\n```").FindAllStringSubmatch(string(raw), -1)
-	if len(blocks) != 12 || strings.Count(string(raw), "```") != 2*len(blocks) {
-		t.Fatalf("found %d examples that end in `// prints …`, want 12", len(blocks))
+	if len(blocks) != 14 || strings.Count(string(raw), "```") != 2*len(blocks) {
+		t.Fatalf("found %d examples that end in `// prints …`, want 14", len(blocks))
 	}
 	for i, b := range blocks {
 		lang, body, want := b[1], b[2], b[3]
@@ -309,13 +309,21 @@ func TestDifferencesFromGo(t *testing.T) {
 			var got string
 			if lang == "go" {
 				path := filepath.Join(t.TempDir(), "main.go")
-				if err := os.WriteFile(path, []byte("package main\n\nimport \"fmt\"\n\nfunc main() {\n"+body+"\n}\n"), 0o644); err != nil {
+				src := "package main\n\nimport \"fmt\"\n\nfunc main() {\n" + body + "\n}\n"
+				if strings.Contains(body, "func main()") {
+					src = "package main\n\nimport \"fmt\"\n\n" + body + "\n"
+				}
+				if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
 					t.Fatal(err)
 				}
 				got, _ = runForCorpus(t, 2*time.Minute, "go", "run", path)
 			} else {
 				path := filepath.Join(t.TempDir(), "main.ao")
-				if err := os.WriteFile(path, []byte("func main() {\n"+body+"\n}\n"), 0o644); err != nil {
+				src := "func main() {\n" + body + "\n}\n"
+				if strings.Contains(body, "func main()") {
+					src = body + "\n"
+				}
+				if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
 					t.Fatal(err)
 				}
 				if v := goCorpusVerdict(t, "", path, want); !strings.HasPrefix(v, "same") {
