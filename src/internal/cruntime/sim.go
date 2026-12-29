@@ -983,6 +983,18 @@ static int64_t aion_udp_send_to(int64_t fd, AionStr host, int64_t port, AionSlic
 static AionSliceStr aion_udp_recv_from(int64_t fd, int64_t max_bytes, int64_t timeout_ms) { (void)fd; (void)max_bytes; (void)timeout_ms; return AionSliceStr_new(0); }
 static int64_t aion_unix_listen(AionCapDir d, AionStr path) { (void)d; (void)path; return -1; }
 static int64_t aion_unix_connect(AionCapDir d, AionStr path) { (void)d; (void)path; return -1; }
+static AionSliceI64 aion_net_socketpair(void) { return AionSliceI64_new(0); }
+static int64_t aion_net_set_nonblocking(int64_t fd, int64_t on) { (void)fd; (void)on; return 0; }
+static int64_t aion_net_try_accept(int64_t fd) { return aion_tcp_accept_timeout(fd, 0); }
+static AionSliceU8 aion_net_try_read(int64_t fd, int64_t max_bytes) { (void)fd; (void)max_bytes; return AionSliceU8_new(0); }
+static int64_t aion_net_try_write_bytes(int64_t fd, AionSliceU8 data) { return aion_tcp_write_bytes(fd, data); }
+static int64_t aion_poller_new(void) { return -1; }
+static int64_t aion_poller_add(int64_t p, int64_t fd, int64_t ev) { (void)p; (void)fd; (void)ev; return -1; }
+static int64_t aion_poller_mod(int64_t p, int64_t fd, int64_t ev) { (void)p; (void)fd; (void)ev; return -1; }
+static int64_t aion_poller_del(int64_t p, int64_t fd) { (void)p; (void)fd; return -1; }
+static AionSliceI64 aion_poller_wait(int64_t p, int64_t max_ev, int64_t ms) { (void)p; (void)max_ev; (void)ms; return AionSliceI64_new(0); }
+static int64_t aion_poller_wake(int64_t p) { (void)p; return -1; }
+static int64_t aion_poller_close(int64_t p) { (void)p; return -1; }
 
 #endif // AION_SIM_MODE
 `

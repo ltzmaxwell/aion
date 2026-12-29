@@ -315,7 +315,7 @@ All side effects are gated by explicit capability ticket types rooted in `func m
 | `OS` | Root capability, env/args/temp_dir/csprng, derives sub-tickets | `func main(os OS) i64` parameter only |
 | `IO` | Standard output printing and CLI args | `os.io()` |
 | `Dir` | Kernel `openat(O_NOFOLLOW)` directory tree + `Dir`-bound file handles | `os.dir(path)`, `d.sub(rel)` |
-| `Net` | TCP, UDP, Unix sockets, DNS lookup (generational handle table). A port has one holder, unless every holder asks with `listen_shared` | `os.net()` |
+| `Net` | TCP, UDP, Unix sockets, DNS lookup, opt-in non-blocking socket ops (`set_nonblocking`, `try_accept`, `try_read`, `try_write_bytes`), and OS Event Poller (`kqueue` on macOS / `epoll` on Linux via `poller_*`, generational handle revalidation on event delivery, sandbox-gated under `allow_net`). A port has one holder, unless every holder asks with `listen_shared` | `os.net()` |
 | `Clock` | Wall-clock time (`now_ms`) and sleep (`sleep_ms`) | `os.clock()` |
 | `Rand` | Randomness (`os.rand()` or deterministic `os.rand_seeded(seed)`) | `os.rand()` / `os.rand_seeded(seed)` |
 | `Spawn` | OS threads (`sp.run(fn)`, `sp.join(id)`) | `os.spawn()` |

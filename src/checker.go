@@ -614,6 +614,9 @@ var capArgs = map[string]string{
 	"Net.write": "i64 str", "Net.read_bytes": "i64 i64", "Net.write_bytes": "i64 bytes", "Net.set_timeout": "i64 i64",
 	"Net.close": "i64", "Net.port": "i64", "Net.lookup_host": "str", "Net.udp_bind": "i64", "Net.listen_shared": "i64",
 	"Net.udp_send_to": "i64 str i64 bytes", "Net.udp_recv_from": "i64 i64 i64", "Net.unix_listen": "Dir str", "Net.unix_connect": "Dir str",
+	"Net.set_nonblocking": "i64 bool", "Net.try_accept": "i64", "Net.try_read": "i64 i64", "Net.try_write_bytes": "i64 bytes",
+	"Net.poller_add": "i64 i64 i64", "Net.poller_mod": "i64 i64 i64", "Net.poller_del": "i64 i64",
+	"Net.poller_wait": "i64 i64 i64", "Net.poller_wake": "i64", "Net.poller_close": "i64",
 	"Clock.sleep_ms": "i64", "Rand.range": "i64 i64", "Spawn.join": "i64",
 	"IO.println": "str", "IO.print": "str", "IO.args_get": "i64",
 }

@@ -317,6 +317,8 @@ static void aion_seccomp_allowlist(void) {
     static const uint32_t families[] = {1 /* AF_UNIX */, 2 /* AF_INET */, 10 /* AF_INET6 */,
         16 /* AF_NETLINK, for getaddrinfo */};
     aion_sc_one_of(__NR_socket, 0, families, 4);
+    static const uint32_t unix_only[] = {1 /* AF_UNIX */};
+    aion_sc_one_of(__NR_socketpair, 0, unix_only, 1);
 #endif
     // Files: Landlock decides which; the filter decides whether they may be written.
 #if defined(AION_SANDBOX_DIR_ROOT) && defined(AION_SANDBOX_DIR_RO) && AION_SANDBOX_DIR_RO == 0

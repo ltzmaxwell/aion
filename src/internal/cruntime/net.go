@@ -19,6 +19,11 @@ const Net = `
 #include <sys/resource.h>
 #ifdef __linux__
 #include <sys/syscall.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#endif
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+#include <sys/event.h>
 #endif
 #ifdef __APPLE__
 #include <libproc.h>
@@ -720,6 +725,485 @@ static int64_t aion_unix_open(AionCapDir d, AionStr rel, int listening) {
 
 static int64_t aion_unix_listen(AionCapDir d, AionStr rel) { return aion_unix_open(d, rel, 1); }
 static int64_t aion_unix_connect(AionCapDir d, AionStr rel) { return aion_unix_open(d, rel, 0); }
+
+static AionSliceI64 aion_net_socketpair(void) {
+#if defined(AION_SANDBOX_MODE) && !defined(AION_SANDBOX_ALLOW_NET)
+    aion_fail("sandbox violation: net capability denied");
+#endif
+    AionSliceI64 out = AionSliceI64_new(0);
+    int fds[2] = {-1, -1};
+#ifdef __linux__
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) != 0) return out;
+#else
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) return out;
+    fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+#endif
+    int64_t h0 = aion_net_fd_alloc(fds[0]);
+    if (h0 <= 0) {
+        close(fds[1]);
+        return out;
+    }
+    int64_t h1 = aion_net_fd_alloc(fds[1]);
+    if (h1 <= 0) {
+        aion_net_fd_close(h0);
+        return out;
+    }
+    AionSliceI64_push(out, h0);
+    AionSliceI64_push(out, h1);
+    return out;
+}
+
+// --- Opt-in non-blocking socket operations & OS Event Poller (kqueue / epoll) ---
+
+static int aion_net_fd_is_live(int64_t handle) {
+    int64_t slot_num = (handle & 0xFFFFFLL) - 1;
+    uint32_t gen = (uint32_t)((uint64_t)handle >> 20);
+    if (handle <= 0 || slot_num < 0 || slot_num >= AION_MAX_NET_FDS || gen == 0U) return 0;
+    pthread_mutex_lock(&aion_net_fd_mu);
+    AionNetFdSlot* s = &aion_net_fd_tab[slot_num];
+    int live = (s->in_use && !s->closing && s->gen == gen) ? 1 : 0;
+    pthread_mutex_unlock(&aion_net_fd_mu);
+    return live;
+}
+
+static int64_t aion_net_set_nonblocking(int64_t fd, int64_t on) {
+    AionNetFdSlot* slot;
+    int os_fd = aion_net_fd_get(fd, &slot);
+    int flags = fcntl(os_fd, F_GETFL, 0);
+    int rc = -1;
+    if (flags >= 0) {
+        int next = on ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK);
+        rc = fcntl(os_fd, F_SETFL, next);
+    }
+    aion_net_fd_put(slot);
+    return rc < 0 ? -1 : 0;
+}
+
+// Non-blocking accept: returns >0 (new generational handle), 0 (EAGAIN/WouldBlock), or -1 (error).
+static int64_t aion_net_try_accept(int64_t fd) {
+    AionNetFdSlot* slot;
+    int os_fd = aion_net_fd_get(fd, &slot);
+    int cfd = aion_accept_cloexec(os_fd);
+    int saved_errno = errno;
+    aion_net_fd_put(slot);
+    if (cfd >= 0) return aion_net_fd_alloc(cfd);
+    if (saved_errno == EAGAIN || saved_errno == EWOULDBLOCK) return 0;
+    return -1;
+}
+
+// Non-blocking single read returning tagged byte slice:
+//   len == 0          -> error
+//   data[0] == 0      -> EOF (len == 1)
+//   data[0] == 1      -> WouldBlock / EAGAIN (len == 1)
+//   data[0] == 2      -> OK, payload is data[1..len)
+static AionSliceU8 aion_net_try_read(int64_t fd, int64_t max_bytes) {
+    if (max_bytes < 0) max_bytes = 0;
+    if (max_bytes > AION_NET_READ_MAX - 1) max_bytes = AION_NET_READ_MAX - 1;
+    AionSliceU8 out = AionSliceU8_new(max_bytes + 1);
+    out->len = 0;
+    AionNetFdSlot* slot;
+    int os_fd = aion_net_fd_get(fd, &slot);
+    if (max_bytes == 0) {
+        aion_net_fd_put(slot);
+        out->data[0] = 2;
+        out->len = 1;
+        return out;
+    }
+    ssize_t n = recv(os_fd, out->data + 1, (size_t)max_bytes, MSG_DONTWAIT);
+    int saved_errno = errno;
+    if (n < 0 && saved_errno == ENOTSOCK) {
+        n = read(os_fd, out->data + 1, (size_t)max_bytes);
+        saved_errno = errno;
+    }
+    aion_net_fd_put(slot);
+    if (n > 0) {
+        out->data[0] = 2;
+        out->len = (int64_t)n + 1;
+    } else if (n == 0) {
+        out->data[0] = 0;
+        out->len = 1;
+    } else if (saved_errno == EAGAIN || saved_errno == EWOULDBLOCK) {
+        out->data[0] = 1;
+        out->len = 1;
+    }
+    return out;
+}
+
+// Non-blocking single write: returns >=0 bytes written, -2 on EAGAIN/WouldBlock, -1 on error.
+static int64_t aion_net_try_write_bytes(int64_t fd, AionSliceU8 data) {
+    if (data == NULL) return -1;
+    if (data->len == 0) return 0;
+    AionNetFdSlot* slot;
+    int os_fd = aion_net_fd_get(fd, &slot);
+#ifdef MSG_NOSIGNAL
+    ssize_t n = send(os_fd, data->data, (size_t)data->len, MSG_DONTWAIT | MSG_NOSIGNAL);
+#else
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    setsockopt(os_fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+    ssize_t n = send(os_fd, data->data, (size_t)data->len, MSG_DONTWAIT);
+#endif
+    int saved_errno = errno;
+    if (n < 0 && saved_errno == ENOTSOCK) {
+        n = write(os_fd, data->data, (size_t)data->len);
+        saved_errno = errno;
+    }
+    aion_net_fd_put(slot);
+    if (n >= 0) return (int64_t)n;
+    if (saved_errno == EAGAIN || saved_errno == EWOULDBLOCK) return -2;
+    return -1;
+}
+
+#define AION_POLL_READ  1LL
+#define AION_POLL_WRITE 2LL
+#define AION_POLL_ERR   4LL
+#define AION_POLL_WAKE  8LL
+#define AION_MAX_POLLERS 128
+#define AION_POLLER_WAKE_IDENT ((uintptr_t)0xA10CAFE1ULL)
+
+typedef struct {
+    int poll_fd;
+    int wake_fd;
+    uint32_t gen;
+    int32_t in_use;
+    int32_t closing;
+    uint32_t refs;
+} AionPollerSlot;
+
+static AionPollerSlot aion_poller_tab[AION_MAX_POLLERS];
+static pthread_mutex_t aion_poller_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static int64_t aion_poller_alloc(int poll_fd, int wake_fd) {
+    if (poll_fd < 0) return -1;
+    pthread_mutex_lock(&aion_poller_mu);
+    for (int i = 0; i < AION_MAX_POLLERS; i++) {
+        if (!aion_poller_tab[i].in_use) {
+            uint32_t g = (aion_poller_tab[i].gen + 1U) & 0x7FFFFFFFU;
+            if (g == 0U) g = 1U;
+            aion_poller_tab[i].gen = g;
+            aion_poller_tab[i].poll_fd = poll_fd;
+            aion_poller_tab[i].wake_fd = wake_fd;
+            aion_poller_tab[i].in_use = 1;
+            aion_poller_tab[i].closing = 0;
+            aion_poller_tab[i].refs = 0;
+            pthread_mutex_unlock(&aion_poller_mu);
+            return ((int64_t)g << 20) | (int64_t)(i + 1);
+        }
+    }
+    pthread_mutex_unlock(&aion_poller_mu);
+    if (wake_fd >= 0) close(wake_fd);
+    close(poll_fd);
+    return -1;
+}
+
+static AionPollerSlot* aion_poller_slot_locked(int64_t handle) {
+    int64_t slot_num = (handle & 0xFFFFFLL) - 1;
+    uint32_t gen = (uint32_t)((uint64_t)handle >> 20);
+    if (handle <= 0 || slot_num < 0 || slot_num >= AION_MAX_POLLERS || gen == 0U) {
+        aion_fail("capability violation: invalid or closed poller handle");
+    }
+    pthread_mutex_lock(&aion_poller_mu);
+    AionPollerSlot* s = &aion_poller_tab[slot_num];
+    if (!s->in_use || s->closing || s->gen != gen) {
+        pthread_mutex_unlock(&aion_poller_mu);
+        aion_fail("capability violation: invalid or closed poller handle");
+    }
+    return s;
+}
+
+static int aion_poller_get(int64_t handle, AionPollerSlot** slot_out, int* wake_out) {
+    AionPollerSlot* s = aion_poller_slot_locked(handle);
+    s->refs++;
+    int pfd = s->poll_fd;
+    if (wake_out != NULL) *wake_out = s->wake_fd;
+    pthread_mutex_unlock(&aion_poller_mu);
+    *slot_out = s;
+    return pfd;
+}
+
+static void aion_poller_put(AionPollerSlot* s) {
+    pthread_mutex_lock(&aion_poller_mu);
+    int pfd = -1;
+    int wfd = -1;
+    if (s->refs > 0 && --s->refs == 0 && __atomic_load_n(&s->closing, __ATOMIC_ACQUIRE)) {
+        pfd = s->poll_fd;
+        wfd = s->wake_fd;
+        s->poll_fd = -1;
+        s->wake_fd = -1;
+        __atomic_store_n(&s->closing, 0, __ATOMIC_RELEASE);
+        s->in_use = 0;
+    }
+    pthread_mutex_unlock(&aion_poller_mu);
+    if (wfd >= 0) close(wfd);
+    if (pfd >= 0) close(pfd);
+}
+
+static void aion_poller_trigger_wake_raw(int poll_fd, int wake_fd) {
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    (void)wake_fd;
+    struct kevent ev;
+    EV_SET(&ev, AION_POLLER_WAKE_IDENT, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+    (void)kevent(poll_fd, &ev, 1, NULL, 0, NULL);
+#elif defined(__linux__)
+    (void)poll_fd;
+    if (wake_fd >= 0) {
+        uint64_t one = 1;
+        ssize_t r = write(wake_fd, &one, sizeof(one));
+        (void)r;
+    }
+#else
+    (void)poll_fd; (void)wake_fd;
+#endif
+}
+
+static int64_t aion_poller_new(void) {
+#if defined(AION_SANDBOX_MODE) && !defined(AION_SANDBOX_ALLOW_NET)
+    aion_fail("sandbox violation: net capability denied");
+#endif
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    int kq = kqueue();
+    if (kq < 0) return -1;
+    fcntl(kq, F_SETFD, FD_CLOEXEC);
+    struct kevent ev;
+    EV_SET(&ev, AION_POLLER_WAKE_IDENT, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
+    if (kevent(kq, &ev, 1, NULL, 0, NULL) < 0) {
+        close(kq);
+        return -1;
+    }
+    return aion_poller_alloc(kq, -1);
+#elif defined(__linux__)
+    int ep = epoll_create1(EPOLL_CLOEXEC);
+    if (ep < 0) return -1;
+    int wfd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (wfd < 0) {
+        close(ep);
+        return -1;
+    }
+    struct epoll_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.events = EPOLLIN;
+    ev.data.u64 = 0ULL;
+    if (epoll_ctl(ep, EPOLL_CTL_ADD, wfd, &ev) < 0) {
+        close(wfd);
+        close(ep);
+        return -1;
+    }
+    return aion_poller_alloc(ep, wfd);
+#else
+    return -1;
+#endif
+}
+
+static int64_t aion_poller_ctl(int64_t phandle, int64_t sock_handle, int64_t events, int is_mod) {
+    AionPollerSlot* pslot;
+    int pfd = aion_poller_get(phandle, &pslot, NULL);
+    AionNetFdSlot* sslot;
+    int sfd = aion_net_fd_get(sock_handle, &sslot);
+    int rc = 0;
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    struct kevent ev;
+    if (events & AION_POLL_READ) {
+        EV_SET(&ev, (uintptr_t)sfd, EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0, (void*)(uintptr_t)sock_handle);
+        if (kevent(pfd, &ev, 1, NULL, 0, NULL) < 0) rc = -1;
+    } else if (is_mod) {
+        EV_SET(&ev, (uintptr_t)sfd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+        if (kevent(pfd, &ev, 1, NULL, 0, NULL) < 0 && errno != ENOENT) rc = -1;
+    }
+    if (rc == 0) {
+        if (events & AION_POLL_WRITE) {
+            EV_SET(&ev, (uintptr_t)sfd, EVFILT_WRITE, EV_ADD | EV_ENABLE, 0, 0, (void*)(uintptr_t)sock_handle);
+            if (kevent(pfd, &ev, 1, NULL, 0, NULL) < 0) rc = -1;
+        } else if (is_mod) {
+            EV_SET(&ev, (uintptr_t)sfd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
+            if (kevent(pfd, &ev, 1, NULL, 0, NULL) < 0 && errno != ENOENT) rc = -1;
+        }
+    }
+#elif defined(__linux__)
+    struct epoll_event ev;
+    memset(&ev, 0, sizeof(ev));
+    if (events & AION_POLL_READ) ev.events |= EPOLLIN;
+    if (events & AION_POLL_WRITE) ev.events |= EPOLLOUT;
+    ev.data.u64 = (uint64_t)sock_handle;
+    rc = epoll_ctl(pfd, is_mod ? EPOLL_CTL_MOD : EPOLL_CTL_ADD, sfd, &ev);
+    if (rc < 0 && !is_mod && errno == EEXIST) {
+        rc = epoll_ctl(pfd, EPOLL_CTL_MOD, sfd, &ev);
+    }
+#else
+    (void)pfd; (void)sfd; (void)events; (void)is_mod; rc = -1;
+#endif
+    aion_net_fd_put(sslot);
+    aion_poller_put(pslot);
+    return rc < 0 ? -1 : 0;
+}
+
+static int64_t aion_poller_add(int64_t phandle, int64_t sock_handle, int64_t events) {
+    return aion_poller_ctl(phandle, sock_handle, events, 0);
+}
+
+static int64_t aion_poller_mod(int64_t phandle, int64_t sock_handle, int64_t events) {
+    return aion_poller_ctl(phandle, sock_handle, events, 1);
+}
+
+static int64_t aion_poller_del(int64_t phandle, int64_t sock_handle) {
+    AionPollerSlot* pslot;
+    int pfd = aion_poller_get(phandle, &pslot, NULL);
+    AionNetFdSlot* sslot;
+    int sfd = aion_net_fd_get(sock_handle, &sslot);
+    int rc = 0;
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    struct kevent ev;
+    EV_SET(&ev, (uintptr_t)sfd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+    if (kevent(pfd, &ev, 1, NULL, 0, NULL) < 0 && errno != ENOENT) rc = -1;
+    EV_SET(&ev, (uintptr_t)sfd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
+    if (kevent(pfd, &ev, 1, NULL, 0, NULL) < 0 && errno != ENOENT) rc = -1;
+#elif defined(__linux__)
+    if (epoll_ctl(pfd, EPOLL_CTL_DEL, sfd, NULL) < 0 && errno != ENOENT) rc = -1;
+#else
+    (void)pfd; (void)sfd; rc = -1;
+#endif
+    aion_net_fd_put(sslot);
+    aion_poller_put(pslot);
+    return rc < 0 ? -1 : 0;
+}
+
+static int64_t aion_poller_wake(int64_t phandle) {
+    AionPollerSlot* pslot;
+    int wfd = -1;
+    int pfd = aion_poller_get(phandle, &pslot, &wfd);
+    aion_poller_trigger_wake_raw(pfd, wfd);
+    aion_poller_put(pslot);
+    return 0;
+}
+
+static int64_t aion_poller_close(int64_t phandle) {
+    AionPollerSlot* s = aion_poller_slot_locked(phandle);
+    int pfd = s->poll_fd;
+    int wfd = s->wake_fd;
+    if (s->refs > 0) {
+        __atomic_store_n(&s->closing, 1, __ATOMIC_RELEASE);
+        s->refs++; // keep poll_fd & wake_fd alive across wake so fds cannot be closed/reused mid-wake (C1)
+        pthread_mutex_unlock(&aion_poller_mu);
+        aion_poller_trigger_wake_raw(pfd, wfd);
+        aion_poller_put(s);
+        return 0;
+    }
+    s->in_use = 0;
+    s->poll_fd = -1;
+    s->wake_fd = -1;
+    __atomic_store_n(&s->closing, 0, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&aion_poller_mu);
+    if (wfd >= 0) close(wfd);
+    if (pfd >= 0) close(pfd);
+    return 0;
+}
+
+static void aion_poller_emit_coalesced(AionSliceI64 out, int64_t fd_handle, int64_t mask) {
+    for (int64_t i = 0; i + 1 < out->len; i += 2) {
+        if (out->data[i] == fd_handle) {
+            out->data[i + 1] |= mask;
+            return;
+        }
+    }
+    AionSliceI64_push(out, fd_handle);
+    AionSliceI64_push(out, mask);
+}
+
+// Returns flat []i64 of (handle, mask) pairs. Every socket handle is revalidated against
+// aion_net_fd_tab's generation under lock so closed/recycled OS fds never deliver stale events.
+static AionSliceI64 aion_poller_wait(int64_t phandle, int64_t max_events, int64_t timeout_ms) {
+    if (max_events <= 0) max_events = 1;
+    if (max_events > 1024) max_events = 1024;
+    AionSliceI64 out = AionSliceI64_new(0);
+    // Pin poller handle; if it is already closing (same gen), return cleanly instead of trapping.
+    int64_t slot_num = (phandle & 0xFFFFFLL) - 1;
+    uint32_t gen = (uint32_t)((uint64_t)phandle >> 20);
+    if (phandle <= 0 || slot_num < 0 || slot_num >= AION_MAX_POLLERS || gen == 0U) {
+        aion_fail("capability violation: invalid or closed poller handle");
+    }
+    pthread_mutex_lock(&aion_poller_mu);
+    AionPollerSlot* pslot = &aion_poller_tab[slot_num];
+    if (!pslot->in_use || pslot->gen != gen) {
+        pthread_mutex_unlock(&aion_poller_mu);
+        aion_fail("capability violation: invalid or closed poller handle");
+    }
+    if (__atomic_load_n(&pslot->closing, __ATOMIC_ACQUIRE)) {
+        pthread_mutex_unlock(&aion_poller_mu);
+        return out;
+    }
+    pslot->refs++;
+    int pfd = pslot->poll_fd;
+    int wfd = pslot->wake_fd;
+    pthread_mutex_unlock(&aion_poller_mu);
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    (void)wfd;
+    size_t buf_bytes = (size_t)max_events * sizeof(struct kevent);
+    aion_mem_track_add((int64_t)buf_bytes);
+    struct kevent* evs = (struct kevent*)aion_xmalloc(buf_bytes);
+    struct timespec ts;
+    struct timespec* tsp = NULL;
+    if (timeout_ms >= 0) {
+        ts.tv_sec = (time_t)(timeout_ms / 1000LL);
+        ts.tv_nsec = (long)((timeout_ms % 1000LL) * 1000000LL);
+        tsp = &ts;
+    }
+    int n = kevent(pfd, NULL, 0, evs, (int)max_events, tsp);
+    if (n > 0 && !__atomic_load_n(&pslot->closing, __ATOMIC_ACQUIRE)) {
+        for (int i = 0; i < n; i++) {
+            if (evs[i].filter == EVFILT_USER) {
+                aion_poller_emit_coalesced(out, 0, AION_POLL_WAKE);
+                continue;
+            }
+            int64_t sh = (int64_t)(uintptr_t)evs[i].udata;
+            if (!aion_net_fd_is_live(sh)) continue;
+            int64_t mask = 0;
+            if (evs[i].filter == EVFILT_READ) mask |= AION_POLL_READ;
+            if (evs[i].filter == EVFILT_WRITE) mask |= AION_POLL_WRITE;
+            if (evs[i].flags & (EV_EOF | EV_ERROR)) mask |= AION_POLL_ERR;
+            if (mask != 0) aion_poller_emit_coalesced(out, sh, mask);
+        }
+    }
+    free(evs);
+    aion_mem_track_sub((int64_t)buf_bytes);
+#elif defined(__linux__)
+    size_t buf_bytes = (size_t)max_events * sizeof(struct epoll_event);
+    aion_mem_track_add((int64_t)buf_bytes);
+    struct epoll_event* evs = (struct epoll_event*)aion_xmalloc(buf_bytes);
+    int tmo = timeout_ms < 0 ? -1 : (timeout_ms > INT_MAX ? INT_MAX : (int)timeout_ms);
+    int n = epoll_wait(pfd, evs, (int)max_events, tmo);
+    if (n > 0 && !__atomic_load_n(&pslot->closing, __ATOMIC_ACQUIRE)) {
+        for (int i = 0; i < n; i++) {
+            if (evs[i].data.u64 == 0ULL) {
+                if (wfd >= 0) {
+                    uint64_t cnt = 0;
+                    ssize_t r = read(wfd, &cnt, sizeof(cnt));
+                    (void)r;
+                }
+                aion_poller_emit_coalesced(out, 0, AION_POLL_WAKE);
+                continue;
+            }
+            int64_t sh = (int64_t)evs[i].data.u64;
+            if (!aion_net_fd_is_live(sh)) continue;
+            int64_t mask = 0;
+            if (evs[i].events & EPOLLIN) mask |= AION_POLL_READ;
+            if (evs[i].events & EPOLLOUT) mask |= AION_POLL_WRITE;
+            if (evs[i].events & (EPOLLERR | EPOLLHUP)) mask |= AION_POLL_ERR;
+            if (mask != 0) aion_poller_emit_coalesced(out, sh, mask);
+        }
+    }
+    free(evs);
+    aion_mem_track_sub((int64_t)buf_bytes);
+#else
+    (void)pfd; (void)wfd; (void)timeout_ms;
+#endif
+    // Chain-wake any sibling blocked Wait(-1) threads when closing (C2).
+    if (__atomic_load_n(&pslot->closing, __ATOMIC_ACQUIRE)) {
+        aion_poller_trigger_wake_raw(pfd, wfd);
+    }
+    aion_poller_put(pslot);
+    return out;
+}
 #endif // !AION_SIM_MODE
 `
 

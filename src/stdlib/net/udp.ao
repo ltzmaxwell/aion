@@ -102,6 +102,21 @@ func UnixListen(n Net, d Dir, sock_path str) Result[Ref[UnixListener], errors.Er
     return Result[Ref[UnixListener], errors.Error].Ok(new(UnixListener{net_cap: n, fd: fd, path: sock_path, closed: false}))
 }
 
+func (ul UnixListener) Fd() i64 {
+    return ul.fd
+}
+
+func (ul UnixListener) SetNonBlocking(on bool) Result[Unit, errors.Error] {
+    if ul.closed || ul.fd < 0 {
+        return Result[Unit, errors.Error].Err(errors.Closed())
+    }
+    n := ul.net_cap
+    if n.set_nonblocking(ul.fd, on) < 0 {
+        return Result[Unit, errors.Error].Err(errors.Err("set_nonblocking failed"))
+    }
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
 func (ul UnixListener) AcceptTimeout(timeout_ms i64) Result[Ref[Conn], errors.Error] {
     if ul.closed || ul.fd < 0 {
         return Result[Ref[Conn], errors.Error].Err(errors.Closed())

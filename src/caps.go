@@ -182,6 +182,26 @@ func capMethodLookup(capName, method string, sp Span) (capMethodSpec, bool) {
 			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
 		case "unix_connect":
 			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "socketpair":
+			return capMethodSpec{0, TypeRef{Name: "Slice", DType: "i64", Span: sp}}, true
+		case "set_nonblocking":
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "try_accept":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		case "try_read":
+			return capMethodSpec{2, TypeRef{Name: "Slice", DType: "u8", Span: sp}}, true
+		case "try_write_bytes":
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "poller_new":
+			return capMethodSpec{0, TypeRef{Name: "i64", Span: sp}}, true
+		case "poller_add", "poller_mod":
+			return capMethodSpec{3, TypeRef{Name: "i64", Span: sp}}, true
+		case "poller_del":
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "poller_wait":
+			return capMethodSpec{3, TypeRef{Name: "Slice", DType: "i64", Span: sp}}, true
+		case "poller_wake", "poller_close":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
 		}
 	case "Clock":
 		switch method {
@@ -477,6 +497,50 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 			dc, _ := argv(0)
 			pc, _ := argv(1)
 			return fmt.Sprintf("(aion_cap_check_net(%s), aion_unix_connect(%s, %s))", recvC, dc, pc), "i64"
+		case "socketpair":
+			return g.hoistTemp(fmt.Sprintf("(aion_cap_check_net(%s), aion_net_socketpair())", recvC), "slice:i64"), "slice:i64"
+		case "set_nonblocking":
+			fc, ft := argv(0)
+			bc, bt := argv(1)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_net_set_nonblocking(%s, %s ? 1LL : 0LL))", recvC, g.val(fc, ft, "i64"), g.val(bc, bt, "bool")), "i64"
+		case "try_accept":
+			fc, ft := argv(0)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_net_try_accept(%s))", recvC, g.val(fc, ft, "i64")), "i64"
+		case "try_read":
+			fc, ft := argv(0)
+			nc, nt := argv(1)
+			return g.hoistTemp(fmt.Sprintf("(aion_cap_check_net(%s), aion_net_try_read(%s, %s))", recvC, g.val(fc, ft, "i64"), g.val(nc, nt, "i64")), "slice:u8"), "slice:u8"
+		case "try_write_bytes":
+			fc, ft := argv(0)
+			dc, _ := argv(1)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_net_try_write_bytes(%s, %s))", recvC, g.val(fc, ft, "i64"), dc), "i64"
+		case "poller_new":
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_poller_new())", recvC), "i64"
+		case "poller_add":
+			pc, pt := argv(0)
+			fc, ft := argv(1)
+			ec, et := argv(2)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_poller_add(%s, %s, %s))", recvC, g.val(pc, pt, "i64"), g.val(fc, ft, "i64"), g.val(ec, et, "i64")), "i64"
+		case "poller_mod":
+			pc, pt := argv(0)
+			fc, ft := argv(1)
+			ec, et := argv(2)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_poller_mod(%s, %s, %s))", recvC, g.val(pc, pt, "i64"), g.val(fc, ft, "i64"), g.val(ec, et, "i64")), "i64"
+		case "poller_del":
+			pc, pt := argv(0)
+			fc, ft := argv(1)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_poller_del(%s, %s))", recvC, g.val(pc, pt, "i64"), g.val(fc, ft, "i64")), "i64"
+		case "poller_wait":
+			pc, pt := argv(0)
+			mc, mt := argv(1)
+			tc, tt := argv(2)
+			return g.hoistTemp(fmt.Sprintf("(aion_cap_check_net(%s), aion_poller_wait(%s, %s, %s))", recvC, g.val(pc, pt, "i64"), g.val(mc, mt, "i64"), g.val(tc, tt, "i64")), "slice:i64"), "slice:i64"
+		case "poller_wake":
+			pc, pt := argv(0)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_poller_wake(%s))", recvC, g.val(pc, pt, "i64")), "i64"
+		case "poller_close":
+			pc, pt := argv(0)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_poller_close(%s))", recvC, g.val(pc, pt, "i64")), "i64"
 		}
 	case "Clock":
 		switch methName {
