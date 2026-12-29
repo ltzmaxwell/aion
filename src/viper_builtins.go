@@ -588,6 +588,13 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			mv, kv := avs[0], avs[1]
 			mty := ats[0]
 			_, vty := g.mapKeyValTypeRefs(mty)
+			if !g.typeHasZero(vty) {
+				if buf != nil && !g.inGhost {
+					g.markVprLine(buf, "fn", ex.Span, "map_get", "", ex)
+					fmt.Fprintf(buf, "%sassert (%s in domain(%s)) // map_get\n", ind, kv, mv)
+				}
+				return fmt.Sprintf("%s[%s]", mv, kv), vty, true
+			}
 			defV := g.viperDefaultVal(vty)
 			if g.checksRules(buf) && !g.fnRules.lazy[ex] {
 				g.assertZero(buf, ind, ex.Span, vty, fmt.Sprintf("!(%s in domain(%s))", kv, mv))
@@ -1224,7 +1231,11 @@ func (g *vipergen) emitChanRecv(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 	if vt == "" {
 		vt = "Int"
 	}
-	enss := []string{fmt.Sprintf("!_ok ==> _res == %s", g.viperDefaultVal(elemTy))}
+	hasZero := g.typeHasZero(elemTy)
+	var enss []string
+	if hasZero {
+		enss = append(enss, fmt.Sprintf("!_ok ==> _res == %s", g.viperDefaultVal(elemTy)))
+	}
 	for _, cl := range g.resourceInvClauses(chTy, elemTy, "_res") {
 		enss = append(enss, fmt.Sprintf("_ok ==> (%s)", cl))
 	}
@@ -1241,7 +1252,7 @@ func (g *vipergen) emitChanRecv(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 	tmp, okTmp := g.freshTmp("sync"), g.freshTmp("chok")
 	fmt.Fprintf(buf, "%svar %s: %s\n%svar %s: Bool\n", ind, tmp, vt, ind, okTmp)
 	fmt.Fprintf(buf, "%s%s, %s := %s(%s)\n", ind, tmp, okTmp, sname, strings.Join(avs, ", "))
-	if g.checksRules(buf) && !g.fnRules.lazy[ex] {
+	if hasZero && g.checksRules(buf) && !g.fnRules.lazy[ex] {
 		g.assertZero(buf, ind, ex.Span, elemTy, "!"+okTmp)
 	}
 	return tmp, okTmp, elemTy

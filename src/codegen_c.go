@@ -1372,6 +1372,7 @@ func genCSplit(f *File) (string, string, error) {
 	}
 	out.WriteString("\n")
 	g.emitRuleFns(&out, orderedStructs, orderedEnums, true)
+	g.emitEnumValidFns(&out, orderedStructs, orderedEnums, true)
 	// Emit concrete-type vtable trampolines & boxing helpers for every (interface, struct) pair.
 	for _, id := range f.Interfaces {
 		for _, sd := range concreteStructs {
@@ -1386,6 +1387,7 @@ func genCSplit(f *File) (string, string, error) {
 	}
 
 	g.emitRuleFns(&out, orderedStructs, orderedEnums, false)
+	g.emitEnumValidFns(&out, orderedStructs, orderedEnums, false)
 	for _, fn := range f.Funcs {
 		if fn.Ghost {
 			continue
@@ -2926,6 +2928,13 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				break
 			}
 			sc := g.scopes[len(g.scopes)-1]
+			okVar := ""
+			if (ce.Callee == "chan_recv" || ce.Callee == "chan_try_recv" || ce.Callee == "chan_recv_timeout") &&
+				len(s.Names) == 2 && s.Names[0] != "_" && len(tys) >= 1 && !g.valTyHasZero(tys[0]) {
+				g.tempSeq++
+				okVar = fmt.Sprintf("_vok_%d", g.tempSeq)
+				fmt.Fprintf(buf, "%sint %s = %s.r1;\n", indent, okVar, mr)
+			}
 			for i, nm := range s.Names {
 				fld := fmt.Sprintf("%s.r%d", mr, i)
 				if nm == "_" {
@@ -2934,6 +2943,9 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				}
 				v := g.declare(nm, tys[i])
 				v.oneUse = s.OneUse
+				if i == 0 && okVar != "" {
+					v.okVar = okVar
+				}
 				fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(tys[i]), v.c, fld)
 				if g.isManagedRC(tys[i]) {
 					sc.ownedRC = append(sc.ownedRC, rcTemp{name: v.c, ty: tys[i]})
@@ -3537,6 +3549,7 @@ func (g *cgen) emitMatch(s *MatchStmt, indent, arena string) {
 			}
 			g.scopes[len(g.scopes)-1].ownedRC = append(g.scopes[len(g.scopes)-1].ownedRC, rcTemp{name: mv, ty: st})
 			g.flushTemps(indent)
+			fmt.Fprintf(buf, "%sif (AION_UNLIKELY((uint32_t)%s.tag >= %dU)) aion_fail(AION_MSG_INVALID_ENUM_TAG);\n", indent, mv, len(ed.Variants))
 			fmt.Fprintf(buf, "%sif (%s.tag == %d) {\n", indent, mv, errTag)
 			g.push()
 			if errArm.Binding != "" && errDecl.HasType {
@@ -3580,6 +3593,7 @@ func (g *cgen) emitMatch(s *MatchStmt, indent, arena string) {
 	g.scopes[len(g.scopes)-1].ownedRC = append(g.scopes[len(g.scopes)-1].ownedRC, rcTemp{name: mv, ty: st})
 	g.flushTemps(indent + "    ")
 
+	fmt.Fprintf(buf, "%s    if (AION_UNLIKELY((uint32_t)%s.tag >= %dU)) aion_fail(AION_MSG_INVALID_ENUM_TAG);\n", indent, mv, len(ed.Variants))
 	fmt.Fprintf(buf, "%s    switch (%s.tag) {\n", indent, mv)
 	for _, arm := range s.Arms {
 		if arm.Wildcard {
@@ -3971,6 +3985,9 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		if v := g.find(ex.Name); v != nil {
 			if g.usePre && g.paramVars[ex.Name] == v {
 				return "_pre_" + ex.Name, v.ty
+			}
+			if v.okVar != "" {
+				g.preCheck(fmt.Sprintf("if (AION_UNLIKELY(!%s)) aion_fail(AION_MSG_UNINIT_ENUM);", v.okVar))
 			}
 			if isStructPtr(v.ty) {
 				return v.value(), "struct:" + strings.TrimPrefix(v.ty, "structptr:")
@@ -5917,6 +5934,9 @@ func (g *cgen) lvalueAddrWithRefHook(e Expr, isMut bool, lockScope *cscope, onRe
 	switch ex := e.(type) {
 	case *IdentExpr:
 		if v := g.find(ex.Name); v != nil {
+			if v.okVar != "" {
+				g.preCheck(fmt.Sprintf("if (AION_UNLIKELY(!%s)) aion_fail(AION_MSG_UNINIT_ENUM);", v.okVar))
+			}
 			if isStructPtr(v.ty) {
 				return v.addr(), "struct:" + strings.TrimPrefix(v.ty, "structptr:"), true
 			}
@@ -6069,11 +6089,19 @@ func (g *cgen) args(fn *FnDecl, args []CallArg) string {
 		pt := g.paramValTy(fn.Params[i])
 		if isMutHandleParam(fn.Params[i], pt) {
 			if addr, _, ok := g.lvalueAddr(a.Expr); ok {
+				if fn.ExternABI != "" && g.valTyHasEnum(pt) {
+					g.tempSeq++
+					p := fmt.Sprintf("_ce_%d", g.tempSeq)
+					fmt.Fprintf(&g.stmtPre, "%s* %s = %s;\n", cType(pt), p, addr)
+					g.lent = append(g.lent, fmt.Sprintf("if (AION_UNLIKELY(!%s(%s))) aion_fail(AION_MSG_INVALID_ENUM_TAG);", enumValidFn(pt), p))
+					out = append(out, p)
+					continue
+				}
 				out = append(out, addr)
 				continue
 			}
 		}
-		if fn.Params[i].Mode == ModeMut && fn.ExternABI != "" && strings.HasPrefix(pt, "structptr:") && g.holdsRule("struct:"+pt[len("structptr:"):]) {
+		if fn.Params[i].Mode == ModeMut && fn.ExternABI != "" && strings.HasPrefix(pt, "structptr:") && (g.holdsRule("struct:"+pt[len("structptr:"):]) || g.valTyHasEnum("struct:"+pt[len("structptr:"):])) {
 			if addr, ty, ok := g.lvalueAddr(a.Expr); ok {
 				g.preCheck(g.mutUse(a.Expr, addr, ty))
 				out = append(out, g.lentToC(a.Expr, g.plainTemp(addr, pt), ty))

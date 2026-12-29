@@ -173,6 +173,14 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | function-type-several-results-one-value | yes | - | - | - | - | - | - |
 | function-type-several-results-type-parameter | yes | - | - | - | - | - | - |
 | function-type-several-results-promise | yes | - | silent | yes | refused | refused | refused |
+| enum-zero-omitted-field | yes | - | - | - | - | - | - |
+| enum-zero-make-slice | yes | - | - | - | - | - | - |
+| enum-zero-make-mutex | yes | - | - | - | - | - | - |
+| enum-chan-recv-nonfresh | yes | - | - | - | - | - | - |
+| enum-map-get-miss | yes | - | part | yes | yes | refused | refused |
+| enum-map-get-short-circuit | yes | - | silent | part | yes | refused | refused |
+| enum-chan-recv-uninit | yes | - | part | part | refused | refused | refused |
+| enum-nil-mutex-get | yes | - | yes | part | refused | refused | refused |
 
 - nil-ref-behind-interface, gno: f(2) stops with Gno's own message, and only because get reads a field
 

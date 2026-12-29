@@ -88,7 +88,11 @@ func (g *mgen) anyType() *mtype {
 		if len(g.structs) > 0 && g.one(2) {
 			return listOf(g.pickType(g.structs))
 		}
-		return mapOf(g.pickType([]*mtype{tI64, tStr}), tI64)
+		valTy := tI64
+		if len(g.enums) > 0 && g.one(3) {
+			valTy = g.pickType(g.enums)
+		}
+		return mapOf(g.pickType([]*mtype{tI64, tStr}), valTy)
 	case 3, 4, 5:
 		if len(g.structs) > 0 {
 			return g.pickType(g.structs)
@@ -139,6 +143,12 @@ func (g *mgen) types() {
 			t = g.anyType()
 		}
 		g.enums = append(g.enums, sumOf(t, g.pickType([]*mtype{nil, nil, tStr, tI64})))
+	}
+	if !g.small && len(g.enums) > 0 && g.one(3) {
+		t := &mtype{kind: "struct", name: g.fresh("S")}
+		t.fields = []mfield{{g.fresh("f"), tI64}, {g.fresh("f"), g.pickType(g.enums)}}
+		g.structs = append(g.structs, t)
+		g.p.types = append(g.p.types, t)
 	}
 	if !g.small && g.one(3) {
 		t := &mtype{kind: "struct", name: g.fresh("N")}
@@ -314,7 +324,11 @@ func (g *mgen) value(t *mtype) *mexpr {
 		if g.one(2) {
 			return g.listLit(t, g.r.Intn(4))
 		}
-		return &mexpr{op: "make", t: t, a: []*mexpr{lit(tI64, int64(g.r.Intn(4)))}}
+		n := int64(g.r.Intn(4))
+		if !t.elem.hasZero() {
+			n = 0
+		}
+		return &mexpr{op: "make", t: t, a: []*mexpr{lit(tI64, n)}}
 	case "map":
 		return &mexpr{op: "makemap", t: t}
 	case "enum":
@@ -391,7 +405,7 @@ func (g *mgen) literal(t *mtype, depth int) *mexpr {
 	}
 	for _, k := range order {
 		ft := t.fields[k].t
-		if e.op == "struct" && ft.kind != "enum" && g.one(5) {
+		if e.op == "struct" && ft.hasZero() && g.one(5) {
 			continue // the zero value
 		}
 		e.n = append(e.n, k)

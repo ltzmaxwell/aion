@@ -124,13 +124,33 @@ func plainValue(t *mtype) *mexpr {
 	case "float":
 		return &mexpr{op: "lit", t: t, v: 1.5}
 	case "slice":
-		return &mexpr{op: "make", t: t, a: []*mexpr{lit(tI64, 3)}}
+		n := int64(3)
+		if !t.elem.hasZero() {
+			n = 0
+		}
+		return &mexpr{op: "make", t: t, a: []*mexpr{lit(tI64, n)}}
 	case "map":
 		return &mexpr{op: "makemap", t: t}
 	case "struct":
-		return &mexpr{op: "struct", t: t}
+		if t.hasZero() {
+			return &mexpr{op: "struct", t: t}
+		}
+		e := &mexpr{op: "struct", t: t}
+		for i, f := range t.fields {
+			v := plainValue(f.t)
+			if v == nil {
+				return nil
+			}
+			e.n = append(e.n, i)
+			e.a = append(e.a, v)
+		}
+		return e
 	case "ref":
-		return &mexpr{op: "new", t: t, a: []*mexpr{{op: "struct", t: t.elem}}}
+		el := plainValue(t.elem)
+		if el == nil {
+			return nil
+		}
+		return &mexpr{op: "new", t: t, a: []*mexpr{el}}
 	case "enum":
 		for i, f := range t.fields {
 			if f.t == nil {

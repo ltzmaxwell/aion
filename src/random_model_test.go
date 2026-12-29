@@ -123,6 +123,23 @@ func mcopy(v mval) mval {
 	return v
 }
 
+func (t *mtype) hasZero() bool {
+	if t.kind == "enum" {
+		if strings.HasPrefix(t.name, "Option[") {
+			return true
+		}
+		return len(t.fields) > 0 && t.fields[0].t == nil
+	}
+	if t.kind == "struct" {
+		for _, f := range t.fields {
+			if !f.t.hasZero() {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (t *mtype) zero() mval {
 	switch t.kind {
 	case "int":
@@ -137,6 +154,13 @@ func (t *mtype) zero() mval {
 		return &mlist{}
 	case "map":
 		return &mmap{}
+	case "enum":
+		if strings.HasPrefix(t.name, "Option[") {
+			return &mchoice{1, nil}
+		}
+		if len(t.fields) > 0 && t.fields[0].t == nil {
+			return &mchoice{0, nil}
+		}
 	case "struct":
 		l := &mlist{}
 		for _, f := range t.fields {
@@ -1054,9 +1078,16 @@ func (m *machine) eval(e *mexpr, env *menv, fr *mframe) mval {
 		}
 		return l
 	case "struct", "tuple":
-		l := e.t.zero().(*mlist)
+		l := &mlist{e: make([]mval, len(e.t.fields))}
+		seen := make([]bool, len(e.t.fields))
 		for i := range e.a {
 			l.e[e.n[i]] = m.eval(e.a[i], env, fr)
+			seen[e.n[i]] = true
+		}
+		for i, f := range e.t.fields {
+			if !seen[i] {
+				l.e[i] = f.t.zero()
+			}
 		}
 		return l
 	case "new":
@@ -1198,6 +1229,9 @@ func (m *machine) builtin(e *mexpr, env *menv, fr *mframe) mval {
 		t := v[0].(*mmap)
 		if i, ok := t.find(v[1]); ok {
 			return t.v[i]
+		}
+		if !e.t.hasZero() {
+			panic(mstop{"map key not found"})
 		}
 		return e.t.zero()
 	case "map_has":

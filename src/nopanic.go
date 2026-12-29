@@ -351,6 +351,10 @@ func (p *prover) stopBuiltin(x *CallExpr, vals []symVal) {
 	case x.Callee == "str_byte" && len(vals) == 2:
 		inside, _ := p.checkIndex(vals[0], vals[1])
 		p.stopUnless(inside, x, "may be out of range", addGuard)
+	case x.Callee == "map_get" && len(vals) == 2:
+		if mm := p.meaning.Maps[x]; mm != nil && !mm.MissReturnsZero {
+			p.stopUnless(false, x, "may miss a key", addGuard)
+		}
 	case strings.HasPrefix(x.Callee, "make_slice_") && len(vals) == 1:
 		n := vals[0]
 		ok := n.hasNum && isIntType(n.ty.Name) && provesRel(p.bx, p.facts, cons{n.num, ">="})
@@ -628,6 +632,19 @@ func (p *prover) clauseStops(e Expr, held func(string) bool, look typeLookup) st
 		}
 		return all(x.X)
 	case *CallExpr:
+		if x.Callee == "map_get" && len(x.Args) == 2 {
+			if mm := p.meaning.Maps[x]; mm != nil && !mm.MissReturnsZero {
+				return fmt.Sprintf("calls %q on a map whose value type has no zero value", x.Callee)
+			}
+			if mty := p.typeOf(x.Args[0].Expr, look); mty.Name == "Map" {
+				if len(mty.Inner) >= 2 && mty.Inner[1] != nil && !p.typeHasZero(*mty.Inner[1]) {
+					return fmt.Sprintf("calls %q on a map whose value type has no zero value", x.Callee)
+				}
+				if _, vKey, ok := strings.Cut(mty.DType, ":"); ok && !p.typeHasZero(parseElemKeyToTypeRef(vKey)) {
+					return fmt.Sprintf("calls %q on a map whose value type has no zero value", x.Callee)
+				}
+			}
+		}
 		fn := p.funcs[x.Callee]
 		plain := fn != nil && !isCBuiltin(x.Callee) && hasNopanic(fn) && len(fn.Contracts) == 1 && fn.Contracts[0].Kind == "nopanic"
 		if !plain && (fn != nil || !calmBuiltin(x.Callee)) {
@@ -798,7 +815,7 @@ func dischargeNopanic(f *File, obs []Obligation, emitted *ViperEmitResult, info 
 		looked := map[any]bool{}
 		for _, loc := range emitted.SourceMap.ByFunc[r.fn.Name] {
 			switch loc.Kind {
-			case "overflow", "unary_neg", "bounds", "div0", "shift", "nil_ref", "proof_assert":
+			case "overflow", "unary_neg", "bounds", "div0", "shift", "nil_ref", "proof_assert", "map_get":
 				if loc.ASTNode != nil {
 					looked[loc.ASTNode] = true
 				}

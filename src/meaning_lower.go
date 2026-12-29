@@ -1432,15 +1432,26 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 	case "map_get":
 		if len(argTys) > 0 && strings.HasPrefix(argTys[0], "map:") {
 			kt, vt := l.cg.mapKeyValTy(argTys[0])
+			hasZ := l.cg.valTyHasZero(vt)
+			var missChk *CheckNode
+			if !hasZ {
+				missChk = l.m.addCheck(&CheckNode{
+					Kind:   CheckMapGetMissing,
+					Origin: ex,
+					Fn:     l.fn,
+					Span:   ex.Span,
+				})
+			}
 			l.m.Maps[ex] = &MapMeaning{
 				Origin:          ex,
 				Op:              "map_get",
 				MapType:         argTys[0],
 				KeyType:         kt,
 				ValType:         vt,
-				MissReturnsZero: true,
+				MissReturnsZero: hasZ,
+				MissCheck:       missChk,
 			}
-			if l.fnRules != nil && !l.fnRules.lazy[ex] && l.cg.holdsRule(vt) {
+			if hasZ && l.fnRules != nil && !l.fnRules.lazy[ex] && l.cg.holdsRule(vt) {
 				l.lowerRuleCheck(ruleKey{node: ex}, ex.Span)
 			}
 			return vt
