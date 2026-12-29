@@ -20,12 +20,13 @@ type Parser struct {
 	noStructLit            bool
 	allowFuncTypeContracts bool
 	depth                  int
-	fnStart                int          // the token that opens the body of the current function
-	closures               []*FnLitExpr // those of the current function so far
-	inLoop                 int          // loops and closures of the current function around this point
-	litRet                 TypeRef      // what the closure around this point returns
-	pending                []Stmt       // temporaries the current statement needs declared before it
-	targetCalls            bool         // the target of an assignment calls a function
+	fnStart                int                  // the token that opens the body of the current function
+	closures               []*FnLitExpr         // those of the current function so far
+	inLoop                 int                  // loops and closures of the current function around this point
+	litRet                 TypeRef              // what the closure around this point returns
+	pending                []Stmt               // temporaries the current statement needs declared before it
+	targetCalls            bool                 // the target of an assignment calls a function
+	paren                  map[*BinaryExpr]bool // binary nodes wrapped in explicit parentheses
 }
 
 // bind puts a local name in scope; reset `locals` to its old length to end the scope.
@@ -2265,6 +2266,9 @@ func (p *Parser) parseBitOr() (Expr, *Diagnostic) {
 		}
 		left = &BinaryExpr{Op: op.Text, Left: left, Right: right, Span: op.Span}
 	}
+	if err := p.checkBitArithPrec(left); err != nil {
+		return nil, err
+	}
 	return left, nil
 }
 
@@ -2581,6 +2585,12 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 		}
 		if _, err := p.expectKind(TokRParen, ")"); err != nil {
 			return nil, err
+		}
+		if b, ok := e.(*BinaryExpr); ok {
+			if p.paren == nil {
+				p.paren = map[*BinaryExpr]bool{}
+			}
+			p.paren[b] = true
 		}
 		expr = e
 	case TokLBracket:

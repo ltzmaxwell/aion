@@ -276,17 +276,19 @@ func (p *mprinter) list(es []*mexpr, depth int) string {
 	return strings.Join(out, ", ")
 }
 
-// expr prints with no more parentheses than the levels of SPEC §1.3 ask for.
+// expr prints with no more parentheses than SPEC §1.3 and precConflict ask for.
 func (p *mprinter) expr(e *mexpr, depth int) string {
-	sub := func(x *mexpr, level int) string {
+	sub := func(x *mexpr, level int, parentOp string, isRight bool) string {
 		s := p.expr(x, depth)
 		for (x.op == "widen" || x.op == "box") && len(x.a) > 0 {
 			x = x.a[0]
 		}
 		l := 12
+		conflict := false
 		switch x.op {
 		case "bin":
 			l = mlevel[x.s]
+			conflict = precConflict(parentOp, x.s, isRight)
 		case "un":
 			l = 11
 		case "lit":
@@ -294,7 +296,7 @@ func (p *mprinter) expr(e *mexpr, depth int) string {
 				l = 11
 			}
 		}
-		if l < level || p.head && level == 12 && (x.op == "struct" || x.op == "tuple") {
+		if l < level || conflict || p.head && level == 12 && (x.op == "struct" || x.op == "tuple") {
 			return "(" + s + ")"
 		}
 		return s
@@ -311,21 +313,21 @@ func (p *mprinter) expr(e *mexpr, depth int) string {
 	case "bin":
 		l := mlevel[e.s]
 		if e.s == "==>" || e.s == "??" {
-			return sub(e.a[0], l+1) + " " + e.s + " " + sub(e.a[1], l)
+			return sub(e.a[0], l+1, e.s, false) + " " + e.s + " " + sub(e.a[1], l, e.s, true)
 		}
-		return sub(e.a[0], l) + " " + e.s + " " + sub(e.a[1], l+1)
+		return sub(e.a[0], l, e.s, false) + " " + e.s + " " + sub(e.a[1], l+1, e.s, true)
 	case "un":
-		return e.s + sub(e.a[0], 12)
+		return e.s + sub(e.a[0], 12, "", false)
 	case "try":
-		return sub(e.a[0], 12) + "?"
+		return sub(e.a[0], 12, "", false) + "?"
 	case "cast":
 		return e.t.name + "(" + p.expr(e.a[0], depth) + ")"
 	case "widen", "box":
 		return p.expr(e.a[0], depth)
 	case "field":
-		return sub(e.a[0], 12) + "." + e.s
+		return sub(e.a[0], 12, "", false) + "." + e.s
 	case "index":
-		return sub(e.a[0], 12) + "[" + p.expr(e.a[1], depth) + "]"
+		return sub(e.a[0], 12, "", false) + "[" + p.expr(e.a[1], depth) + "]"
 	case "slice":
 		return e.a[0].s + "[" + p.expr(e.a[1], depth) + ":" + p.expr(e.a[2], depth) + "]"
 	case "list":

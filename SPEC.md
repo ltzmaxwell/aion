@@ -48,7 +48,7 @@ From **lowest** (`1`) to **highest** (`12`) precedence, matching `src/parser.go`
 | 11 | `*`, `/`, `%` | Left | Checked multiplicative operators |
 | 12 | unary `-`, `!`; postfix `.f`, `(...)`, `[...]`, `[lo:hi]`, `T{...}`, `?` | Prefix / Postfix | Highest precedence |
 
-> **Precedence note:** Unlike C, bitwise and shift operators (`|`, `^`, `&`, `<<`, `>>`) bind **tighter** than comparisons (`==`, `!=`, `<`, ...), so `x & 3 == 0` parses as `(x & 3) == 0`. Additive operators (`+`, `-`) bind tighter than shifts (`<<`, `>>`), so `a + 1 << 2` parses as `(a + 1) << 2`.
+> **Precedence note:** Unlike C, bitwise and shift operators (`|`, `^`, `&`, `<<`, `>>`) bind **tighter** than comparisons (`==`, `!=`, `<`, ...), so `x & 3 == 0` parses as `(x & 3) == 0`. Among levels 6–11, any unparenthesized expression whose parse tree differs from Go's two left-associative levels (`+`, `-`, `|`, `^` below `*`, `/`, `%`, `<<`, `>>`, `&`) is refused with `E001_PARSE_ERROR`: specifically, left child `+`/`-` under `&`/`<<`/`>>`, or right child `^`/`+`/`-` under `|`, `+`/`-` under `^`/`&`/`<<`/`>>`, `<<`/`>>`/`*`/`/`/`%` under `&`, or `*`/`/`/`%` under `<<`/`>>`. Pairs that cross levels 6–11 where Go differs now distinguish themselves only by refusal; write parentheses (for example `(a + 1) << 2` or `a + (1 << 2)`). Compound assignments such as `x <<= a + b` group the whole right-hand side as in Go.
 
 ### §1.4 Parser Nesting Limit
 - Expression and block nesting depth is bounded at `maxParseDepth = 256`. Exceeding this limit fails cleanly with `E001_PARSE_ERROR` (never crashing the compiler).

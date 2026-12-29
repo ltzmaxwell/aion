@@ -47,7 +47,10 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | compare-looser-than-bits | yes | yes | silent | silent | yes | refused | refused |
 | or-xor-and-levels | yes | yes | silent | silent | yes | refused | refused |
 | shift-level | yes | yes | silent | silent | yes | refused | refused |
-| and-looser-than-shift | yes | yes | silent | silent | yes | refused | refused |
+| shift-before-and | yes | yes | silent | silent | yes | refused | refused |
+| prec-conflict-add-shift | yes | - | - | - | - | - | - |
+| prec-conflict-and-shift | yes | - | - | - | - | - | - |
+| prec-conflict-or-xor | yes | - | - | - | - | - | - |
 | multiply-level | yes | yes | yes | yes | yes | yes | yes |
 | left-to-right-same-level | yes | yes | yes | yes | yes | yes | refused |
 | unary-level | yes | - | yes | yes | yes | yes | yes |
