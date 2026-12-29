@@ -1,0 +1,22 @@
+package sys
+
+func test_tls_sys_config_and_error_messages() {
+    cfg := DefaultClientConfig()
+    assert(cfg.HandshakeTimeoutMs == DEFAULT_HANDSHAKE_TIMEOUT_MS, "default timeout")
+    assert(cfg.UseSystemRoots, "default config opts in to system roots")
+    assert(len(cfg.ServerName) == 0, "default server name empty")
+    assert(len(cfg.CustomCaPem) == 0, "default custom ca empty")
+
+    zero_cfg := ClientConfig{}
+    assert(!zero_cfg.UseSystemRoots, "zero-value ClientConfig must not implicitly trust system roots")
+
+    assert(str_find(client_new_err_msg(-2), "server name") >= 0, "err -2")
+    assert(str_find(client_new_err_msg(-5), "CustomCaPem") >= 0, "err -5")
+    assert(str_find(client_new_err_msg(-6), "CA certificate") >= 0, "err -6")
+    assert(str_find(client_new_err_msg(-9), "hostname/IP") >= 0, "err -9")
+    assert(str_find(client_new_err_msg(-13), "Clock") >= 0, "err -13")
+    assert(str_find(client_new_err_msg(-14), "UseSystemRoots") >= 0, "err -14")
+    assert(str_find(server_new_err_msg(-2), "CertPem") >= 0, "srv err -2")
+    assert(str_find(server_new_err_msg(-3), "KeyPem") >= 0, "srv err -3")
+    assert(str_find(server_new_err_msg(-10), "private key") >= 0, "srv err -10")
+}

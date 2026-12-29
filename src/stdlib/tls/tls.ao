@@ -10,10 +10,10 @@ import "std/net"
 // (zero ambient I/O, RFC 8446 TLS 1.3 encrypted record layer, fail-closed pinned trust anchor, 0 leaks).
 
 type TlsConn struct {
-    raw_conn    Ref[net.Conn]
-    sess        TlsSession
-    rx_buf      []u8
-    closed      bool
+    raw_conn Ref[net.Conn]
+    sess TlsSession
+    rx_buf []u8
+    closed bool
     peer_closed bool
 }
 
@@ -45,7 +45,12 @@ func read_one_tls_record(mut c Ref[net.Conn]) Result[[]u8, errors.Error] {
     return Result[[]u8, errors.Error].Ok(full)
 }
 
+// Deprecated: experimental unaudited pure-Aion TLS prototype; use `std/tls/sys` or `std/https` for production TLS.
 func Dial(n Net, clk Clock, o OS, host str, port i64, cfg TlsClientConfig) Result[Ref[TlsConn], errors.Error] {
+    return DialExperimental(n, clk, o, host, port, cfg)
+}
+
+func DialExperimental(n Net, clk Clock, o OS, host str, port i64, cfg TlsClientConfig) Result[Ref[TlsConn], errors.Error] {
     if len(cfg.TrustedRootPub) != 32 {
         return Result[Ref[TlsConn], errors.Error].Err(errors.Permission("TLS dial requires 32-byte trusted_root_pub trust anchor"))
     }
@@ -107,7 +112,12 @@ func Dial(n Net, clk Clock, o OS, host str, port i64, cfg TlsClientConfig) Resul
     return Result[Ref[TlsConn], errors.Error].Ok(new(TlsConn{raw_conn: c, sess: sess, rx_buf: make([]u8, 0), closed: false, peer_closed: false}))
 }
 
+// Deprecated: experimental unaudited pure-Aion TLS prototype; use `std/tls/sys` or `std/https` for production TLS.
 func Accept(c0 Ref[net.Conn], o OS, cfg TlsServerConfig) Result[Ref[TlsConn], errors.Error] {
+    return AcceptExperimental(c0, o, cfg)
+}
+
+func AcceptExperimental(c0 Ref[net.Conn], o OS, cfg TlsServerConfig) Result[Ref[TlsConn], errors.Error] {
     var c Ref[net.Conn] = c0
     var ch_rec []u8 = make([]u8, 0)
     match read_one_tls_record(mut c) {

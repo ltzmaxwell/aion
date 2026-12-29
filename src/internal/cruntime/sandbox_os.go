@@ -142,6 +142,11 @@ static void aion_sandbox_linux_landlock(void) {
     aion_ll_allow_path(rfd, "/etc/nsswitch.conf", AION_LL_FS_READ_FILE, 0);
     aion_ll_allow_path(rfd, "/etc/services", AION_LL_FS_READ_FILE, 0);
     aion_ll_allow_path(rfd, "/etc/gai.conf", AION_LL_FS_READ_FILE, 0);
+    aion_ll_allow_path(rfd, "/etc/ssl/certs", ro_access, 0);
+    aion_ll_allow_path(rfd, "/etc/ssl/cert.pem", AION_LL_FS_READ_FILE, 0);
+    aion_ll_allow_path(rfd, "/etc/pki/tls/certs", ro_access, 0);
+    aion_ll_allow_path(rfd, "/etc/pki/ca-trust", ro_access, 0);
+    aion_ll_allow_path(rfd, "/etc/ca-certificates", ro_access, 0);
 #endif
 #ifdef AION_SANDBOX_ALLOW_EXEC
     aion_ll_allow_path(rfd, "/bin", lib_access, 0);

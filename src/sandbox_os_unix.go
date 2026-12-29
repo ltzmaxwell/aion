@@ -102,6 +102,20 @@ func buildMacOSSeatbeltProfile(policy *SandboxPolicy, binPath string) (string, e
 		}
 		appendAncestorLiterals(seenAnc, &ancestors, realDir)
 	}
+	var sslCfg openSSLConfig
+	var hasOpenSSL bool
+	if policy.AllowNet {
+		if c, serr := resolveOpenSSLConfig(); serr == nil {
+			sslCfg = c
+			hasOpenSSL = true
+			for _, d := range sslCfg.LibDirs {
+				appendAncestorLiterals(seenAnc, &ancestors, d)
+			}
+			for _, ca := range sslCfg.CAPaths {
+				appendAncestorLiterals(seenAnc, &ancestors, ca)
+			}
+		}
+	}
 	b.WriteString("(allow file-read-metadata\n")
 	for _, anc := range ancestors {
 		q, qerr := sbplQuote(anc)
@@ -145,6 +159,20 @@ func buildMacOSSeatbeltProfile(policy *SandboxPolicy, binPath string) (string, e
 	// a later "localhost:port" deny is honoured only for some ports (macOS 26.6). Exact hosts
 	// and the refusal of internal addresses are enforced by the runtime (AION_SANDBOX_NET_ALLOW).
 	if policy.AllowNet {
+		// Allow dyld to map OpenSSL shared libs (symlink + canonical Cellar lib dirs) and read
+		// the platform CA bundle when networking is permitted.
+		if hasOpenSSL {
+			for _, d := range sslCfg.LibDirs {
+				if qLib, qerr := sbplQuote(d); qerr == nil {
+					fmt.Fprintf(&b, "(allow file-read* file-map-executable (subpath %s))\n", qLib)
+				}
+			}
+			for _, ca := range sslCfg.CAPaths {
+				if qCA, qerr := sbplQuote(ca); qerr == nil {
+					fmt.Fprintf(&b, "(allow file-read* (literal %s))\n", qCA)
+				}
+			}
+		}
 		needDNS := false
 		for _, entry := range policy.NetAllow {
 			host, port, serr := net.SplitHostPort(strings.TrimSpace(entry))
