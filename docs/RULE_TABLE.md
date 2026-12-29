@@ -578,3 +578,18 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | rule-invariant-too-large | yes | - | yes | part | yes | refused | part |
 | rule-invariant-narrow | yes | - | yes | yes | yes | refused | yes |
 
+## §8
+
+| Rule | run | constant | prover | viper | gno | smt | lean |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| c-export-forbids-capability | yes | - | - | - | - | - | - |
+| c-export-forbids-secret | yes | - | - | - | - | - | - |
+| c-export-forbids-ref | yes | - | - | - | - | - | - |
+| c-export-forbids-weak | yes | - | - | - | - | - | - |
+| c-export-forbids-chan | yes | - | - | - | - | - | - |
+| c-export-forbids-mutex | yes | - | - | - | - | - | - |
+| c-export-forbids-closure | yes | - | - | - | - | - | - |
+| c-export-forbids-interface | yes | - | - | - | - | - | - |
+| c-export-requires-nopanic-default | yes | - | - | - | - | - | - |
+| c-export-requires-executable-precondition | yes | - | - | - | - | - | - |
+

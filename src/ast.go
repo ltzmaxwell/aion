@@ -226,7 +226,9 @@ type FnDecl struct {
 	Attr       string // "", "pure"
 	Ghost      bool   // true for `ghost func` and `lemma` (zero-cost proof-only, erased in C)
 	IsLemma    bool   // true for `lemma` declarations (verified proof helper method)
-	ExternABI  string // e.g. "C" for extern "C" declarations
+	ExternABI      string // e.g. "C" for extern "C" declarations
+	ExportABI      string // e.g. "C" for export "C" functions
+	ExportMayAbort bool   // true when export "C" explicitly opts into may_abort instead of default nopanic
 	Recv       *Param // optional method receiver: func (v mut Vault) deposit(...)
 	Name            string
 	TypeParams      []string         // generic type parameters e.g. [T, U]

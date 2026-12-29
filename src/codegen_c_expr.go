@@ -167,6 +167,10 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		if ex.Op == "!" {
 			return fmt.Sprintf("(!(%s))", g.val(c, t, t)), "bool"
 		}
+		if g.cabiSafePre && ex.Op == "-" && isWideOrInt(t) {
+			c, t, _ = g.wideBinary("-", "0", "i64", c, t)
+			return c, t
+		}
 		am := g.meaning.Arith[ex]
 		if am == nil {
 			g.fail(ex.Span, "internal: missing lowered meaning for unary %q", ex.Op)
@@ -436,6 +440,19 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		defer g.pinExprs(*first, *second)()
 		lc, lt := g.expr(ex.Left)
 		rc, rt := g.expr(ex.Right)
+		if g.cabiSafePre && isWideOrInt(lt) && isWideOrInt(rt) {
+			if ex.Op == "/" || ex.Op == "%" {
+				name := "div"
+				if ex.Op == "%" {
+					name = "mod"
+				}
+				l, r := fmt.Sprintf("((__int128)(%s))", lc), fmt.Sprintf("((__int128)(%s))", rc)
+				return fmt.Sprintf("((%s) == 0 ? (_cabi_pre_trap = 1, (__int128)0) : aion_wide_%s(%s, %s))", r, name, l, r), "wide"
+			}
+			if c, t, ok := g.wideBinary(ex.Op, lc, lt, rc, rt); ok {
+				return c, t
+			}
+		}
 		if am := g.meaning.Arith[ex]; am != nil && am.Mode == ArithExact {
 			if c, t, ok := g.wideBinary(ex.Op, lc, lt, rc, rt); ok {
 				return c, t

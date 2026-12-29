@@ -1,0 +1,55 @@
+== c-export-forbids-capability
+export "C" func bad(o OS) i64 { return 0 }
+func main() i64 { return 0 }
+> refused E215_C_EXPORT_TYPE "capability"
+
+== c-export-forbids-secret
+export "C" func bad(@secret k i64) i64 { return 0 }
+func main() i64 { return 0 }
+> refused E215_C_EXPORT_TYPE "@secret"
+
+== c-export-forbids-ref
+type Box struct { x i64 }
+export "C" func bad(b Ref[Box]) i64 { return 0 }
+func main() i64 { return 0 }
+> refused E215_C_EXPORT_TYPE "Ref[Box]"
+
+== c-export-forbids-weak
+type Box struct { x i64 }
+export "C" func bad(b Weak[Box]) i64 { return 0 }
+func main() i64 { return 0 }
+> refused E215_C_EXPORT_TYPE "Weak"
+
+== c-export-forbids-chan
+export "C" func bad(c Chan[i64]) i64 { return 0 }
+func main() i64 { return 0 }
+> refused E215_C_EXPORT_TYPE "Chan"
+
+== c-export-forbids-mutex
+export "C" func bad(m Mutex[i64]) i64 { return 0 }
+func main() i64 { return 0 }
+> refused E215_C_EXPORT_TYPE "Mutex"
+
+== c-export-forbids-closure
+export "C" func bad(f func(i64) i64) i64 { return 0 }
+func main() i64 { return 0 }
+> refused E215_C_EXPORT_TYPE "func("
+
+== c-export-forbids-interface
+type Reader interface { Read() i64 }
+export "C" func bad(r Reader) i64 { return 0 }
+func main() i64 { return 0 }
+> refused E215_C_EXPORT_TYPE "interface"
+
+== c-export-requires-nopanic-default
+export "C" func bad(a i64, b i64) i64 { return a / b }
+func main() i64 { return 0 }
+> refused E314_NOPANIC_UNPROVEN "may_abort"
+
+== c-export-requires-executable-precondition
+ghost func ok_val(x i64) bool { return x >= 0 }
+export "C" func bad(x i64) i64
+    requires ok_val(x)
+{ return x }
+func main() i64 { return 0 }
+> refused E216_C_EXPORT_CONTRACT "non-executable"
