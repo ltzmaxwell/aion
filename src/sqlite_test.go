@@ -283,13 +283,18 @@ func main() i64 {
     return h
 }
 `
-	f, perr := parseFile("user_code.ao", src)
-	if perr != nil {
-		t.Fatalf("parse failed: %+v", perr)
-	}
-	diag := checkFile(f)
-	if diag == nil || !strings.Contains(diag.Message, "restricted to std/sqlite") {
-		t.Fatalf("expected restriction error for direct sqlite_open_mem call, got %+v", diag)
+	for _, fakePath := range []string{
+		"user_code.ao",
+		filepath.Join(t.TempDir(), "stdlib", "sqlite", "spoofed.ao"),
+	} {
+		f, perr := parseFile(fakePath, src)
+		if perr != nil {
+			t.Fatalf("parse failed (%s): %+v", fakePath, perr)
+		}
+		diag := checkFile(f)
+		if diag == nil || !strings.Contains(diag.Message, "restricted to std/sqlite") {
+			t.Fatalf("expected restriction error for direct sqlite_open_mem call in %s, got %+v", fakePath, diag)
+		}
 	}
 }
 

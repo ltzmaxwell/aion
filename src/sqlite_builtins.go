@@ -56,8 +56,35 @@ func sqliteTypeRef(kind string, sp Span) TypeRef {
 }
 
 func isStdSqliteFile(filePath string) bool {
-	sl := filepath.ToSlash(filePath)
-	return strings.Contains(sl, "/stdlib/sqlite/") || strings.HasPrefix(sl, "stdlib/sqlite/") || strings.HasPrefix(sl, "src/stdlib/sqlite/")
+	if filePath == "" {
+		return false
+	}
+	absFile, err := filepath.Abs(filePath)
+	if err != nil {
+		return false
+	}
+	if realFile, err := filepath.EvalSymlinks(absFile); err == nil {
+		absFile = realFile
+	}
+	var allowedDir string
+	if stdRoot, err := resolveFixedStdlibRoot(); err == nil && stdRoot != "" {
+		allowedDir = filepath.Join(stdRoot, "sqlite")
+	} else if dir, err := resolveImportDirChecked("", "std/sqlite"); err == nil && dir != "" {
+		allowedDir = dir
+	} else {
+		return false
+	}
+	if absDir, err := filepath.Abs(allowedDir); err == nil {
+		allowedDir = absDir
+	}
+	if realDir, err := filepath.EvalSymlinks(allowedDir); err == nil {
+		allowedDir = realDir
+	}
+	rel, err := filepath.Rel(allowedDir, absFile)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
 }
 
 func (c *Checker) checkSqliteBuiltinCall(ex *CallExpr, argTypes []TypeRef) (TypeRef, *Diagnostic) {
