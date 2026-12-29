@@ -1512,6 +1512,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				SuggestedEdit: fmt.Sprintf("accept a %s capability parameter in %s instead of calling ambient %q", ticket, fnName, ex.Callee),
 			}
 		}
+		if isSqliteBuiltin(ex.Callee) {
+			return c.checkSqliteBuiltinCall(ex, argTypes)
+		}
 		if d := c.checkBuiltinMutTarget(ex.Callee, args); d != nil {
 			return TypeRef{}, d
 		}

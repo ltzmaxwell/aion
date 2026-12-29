@@ -1,0 +1,301 @@
+package sqlite
+
+import "std/errors"
+
+func empty_params() []Val {
+    var p []Val = make([]Val, 0)
+    return p
+}
+
+func open_ok() DB {
+    match OpenMemory() {
+        Ok(db) => { return db }
+        Err(e) => {
+            assert(false, "OpenMemory failed: " + e.Msg)
+            return DB{handle: 0}
+        }
+    }
+    return DB{handle: 0}
+}
+
+func exec_ok(db DB, sql str, params []Val) i64 {
+    match db.Exec(sql, params) {
+        Ok(n) => { return n }
+        Err(e) => {
+            assert(false, "Exec failed (" + sql + "): " + e.Msg)
+            return -1
+        }
+    }
+    return -1
+}
+
+func query_ok(db DB, sql str, params []Val) []Row {
+    match db.Query(sql, params) {
+        Ok(rows) => { return rows }
+        Err(e) => {
+            assert(false, "Query failed (" + sql + "): " + e.Msg)
+            return make([]Row, 0)
+        }
+    }
+    return make([]Row, 0)
+}
+
+func is_err_i64(r Result[i64, errors.Error]) bool {
+    match r {
+        Ok(_) => { return false }
+        Err(_) => { return true }
+    }
+    return false
+}
+
+func is_err_rows(r Result[[]Row, errors.Error]) bool {
+    match r {
+        Ok(_) => { return false }
+        Err(_) => { return true }
+    }
+    return false
+}
+
+func is_err_db(r Result[DB, errors.Error]) bool {
+    match r {
+        Ok(db) => {
+            db.Close()
+            return false
+        }
+        Err(_) => { return true }
+    }
+    return false
+}
+
+func test_memory_crud_and_types() {
+    db := open_ok()
+    defer db.Close()
+
+    _ = exec_ok(db, "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, score REAL, raw BLOB, note TEXT)", empty_params())
+
+    var blob []u8 = make([]u8, 3)
+    blob[0] = u8(0)
+    blob[1] = u8(255)
+    blob[2] = u8(42)
+
+    var p1 []Val = make([]Val, 0)
+    push(mut p1, Val.Int(10))
+    push(mut p1, Val.Text("alpha"))
+    push(mut p1, Val.Float(3.5))
+    push(mut p1, Val.Blob(blob))
+    push(mut p1, Val.Null)
+
+    affected := exec_ok(db, "INSERT INTO items (id, name, score, raw, note) VALUES (?, ?, ?, ?, ?)", p1)
+    assert(affected == 1, "1 row affected")
+
+    var qp []Val = make([]Val, 0)
+    push(mut qp, Val.Int(10))
+    rows := query_ok(db, "SELECT id, name, score, raw, note FROM items WHERE id = ?", qp)
+    assert(len(rows) == 1, "one row returned")
+
+    row := rows[0]
+    assert(row.Len() == 5, "5 columns")
+
+    match row.Int("id") {
+        Some(v) => { assert(v == 10, "id == 10") }
+        None => { assert(false, "id missing") }
+    }
+    match row.Text("name") {
+        Some(s) => { assert(s == "alpha", "name == alpha") }
+        None => { assert(false, "name missing") }
+    }
+    match row.Float("score") {
+        Some(x) => { assert(x == 3.5, "score == 3.5") }
+        None => { assert(false, "score missing") }
+    }
+    match row.Blob("raw") {
+        Some(b) => {
+            assert(len(b) == 3, "blob len 3")
+            assert(b[0] == u8(0) && b[1] == u8(255) && b[2] == u8(42), "blob bytes match")
+        }
+        None => { assert(false, "raw missing") }
+    }
+    match row.Get("note") {
+        Some(v) => { assert(v.IsNull(), "note is NULL") }
+        None => { assert(false, "note missing") }
+    }
+    match row.Get("missing") {
+        Some(_) => { assert(false, "missing should be None") }
+        None => {}
+    }
+    match row.At(-1) {
+        Some(_) => { assert(false, "At(-1) should be None") }
+        None => {}
+    }
+    match row.At(99) {
+        Some(_) => { assert(false, "At(99) should be None") }
+        None => {}
+    }
+}
+
+func test_transactions_commit_and_rollback() {
+    db := open_ok()
+    defer db.Close()
+
+    _ = exec_ok(db, "CREATE TABLE accounts (id INTEGER PRIMARY KEY, bal INTEGER)", empty_params())
+
+    match db.Begin() {
+        Ok(_) => {}
+        Err(e) => { assert(false, "begin 1: " + e.Msg) }
+    }
+    _ = exec_ok(db, "INSERT INTO accounts VALUES (?, ?)", []Val{Val.Int(1), Val.Int(100)})
+    match db.Rollback() {
+        Ok(_) => {}
+        Err(e) => { assert(false, "rollback: " + e.Msg) }
+    }
+
+    rows1 := query_ok(db, "SELECT id FROM accounts", empty_params())
+    assert(len(rows1) == 0, "rolled-back row not visible")
+
+    match db.Begin() {
+        Ok(_) => {}
+        Err(e) => { assert(false, "begin 2: " + e.Msg) }
+    }
+    _ = exec_ok(db, "INSERT INTO accounts VALUES (?, ?)", []Val{Val.Int(2), Val.Int(250)})
+    match db.Commit() {
+        Ok(_) => {}
+        Err(e) => { assert(false, "commit: " + e.Msg) }
+    }
+
+    match db.QueryOne("SELECT bal FROM accounts WHERE id = ?", []Val{Val.Int(2)}) {
+        Ok(opt) => {
+            match opt {
+                Some(row) => {
+                    match row.At(0) {
+                        Some(v) => {
+                            match v.AsInt() {
+                                Some(bal) => { assert(bal == 250, "bal == 250") }
+                                None => { assert(false, "bal not int") }
+                            }
+                        }
+                        None => { assert(false, "col 0 missing") }
+                    }
+                }
+                None => { assert(false, "committed row missing") }
+            }
+        }
+        Err(e) => { assert(false, "QueryOne failed: " + e.Msg) }
+    }
+}
+
+func test_prepared_stmt_reuse() {
+    db := open_ok()
+    defer db.Close()
+
+    _ = exec_ok(db, "CREATE TABLE nums (v INTEGER)", empty_params())
+    var st Stmt = Stmt{handle: 0, db_handle: 0}
+    match db.Prepare("INSERT INTO nums (v) VALUES (?)") {
+        Ok(s) => { st = s }
+        Err(e) => { assert(false, "Prepare failed: " + e.Msg) }
+    }
+    defer st.Close()
+    assert(st.ParamCount() == 1, "1 param")
+
+    var i i64 = 1
+    for i <= 5 {
+        match st.Bind(1, Val.Int(i * 10)) {
+            Ok(_) => {}
+            Err(e) => { assert(false, "bind failed: " + e.Msg) }
+        }
+        match st.Step() {
+            Ok(opt) => {
+                match opt {
+                    Some(_) => { assert(false, "insert should not yield row") }
+                    None => {}
+                }
+            }
+            Err(e) => { assert(false, "step failed: " + e.Msg) }
+        }
+        match st.Reset() {
+            Ok(_) => {}
+            Err(e) => { assert(false, "reset failed: " + e.Msg) }
+        }
+        i++
+    }
+
+    rows := query_ok(db, "SELECT SUM(v) AS total FROM nums", empty_params())
+    assert(len(rows) == 1, "sum row")
+    r0 := rows[0]
+    match r0.Int("total") {
+        Some(tot) => { assert(tot == 150, "sum == 150") }
+        None => { assert(false, "total missing") }
+    }
+}
+
+func test_authorizer_and_security_blocks() {
+    db := open_ok()
+    defer db.Close()
+
+    _ = exec_ok(db, "CREATE TABLE t (x INTEGER)", empty_params())
+
+    // ATTACH / DETACH / VACUUM INTO / load_extension / disallowed PRAGMA must be denied
+    assert(is_err_i64(db.Exec("ATTACH DATABASE '/tmp/aion_escape.db' AS ext", empty_params())), "ATTACH denied")
+    assert(is_err_i64(db.Exec("DETACH DATABASE main", empty_params())), "DETACH denied")
+    assert(is_err_i64(db.Exec("VACUUM INTO '/tmp/aion_escape.db'", empty_params())), "VACUUM INTO denied")
+    assert(is_err_rows(db.Query("SELECT load_extension('/tmp/evil.so')", empty_params())), "load_extension denied")
+    assert(is_err_i64(db.Exec("PRAGMA journal_mode = WAL", empty_params())), "PRAGMA journal_mode denied")
+    assert(is_err_i64(db.Exec("PRAGMA temp_store_directory = '/tmp'", empty_params())), "PRAGMA temp_store_directory denied")
+
+    // Safe read-only PRAGMA is still permitted
+    prows := query_ok(db, "PRAGMA table_info(t)", empty_params())
+    assert(len(prows) == 1, "safe PRAGMA table_info 1 col")
+
+    // Multi-statement SQL injection rejected
+    assert(is_err_i64(db.Exec("INSERT INTO t VALUES (1); DROP TABLE t;", empty_params())), "multi-statement rejected")
+    // Table `t` must still exist and be empty
+    trows := query_ok(db, "SELECT x FROM t", empty_params())
+    assert(len(trows) == 0, "table t intact")
+
+    // Parameter count mismatch rejected
+    assert(is_err_i64(db.Exec("INSERT INTO t VALUES (?)", empty_params())), "missing param rejected")
+}
+
+func test_serialize_and_snapshot_guards() {
+    db := open_ok()
+    defer db.Close()
+
+    _ = exec_ok(db, "CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)", empty_params())
+    _ = exec_ok(db, "INSERT INTO kv VALUES (?, ?)", []Val{Val.Text("hello"), Val.Text("world")})
+
+    var snap []u8 = make([]u8, 0)
+    match db.Serialize() {
+        Ok(b) => { snap = b }
+        Err(e) => { assert(false, "Serialize failed: " + e.Msg) }
+    }
+    assert(len(snap) >= 100, "valid sqlite snapshot size")
+
+    // Round-trip deserialize
+    var db2 DB = DB{handle: 0}
+    match OpenBytes(snap) {
+        Ok(d) => { db2 = d }
+        Err(e) => { assert(false, "OpenBytes failed: " + e.Msg) }
+    }
+    defer db2.Close()
+    rows := query_ok(db2, "SELECT v FROM kv WHERE k = ?", []Val{Val.Text("hello")})
+    assert(len(rows) == 1, "round-trip 1 row")
+    r0 := rows[0]
+    match r0.Text("v") {
+        Some(v) => { assert(v == "world", "round-trip data matches") }
+        None => { assert(false, "v missing") }
+    }
+
+    // WAL-mode header (bytes 18 and 19 == 2) must be rejected cleanly
+    var wal_snap []u8 = make([]u8, len(snap))
+    var i i64 = 0
+    for i < len(snap) {
+        wal_snap[i] = snap[i]
+        i++
+    }
+    wal_snap[18] = u8(2)
+    wal_snap[19] = u8(2)
+    assert(is_err_db(OpenBytes(wal_snap)), "WAL snapshot rejected")
+
+    // Corrupt snapshot rejected
+    var bad []u8 = make([]u8, 128)
+    assert(is_err_db(OpenBytes(bad)), "corrupt snapshot rejected")
+}

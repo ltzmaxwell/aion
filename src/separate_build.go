@@ -343,7 +343,7 @@ func fnUsesOnlyStdTypes(fn *FnDecl, typeIsStd func(TypeRef) bool) bool {
 	return true
 }
 
-func emitRuntimePrelude(cfg CompilerConfig, singleThreaded, hasStructInvs, needCrypto, needGPU, needSimd bool) string {
+func emitRuntimePrelude(cfg CompilerConfig, singleThreaded, hasStructInvs, needCrypto, needSqlite, needGPU, needSimd bool) string {
 	var head bytes.Buffer
 	if cfg.SimMode {
 		head.WriteString("#define AION_SIM_MODE 1\n")
@@ -365,6 +365,9 @@ func emitRuntimePrelude(cfg CompilerConfig, singleThreaded, hasStructInvs, needC
 	}
 	if needCrypto {
 		head.WriteString(aionCCryptoRuntime)
+	}
+	if needSqlite {
+		head.WriteString(aionCSqliteRuntime)
 	}
 	if needGPU {
 		head.WriteString(aionCGPURuntime)
@@ -1036,10 +1039,13 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 		return false, nil, err
 	}
 
-	needCrypto, needGPU, needSimd := false, false, false
+	needCrypto, needSqlite, needGPU, needSimd := false, false, false, false
 	checkRuntimeNeeds := func(s string) {
 		if strings.Contains(s, "aion_ed25519_") || strings.Contains(s, "aion_csprng_bytes") {
 			needCrypto = true
+		}
+		if strings.Contains(s, "aion_sqlite_") {
+			needSqlite = true
 		}
 		if strings.Contains(s, "aion_cap_gpu_") || strings.Contains(s, "aion_cap_os_gpu(") {
 			needGPU = true
@@ -1052,6 +1058,14 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 		checkRuntimeNeeds(b)
 	}
 	checkRuntimeNeeds(userBody)
+	if needSqlite && cfg.SimMode {
+		return false, nil, fmt.Errorf("std/sqlite is not supported in --sim mode")
+	}
+	if needSqlite {
+		if !slices.Contains(linkFlags, "-lsqlite3") {
+			linkFlags = append(append([]string{}, linkFlags...), "-lsqlite3")
+		}
+	}
 
 	// Adjust Darwin Accelerate framework flags if GPU is used.
 	if runtime.GOOS == "darwin" && needGPU {
@@ -1063,7 +1077,7 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 		}
 	}
 
-	runtimePrelude := emitRuntimePrelude(cfg, singleThreaded, hasStructInvs, needCrypto, needGPU, needSimd)
+	runtimePrelude := emitRuntimePrelude(cfg, singleThreaded, hasStructInvs, needCrypto, needSqlite, needGPU, needSimd)
 	profileHash := computeRuntimeProfileHash(cc, flags, cfg, runtimePrelude)
 
 	// Substitute actual profile hash stamp into every TU body.

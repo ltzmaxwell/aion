@@ -1635,6 +1635,9 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		return "f32"
 	}
 
+	if spec, ok := sqliteBuiltins[ex.Callee]; ok {
+		return spec.ret
+	}
 	if strings.HasPrefix(ex.Callee, "make_slice_") {
 		dt := strings.TrimPrefix(ex.Callee, "make_slice_")
 		st := l.cg.sliceValTyFromDType(dt)
