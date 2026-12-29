@@ -1,6 +1,6 @@
 # Go 1.26.5 Phase 2 Test Inventory
 
-Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `docs/GO_PORT_LEDGER.md` (620 `Test*` functions total: 211 adapted, 312 deferred to Phase 3, 97 skipped by `SPEC.md` / `docs/DIFFERENCES_FROM_GO.md` / Go-only internals). Verified by `TestGoPortInventoryCoversAllGoTests` in `src/go_port_ledger_test.go`.
+Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `docs/GO_PORT_LEDGER.md` (620 `Test*` functions total: 212 adapted, 311 deferred to Phase 3, 97 skipped by `SPEC.md` / `docs/DIFFERENCES_FROM_GO.md` / Go-only internals). Verified by `TestGoPortInventoryCoversAllGoTests` in `src/go_port_ledger_test.go`.
 
 | Package | Go 1.26.5 file | Go test | Status | Reason |
 | :--- | :--- | :--- | :--- | :--- |
@@ -488,7 +488,7 @@ Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `do
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestWriteInvalidRune` | `deferred` | BufWriter.WriteRune invalid-rune test deferred to Phase 3 (TestWriteInvalidRune) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestReadStringAllocs` | `skipped` | SPEC §4.2: Go testing.AllocsPerRun runtime allocation counter |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestWriter` | `adapted` | buffered write/flush checks ported via `NewWriter`, `Write`, `WriteByte`, `Flush`, `Buffered` |
-| `std/bufio` | `src/bufio/bufio_test.go` | `TestWriterAppend` | `deferred` | BufWriter multi-write append test deferred to Phase 3 (TestWriterAppend) |
+| `std/bufio` | `src/bufio/bufio_test.go` | `TestWriterAppend` | `deferred` | missing Go API: bufio.Writer.AvailableBuffer (Phase 3) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestWriteErrors` | `adapted` | writer error propagation ported via `NewWriterSize`, `WriteString`, `Flush` in go_port_test.ao |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestNewReaderSizeIdempotent` | `skipped` | docs/DIFFERENCES_FROM_GO.md: Aion normalizes buffer size < 16 to 4096 |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestNewWriterSizeIdempotent` | `skipped` | docs/DIFFERENCES_FROM_GO.md: Aion normalizes buffer size < 16 to 4096 |
@@ -500,7 +500,7 @@ Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `do
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestReadLine` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): ReadLine (Phase 3) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestLineTooLong` | `deferred` | ReadLine isPrefix test deferred to Phase 3 (TestLineTooLong) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestReadAfterLines` | `deferred` | ReadLine/Read interaction test deferred to Phase 3 (TestReadAfterLines) |
-| `std/bufio` | `src/bufio/bufio_test.go` | `TestReadEmptyBuffer` | `deferred` | Reader.Read edge case on empty buffer deferred to Phase 3 (TestReadEmptyBuffer) |
+| `std/bufio` | `src/bufio/bufio_test.go` | `TestReadEmptyBuffer` | `deferred` | missing Go API: bufio.Reader.ReadLine (Phase 3) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestLinesAfterRead` | `deferred` | ReadLine/Read interaction test deferred to Phase 3 (TestLinesAfterRead) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestReadLineNonNilLineOrError` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): ReadLineNonNilLineOrError (Phase 3) |
 | `std/bufio` | `src/bufio/bufio_test.go` | `TestReadLineNewlines` | `deferred` | missing Go bufio API (ReadRune/Unread*/Discard/ReadLine/WriteTo/ReadFrom/Reset/SplitFunc): ReadLineNewlines (Phase 3) |
@@ -538,7 +538,7 @@ Complete per-`Test*` disposition across all 33 Go 1.26.5 test files cited in `do
 | `std/bufio` | `src/bufio/scan_test.go` | `TestErrAtEOF` | `deferred` | custom SplitFunc ErrFinalToken/EOF test deferred to Phase 3 (TestErrAtEOF) |
 | `std/bufio` | `src/bufio/scan_test.go` | `TestNonEOFWithEmptyRead` | `adapted` | empty non-EOF read checks ported via `NewReader`, `ReadString` in go_port_test.ao |
 | `std/bufio` | `src/bufio/scan_test.go` | `TestBadReader` | `adapted` | endless empty-read Scanner check ported via `NewScanner`, `Scan`, `ScanErr` in go_port_test.ao |
-| `std/bufio` | `src/bufio/scan_test.go` | `TestScanWordsExcessiveWhiteSpace` | `deferred` | large-whitespace Scanner stress test deferred to Phase 3 (TestScanWordsExcessiveWhiteSpace) |
+| `std/bufio` | `src/bufio/scan_test.go` | `TestScanWordsExcessiveWhiteSpace` | `adapted` | 5000-space leading run ported via `NewScanner`, `SetMode`, `Scan`, `Text` in go_port_test.ao |
 | `std/bufio` | `src/bufio/scan_test.go` | `TestEmptyTokens` | `deferred` | custom SplitFunc empty-token test deferred to Phase 3 (TestEmptyTokens) |
 | `std/bufio` | `src/bufio/scan_test.go` | `TestWithNoEmptyTokens` | `deferred` | custom SplitFunc empty-token test deferred to Phase 3 (TestWithNoEmptyTokens) |
 | `std/bufio` | `src/bufio/scan_test.go` | `TestDontLoopForever` | `deferred` | custom SplitFunc zero-advance guard test deferred to Phase 3 (TestDontLoopForever) |

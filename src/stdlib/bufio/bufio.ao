@@ -58,7 +58,6 @@ type BufReader struct {
     buf []u8
     r i64
     buf_size i64
-    eof bool
     last_err errors.Error
 }
 
@@ -68,7 +67,6 @@ func NewReaderSize(rd io.Reader, size i64) Ref[BufReader] {
         buf: make([]u8, 0),
         r: 0,
         buf_size: normalize_buf_size(size),
-        eof: false,
         last_err: errors.OK(),
     })
 }
@@ -254,6 +252,7 @@ func (b mut BufReader) ReadBytes(delim u8) Result[[]u8, errors.Error] {
                     }
                     if b.r >= len(b.buf) {
                         if errors.IsEOF(ferr) && len(out) > 0 {
+                            b.last_err = errors.EOF()
                             return Result[[]u8, errors.Error].Ok(out)
                         }
                         if len(out) > 0 {
@@ -415,7 +414,6 @@ func NewScanner(r io.Reader) Ref[Scanner] {
             buf: make([]u8, 0),
             r: 0,
             buf_size: DEFAULT_BUF_SIZE,
-            eof: false,
             last_err: errors.OK(),
         },
         mode: SCAN_LINES,
@@ -462,9 +460,7 @@ func (rd mut BufReader) read_non_ascii_rune(b0 u8) ([]u8, i64) {
                     match rd.ReadByte() {
                         Ok(nb) => { push(mut bs, nb) }
                         Err(e) => {
-                            if !errors.IsEOF(e) {
-                                rd.last_err = e
-                            }
+                            rd.last_err = e
                             break
                         }
                     }
@@ -473,9 +469,7 @@ func (rd mut BufReader) read_non_ascii_rune(b0 u8) ([]u8, i64) {
                 }
             }
             Err(e) => {
-                if !errors.IsEOF(e) {
-                    rd.last_err = e
-                }
+                rd.last_err = e
                 break
             }
         }

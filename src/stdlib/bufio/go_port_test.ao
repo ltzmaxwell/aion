@@ -476,3 +476,83 @@ func test_go_bufio_eof_recovery_compaction_and_edge_cases() {
     }
     assert(bw_part.Buffered() == 3, "partial Flush drops written 2 bytes leaving 3 buffered")
 }
+
+type split_utf8_eof_reader struct {
+    step i64
+}
+
+func (r mut split_utf8_eof_reader) Read(max_bytes i64) io.ReadResult {
+    r.step = r.step + 1
+    if r.step == 1 { return io.ReadResult{Data: []u8{u8('a'), u8(0xC2)}, Err: errors.OK()} }
+    if r.step == 2 { return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()} }
+    if r.step == 3 { return io.ReadResult{Data: str_to_bytes("b c"), Err: errors.OK()} }
+    return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+}
+
+type oversized_chunk_reader struct {
+    done bool
+}
+
+func (r mut oversized_chunk_reader) Read(max_bytes i64) io.ReadResult {
+    if !r.done {
+        r.done = true
+        var big []u8 = make([]u8, 0)
+        var i i64 = 0
+        for i < 5000 {
+            push(mut big, u8('z'))
+            i++
+        }
+        return io.ReadResult{Data: big, Err: errors.OK()}
+    }
+    return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+}
+
+func test_go_bufio_eof_preservation_and_excessive_space() {
+    // R7 F1: Scanner in SCAN_LINES mode stops after EOF on a final line without '\n' even if source grows
+    var buf1 = bytes.NewBufferString("a")
+    var sc1 = NewScanner(buf1)
+    assert(sc1.Scan() && sc1.Text() == "a", "scanner final line without newline")
+    _ = buf1.WriteString("b\n")
+    assert(!sc1.Scan(), "scanner must stay ended after EOF even if source grows")
+
+    // R7 F2: ReadString on partial line at EOF delivers Ok("ab"), then Err(EOF), then recovers on growing stream
+    var buf2 = bytes.NewBufferString("ab")
+    var br2 = NewReader(buf2)
+    match br2.ReadString(u8('\n')) {
+        Ok(s) => { assert(s == "ab", "ReadString partial line at EOF") }
+        Err(_) => { assert(false, "ReadString partial line unexpected err") }
+    }
+    _ = buf2.WriteString("c\n")
+    match br2.ReadString(u8('\n')) {
+        Ok(_) => { assert(false, "ReadString must deliver stored EOF before reading new data") }
+        Err(e) => { assert(errors.IsEOF(e), "ReadString promised EOF") }
+    }
+    match br2.ReadString(u8('\n')) {
+        Ok(s) => { assert(s == "c\n", "ReadString recovers after EOF cleared") }
+        Err(_) => { assert(false, "ReadString third call should read c\\n") }
+    }
+
+    // R7 F3: SCAN_WORDS preserves EOF occurring mid-UTF-8-rune even if underlying reader later yields data
+    var sc_meof = NewScanner(new(split_utf8_eof_reader{step: 0}))
+    sc_meof.SetMode(SCAN_WORDS)
+    assert(sc_meof.Scan(), "mid-rune EOF first word")
+    mb := sc_meof.TokenBytes()
+    assert(len(mb) == 2 && mb[0] == u8('a') && mb[1] == u8(0xC2), "mid-rune EOF bytes")
+    assert(!sc_meof.Scan(), "mid-rune EOF stops scanner")
+
+    // R7 F4: Aion differs from Go bufio.Scanner (ErrBadReadCount): accepts oversized inner Read chunks
+    var sc_big = NewScanner(new(oversized_chunk_reader{done: false}))
+    assert(sc_big.Scan() && len(sc_big.Text()) == 5000, "Scanner accepts oversized inner Read chunk")
+
+    // R7 F5: TestScanWordsExcessiveWhiteSpace (5000 leading spaces then word)
+    var sp []u8 = make([]u8, 0)
+    var k i64 = 0
+    for k < 5000 {
+        push(mut sp, u8(' '))
+        k++
+    }
+    var sc_sp = NewScanner(io.NewStringReader(bytes_to_str(sp) + "word"))
+    sc_sp.SetMode(SCAN_WORDS)
+    assert(sc_sp.Scan() && sc_sp.Text() == "word", "TestScanWordsExcessiveWhiteSpace")
+    assert(!sc_sp.Scan(), "TestScanWordsExcessiveWhiteSpace done")
+}

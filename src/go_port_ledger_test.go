@@ -299,7 +299,16 @@ func TestStdlibDifferencesGoSide(t *testing.T) {
 	if n, e := rdOneEmpty.Read(oneBuf[:]); n != 0 || e != nil {
 		t.Errorf("Go bufio.Read single empty: n=%d err=%v want 0, nil", n, e)
 	}
+	// bufio.Scanner returns ErrBadReadCount when inner Reader claims n > len(p).
+	scBadCount := bufio.NewScanner(&badCountReader{})
+	if scBadCount.Scan() || !errors.Is(scBadCount.Err(), bufio.ErrBadReadCount) {
+		t.Errorf("Go bufio.Scanner oversized read: err=%v want ErrBadReadCount", scBadCount.Err())
+	}
 }
+
+type badCountReader struct{}
+
+func (badCountReader) Read(p []byte) (int, error) { return len(p) + 1, nil }
 
 type manyEmptyReader struct {
 	empties int
