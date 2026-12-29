@@ -43,6 +43,8 @@ type AuditReport struct {
 	Derives          []AuditDeriveEntry `json:"derives"`
 	Proof            AuditProofSummary  `json:"proof"`
 	Elisions         ProofElisionStats  `json:"elisions"`
+	TrustedLibraries []string           `json:"trusted_libraries,omitempty"`
+	Advisories       []string           `json:"advisories,omitempty"`
 	PolicyViolations []string           `json:"policy_violations"`
 	Pass             bool               `json:"pass"`
 }
@@ -476,6 +478,8 @@ func runAudit(target string, opts AuditOpts) (*AuditReport, int, string) {
 	}
 	sort.Strings(violations)
 
+	trustedLibs, advisories := collectAuditTrustAndAdvisories(f)
+
 	rep := &AuditReport{
 		SchemaVersion:   1,
 		CompilerVersion: aionVersion,
@@ -503,6 +507,8 @@ func runAudit(target string, opts AuditOpts) (*AuditReport, int, string) {
 			AssumedContracts: assumedContracts,
 		},
 		Elisions:         elisions,
+		TrustedLibraries: trustedLibs,
+		Advisories:       advisories,
 		PolicyViolations: violations,
 		Pass:             len(violations) == 0,
 	}
@@ -1202,6 +1208,41 @@ func auditSortedKeys(m map[string]bool) []string {
 	return out
 }
 
+func collectAuditTrustAndAdvisories(f *File) ([]string, []string) {
+	usesOpenSSL := false
+	usesExpTLS := false
+	for _, imp := range f.Imports {
+		if imp.Path == "std/tls/sys" || imp.Path == "std/https" {
+			usesOpenSSL = true
+		}
+	}
+	for _, fn := range f.Funcs {
+		if strings.Contains(filepath.ToSlash(fn.File), "/stdlib/tls/sys/") {
+			usesOpenSSL = true
+		}
+		visitStmts(fn.Body, func(e Expr) {
+			ce, ok := e.(*CallExpr)
+			if !ok {
+				return
+			}
+			if ce.Callee == "tls.Dial" || ce.Callee == "tls.Accept" || ce.Callee == "tls.DialExperimental" || ce.Callee == "tls.AcceptExperimental" {
+				usesExpTLS = true
+			}
+			if strings.HasSuffix(ce.Callee, ".tls_client_new") || strings.HasSuffix(ce.Callee, ".tls_server_new") {
+				usesOpenSSL = true
+			}
+		}, nil)
+	}
+	var trusted, advisories []string
+	if usesOpenSSL {
+		trusted = append(trusted, "OpenSSL (std/tls/sys): trusted C library, not proven; revocation (CRL/OCSP) not checked")
+	}
+	if usesExpTLS {
+		advisories = append(advisories, "std/tls.{Dial,Accept}: deprecated experimental unaudited pure-Aion TLS prototype; use std/tls/sys or std/https for production TLS")
+	}
+	return trusted, advisories
+}
+
 func formatAuditReportText(rep *AuditReport) string {
 	var b strings.Builder
 	verdict := "PASS"
@@ -1232,6 +1273,12 @@ func formatAuditReportText(rep *AuditReport) string {
 		rep.Elisions.OverflowElided, rep.Elisions.OverflowElided+rep.Elisions.OverflowKept,
 		rep.Elisions.DivModElided, rep.Elisions.DivModElided+rep.Elisions.DivModKept,
 		rep.Elisions.SimdElided, rep.Elisions.SimdElided+rep.Elisions.SimdKept)
+	for _, tl := range rep.TrustedLibraries {
+		fmt.Fprintf(&b, "  trusted-lib:  %s\n", tl)
+	}
+	for _, adv := range rep.Advisories {
+		fmt.Fprintf(&b, "  advisory:     %s\n", adv)
+	}
 	for _, v := range rep.PolicyViolations {
 		fmt.Fprintf(&b, "  VIOLATION:    %s\n", v)
 	}

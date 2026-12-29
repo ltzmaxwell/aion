@@ -11,6 +11,7 @@ const (
 	aionCThreadsRuntime      = cruntime.Threads
 	aionCCapsRuntime         = cruntime.Caps
 	aionCCryptoRuntime       = cruntime.Crypto
+	aionCTlsOpenSSLRuntime   = cruntime.TlsOpenSSL
 	aionCGPURuntime          = cruntime.GPU
 	aionCSimRuntime          = cruntime.Sim
 	aionCSimdRuntime         = cruntime.Simd

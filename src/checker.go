@@ -618,6 +618,9 @@ var capArgs = map[string]string{
 	"Net.set_nonblocking": "i64 bool", "Net.try_accept": "i64", "Net.try_read": "i64 i64", "Net.try_write_bytes": "i64 bytes",
 	"Net.poller_add": "i64 i64 i64", "Net.poller_mod": "i64 i64 i64", "Net.poller_del": "i64 i64",
 	"Net.poller_wait": "i64 i64 i64", "Net.poller_wake": "i64", "Net.poller_close": "i64",
+	"Net.tls_client_new": "str str bool i64", "Net.tls_server_new": "str str", "Net.tls_feed": "i64 bytes",
+	"Net.tls_drain": "i64", "Net.tls_handshake": "i64", "Net.tls_read": "i64 i64", "Net.tls_write": "i64 bytes",
+	"Net.tls_shutdown": "i64", "Net.tls_pending": "i64", "Net.tls_last_err": "i64", "Net.tls_free": "i64",
 	"Clock.sleep_ms": "i64", "Clock.timer_cancel": "i64", "Rand.range": "i64 i64", "Spawn.join": "i64",
 	"IO.println": "str", "IO.print": "str", "IO.args_get": "i64",
 }
