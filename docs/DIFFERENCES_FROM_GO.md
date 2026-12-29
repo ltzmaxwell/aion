@@ -148,6 +148,10 @@ The same holds for an index: in `xs[i] += f()`, Aion reads `i` before the call, 
 | `^.$` on `"é"` | matches: `.` is one character | no match: `.` is one byte, and `é` has two |
 | `ReplaceAll("ab", "$2$1")` with `(a)(b)` | `"ba"`: `$1` is the text of the first group | `"$2$1"`: `$` means nothing, groups only group |
 
+### `std/html.UnescapeString` on >32-bit numeric character references
+
+`html.UnescapeString("&#4294967361;")` (`2^32 + 65`): Go wraps the 32-bit `rune` accumulator and returns `"A"`; Aion saturates above `0x10FFFF` and returns `U+FFFD` (matching WHATWG HTML5).
+
 ## Same spelling, but the program stops
 
 The message says why. A stop ends the whole program: no `defer` runs, and there is no `recover` (SPEC §4.4).

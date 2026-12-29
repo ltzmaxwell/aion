@@ -1,6 +1,10 @@
 package utf16
 
+import "std/utf8"
+
 // Adapted from Go 1.26.5 src/unicode/utf16/utf16_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+// Ported: TestConstants, TestRuneLen, TestEncode, TestAppendRune, TestEncodeRune, TestDecode, TestDecodeRune, TestIsSurrogate.
+// Skipped: TestAllocationsDecode (no testing.AllocsPerRun in Aion; Perceus RC checks 0 leaks on every test).
 
 func eq_u16_slice(a []u16, b []u16) bool {
     if len(a) != len(b) { return false }
@@ -22,19 +26,21 @@ func eq_i64_slice(a []i64, b []i64) bool {
     return true
 }
 
-func test_go_utf16_runelen_and_surrogate() {
+func test_go_utf16_constants_runelen_and_surrogate() {
+    // TestConstants: match std/utf8 MAX_RUNE and RUNE_ERROR
+    assert(max_rune == utf8.MAX_RUNE && replacement_char == utf8.RUNE_ERROR, "constants match std/utf8")
     assert(RuneLen(0) == 1, "RuneLen(0)")
-    assert(RuneLen(SURR1 - 1) == 1, "RuneLen(SURR1-1)")
-    assert(RuneLen(SURR1) == -1, "RuneLen(SURR1)")
-    assert(RuneLen(SURR3 - 1) == -1, "RuneLen(SURR3-1)")
-    assert(RuneLen(SURR3) == 1, "RuneLen(SURR3)")
-    assert(RuneLen(SURR_SELF - 1) == 1, "RuneLen(SURR_SELF-1)")
-    assert(RuneLen(SURR_SELF) == 2, "RuneLen(SURR_SELF)")
-    assert(RuneLen(MAX_RUNE) == 2, "RuneLen(MAX_RUNE)")
-    assert(RuneLen(MAX_RUNE + 1) == -1, "RuneLen(MAX_RUNE+1)")
+    assert(RuneLen(surr1 - 1) == 1, "RuneLen(surr1-1)")
+    assert(RuneLen(surr1) == -1, "RuneLen(surr1)")
+    assert(RuneLen(surr3 - 1) == -1, "RuneLen(surr3-1)")
+    assert(RuneLen(surr3) == 1, "RuneLen(surr3)")
+    assert(RuneLen(surr_self - 1) == 1, "RuneLen(surr_self-1)")
+    assert(RuneLen(surr_self) == 2, "RuneLen(surr_self)")
+    assert(RuneLen(max_rune) == 2, "RuneLen(max_rune)")
+    assert(RuneLen(max_rune + 1) == -1, "RuneLen(max_rune+1)")
     assert(RuneLen(-1) == -1, "RuneLen(-1)")
 
-    assert(!IsSurrogate(0xD7FF) && IsSurrogate(0xD800) && IsSurrogate(0xDFFF) && !IsSurrogate(0xE000), "IsSurrogate bounds")
+    assert(!IsSurrogate(-1) && !IsSurrogate(0xD7FF) && IsSurrogate(0xD800) && IsSurrogate(0xDFFF) && !IsSurrogate(0xE000) && !IsSurrogate(0x110000), "IsSurrogate")
 }
 
 func test_go_utf16_encode_append_decode() {
@@ -51,20 +57,23 @@ func test_go_utf16_encode_append_decode() {
     out3 := []u16{u16(97), u16(98), u16(0xD7FF), u16(0xFFFD), u16(0xFFFD), u16(0xE000), u16(0xFFFD), u16(0xFFFD)}
     assert(eq_u16_slice(Encode(in3), out3), "Encode 3 invalid")
 
-    // AppendRune
+    // AppendRune in-place (O(1) amortized, matches std/utf8.AppendRune)
     var app []u16 = make([]u16, 0)
+    var total_words i64 = 0
     for _, r := range in3 {
-        app = AppendRune(app, r)
+        total_words = total_words + AppendRune(mut app, r)
     }
-    assert(eq_u16_slice(app, out3), "AppendRune")
+    assert(total_words == len(out3) && eq_u16_slice(app, out3), "AppendRune")
 
     // Decode lone surrogates
     assert(eq_i64_slice(Decode([]u16{u16(0xD800), u16(97)}), []i64{0xFFFD, 97}), "Decode lone high")
     assert(eq_i64_slice(Decode([]u16{u16(0xDFFF)}), []i64{0xFFFD}), "Decode lone low")
 
-    // EncodeRune & DecodeRune
+    // EncodeRune & DecodeRune (including 0xDBFF, 0xDFFF -> 0x10FFFF)
     r1, r2 := EncodeRune(0x12345)
-    assert(r1 == 0xD808 && r2 == 0xDF45 && DecodeRune(r1, r2) == 0x12345, "EncodeRune/DecodeRune")
+    assert(r1 == 0xD808 && r2 == 0xDF45 && DecodeRune(r1, r2) == 0x12345, "EncodeRune/DecodeRune 0x12345")
+    m1, m2 := EncodeRune(0x10FFFF)
+    assert(m1 == 0xDBFF && m2 == 0xDFFF && DecodeRune(0xDBFF, 0xDFFF) == 0x10FFFF, "DecodeRune max surrogate pair")
     b1, b2 := EncodeRune(0xFFFF)
     assert(b1 == 0xFFFD && b2 == 0xFFFD, "EncodeRune BMP returns FFFD")
     assert(DecodeRune(0xD800, 97) == 0xFFFD, "DecodeRune invalid pair")

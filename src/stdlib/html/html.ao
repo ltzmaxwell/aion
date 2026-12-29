@@ -4,7 +4,7 @@ import "std/utf8"
 
 // Certified zero-GC `std/html`: HTML5 escaping and unescaping matching Go's `html` package.
 
-const LONGEST_NO_SEMI = 6
+const longest_no_semi = 6
 
 func win1252_replace(x i64) i64 {
     switch x {
@@ -184,8 +184,8 @@ func UnescapeString(s str) str {
             }
             // Legacy prefix match without semicolon (max length 6)
             var max_len i64 = len(name) - 1
-            if max_len > LONGEST_NO_SEMI {
-                max_len = LONGEST_NO_SEMI
+            if max_len > longest_no_semi {
+                max_len = longest_no_semi
             }
             var matched bool = false
             var k i64 = max_len
