@@ -623,7 +623,7 @@ func line_of(src str, pos i64) i64 {
     var line i64 = 1
     var i i64 = 0
     for i < pos && i < len(src)
-        invariant i >= 0 && line >= 1 && line <= i + 1
+        invariant i >= 0 && line >= 1 && line - 1 <= i
     {
         if str_byte(src, i) == 10 && line < 9223372036854775807 {
             line++
