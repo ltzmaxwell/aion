@@ -1,0 +1,322 @@
+package utf8
+
+// Ported from Go 1.26.5 src/unicode/utf8/utf8_test.go.
+
+type utf8_map struct {
+    r i64
+    s str
+}
+
+type rune_count_case struct {
+    inp str
+    out i64
+}
+
+type rune_len_case struct {
+    r i64
+    sz i64
+}
+
+type valid_case struct {
+    inp str
+    out bool
+}
+
+type valid_rune_case struct {
+    r i64
+    ok bool
+}
+
+func bytes_eq(a []u8, b []u8) bool {
+    if len(a) != len(b) {
+        return false
+    }
+    var i i64 = 0
+    for i < len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+        i++
+    }
+    return true
+}
+
+func go_utf8_map() []utf8_map {
+    return []utf8_map{
+        utf8_map{r: 0x0000, s: "\x00"},
+        utf8_map{r: 0x0001, s: "\x01"},
+        utf8_map{r: 0x007e, s: "\x7e"},
+        utf8_map{r: 0x007f, s: "\x7f"},
+        utf8_map{r: 0x0080, s: "\xc2\x80"},
+        utf8_map{r: 0x0081, s: "\xc2\x81"},
+        utf8_map{r: 0x00bf, s: "\xc2\xbf"},
+        utf8_map{r: 0x00c0, s: "\xc3\x80"},
+        utf8_map{r: 0x00c1, s: "\xc3\x81"},
+        utf8_map{r: 0x00c8, s: "\xc3\x88"},
+        utf8_map{r: 0x00d0, s: "\xc3\x90"},
+        utf8_map{r: 0x00e0, s: "\xc3\xa0"},
+        utf8_map{r: 0x00f0, s: "\xc3\xb0"},
+        utf8_map{r: 0x00f8, s: "\xc3\xb8"},
+        utf8_map{r: 0x00ff, s: "\xc3\xbf"},
+        utf8_map{r: 0x0100, s: "\xc4\x80"},
+        utf8_map{r: 0x07ff, s: "\xdf\xbf"},
+        utf8_map{r: 0x0400, s: "\xd0\x80"},
+        utf8_map{r: 0x0800, s: "\xe0\xa0\x80"},
+        utf8_map{r: 0x0801, s: "\xe0\xa0\x81"},
+        utf8_map{r: 0x1000, s: "\xe1\x80\x80"},
+        utf8_map{r: 0xd000, s: "\xed\x80\x80"},
+        utf8_map{r: 0xd7ff, s: "\xed\x9f\xbf"},
+        utf8_map{r: 0xe000, s: "\xee\x80\x80"},
+        utf8_map{r: 0xfffe, s: "\xef\xbf\xbe"},
+        utf8_map{r: 0xffff, s: "\xef\xbf\xbf"},
+        utf8_map{r: 0x10000, s: "\xf0\x90\x80\x80"},
+        utf8_map{r: 0x10001, s: "\xf0\x90\x80\x81"},
+        utf8_map{r: 0x40000, s: "\xf1\x80\x80\x80"},
+        utf8_map{r: 0x10fffe, s: "\xf4\x8f\xbf\xbe"},
+        utf8_map{r: 0x10ffff, s: "\xf4\x8f\xbf\xbf"},
+        utf8_map{r: 0xFFFD, s: "\xef\xbf\xbd"},
+    }
+}
+
+func test_go_constants() {
+    assert(MAX_RUNE == 0x10FFFF, "MAX_RUNE")
+    assert(RUNE_ERROR == 0xFFFD, "RUNE_ERROR")
+    assert(RUNE_SELF == 0x80, "RUNE_SELF")
+    assert(UTF_MAX == 4, "UTF_MAX")
+}
+
+func test_go_full_rune() {
+    for _, m := range go_utf8_map() {
+        b := str_to_bytes(m.s)
+        assert(FullRune(b), "FullRune valid")
+        var b1 []u8 = make([]u8, 0)
+        var i i64 = 0
+        for i < len(b) - 1 {
+            push(mut b1, b[i])
+            i++
+        }
+        assert(!FullRune(b1), "FullRune truncated")
+    }
+    assert(FullRune(str_to_bytes("\xc0")), "FullRune 0xc0")
+    assert(FullRune(str_to_bytes("\xc1")), "FullRune 0xc1")
+    assert(!FullRune(make([]u8, 0)), "FullRune empty")
+}
+
+func test_go_encode_and_append_rune() {
+    for _, m := range go_utf8_map() {
+        want := str_to_bytes(m.s)
+        got := EncodeRune(m.r)
+        assert(bytes_eq(got, want), "EncodeRune mismatch")
+
+        var buf []u8 = make([]u8, 0)
+        n := AppendRune(mut buf, m.r)
+        assert(n == len(want) && bytes_eq(buf, want), "AppendRune empty mismatch")
+
+        var buf2 []u8 = str_to_bytes("init")
+        n2 := AppendRune(mut buf2, m.r)
+        assert(n2 == len(want) && bytes_to_str(buf2) == "init" + m.s, "AppendRune prefix mismatch")
+    }
+    err_bytes := EncodeRune(RUNE_ERROR)
+    assert(bytes_eq(EncodeRune(-1), err_bytes), "EncodeRune(-1)")
+    assert(bytes_eq(EncodeRune(0xD800), err_bytes), "EncodeRune(0xD800)")
+    assert(bytes_eq(EncodeRune(0xDFFF), err_bytes), "EncodeRune(0xDFFF)")
+    assert(bytes_eq(EncodeRune(MAX_RUNE + 1), err_bytes), "EncodeRune(MAX_RUNE+1)")
+}
+
+func test_go_decode_rune() {
+    for _, m := range go_utf8_map() {
+        b := str_to_bytes(m.s)
+        r, sz := DecodeRune(b)
+        assert(r == m.r && sz == len(b), "DecodeRune valid")
+        rs, szs := DecodeRuneInString(m.s)
+        assert(rs == m.r && szs == len(b), "DecodeRuneInString valid")
+
+        // Trailing byte
+        var extra []u8 = str_to_bytes(m.s + "\x00")
+        r2, sz2 := DecodeRune(extra)
+        assert(r2 == m.r && sz2 == len(b), "DecodeRune trailing")
+        rs2, szs2 := DecodeRuneInString(m.s + "\x00")
+        assert(rs2 == m.r && szs2 == len(b), "DecodeRuneInString trailing")
+
+        // Missing last byte
+        var wantsz i64 = 1
+        if wantsz >= len(b) {
+            wantsz = 0
+        }
+        var trunc []u8 = make([]u8, 0)
+        var i i64 = 0
+        for i < len(b) - 1 {
+            push(mut trunc, b[i])
+            i++
+        }
+        rt, szt := DecodeRune(trunc)
+        assert(rt == RUNE_ERROR && szt == wantsz, "DecodeRune truncated")
+        rts, szts := DecodeRuneInString(str_slice(m.s, 0, len(m.s) - 1))
+        assert(rts == RUNE_ERROR && szts == wantsz, "DecodeRuneInString truncated")
+
+        // Corrupted byte
+        var bad []u8 = str_to_bytes(m.s)
+        if len(bad) == 1 {
+            bad[0] = u8(0x80)
+        } else {
+            bad[len(bad) - 1] = u8(0x7F)
+        }
+        rb, szb := DecodeRune(bad)
+        assert(rb == RUNE_ERROR && szb == 1, "DecodeRune corrupted")
+        rbs, szbs := DecodeRuneInString(bytes_to_str(bad))
+        assert(rbs == RUNE_ERROR && szbs == 1, "DecodeRuneInString corrupted")
+    }
+}
+
+func test_go_decode_surrogate_and_invalid() {
+    surrogates := []str{"\xed\xa0\x80", "\xed\xbf\xbf"}
+    for _, s := range surrogates {
+        r1, sz1 := DecodeRune(str_to_bytes(s))
+        assert(r1 == RUNE_ERROR && sz1 == 1, "DecodeRune surrogate")
+        r2, sz2 := DecodeRuneInString(s)
+        assert(r2 == RUNE_ERROR && sz2 == 1, "DecodeRuneInString surrogate")
+    }
+
+    invalids := []str{
+        "\xed\xa0\x80\x80", "\xed\xbf\xbf\x80", "\x91\x80\x80\x80",
+        "\xC2\x7F\x80\x80", "\xC2\xC0\x80\x80", "\xDF\x7F\x80\x80", "\xDF\xC0\x80\x80",
+        "\xE0\x9F\xBF\x80", "\xE0\xA0\x7F\x80", "\xE0\xBF\xC0\x80", "\xE0\xC0\x80\x80",
+        "\xE1\x7F\xBF\x80", "\xE1\x80\x7F\x80", "\xE1\xBF\xC0\x80", "\xE1\xC0\x80\x80",
+        "\xED\x7F\xBF\x80", "\xED\x80\x7F\x80", "\xED\x9F\xC0\x80", "\xED\xA0\x80\x80",
+        "\xF0\x8F\xBF\xBF", "\xF0\x90\x7F\xBF", "\xF0\x90\x80\x7F", "\xF0\xBF\xBF\xC0", "\xF0\xBF\xC0\x80", "\xF0\xC0\x80\x80",
+        "\xF1\x7F\xBF\xBF", "\xF1\x80\x7F\xBF", "\xF1\x80\x80\x7F", "\xF1\xBF\xBF\xC0", "\xF1\xBF\xC0\x80", "\xF1\xC0\x80\x80",
+        "\xF4\x7F\xBF\xBF", "\xF4\x80\x7F\xBF", "\xF4\x80\x80\x7F", "\xF4\x8F\xBF\xC0", "\xF4\x8F\xC0\x80", "\xF4\x90\x80\x80",
+    }
+    for _, s := range invalids {
+        r1, sz1 := DecodeRune(str_to_bytes(s))
+        assert(r1 == RUNE_ERROR && sz1 == 1, "DecodeRune invalid seq")
+        r2, sz2 := DecodeRuneInString(s)
+        assert(r2 == RUNE_ERROR && sz2 == 1, "DecodeRuneInString invalid seq")
+    }
+}
+
+func check_sequence(s str) {
+    b := str_to_bytes(s)
+    var idxs []i64 = make([]i64, 0)
+    var runes []i64 = make([]i64, 0)
+    var si i64 = 0
+    for si < len(s) {
+        r1, sz1 := DecodeRuneAt(b, si)
+        r2, sz2 := DecodeRuneInStringAt(s, si)
+        assert(r1 == r2 && sz1 == sz2 && sz1 > 0, "forward decode mismatch")
+        push(mut idxs, si)
+        push(mut runes, r1)
+        si = si + sz1
+    }
+    var j i64 = len(idxs) - 1
+    var end i64 = len(s)
+    for end > 0 {
+        var prefix []u8 = make([]u8, 0)
+        var k i64 = 0
+        for k < end {
+            push(mut prefix, b[k])
+            k++
+        }
+        r1, sz1 := DecodeLastRune(prefix)
+        r2, sz2 := DecodeLastRuneInStringAt(s, end)
+        assert(r1 == r2 && sz1 == sz2, "backward decode mismatch")
+        assert(r1 == runes[j], "backward rune mismatch")
+        end = end - sz1
+        assert(end == idxs[j], "backward index mismatch")
+        j = j - 1
+    }
+    assert(end == 0 && j == -1, "sequence finished cleanly")
+}
+
+func test_go_sequencing() {
+    test_strings := []str{
+        "",
+        "abcd",
+        "☺☻☹",
+        "日a本b語ç日ð本Ê語þ日¥本¼語i日©",
+        "\x80\x80\x80\x80",
+    }
+    samples := []str{"\x00", "\x7f", "\xc2\x80", "\xdf\xbf", "\xe0\xa0\x80", "\xed\x9f\xbf", "\xf0\x90\x80\x80", "\xf4\x8f\xbf\xbf"}
+    for _, ts := range test_strings {
+        check_sequence(ts)
+        for _, m := range samples {
+            check_sequence(ts + m)
+            check_sequence(m + ts)
+            check_sequence(ts + m + ts)
+        }
+    }
+}
+
+func test_go_rune_count_len_valid() {
+    rc_cases := []rune_count_case{
+        rune_count_case{inp: "abcd", out: 4},
+        rune_count_case{inp: "☺☻☹", out: 3},
+        rune_count_case{inp: "1,2,3,4", out: 7},
+        rune_count_case{inp: "\xe2\x00", out: 2},
+        rune_count_case{inp: "\xe2\x80", out: 2},
+        rune_count_case{inp: "a\xe2\x80", out: 3},
+    }
+    for _, tc := range rc_cases {
+        assert(RuneCountInString(tc.inp) == tc.out, "RuneCountInString")
+        assert(RuneCount(str_to_bytes(tc.inp)) == tc.out, "RuneCount")
+    }
+
+    rl_cases := []rune_len_case{
+        rune_len_case{r: 0, sz: 1},
+        rune_len_case{r: 'e', sz: 1},
+        rune_len_case{r: 'é', sz: 2},
+        rune_len_case{r: '☺', sz: 3},
+        rune_len_case{r: RUNE_ERROR, sz: 3},
+        rune_len_case{r: MAX_RUNE, sz: 4},
+        rune_len_case{r: 0xD800, sz: -1},
+        rune_len_case{r: 0xDFFF, sz: -1},
+        rune_len_case{r: MAX_RUNE + 1, sz: -1},
+        rune_len_case{r: -1, sz: -1},
+    }
+    for _, tc := range rl_cases {
+        assert(RuneLen(tc.r) == tc.sz, "RuneLen")
+    }
+
+    v_cases := []valid_case{
+        valid_case{inp: "", out: true},
+        valid_case{inp: "a", out: true},
+        valid_case{inp: "abc", out: true},
+        valid_case{inp: "Ж", out: true},
+        valid_case{inp: "ЖЖ", out: true},
+        valid_case{inp: "брэд-ЛГТМ", out: true},
+        valid_case{inp: "☺☻☹", out: true},
+        valid_case{inp: "aa\xe2", out: false},
+        valid_case{inp: "B\xfa", out: false},
+        valid_case{inp: "B\xfaC", out: false},
+        valid_case{inp: "a\uFFFDb", out: true},
+        valid_case{inp: "\xF4\x8F\xBF\xBF", out: true},
+        valid_case{inp: "\xF4\x90\x80\x80", out: false},
+        valid_case{inp: "\xF7\xBF\xBF\xBF", out: false},
+        valid_case{inp: "\xFB\xBF\xBF\xBF\xBF", out: false},
+        valid_case{inp: "\xc0\x80", out: false},
+        valid_case{inp: "\xed\xa0\x80", out: false},
+        valid_case{inp: "\xed\xbf\xbf", out: false},
+    }
+    for _, tc := range v_cases {
+        assert(Valid(str_to_bytes(tc.inp)) == tc.out, "Valid")
+        assert(ValidString(tc.inp) == tc.out, "ValidString")
+    }
+
+    vr_cases := []valid_rune_case{
+        valid_rune_case{r: 0, ok: true},
+        valid_rune_case{r: 'e', ok: true},
+        valid_rune_case{r: 'é', ok: true},
+        valid_rune_case{r: '☺', ok: true},
+        valid_rune_case{r: RUNE_ERROR, ok: true},
+        valid_rune_case{r: MAX_RUNE, ok: true},
+        valid_rune_case{r: 0xD7FF, ok: true},
+        valid_rune_case{r: 0xD800, ok: false},
+        valid_rune_case{r: 0xDFFF, ok: false},
+        valid_rune_case{r: 0xE000, ok: true},
+        valid_rune_case{r: MAX_RUNE + 1, ok: false},
+        valid_rune_case{r: -1, ok: false},
+    }
+    for _, tc := range vr_cases {
+        assert(ValidRune(tc.r) == tc.ok, "ValidRune")
+    }
+}
