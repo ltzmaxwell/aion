@@ -1266,6 +1266,9 @@ func hashStructDecl(sd *StructDecl) string {
 	var buf bytes.Buffer
 	buf.WriteString("struct:")
 	buf.WriteString(sd.Name)
+	if sd.FromGeneric {
+		buf.WriteString(":from_generic")
+	}
 	writeCanonTypeParamBounds(&buf, sd.TypeParamBounds)
 	writeCanonDerives(&buf, sd.Derives, sd.DeriveExpanded)
 	if sd.WeakOf != nil {
@@ -1297,6 +1300,9 @@ func hashEnumDecl(ed *EnumDecl) string {
 	var buf bytes.Buffer
 	buf.WriteString("enum:")
 	buf.WriteString(ed.Name)
+	if ed.FromGeneric {
+		buf.WriteString(":from_generic")
+	}
 	writeCanonTypeParamBounds(&buf, ed.TypeParamBounds)
 	writeCanonDerives(&buf, ed.Derives, ed.DeriveExpanded)
 	fmt.Fprintf(&buf, "from:%q.%q", ed.OriginPkg, ed.OriginName) // `?` and `??` go by it
@@ -1374,6 +1380,13 @@ func writeCanonFnSig(buf *bytes.Buffer, fn *FnDecl) {
 	}
 	buf.WriteByte(':')
 	buf.WriteString(fn.ExternABI)
+	if fn.ExportABI != "" {
+		buf.WriteString(":export:")
+		buf.WriteString(fn.ExportABI)
+	}
+	if fn.ExportMayAbort {
+		buf.WriteString(":may_abort")
+	}
 	buf.WriteByte(':')
 	if fn.Recv != nil {
 		buf.WriteByte('(')

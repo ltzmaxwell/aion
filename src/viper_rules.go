@@ -197,14 +197,10 @@ func rulesOfVar(fr *fnRules, name string) varRule {
 	return fr.vars[name]
 }
 
-// isRuleClause recognises a call of a struct's rule function.
+// isRuleClause recognises a call of a struct's rule function (bare or quantified).
 func (g *vipergen) isRuleClause(cl string) bool {
-	head, _, ok := strings.Cut(cl, "(")
-	if !ok {
-		return false
-	}
 	for n, sd := range g.structs {
-		if len(sd.Invariants) > 0 && head == viperStructInvFn(n) {
+		if len(sd.Invariants) > 0 && strings.Contains(cl, viperStructInvFn(n)+"(") {
 			return true
 		}
 	}

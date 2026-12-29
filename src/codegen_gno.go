@@ -59,6 +59,11 @@ func emitGnoOnce(f *File, opts GnoEmitOptions, noMain string) (*GnoEmitResult, s
 	if err != nil {
 		return nil, "", err
 	}
+	for _, fn := range f.Funcs {
+		if fn.ExportABI != "" && !fn.Imported {
+			return nil, "", fmt.Errorf("emit-gno does not support export %q function %q (C ABI export is only supported by the C backend)", fn.ExportABI, fn.Name)
+		}
+	}
 	g := &gnogen{
 		file:            f,
 		meaning:         m,

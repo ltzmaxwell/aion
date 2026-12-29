@@ -685,6 +685,9 @@ func genCFreestanding(f *File, noMain bool) (string, error) {
 		if fn.ExternABI != "" {
 			return "", fmt.Errorf("freestanding emit forbids extern %q declaration %q", fn.ExternABI, fn.Name)
 		}
+		if fn.ExportABI != "" && !fn.Imported {
+			return "", fmt.Errorf("freestanding emit does not support export %q function %q (use `aionc build --buildmode=c-archive|c-shared`)", fn.ExportABI, fn.Name)
+		}
 	}
 
 	_, body, err := genCSplit(f)

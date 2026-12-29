@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,7 +22,7 @@ Core commands (SPEC.md):
   check        Type-check, borrow-check, and prove contracts (--report, --emit-cert, --dep-cert, --strict-caps, --json)
   audit        Machine-auditable capability, FFI/extern, @secret, @derive, proof & elision report (--json, --strict-caps, --viper, --require-proven, --forbid-extern, --forbid-caps)
   run          Compile to C11 and execute with zero-GC Perceus RC (--dev, --no-proof-opt, --report-elided, --strict-caps)
-  build        Compile to a native executable (-o <out>, --dev, -g, --c-src <file.c>, --no-proof-opt, --atomic-rc)
+  build        Compile to a native executable or C library (-o <out>, --buildmode=c-archive|c-shared, --dev, -g, --c-src <file.c>, --no-proof-opt, --atomic-rc)
   test         Run *_test.ao suites in parallel and enforce 0 Perceus RC leaks (-j N, --release, -v, --json)
   doc          Generate package documentation from AST, doc comments, and contracts (--format=md|text, --all)
   fmt          Format .ao files into canonical style (-w, --check, -d)
@@ -75,7 +76,7 @@ const sourceValues = "-j --jobs -o --c-src --dep-cert --emit-cert --min-obligati
 	"--viper-fn --gnoprove-backend --viper-backend --gnoprove-bin --viper-jar --viper-z3 " +
 	"--viper-boogie --boogie-exe --viper-image --viper-image-carbon --gnoprove-mutate-limit " +
 	"--viper-mutate-limit --gnoprove-sarif --viper-sarif --lean-manifest --sign-cert --pubkey " +
-	"--export-smt2 --export-lean --gnoprove-cert"
+	"--export-smt2 --export-lean --gnoprove-cert --buildmode"
 
 var commandArgs = map[string]argSpec{
 	"check":       {sourceFlags, sourceValues, 1, false},
@@ -151,7 +152,7 @@ func checkArgs(cmd string, args []string) error {
 			if n, err := strconv.Atoi(args[i]); (a == "-j" || a == "--jobs") && (err != nil || n < 1) {
 				return fmt.Errorf("aionc %s: %s needs a number above 0, got %q", name, a, args[i])
 			}
-		case slices.Contains(strings.Fields(spec.flags), a), name == "test" && strings.HasPrefix(a, "--timeout="), name == "doc" && strings.HasPrefix(a, "--format="):
+		case slices.Contains(strings.Fields(spec.flags), a), name == "test" && strings.HasPrefix(a, "--timeout="), name == "doc" && strings.HasPrefix(a, "--format="), name == "build" && strings.HasPrefix(a, "--buildmode="):
 		case strings.HasPrefix(a, "-") && a != "-":
 			return fmt.Errorf("aionc %s: unknown option %q (see `aionc help`)", name, a)
 		default:
@@ -510,6 +511,11 @@ func main() {
 			freestandingFlag = true
 		case "--no-main":
 			noMainFlag = true
+		case "--buildmode":
+			if i+1 < len(args) {
+				i++
+				cfg.BuildMode = args[i]
+			}
 		case "-o":
 			if i+1 < len(args) {
 				i++
@@ -745,6 +751,10 @@ func main() {
 			gpCfg.StrictAI = false
 			vpCfg.StrictAI = false
 		default:
+			if strings.HasPrefix(args[i], "--buildmode=") {
+				cfg.BuildMode = strings.TrimPrefix(args[i], "--buildmode=")
+				continue
+			}
 			pos = append(pos, args[i])
 		}
 	}
@@ -1110,6 +1120,36 @@ func main() {
 		}
 		os.Exit(0)
 	case "build":
+		if cfg.BuildMode != "" {
+			if cfg.BuildMode != "c-archive" && cfg.BuildMode != "c-shared" {
+				fmt.Fprintf(os.Stderr, "invalid --buildmode %q (expected c-archive or c-shared)\n", cfg.BuildMode)
+				os.Exit(2)
+			}
+			cfg.ForceAtomicRC = true
+			f.setCfg(cfg)
+			if !outExplicit {
+				if cfg.BuildMode == "c-archive" {
+					outBin = "libaion.a"
+				} else if runtime.GOOS == "darwin" {
+					outBin = "libaion.dylib"
+				} else {
+					outBin = "libaion.so"
+				}
+			}
+			if cfg.ViperOpt {
+				_, info, emitted, vpDiag := runViperVerify(f, vpCfg)
+				if vpDiag != nil {
+					printDiagnostic(*vpDiag, asJSON)
+					os.Exit(1)
+				}
+				mergeViperElisions(f, emitted, info)
+			}
+			if err := buildCLibCtx(context.Background(), f, outBin, cSources); err != nil {
+				printDiagnostic(buildDiagnostic(f, err), asJSON)
+				os.Exit(1)
+			}
+			os.Exit(0)
+		}
 		if _, ok := funcMapHasMain(f); !ok {
 			printDiagnostic(Diagnostic{
 				ErrorCode:     "E200_TYPE_ERROR",
@@ -1147,8 +1187,11 @@ func main() {
 		}
 		var csrc string
 		var err error
+		_, hasMainFn := funcMapHasMain(f)
 		if freestandingFlag {
 			csrc, err = genCFreestanding(f, noMainFlag)
+		} else if len(cExportsInFile(f)) > 0 && !hasMainFn {
+			err = fmt.Errorf("file defines export \"C\" functions without `func main`; use `aionc build --buildmode=c-archive|c-shared` to emit C ABI wrappers and header")
 		} else {
 			csrc, err = genC(f)
 			if err == nil && noMainFlag {

@@ -501,6 +501,9 @@ func (g *cgen) wideBinary(op, lc, lt, rc, rt string) (string, string, bool) {
 	switch op {
 	case "+", "-", "*", "/", "%":
 		name := map[string]string{"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "mod"}[op]
+		if g.cabiSafePre {
+			return fmt.Sprintf("aion_cabi_wide_%s(%s, %s, &_cabi_pre_trap)", name, l, r), "wide", true
+		}
 		return fmt.Sprintf("aion_wide_%s(%s, %s)", name, l, r), "wide", true
 	case "==", "!=", "<", "<=", ">", ">=":
 		return fmt.Sprintf("(%s %s %s)", l, op, r), "bool", true
@@ -514,6 +517,9 @@ func (g *cgen) fromWide(c, want string) string {
 	lo, hi := map[string]string{"i8": "INT8_MIN", "i16": "INT16_MIN", "i32": "INT32_MIN", "i64": "INT64_MIN"}[want], strings.ToUpper(strings.NewReplacer("i", "int", "u", "uint").Replace(want))+"_MAX"
 	if lo == "" {
 		lo = "0"
+	}
+	if g.cabiSafePre {
+		return fmt.Sprintf("aion_cabi_wide_fit(%s, %s, %s, &_cabi_pre_trap)", c, lo, hi)
 	}
 	return fmt.Sprintf("aion_wide_fit(%s, %s, %s)", c, lo, hi)
 }
