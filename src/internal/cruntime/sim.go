@@ -995,6 +995,13 @@ static int64_t aion_poller_del(int64_t p, int64_t fd) { (void)p; (void)fd; retur
 static AionSliceI64 aion_poller_wait(int64_t p, int64_t max_ev, int64_t ms) { (void)p; (void)max_ev; (void)ms; return AionSliceI64_new(0); }
 static int64_t aion_poller_wake(int64_t p) { (void)p; return -1; }
 static int64_t aion_poller_close(int64_t p) { (void)p; return -1; }
+static int64_t aion_timer_schedule(int64_t delay_ms, int64_t (*fn)(void*), void* env, void (*inc)(void*), void (*dec)(void*)) {
+    (void)delay_ms; (void)fn; (void)env; (void)inc; (void)dec;
+    return 0;
+}
+static int64_t aion_timer_cancel(int64_t id) { (void)id; return 0; }
+static int64_t aion_timer_thread_starts(void) { return 0; }
+static void aion_timer_shutdown(void) {}
 
 #endif // AION_SIM_MODE
 `

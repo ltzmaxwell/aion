@@ -316,7 +316,7 @@ All side effects are gated by explicit capability ticket types rooted in `func m
 | `IO` | Standard output printing and CLI args | `os.io()` |
 | `Dir` | Kernel `openat(O_NOFOLLOW)` directory tree + `Dir`-bound file handles | `os.dir(path)`, `d.sub(rel)` |
 | `Net` | TCP, UDP, Unix sockets, DNS lookup, opt-in non-blocking socket ops (`set_nonblocking`, `try_accept`, `try_read`, `try_write_bytes`), and OS Event Poller (`kqueue` on macOS / `epoll` on Linux via `poller_*`, generational handle revalidation on event delivery, sandbox-gated under `allow_net`). A port has one holder, unless every holder asks with `listen_shared` | `os.net()` |
-| `Clock` | Wall-clock time (`now_ms`) and sleep (`sleep_ms`) | `os.clock()` |
+| `Clock` | Monotonic/wall-clock time (`now_ms`, `wall_ms`), sleep (`sleep_ms`), and shared monotonic timer scheduler (`timer_schedule(delay_ms, fn)`, `timer_cancel(id)` — single lazily-started monotonic timer thread, `Send`-checked non-blocking callbacks, synchronized cancel-vs-fire barrier without holding callback locks, joined before exit leak check) | `os.clock()` |
 | `Rand` | Randomness (`os.rand()` or deterministic `os.rand_seeded(seed)`) | `os.rand()` / `os.rand_seeded(seed)` |
 | `Spawn` | OS threads (`sp.run(fn)`, `sp.join(id)`) | `os.spawn()` |
 | `Exec` | Subprocess execution (`run_capture*`, `run_opts`, `run_dir_opts`: input, shown output, time limit) | `os.exec()` |

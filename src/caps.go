@@ -205,10 +205,12 @@ func capMethodLookup(capName, method string, sp Span) (capMethodSpec, bool) {
 		}
 	case "Clock":
 		switch method {
-		case "now_ms", "wall_ms":
+		case "now_ms", "wall_ms", "timer_thread_starts":
 			return capMethodSpec{0, TypeRef{Name: "i64", Span: sp}}, true
-		case "sleep_ms":
+		case "sleep_ms", "timer_cancel":
 			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		case "timer_schedule":
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
 		}
 	case "Rand":
 		switch method {
@@ -551,6 +553,18 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 		case "sleep_ms":
 			mc, mt := argv(0)
 			return fmt.Sprintf("(aion_cap_check_clock(%s), aion_sleep_ms(%s))", recvC, g.val(mc, mt, "i64")), "i64"
+		case "timer_schedule":
+			dc, dt := argv(0)
+			fc, ft := argv(1)
+			g.tempSeq++
+			tmp := fmt.Sprintf("_tmr_%d", g.tempSeq)
+			fmt.Fprintf(&g.stmtPre, "aion_cap_check_clock(%s);\n%s %s = %s;\nif (%s.fn == NULL) %s;\n", recvC, cType(ft), tmp, fc, tmp, formatCheckFailC(CheckNilFunc))
+			return fmt.Sprintf("aion_timer_schedule(%s, %s.fn, %s.env, %s.inc, %s.dec)", g.val(dc, dt, "i64"), tmp, tmp, tmp, tmp), "i64"
+		case "timer_cancel":
+			ic, it := argv(0)
+			return fmt.Sprintf("(aion_cap_check_clock(%s), aion_timer_cancel(%s))", recvC, g.val(ic, it, "i64")), "i64"
+		case "timer_thread_starts":
+			return fmt.Sprintf("(aion_cap_check_clock(%s), aion_timer_thread_starts())", recvC), "i64"
 		}
 	case "Rand":
 		switch methName {

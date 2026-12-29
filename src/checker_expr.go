@@ -829,7 +829,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 								}
 							}
 							var atys []TypeRef
-							for _, a := range ex.Args {
+							for idx, a := range ex.Args {
 								aty, err := c.checkExpr(a.Expr)
 								if err != nil {
 									return TypeRef{}, err
@@ -838,6 +838,17 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 								if vi.ty.Name == "Spawn" && methName == "run" {
 									if err := c.checkThreadSpawnArg(a, aty, "Spawn.run"); err != nil {
 										return TypeRef{}, err
+									}
+								}
+								if vi.ty.Name == "Clock" && methName == "timer_schedule" {
+									if idx == 0 {
+										if err := c.checkStore(a.Expr, aty, TypeRef{Name: "i64"}, a.Span, "argument 1 of Clock.timer_schedule"); err != nil {
+											return TypeRef{}, err
+										}
+									} else if idx == 1 {
+										if err := c.checkThreadSpawnArg(a, aty, "Clock.timer_schedule"); err != nil {
+											return TypeRef{}, err
+										}
 									}
 								}
 							}

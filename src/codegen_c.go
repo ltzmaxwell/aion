@@ -337,7 +337,7 @@ func usesConcurrency(f *File, reach map[string]bool) bool {
 				"chan_select", "chan_len", "mutex_get", "mutex_set":
 				found = true
 			}
-			if strings.HasPrefix(c.Callee, "make_chan:") || strings.HasPrefix(c.Callee, "make_mutex:") || strings.HasSuffix(c.Callee, ".spawn") {
+			if strings.HasPrefix(c.Callee, "make_chan:") || strings.HasPrefix(c.Callee, "make_mutex:") || strings.HasSuffix(c.Callee, ".spawn") || strings.HasSuffix(c.Callee, ".timer_schedule") || strings.HasSuffix(c.Callee, ".timer_cancel") {
 				found = true
 			}
 		})
@@ -641,8 +641,11 @@ func genCSplit(f *File) (string, string, error) {
 	if cfg.SimMode {
 		simInitCall = "    sim_init();\n"
 		simShutdownCall = "    sim_shutdown();\n"
-	} else if g.sandbox != nil {
-		simInitCall = "    aion_sandbox_os_init();\n"
+	} else {
+		if g.sandbox != nil {
+			simInitCall = "    aion_sandbox_os_init();\n"
+		}
+		simShutdownCall = "    aion_timer_shutdown();\n"
 	}
 	fmt.Fprintf(&out, `int main(int argc, char** argv) {
     aion_argc = argc;

@@ -606,5 +606,270 @@ static int64_t aion_thread_join(int64_t handle) {
     free(a);
     return r;
 }
+
+// --- Shared Monotonic Timer Scheduler (Track 3C) ---
+// Single lazily-started monotonic timer thread backed by a binary min-heap.
+// Avoids spawning 1 OS pthread per WithScopeTimeout; timer_cancel synchronizes with
+// any in-flight callback execution so cancel-vs-fire is TSan-race-free.
+
+typedef struct {
+    int64_t due_ns;
+    int64_t id;
+    int64_t (*fn)(void*);
+    void* env;
+    void (*dec)(void*);
+} AionTimerEntry;
+
+static pthread_mutex_t aion_timer_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t aion_timer_cv;
+static pthread_cond_t aion_timer_done_cv = PTHREAD_COND_INITIALIZER;
+static int aion_timer_cv_inited = 0;
+static int aion_timer_started = 0;
+static int aion_timer_stop = 0;
+static int64_t aion_timer_thread_starts_count = 0;
+static int64_t aion_timer_next_id = 1;
+static int64_t aion_timer_in_flight_id = 0;
+static pthread_t aion_timer_tid;
+static AionTimerEntry* aion_timer_heap = NULL;
+static int64_t aion_timer_len = 0;
+static int64_t aion_timer_cap = 0;
+
+static inline int64_t aion_mono_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+}
+
+static inline int aion_timer_less(AionTimerEntry a, AionTimerEntry b) {
+    if (a.due_ns != b.due_ns) return a.due_ns < b.due_ns;
+    return a.id < b.id;
+}
+
+static void aion_timer_sift_up_locked(int64_t idx) {
+    while (idx > 0) {
+        int64_t parent = (idx - 1) / 2;
+        if (!aion_timer_less(aion_timer_heap[idx], aion_timer_heap[parent])) break;
+        AionTimerEntry tmp = aion_timer_heap[parent];
+        aion_timer_heap[parent] = aion_timer_heap[idx];
+        aion_timer_heap[idx] = tmp;
+        idx = parent;
+    }
+}
+
+static void aion_timer_sift_down_locked(int64_t idx) {
+    for (;;) {
+        int64_t left = idx * 2 + 1;
+        int64_t right = left + 1;
+        int64_t best = idx;
+        if (left < aion_timer_len && aion_timer_less(aion_timer_heap[left], aion_timer_heap[best])) best = left;
+        if (right < aion_timer_len && aion_timer_less(aion_timer_heap[right], aion_timer_heap[best])) best = right;
+        if (best == idx) break;
+        AionTimerEntry tmp = aion_timer_heap[idx];
+        aion_timer_heap[idx] = aion_timer_heap[best];
+        aion_timer_heap[best] = tmp;
+        idx = best;
+    }
+}
+
+static int64_t aion_timer_push_locked(AionTimerEntry e) {
+    if (aion_timer_len >= aion_timer_cap) {
+        int64_t old_cap = aion_timer_cap;
+        int64_t new_cap = old_cap > 0 ? old_cap * 2 : 16;
+        size_t old_bytes = (size_t)old_cap * sizeof(AionTimerEntry);
+        size_t new_bytes = aion_checked_mul_size(new_cap, sizeof(AionTimerEntry), "timer heap overflow");
+        aion_mem_track_add((int64_t)(new_bytes - old_bytes));
+        aion_timer_heap = (AionTimerEntry*)aion_xrealloc(aion_timer_heap, new_bytes);
+        aion_timer_cap = new_cap;
+    }
+    int64_t idx = aion_timer_len++;
+    aion_timer_heap[idx] = e;
+    aion_timer_sift_up_locked(idx);
+    return idx;
+}
+
+static AionTimerEntry aion_timer_remove_at_locked(int64_t idx) {
+    AionTimerEntry removed = aion_timer_heap[idx];
+    aion_timer_len--;
+    if (idx < aion_timer_len) {
+        aion_timer_heap[idx] = aion_timer_heap[aion_timer_len];
+        aion_timer_sift_up_locked(idx);
+        aion_timer_sift_down_locked(idx);
+    }
+    return removed;
+}
+
+static void* aion_timer_loop(void* unused) {
+    (void)unused;
+    pthread_mutex_lock(&aion_timer_mu);
+    for (;;) {
+        while (!aion_timer_stop && aion_timer_len == 0) {
+            pthread_cond_wait(&aion_timer_cv, &aion_timer_mu);
+        }
+        if (aion_timer_stop) break;
+        int64_t now_ns = aion_mono_now_ns();
+        int64_t due_ns = aion_timer_heap[0].due_ns;
+        if (due_ns > now_ns) {
+            int64_t delta_ns = due_ns - now_ns;
+#ifdef __APPLE__
+            // macOS lacks pthread_condattr_setclock(CLOCK_MONOTONIC); use relative monotonic timedwait.
+            if (delta_ns > 3600LL * 1000000000LL) delta_ns = 3600LL * 1000000000LL;
+            struct timespec rel;
+            rel.tv_sec = (time_t)(delta_ns / 1000000000LL);
+            rel.tv_nsec = (long)(delta_ns % 1000000000LL);
+            pthread_cond_timedwait_relative_np(&aion_timer_cv, &aion_timer_mu, &rel);
+#else
+            struct timespec abs_ts;
+            abs_ts.tv_sec = (time_t)(due_ns / 1000000000LL);
+            abs_ts.tv_nsec = (long)(due_ns % 1000000000LL);
+            pthread_cond_timedwait(&aion_timer_cv, &aion_timer_mu, &abs_ts);
+#endif
+            continue;
+        }
+        AionTimerEntry e = aion_timer_remove_at_locked(0);
+        aion_timer_in_flight_id = e.id;
+        pthread_mutex_unlock(&aion_timer_mu);
+
+        (void)e.fn(e.env);
+        if (e.env != NULL && e.dec != NULL) {
+            e.dec(e.env);
+        }
+
+        pthread_mutex_lock(&aion_timer_mu);
+        aion_timer_in_flight_id = 0;
+        __atomic_fetch_sub(&aion_threads_running, 1, __ATOMIC_RELEASE);
+        pthread_cond_broadcast(&aion_timer_done_cv);
+    }
+    pthread_mutex_unlock(&aion_timer_mu);
+#ifdef AION_SANDBOX_MODE
+    aion_mem_track_sub((int64_t)AION_THREAD_STACK);
+#endif
+    return NULL;
+}
+
+static void aion_timer_ensure_started_locked(void) {
+    if (__atomic_load_n(&aion_timer_started, __ATOMIC_ACQUIRE)) return;
+#if defined(AION_SANDBOX_MODE) && !defined(AION_SANDBOX_ALLOW_SPAWN) && !defined(AION_SANDBOX_ALLOW_EXEC)
+    pthread_mutex_unlock(&aion_timer_mu);
+    aion_fail("sandbox violation: timer scheduler requires spawn capability");
+#endif
+    if (!aion_timer_cv_inited) {
+        pthread_condattr_t cattr;
+        pthread_condattr_init(&cattr);
+#if !defined(__APPLE__) && defined(CLOCK_MONOTONIC)
+        pthread_condattr_setclock(&cattr, CLOCK_MONOTONIC);
+#endif
+        pthread_cond_init(&aion_timer_cv, &cattr);
+        pthread_condattr_destroy(&cattr);
+        aion_timer_cv_inited = 1;
+    }
+#ifdef AION_SANDBOX_MODE
+    aion_mem_track_add((int64_t)AION_THREAD_STACK);
+#endif
+    if (aion_thread_create(&aion_timer_tid, aion_timer_loop, NULL) != 0) {
+#ifdef AION_SANDBOX_MODE
+        aion_mem_track_sub((int64_t)AION_THREAD_STACK);
+#endif
+        pthread_mutex_unlock(&aion_timer_mu);
+        aion_fail("timer thread creation failed");
+    }
+    aion_timer_thread_starts_count++;
+    __atomic_store_n(&aion_timer_started, 1, __ATOMIC_RELEASE);
+}
+
+static int64_t aion_timer_schedule(int64_t delay_ms, int64_t (*fn)(void*), void* env, void (*inc)(void*), void (*dec)(void*)) {
+    if (delay_ms < 0) delay_ms = 0;
+    const int64_t max_delay_ms = INT64_MAX / 2000000LL;
+    if (delay_ms > max_delay_ms) delay_ms = max_delay_ms;
+    if (env != NULL && inc != NULL) inc(env);
+    int64_t now_ns = aion_mono_now_ns();
+    int64_t due_ns = now_ns + delay_ms * 1000000LL;
+
+    pthread_mutex_lock(&aion_timer_mu);
+    if (aion_timer_stop) {
+        pthread_mutex_unlock(&aion_timer_mu);
+        if (env != NULL && dec != NULL) dec(env);
+        return 0;
+    }
+    aion_timer_ensure_started_locked();
+    int64_t id = aion_timer_next_id++;
+    AionTimerEntry e;
+    e.due_ns = due_ns;
+    e.id = id;
+    e.fn = fn;
+    e.env = env;
+    e.dec = dec;
+    __atomic_fetch_add(&aion_threads_running, 1, __ATOMIC_RELAXED);
+    int64_t prev_due = aion_timer_len > 0 ? aion_timer_heap[0].due_ns : INT64_MAX;
+    int was_empty = (aion_timer_len == 0);
+    aion_timer_push_locked(e);
+    if (was_empty || due_ns < prev_due) {
+        pthread_cond_signal(&aion_timer_cv);
+    }
+    pthread_mutex_unlock(&aion_timer_mu);
+    return id;
+}
+
+static int64_t aion_timer_cancel(int64_t id) {
+    if (id <= 0 || !__atomic_load_n(&aion_timer_started, __ATOMIC_ACQUIRE)) return 0;
+    pthread_mutex_lock(&aion_timer_mu);
+    for (int64_t i = 0; i < aion_timer_len; i++) {
+        if (aion_timer_heap[i].id == id) {
+            AionTimerEntry e = aion_timer_remove_at_locked(i);
+            __atomic_fetch_sub(&aion_threads_running, 1, __ATOMIC_RELEASE);
+            pthread_mutex_unlock(&aion_timer_mu);
+            if (e.env != NULL && e.dec != NULL) e.dec(e.env);
+            return 1;
+        }
+    }
+    // Synchronize with an in-flight callback for id (skipping self-cancel to avoid self-deadlock).
+    if (aion_timer_in_flight_id == id && !pthread_equal(pthread_self(), aion_timer_tid)) {
+        while (aion_timer_in_flight_id == id) {
+            pthread_cond_wait(&aion_timer_done_cv, &aion_timer_mu);
+        }
+    }
+    pthread_mutex_unlock(&aion_timer_mu);
+    return 0;
+}
+
+static int64_t aion_timer_thread_starts(void) {
+    pthread_mutex_lock(&aion_timer_mu);
+    int64_t n = aion_timer_thread_starts_count;
+    pthread_mutex_unlock(&aion_timer_mu);
+    return n;
+}
+
+static void aion_timer_shutdown(void) {
+    if (!__atomic_load_n(&aion_timer_started, __ATOMIC_ACQUIRE)) return;
+    pthread_mutex_lock(&aion_timer_mu);
+    aion_timer_stop = 1;
+    pthread_cond_broadcast(&aion_timer_cv);
+    pthread_mutex_unlock(&aion_timer_mu);
+    pthread_join(aion_timer_tid, NULL);
+
+    pthread_mutex_lock(&aion_timer_mu);
+    AionTimerEntry* leftover = aion_timer_heap;
+    int64_t n = aion_timer_len;
+    int64_t cap = aion_timer_cap;
+    aion_timer_heap = NULL;
+    aion_timer_len = 0;
+    aion_timer_cap = 0;
+    __atomic_store_n(&aion_timer_started, 0, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&aion_timer_mu);
+
+    for (int64_t i = 0; i < n; i++) {
+        __atomic_fetch_sub(&aion_threads_running, 1, __ATOMIC_RELEASE);
+        if (leftover[i].env != NULL && leftover[i].dec != NULL) {
+            leftover[i].dec(leftover[i].env);
+        }
+    }
+    if (leftover != NULL) {
+        free(leftover);
+        aion_mem_track_sub((int64_t)((size_t)cap * sizeof(AionTimerEntry)));
+    }
+    if (aion_timer_cv_inited) {
+        pthread_cond_destroy(&aion_timer_cv);
+        aion_timer_cv_inited = 0;
+    }
+}
 #endif // !AION_SIM_MODE
 `
