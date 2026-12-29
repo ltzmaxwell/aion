@@ -2787,10 +2787,10 @@ func formatExprShort(e Expr) string {
 	if e == nil {
 		return ""
 	}
-	in := func(x Expr, level int) string { // an operand that must bind at least as tightly as level
+	in := func(x Expr, level int, parentOp string, isRight bool) string { // an operand that must bind at least as tightly as level
 		s := formatExprShort(x)
 		_, quant := x.(*QuantExpr)
-		if b, ok := x.(*BinaryExpr); ok && opLevel(b.Op) < level || quant {
+		if b, ok := x.(*BinaryExpr); ok && (opLevel(b.Op) < level || precConflict(parentOp, b.Op, isRight)) || quant {
 			return "(" + s + ")"
 		}
 		return s
@@ -2813,7 +2813,7 @@ func formatExprShort(e Expr) string {
 	case *IdentExpr:
 		return x.Name
 	case *UnaryExpr:
-		if s := in(x.X, tight); x.Op != "-" || !strings.HasPrefix(s, "-") {
+		if s := in(x.X, tight, "", false); x.Op != "-" || !strings.HasPrefix(s, "-") {
 			return x.Op + s
 		}
 		return "-(" + formatExprShort(x.X) + ")"
@@ -2822,9 +2822,9 @@ func formatExprShort(e Expr) string {
 		if x.Op == "==>" { // groups to the right
 			l, r = r, l
 		}
-		return fmt.Sprintf("%s %s %s", in(x.Left, l), x.Op, in(x.Right, r))
+		return fmt.Sprintf("%s %s %s", in(x.Left, l, x.Op, false), x.Op, in(x.Right, r, x.Op, true))
 	case *FieldExpr:
-		return in(x.X, tight) + "." + x.Field
+		return in(x.X, tight, "", false) + "." + x.Field
 	case *CallExpr:
 		var args []string
 		for _, a := range x.Args {
@@ -2834,7 +2834,7 @@ func formatExprShort(e Expr) string {
 	case *IndexExpr:
 		base := x.Base
 		if x.BaseExpr != nil {
-			base = in(x.BaseExpr, tight)
+			base = in(x.BaseExpr, tight, "", false)
 		}
 		at := []string{formatExprShort(x.Index)}
 		for _, i := range x.Rest {

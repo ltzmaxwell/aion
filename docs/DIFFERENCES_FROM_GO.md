@@ -150,6 +150,7 @@ You cannot miss these, so this is only a list of what to write.
 | `m[k]`, `v, ok := m[k]`, `m[k] = v`, `delete(m, k)` | `map_get(m, k)`, `map_has(m, k)`, `map_set(mut m, k, v)`, `map_del(mut m, k)` |
 | `[]byte(s)`, `string(b)` | `str_to_bytes(s)`, `bytes_to_str(b)` |
 | `x &^ y`, `^x` | `x & (-1 - y)`, `-1 - x` for signed integers |
+| `1<<n - 1`, `a & 1 << 3`, `a \| b ^ c` (unparenthesized mixes where Go and Aion levels differ) | add parentheses: `(1 << n) - 1`, `(a & 1) << 3`, `(a \| b) ^ c` (refused with `E001_PARSE_ERROR`) |
 | `func f() (n int, err error)` | `func f() Result[i64, str]`: results have no names |
 | `f := x.m`, where `m` changes `x` | `f := func(n i64) i64 { return x.m(n) }` |
 | `var a A = b`, both interfaces | make the `A` from the value of its own type |

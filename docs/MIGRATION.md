@@ -79,10 +79,11 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | `a function cannot be named init` | rename it and call it from `main` |
 | `has the name of a field`, `a method cannot be named _` | rename the method |
 | "is a name the compiler keeps for copies of the generic" | `Pair__i64` and the like cannot be written: use `Pair[i64]`, or choose another name |
+| `ambiguous precedence: Go reads ...` (`E001_PARSE_ERROR`) | an unparenthesized mix of `\|`, `^`, `&`, `<<`, `>>`, `+`, `-`, `*`, `/`, `%` where Go and older Aion grouped differently (such as `a + 1 << 2`, `a & 1 << 3`, `a \| b ^ c`): add parentheses for the grouping you want |
 
 ## Proofs and certificates
 
-- **All certificates must be made again**, and signed ones signed again: fields were added, and more is judged.
+- **All certificates must be made again**, and signed ones signed again: fields were added, and more is judged. Contracts containing parenthesized forms of those operator pairs (such as `(x + 1) >> 1`) now store the parentheses in their certificate `claim` text, so re-checked verification (`verify-cert` without `--offline`) fails closed (`E304_CERT_INVALID`) on older certificates without them.
 - **`status` means what it did:** every *listed* promise is proven. For "nothing at all is left open", use the new `fully_proven`.
 - **A package that could be imported may now fail with `E305_CERT_UNPROVEN`**, because something that nobody checked is now listed:
 
