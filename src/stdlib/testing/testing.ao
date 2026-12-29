@@ -66,3 +66,95 @@ func OK(cond bool, label str) i64 {
     assert(cond, "FAIL " + label)
     return 0
 }
+
+func Fail(msg str) i64 {
+    assert(false, "FAIL " + msg)
+    return 0
+}
+
+func u64_text(n u64) str {
+    if n < u64(10) {
+        return i64_to_str(i64(n))
+    }
+    return i64_to_str(i64(n / u64(10))) + i64_to_str(i64(n % u64(10)))
+}
+
+func EqU64(got u64, want u64, label str) i64 {
+    if got != want {
+        msg := "FAIL " + label + ": got " + u64_text(got) + ", want " + u64_text(want)
+        assert(false, msg)
+    }
+    return 0
+}
+
+// EqF64, NearF64, and EqF64Slice use IEEE-754 ==/!= (NaN != NaN fails; 0.0 == -0.0 passes).
+func EqF64(got f64, want f64, label str) i64 {
+    if got != want {
+        msg := "FAIL " + label + ": got " + f64_to_str(got) + ", want " + f64_to_str(want)
+        assert(false, msg)
+    }
+    return 0
+}
+
+func NearF64(got f64, want f64, tol f64, label str) i64 {
+    if got == want {
+        return 0
+    }
+    var diff f64 = got - want
+    if diff < 0.0 {
+        diff = -diff
+    }
+    if !(diff <= tol) {
+        msg := "FAIL " + label + ": got " + f64_to_str(got) + ", want " + f64_to_str(want) + " (tol " + f64_to_str(tol) + ")"
+        assert(false, msg)
+    }
+    return 0
+}
+
+func EqI64Slice(got []i64, want []i64, label str) i64 {
+    if len(got) != len(want) {
+        msg := "FAIL " + label + ": len got " + i64_to_str(len(got)) + ", want " + i64_to_str(len(want))
+        assert(false, msg)
+    }
+    var i i64 = 0
+    for i < len(got) {
+        if got[i] != want[i] {
+            msg := "FAIL " + label + ": mismatch at index " + i64_to_str(i) + " (got " + i64_to_str(got[i]) + ", want " + i64_to_str(want[i]) + ")"
+            assert(false, msg)
+        }
+        i++
+    }
+    return 0
+}
+
+func EqStrSlice(got []str, want []str, label str) i64 {
+    if len(got) != len(want) {
+        msg := "FAIL " + label + ": len got " + i64_to_str(len(got)) + ", want " + i64_to_str(len(want))
+        assert(false, msg)
+    }
+    var i i64 = 0
+    for i < len(got) {
+        if got[i] != want[i] {
+            msg := "FAIL " + label + ": mismatch at index " + i64_to_str(i) + " (got \"" + got[i] + "\", want \"" + want[i] + "\")"
+            assert(false, msg)
+        }
+        i++
+    }
+    return 0
+}
+
+func EqF64Slice(got []f64, want []f64, label str) i64 {
+    if len(got) != len(want) {
+        msg := "FAIL " + label + ": len got " + i64_to_str(len(got)) + ", want " + i64_to_str(len(want))
+        assert(false, msg)
+    }
+    var i i64 = 0
+    for i < len(got) {
+        if got[i] != want[i] {
+            msg := "FAIL " + label + ": mismatch at index " + i64_to_str(i) + " (got " + f64_to_str(got[i]) + ", want " + f64_to_str(want[i]) + ")"
+            assert(false, msg)
+        }
+        i++
+    }
+    return 0
+}
