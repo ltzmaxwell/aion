@@ -1,0 +1,61 @@
+package sort
+
+// Ported from Go 1.26.5 src/sort/sort_test.go and search_test.go.
+
+func test_go_sort_ints_and_strings() {
+    var xs []i64 = []i64{74, 59, 238, -784, 9845, 959, 905, 0, 0, 42, 7586, -5467984, 7586}
+    assert(!IntsAreSorted(xs), "unsorted ints")
+    _ = Ints(mut xs)
+    assert(IntsAreSorted(xs), "sorted ints")
+    assert(xs[0] == -5467984 && xs[1] == -784 && xs[2] == 0 && xs[3] == 0 && xs[len(xs) - 1] == 9845, "sorted ints values")
+
+    // Empty, single, already sorted, reversed, all equal, >16 (quicksort + heapsort paths)
+    var empty []i64 = []i64{}
+    _ = Ints(mut empty)
+    assert(IntsAreSorted(empty), "empty sorted")
+    var one []i64 = []i64{42}
+    _ = Ints(mut one)
+    assert(IntsAreSorted(one) && one[0] == 42, "one sorted")
+
+    var big []i64 = make([]i64, 0)
+    var i i64 = 0
+    for i < 200 {
+        push(mut big, (i * 37 + 13) % 29 - 14)
+        i++
+    }
+    _ = Ints(mut big)
+    assert(IntsAreSorted(big) && len(big) == 200, "200 pseudo-random ints sorted")
+
+    // Reversed strings and duplicates
+    var ss []str = []str{"", "Hello", "foo", "bar", "foo", "f00", "%*&^*&^&", "***"}
+    assert(!StringsAreSorted(ss), "unsorted strings")
+    _ = Strings(mut ss)
+    assert(StringsAreSorted(ss), "sorted strings")
+    assert(ss[0] == "" && ss[len(ss) - 1] == "foo", "sorted strings endpoints")
+
+    var big_s []str = make([]str, 0)
+    var k i64 = 50
+    for k > 0 {
+        push(mut big_s, i64_to_str(k % 17))
+        k = k - 1
+    }
+    _ = Strings(mut big_s)
+    assert(StringsAreSorted(big_s) && len(big_s) == 50, "50 strings sorted")
+}
+
+func test_go_search_ints() {
+    data := []i64{-10, -5, 0, 1, 2, 3, 5, 7, 11, 100, 100, 100, 1000, 10000}
+    assert(SearchInts(data, -20) == 0, "search -20")
+    assert(SearchInts(data, -10) == 0, "search -10")
+    assert(SearchInts(data, -9) == 1, "search -9")
+    assert(SearchInts(data, -6) == 1, "search -6")
+    assert(SearchInts(data, -5) == 1, "search -5")
+    assert(SearchInts(data, 3) == 5, "search 3")
+    assert(SearchInts(data, 11) == 8, "search 11")
+    assert(SearchInts(data, 99) == 9, "search 99")
+    assert(SearchInts(data, 100) == 9, "search 100 first dup")
+    assert(SearchInts(data, 101) == 12, "search 101")
+    assert(SearchInts(data, 10000) == 13, "search 10000")
+    assert(SearchInts(data, 10001) == 14, "search 10001")
+    assert(SearchInts([]i64{}, 5) == 0, "search empty")
+}

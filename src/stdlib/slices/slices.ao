@@ -255,22 +255,19 @@ func IsSortedBy[T](xs []T, less func(T, T) bool) bool {
 
 // BinarySearchBy searches a sorted slice using cmp(elem):
 // cmp(elem) < 0 if elem < target, 0 if equal, > 0 if elem > target.
+// Returns the first matching index when duplicates exist (matching Go's slices.BinarySearchFunc).
 func BinarySearchBy[T](xs []T, cmp func(T) i64) (i64, bool) {
     var lo i64 = 0
     var hi i64 = len(xs)
     for lo < hi {
         var mid i64 = lo + (hi - lo) / 2
-        var c i64 = cmp(xs[mid])
-        if c == 0 {
-            return mid, true
-        }
-        if c < 0 {
+        if cmp(xs[mid]) < 0 {
             lo = mid + 1
         } else {
             hi = mid
         }
     }
-    return lo, false
+    return lo, lo < len(xs) && cmp(xs[lo]) == 0
 }
 
 // Index returns the first index of target in xs, or -1 if absent.

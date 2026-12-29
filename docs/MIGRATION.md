@@ -35,6 +35,7 @@ To compare old and new behaviour, keep the old compiler beside the new one and r
 | `emit-gno` runtime stops (recursion depth, loop invariants, aliased `Ref`, nil `Ref`/interface, struct-rule exact math) | skipped or 64-bit/Go panics | enforced with the same shared check table and 128-bit struct-rule math as C |
 | `emit-gno` `new(v)` on a non-literal struct variable/param/field | emitted `&v` (aliasing `v`, or `**T` for struct params) | allocates a fresh deep copy (`_aion_new_<T>`), matching C; `--gnoprove` refuses `new(v)` on non-literal structs holding a slice or map |
 | `map_get(m, k)` missing key, `mutex_get` on `nil` `Mutex`, or reading `v` after `!ok` `chan_recv` on a payload-first enum (such as `Result[T, E]`) or struct holding one | returned zero-init (`Ok(0)`) | stops: `map key not found`, `nil Mutex[T] dereference`, or `use of uninitialized enum value`; check `map_has` / `ok` first |
+| `slices.BinarySearchBy(xs, cmp)` with duplicate matching elements | returned whichever midpoint matched first | returns the first (lowest) matching index, as Go's `slices.BinarySearchFunc` does |
 
 A struct rule may be broken between two field writes. It is tested when the value is next used as a whole (SPEC §7.1).
 

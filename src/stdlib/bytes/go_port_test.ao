@@ -1,0 +1,116 @@
+package bytes
+
+// Ported from Go 1.26.5 src/bytes/bytes_test.go, compare_test.go, and buffer_test.go.
+
+type b_idx_case struct {
+    s str
+    sep str
+    out i64
+}
+
+type b_str_case struct {
+    inp str
+    out str
+}
+
+func test_go_bytes_compare_and_equal() {
+    cases := []b_idx_case{
+        b_idx_case{s: "", sep: "", out: 0},
+        b_idx_case{s: "a", sep: "", out: 1},
+        b_idx_case{s: "", sep: "a", out: -1},
+        b_idx_case{s: "abc", sep: "abc", out: 0},
+        b_idx_case{s: "ab", sep: "abc", out: -1},
+        b_idx_case{s: "abc", sep: "ab", out: 1},
+        b_idx_case{s: "x", sep: "ab", out: 1},
+        b_idx_case{s: "ab", sep: "x", out: -1},
+        b_idx_case{s: "abcdefgh", sep: "abcdefgh", out: 0},
+        b_idx_case{s: "abcdefghi", sep: "abcdefghj", out: -1},
+    }
+    for _, tc := range cases {
+        a := str_to_bytes(tc.s)
+        b := str_to_bytes(tc.sep)
+        assert(Compare(a, b) == tc.out, "Compare mismatch")
+        assert(Equal(a, b) == (tc.out == 0), "Equal mismatch")
+    }
+    // Unsigned byte ordering (0x80 > 0x7f)
+    assert(Compare([]u8{u8(0x7f)}, []u8{u8(0x80)}) == -1, "Compare unsigned")
+    assert(Compare([]u8{u8(0xff)}, []u8{u8(0x00)}) == 1, "Compare 0xff > 0x00")
+}
+
+func test_go_bytes_index_count_split_join_replace() {
+    cases := []b_idx_case{
+        b_idx_case{s: "", sep: "", out: 0},
+        b_idx_case{s: "", sep: "a", out: -1},
+        b_idx_case{s: "fo", sep: "foo", out: -1},
+        b_idx_case{s: "foo", sep: "foo", out: 0},
+        b_idx_case{s: "oofofoofooo", sep: "foo", out: 4},
+        b_idx_case{s: "foo", sep: "", out: 0},
+        b_idx_case{s: "abcABCabc", sep: "A", out: 3},
+        b_idx_case{s: "oxoxoxoxoxoxoxoxoxoxox☺", sep: "☺", out: 22},
+    }
+    for _, tc := range cases {
+        s := str_to_bytes(tc.s)
+        sep := str_to_bytes(tc.sep)
+        assert(Index(s, sep) == tc.out, "Index mismatch")
+        assert(Contains(s, sep) == (tc.out >= 0), "Contains mismatch")
+        if len(sep) == 1 {
+            assert(IndexByte(s, sep[0]) == tc.out, "IndexByte mismatch")
+        }
+    }
+    assert(LastIndexByte(str_to_bytes("abcdefabcdef"), u8('a')) == 6, "LastIndexByte mid")
+    assert(LastIndexByte(str_to_bytes("abcdefabcdef"), u8('f')) == 11, "LastIndexByte end")
+    assert(LastIndexByte(str_to_bytes("abcdef"), u8('q')) == -1, "LastIndexByte miss")
+
+    assert(Count(str_to_bytes(""), str_to_bytes("")) == 1, "Count empty empty")
+    assert(Count(str_to_bytes("notempty"), str_to_bytes("")) == 9, "Count str empty")
+    assert(Count(str_to_bytes("11111"), str_to_bytes("11")) == 2, "Count non-overlap")
+    assert(Count(str_to_bytes("abc1231231123q"), str_to_bytes("123")) == 3, "Count 123")
+
+    // Split + Join round-trip (incl. empty sep UTF-8 runes)
+    parts := Split(str_to_bytes("1,2,3,4"), str_to_bytes(","))
+    assert(len(parts) == 4 && bytes_to_str(Join(parts, str_to_bytes(","))) == "1,2,3,4", "Split/Join commas")
+    fparts := Split(str_to_bytes("☺☻☹"), str_to_bytes(""))
+    assert(len(fparts) == 3 && bytes_to_str(Join(fparts, str_to_bytes(""))) == "☺☻☹", "Split/Join runes")
+    assert(len(Split(str_to_bytes(""), str_to_bytes(""))) == 0, "Split empty empty")
+
+    // ReplaceAll
+    assert(bytes_to_str(ReplaceAll(str_to_bytes("banana"), str_to_bytes("a"), str_to_bytes("<>"))) == "b<>n<>n<>", "ReplaceAll a")
+    assert(bytes_to_str(ReplaceAll(str_to_bytes("banana"), str_to_bytes("ana"), str_to_bytes("<>"))) == "b<>na", "ReplaceAll ana")
+    assert(bytes_to_str(ReplaceAll(str_to_bytes("☺☻☹"), str_to_bytes(""), str_to_bytes("<>"))) == "<>☺<>☻<>☹<>", "ReplaceAll empty old")
+    assert(bytes_to_str(ReplaceAll(str_to_bytes(""), str_to_bytes(""), str_to_bytes("<>"))) == "<>", "ReplaceAll both empty")
+}
+
+func test_go_bytes_trim_case_repeat_buffer() {
+    space := "\t\v\r\f\n\u0085\u00a0\u2000\u3000"
+    assert(bytes_to_str(TrimSpace(str_to_bytes(space + "abc" + space))) == "abc", "TrimSpace unicode")
+    assert(bytes_to_str(ToUpper(str_to_bytes("long\u0250string"))) == "LONG\u2C6FSTRING", "ToUpper unicode")
+    assert(bytes_to_str(ToLower(str_to_bytes("LONG\u2C6FSTRING"))) == "long\u0250string", "ToLower unicode")
+    assert(bytes_to_str(TrimPrefix(str_to_bytes("aabb"), str_to_bytes("a"))) == "abb", "TrimPrefix")
+    assert(bytes_to_str(TrimSuffix(str_to_bytes("aabb"), str_to_bytes("b"))) == "aab", "TrimSuffix")
+    assert(bytes_to_str(Repeat(str_to_bytes("ab"), 3)) == "ababab", "Repeat")
+    assert(len(Repeat(str_to_bytes("ab"), 0)) == 0, "Repeat 0")
+    assert(len(Repeat(str_to_bytes("ab"), -1)) == 0, "Repeat neg total")
+
+    // Buffer write/read/ReadByte/Reset/EOF
+    var buf = NewBufferString("hello")
+    _ = buf.WriteString(" world")
+    assert(buf.UnreadLen() == 11 && buf.ToStr() == "hello world", "Buffer write")
+    r1 := buf.Read(5)
+    assert(bytes_to_str(r1.Data) == "hello" && buf.UnreadLen() == 6, "Buffer read 5")
+    b1 := buf.ReadByte()
+    match b1 {
+        Ok(ch) => {
+            assert(ch == u8(' '), "Buffer ReadByte space")
+        }
+        Err(_) => {
+            assert(false, "Buffer ReadByte unexpected err")
+        }
+    }
+    r2 := buf.Read(100)
+    assert(bytes_to_str(r2.Data) == "world" && buf.UnreadLen() == 0, "Buffer read rest")
+    r3 := buf.Read(1)
+    assert(len(r3.Data) == 0 && r3.Err.Code != 0, "Buffer EOF")
+    buf.Reset()
+    _ = buf.WriteByte(u8('Z'))
+    assert(buf.ToStr() == "Z", "Buffer reset + WriteByte")
+}

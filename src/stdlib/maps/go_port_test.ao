@@ -1,0 +1,81 @@
+package maps
+
+// Ported from Go 1.26.5 src/maps/maps_test.go.
+
+func eq_i64(a i64, b i64) bool {
+    return a == b
+}
+
+func eq_f64(a f64, b f64) bool {
+    return a == b
+}
+
+func eq_f64_nan(a f64, b f64) bool {
+    return a == b || (f64_is_nan(a) && f64_is_nan(b))
+}
+
+func test_go_maps_equal_clone_copy_delete() {
+    var m1 = make(Map[i64, i64])
+    map_set(mut m1, 1, 2)
+    map_set(mut m1, 2, 4)
+    map_set(mut m1, 4, 8)
+    map_set(mut m1, 8, 16)
+
+    var empty = make(Map[i64, i64])
+    assert(EqualBy[i64, i64](m1, m1, eq_i64), "EqualBy self")
+    assert(!EqualBy[i64, i64](m1, empty, eq_i64), "EqualBy non-empty vs empty")
+    assert(!EqualBy[i64, i64](empty, m1, eq_i64), "EqualBy empty vs non-empty")
+    assert(EqualBy[i64, i64](empty, empty, eq_i64), "EqualBy empty vs empty")
+
+    var small = make(Map[i64, i64])
+    map_set(mut small, 1, 2)
+    assert(!EqualBy[i64, i64](m1, small, eq_i64), "EqualBy subset")
+
+    // NaN equality fails with ==, succeeds with NaN-aware comparator
+    var mf = make(Map[i64, f64])
+    map_set(mut mf, 1, 0.0)
+    map_set(mut mf, 2, f64_nan())
+    assert(!EqualBy[i64, f64](mf, mf, eq_f64), "EqualBy NaN fails with ==")
+    assert(EqualBy[i64, f64](mf, mf, eq_f64_nan), "EqualBy NaN passes with eq_f64_nan")
+
+    // Clone independence
+    var mc = Clone[i64, i64](m1)
+    assert(EqualBy[i64, i64](mc, m1, eq_i64), "Clone equal")
+    map_set(mut mc, 16, 32)
+    assert(!EqualBy[i64, i64](mc, m1, eq_i64), "Clone mutated differs from original")
+
+    // CopyInto self (via clone, respecting Aion mut exclusivity) and extra
+    var mc2 = Clone[i64, i64](m1)
+    CopyInto[i64, i64](mut mc2, Clone[i64, i64](mc2))
+    assert(EqualBy[i64, i64](mc2, m1, eq_i64), "CopyInto self")
+    var extra = make(Map[i64, i64])
+    map_set(mut extra, 16, 32)
+    CopyInto[i64, i64](mut mc2, extra)
+    assert(EqualBy[i64, i64](mc2, mc, eq_i64), "CopyInto extra")
+
+    // DeleteFunc
+    var md = Clone[i64, i64](m1)
+    assert(DeleteFunc[i64, i64](mut md, func(k i64, v i64) bool { return false }) == 0, "DeleteFunc none")
+    assert(EqualBy[i64, i64](md, m1, eq_i64), "DeleteFunc none unchanged")
+    assert(DeleteFunc[i64, i64](mut md, func(k i64, v i64) bool { return k > 3 }) == 2, "DeleteFunc >3")
+    assert(len(md) == 2 && map_get(md, 1) == 2 && map_get(md, 2) == 4, "DeleteFunc remaining")
+
+    // Clone after many deletes (Go TestCloneWithDelete)
+    var md2 = make(Map[i64, i64])
+    var i i64 = 0
+    for i < 32 {
+        map_set(mut md2, i, i)
+        i++
+    }
+    i = 8
+    for i < 32 {
+        map_del(mut md2, i)
+        i++
+    }
+    cl2 := Clone[i64, i64](md2)
+    assert(len(cl2) == 8 && EqualBy[i64, i64](cl2, md2, eq_i64), "CloneWithDelete")
+    assert(HasAll[i64, i64](cl2, []i64{0, 1, 7}) && !HasAll[i64, i64](cl2, []i64{0, 8}), "HasAll")
+    ks := Keys[i64, i64](cl2)
+    vs := Values[i64, i64](cl2)
+    assert(len(ks) == 8 && len(vs) == 8 && ks[0] == 0 && ks[7] == 7 && vs[7] == 7, "Keys/Values sorted")
+}
