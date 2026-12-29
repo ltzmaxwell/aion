@@ -464,7 +464,7 @@ func f(x i64) i64 {
 > f(5) = 5
 
 == interface-upcast-nil
-: preserves `nil` (`nil` `B` becomes `nil` `A`)
+: preserves `nil` (`nil` `B` becomes `nil` `A`;
 type Big interface { size() i64; name() i64 }
 type Sized interface { size() i64 }
 func f(x i64) i64 {
@@ -1364,7 +1364,7 @@ func f(a i64) i64 {
 > f(5) = 6
 
 == array-value-copy-and-eq
-: Fixed-size stack arrays `[N]T` have value semantics and element-wise equality
+: **Fixed-Size Stack Arrays (`[N]T`):** Value-semantic fixed-length stack arrays
 func f(x i64) i64 {
     var a [3]i64 = [3]i64{x, x + 1, x + 2}
     var b [3]i64 = a
@@ -1377,7 +1377,7 @@ func f(x i64) i64 {
 > f(5) = 107
 
 == array-slice-copy
-: Slicing `[N]T` yields a fresh owned `[]T` copy
+: sub-slicing `a[lo:hi]` clamps bounds and returns a fresh heap-owned `[]T` slice copy
 func f(x i64) i64 {
     var a [4]i64 = [4]i64{x, x + 1, x + 2, x + 3}
     s := a[1:3]
@@ -1387,7 +1387,7 @@ func f(x i64) i64 {
 > f(10) = 223
 
 == array-oob-traps
-: Out-of-bounds array indexing traps cleanly
+: indexing `a[i]` is bounds-checked (`0 <= i < N`
 func get(a [3]i64, i i64) i64 { return a[i] }
 func f(i i64) i64 {
     var a [3]i64 = [3]i64{1, 2, 3}
@@ -1397,7 +1397,7 @@ func f(i i64) i64 {
 > f(3) stops
 
 == array-cap-element-refused
-: Capabilities cannot be stored in `[N]T`
+: Arrays of capability tickets fail with `E107_CAPABILITY_FORGE`
 func main(os OS) i64 {
     var a [2]IO = [2]IO{}
     return len(a)
@@ -1405,7 +1405,7 @@ func main(os OS) i64 {
 > refused E107_CAPABILITY_FORGE
 
 == array-stack-limit-refused
-: Stack arrays exceeding 64 KiB are refused
+: total estimated byte size `<= 65536`
 func main() i64 {
     var big [10000]i64 = [10000]i64{}
     return len(big)
@@ -1413,7 +1413,7 @@ func main() i64 {
 > refused E200_TYPE_ERROR
 
 == zero-generic-value
-: Safe generic zero value `zero[T]()`
+: **Safe Generic Zero Value (`zero[T]()`):**
 type Pair struct { a i64; s str }
 func mk[T]() T { return zero[T]() }
 func f(x i64) i64 {
@@ -1424,7 +1424,7 @@ func f(x i64) i64 {
 > f(5) = 5
 
 == zero-cap-refused
-: `zero[T]()` refuses capability-bearing types at any nesting depth
+: Any type `T` containing a capability ticket at any nesting depth (`E107_CAPABILITY_FORGE`)
 func main(os OS) i64 {
     var io IO = zero[IO]()
     io.print("x")
@@ -1433,7 +1433,7 @@ func main(os OS) i64 {
 > refused E107_CAPABILITY_FORGE
 
 == zero-invariant-refused
-: `zero[T]()` refuses types whose zero value constructs a struct invariant
+: carrying a struct invariant, an empty enum with no variants, or any type without a zero value
 type Pos struct { v i64 } invariant (p) p.v > 0
 func main() i64 {
     var p Pos = zero[Pos]()
@@ -1442,7 +1442,7 @@ func main() i64 {
 > refused E200_TYPE_ERROR
 
 == generic-bound-composite
-: Constrained generics `[T: A + B]` verify all bounds at monomorphization
+: or colon-bounded `[T: Bound]` and composite `[T: A + B]`
 type Sizer interface { size() i64 }
 type Named interface { name() str }
 type Item struct { n i64; label str }
@@ -1455,7 +1455,7 @@ func f(k i64) i64 {
 > f(10) = 12
 
 == generic-bound-missing-method
-: Bounded generic instantiation refuses types missing a required method
+: checks method presence (`E209_MISSING_METHOD`)
 type Sizer interface { size() i64 }
 type Plain struct { n i64 }
 func measure[T: Sizer](x T) i64 { return x.size() }
@@ -1463,14 +1463,14 @@ func main() i64 { return measure(Plain{n: 1}) }
 > refused E209_MISSING_METHOD
 
 == generic-bound-send-refused
-: `Send` bound refuses thread-unsafe `!Send` types
+: `Send` enforcing thread safety with `E112_THREAD_UNSAFE_CAPTURE`
 type Box struct { x i64 }
 func take_send[T: Send](x T) i64 { return 0 }
 func main() i64 { return take_send(new(Box{x: 1})) }
 > refused E112_THREAD_UNSAFE_CAPTURE
 
 == generic-bound-contract-refused
-: Bounded generic instantiation refuses stricter method requires than the bound
+: Liskov contract refinement (`requires` contravariance and `ensures` covariance, `E301_CONTRACT_VIOLATION`
 type Scorer interface {
     score(x i64) i64
         requires x >= 0
@@ -1484,7 +1484,7 @@ func main() i64 { return run(Strict{k: 1}) }
 > refused E301_CONTRACT_VIOLATION
 
 == generic-mono-depth-refused
-: Infinite recursive generic instantiation stops at depth 64
+: Recursive or nested generic instantiation depth is capped at `64`
 type Box[T] struct { v T }
 func loop[T](x T, n i64) i64 {
     if n <= 0 { return 0 }
