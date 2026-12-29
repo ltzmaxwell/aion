@@ -148,6 +148,10 @@ The same holds for an index: in `xs[i] += f()`, Aion reads `i` before the call, 
 | `^.$` on `"é"` | matches: `.` is one character | no match: `.` is one byte, and `é` has two |
 | `ReplaceAll("ab", "$2$1")` with `(a)(b)` | `"ba"`: `$1` is the text of the first group | `"$2$1"`: `$` means nothing, groups only group |
 
+### `std/strings.Repeat` and `std/bytes.Repeat` with a negative count return empty
+
+Go panics on `strings.Repeat("ab", -1)` and `bytes.Repeat([]byte("ab"), -1)`. Aion clamps negative counts to 0 and returns `""` / empty `[]u8` (proven total via `repeat_count_clamp`).
+
 ## Same spelling, but the program stops
 
 The message says why. A stop ends the whole program: no `defer` runs, and there is no `recover` (SPEC §4.4).
