@@ -1,9 +1,9 @@
-package main
+package cruntime
 
 // Minimal POSIX TCP/UDP/Unix socket runtime for zero-GC Aion networking (std/http, apps/aion-http, apps/aion-land).
 // Hardened with a generational socket handle table (prevents forged fd 0/1/2/file-fd access)
 // and runtime sandbox allowlist guards on TCP, UDP, DNS lookup, and Unix domain sockets.
-const aionCNetRuntime = `
+const Net = `
 #ifndef AION_SIM_MODE
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -23,7 +23,7 @@ const aionCNetRuntime = `
 #ifdef __APPLE__
 #include <libproc.h>
 #endif
-` + aionCNetAddrClass + `
+` + NetAddrClass + `
 
 // Close-on-exec from creation: atomic on Linux; elsewhere set at once, and an Exec child
 // also closes every descriptor above stderr (aion_exec_child_close_fds), closing the gap.
@@ -661,10 +661,10 @@ static AionSliceStr aion_udp_recv_from(int64_t fd, int64_t max_bytes, int64_t ti
 #endif // !AION_SIM_MODE
 `
 
-// aionCNetUnixRuntime holds the Unix socket calls. They need a writable Dir (so it comes after
+// NetUnix holds the Unix socket calls. They need a writable Dir (so it comes after
 // the caps runtime): the path is walked from the Dir root without following symlinks, the
 // address names the parent directory by fd, and only a socket file is ever unlinked.
-const aionCNetUnixRuntime = `
+const NetUnix = `
 #ifndef AION_SIM_MODE
 #if defined(__APPLE__)
 extern int pthread_fchdir_np(int fd); // per-thread working directory (libSystem, macOS 10.12+)
@@ -723,9 +723,9 @@ static int64_t aion_unix_connect(AionCapDir d, AionStr rel) { return aion_unix_o
 #endif // !AION_SIM_MODE
 `
 
-// aionCNetAddrClass flags addresses that are not publicly routable. It needs only
+// NetAddrClass flags addresses that are not publicly routable. It needs only
 // <string.h>, <stdint.h> and <netinet/in.h>, so tests compile it on its own.
-const aionCNetAddrClass = `
+const NetAddrClass = `
 /* IPv4 in host byte order: 0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12,
    192.168/16, 224/4 multicast and 240/4 reserved (incl. 255.255.255.255). */
 static inline int aion_net_ip4_internal(uint32_t a) {

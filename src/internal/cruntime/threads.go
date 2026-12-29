@@ -1,7 +1,6 @@
-package main
+package cruntime
 
-// Zero-GC POSIX Threads, Mutexes, Thread-Safe RC String Channels & Monotonic Timers for Aion.
-const aionCThreadsRuntime = `
+const Threads = `
 #include <pthread.h>
 #include <time.h>
 #include <errno.h>

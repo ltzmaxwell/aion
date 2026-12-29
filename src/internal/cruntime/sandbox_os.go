@@ -1,11 +1,6 @@
-package main
+package cruntime
 
-// OS-level kernel confinement emitted into sandboxed binaries and invoked at the
-// start of C main() before user aion_main() executes:
-//   - POSIX setrlimit (RLIMIT_CORE=0, RLIMIT_CPU, RLIMIT_NOFILE, RLIMIT_FSIZE; Linux RLIMIT_AS)
-//   - Linux PR_SET_NO_NEW_PRIVS + Landlock LSM filesystem confinement + seccomp-bpf syscall filter
-// On macOS, this complements the host-applied Seatbelt (sandbox-exec) profile.
-const aionCSandboxOSRuntime = `
+const SandboxOS = `
 #if defined(AION_SANDBOX_MODE) && !defined(AION_SIM_MODE)
 #include <sys/resource.h>
 

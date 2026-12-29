@@ -1,7 +1,6 @@
-package main
+package cruntime
 
-// Zero-GC Perceus RC runtime for AionStr and dynamic slices ([]u8, []i64, []f32, []str).
-const aionCSysRuntime = `
+const Sys = `
 static inline int aion_rc_dec_check(void* ptr) {
     AION_STAT_INC(aion_stat_rc_decs);
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;

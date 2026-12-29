@@ -1,10 +1,6 @@
-package main
+package cruntime
 
-// Deterministic Discrete-Event Simulation Runtime (Phase 3: aionc sim / SimOS).
-// Activated via `#define AION_SIM_MODE 1`. Replaces live POSIX TCP, wall-clock,
-// filesystem Dir, OS PRNG, and pthread scheduling with a 100% deterministic
-// single-runner lockstep simulator + configurable fault injector + trace recorder.
-const aionCSimRuntime = `
+const Sim = `
 #ifdef AION_SIM_MODE
 
 #define SIM_MAX_FIBERS   128
