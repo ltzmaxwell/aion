@@ -55,36 +55,52 @@ func sqliteTypeRef(kind string, sp Span) TypeRef {
 	return TypeRef{Name: kind, Span: sp}
 }
 
-func isStdSqliteFile(filePath string) bool {
+func canonicalStdlibRoot() string {
+	if stdRoot, err := resolveFixedStdlibRoot(); err == nil && stdRoot != "" {
+		return stdRoot
+	}
+	// Fallback for `go test` binaries whose executable lives in a temp dir:
+	// locate the compiler repo's `stdlib/errors` directory and take its parent.
+	if errDir, err := resolveImportDirChecked("", "std/errors"); err == nil && errDir != "" {
+		parent := filepath.Dir(errDir)
+		if abs, err := filepath.Abs(parent); err == nil {
+			parent = abs
+		}
+		if real, err := filepath.EvalSymlinks(parent); err == nil {
+			parent = real
+		}
+		return parent
+	}
+	return ""
+}
+
+// canonicalStdlibRel reports whether filePath lies strictly inside the real
+// Aion stdlib root, returning its slash-normalized path relative to stdlib.
+func canonicalStdlibRel(filePath string) (string, bool) {
 	if filePath == "" {
-		return false
+		return "", false
+	}
+	stdRoot := canonicalStdlibRoot()
+	if stdRoot == "" {
+		return "", false
 	}
 	absFile, err := filepath.Abs(filePath)
 	if err != nil {
-		return false
+		return "", false
 	}
 	if realFile, err := filepath.EvalSymlinks(absFile); err == nil {
 		absFile = realFile
 	}
-	var allowedDir string
-	if stdRoot, err := resolveFixedStdlibRoot(); err == nil && stdRoot != "" {
-		allowedDir = filepath.Join(stdRoot, "sqlite")
-	} else if dir, err := resolveImportDirChecked("", "std/sqlite"); err == nil && dir != "" {
-		allowedDir = dir
-	} else {
-		return false
-	}
-	if absDir, err := filepath.Abs(allowedDir); err == nil {
-		allowedDir = absDir
-	}
-	if realDir, err := filepath.EvalSymlinks(allowedDir); err == nil {
-		allowedDir = realDir
-	}
-	rel, err := filepath.Rel(allowedDir, absFile)
+	rel, err := filepath.Rel(stdRoot, absFile)
 	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
-		return false
+		return "", false
 	}
-	return true
+	return filepath.ToSlash(rel), true
+}
+
+func isStdSqliteFile(filePath string) bool {
+	rel, ok := canonicalStdlibRel(filePath)
+	return ok && strings.HasPrefix(rel, "sqlite/")
 }
 
 func (c *Checker) checkSqliteBuiltinCall(ex *CallExpr, argTypes []TypeRef) (TypeRef, *Diagnostic) {

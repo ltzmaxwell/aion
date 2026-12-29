@@ -179,3 +179,85 @@ func internal_helper(x i64) i64 { return x }
 		t.Fatalf("--all should include private helper:\n%s", gotAll)
 	}
 }
+
+func TestAioncDocMethodsEnumsMultiFileAndLookalikeStdlib(t *testing.T) {
+	// Put package inside a lookalike `/stdlib/fake/` path to ensure it is NOT labeled `import "std/..."`.
+	dir := filepath.Join(t.TempDir(), "stdlib", "fake")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fileA := `// Package fake exercises methods, enums, stacked attributes, and multi-file sorting.
+package fake
+
+// Kind classifies items.
+enum Kind {
+    Empty
+    Num(i64)
+}
+
+// IsEmpty reports whether Kind is Empty.
+func (k Kind) IsEmpty() bool {
+    match k {
+        Kind.Empty => { return true }
+        Kind.Num(_) => { return false }
+    }
+    return false
+}
+
+// Box wraps an integer.
+type Box struct {
+    Val i64
+}
+`
+	fileB := `package fake
+
+// Get returns the boxed value.
+@pure
+func (b Box) Get() i64 {
+    return b.Val
+}
+
+// Alpha sorts before Zeta across files.
+func Alpha() i64 { return 1 }
+
+// Zeta sorts after Alpha across files.
+func Zeta() i64 { return 2 }
+`
+	pA := filepath.Join(dir, "a.ao")
+	pB := filepath.Join(dir, "b.ao")
+	if err := os.WriteFile(pA, []byte(fileA), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pB, []byte(fileB), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Directory doc: deterministic sort, struct+enum methods attached, NO fake `std/` import label
+	gotDir, errOut, code := runAionc(t, dir, "doc", "--format=text", dir)
+	if code != 0 {
+		t.Fatalf("doc dir failed: code=%d err=%s", code, errOut)
+	}
+	if strings.Contains(gotDir, `import "std/`) {
+		t.Fatalf("lookalike /stdlib/fake must not get std/ import label:\n%s", gotDir)
+	}
+	for _, want := range []string{
+		"ENUMS", "type Kind enum", "func (k Kind) IsEmpty() bool",
+		"TYPES", "type Box struct", "func (b Box) Get() i64", "Get returns the boxed value.",
+	} {
+		if !strings.Contains(gotDir, want) {
+			t.Fatalf("missing %q in dir doc output:\n%s", want, gotDir)
+		}
+	}
+	if strings.Index(gotDir, "func Alpha()") > strings.Index(gotDir, "func Zeta()") {
+		t.Fatalf("expected Alpha sorted before Zeta:\n%s", gotDir)
+	}
+
+	// 2. Single-file doc on b.ao where `Box` is in sibling a.ao: orphaned method `Box.Get` MUST NOT be dropped!
+	gotSingle, errOut, code := runAionc(t, dir, "doc", "--format=text", pB)
+	if code != 0 {
+		t.Fatalf("doc single file failed: code=%d err=%s", code, errOut)
+	}
+	if !strings.Contains(gotSingle, "func (b Box) Get() i64") {
+		t.Fatalf("orphaned method Box.Get was dropped in single-file doc:\n%s", gotSingle)
+	}
+}

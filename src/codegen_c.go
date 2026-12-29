@@ -222,7 +222,7 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 		flags = append(flags, "-DAION_USE_METAL=1")
 		linkFlags = append(linkFlags, "-framework", "Metal", "-framework", "Foundation")
 	}
-	if strings.Contains(body, "aion_sqlite_") {
+	if fileUsesSqlite(f) {
 		if cfg.SimMode {
 			return fmt.Errorf("std/sqlite is not supported in --sim mode")
 		}
@@ -723,7 +723,7 @@ func genCSplit(f *File) (string, string, error) {
 `, coverInitCall, simInitCall, mainCall, simShutdownCall, coverFlushCall, coverFlushCall)
 	tailBytes := slices.Insert(out.Bytes(), eqAt, g.eqFns.Bytes()...)
 	needCrypto := bytes.Contains(tailBytes, []byte("aion_ed25519_")) || bytes.Contains(tailBytes, []byte("aion_csprng_bytes"))
-	needSqlite := bytes.Contains(tailBytes, []byte("aion_sqlite_"))
+	needSqlite := fileUsesSqlite(f)
 	needGPU := cfg.TargetMetal || bytes.Contains(tailBytes, []byte("aion_cap_gpu_")) || bytes.Contains(tailBytes, []byte("aion_cap_os_gpu("))
 	needSimd := bytes.Contains(tailBytes, []byte("aion_simd_")) || bytes.Contains(tailBytes, []byte("AionU8x")) || bytes.Contains(tailBytes, []byte("AionF32x4")) || bytes.Contains(tailBytes, []byte("AionI32x4"))
 	if needSqlite && cfg.SimMode {

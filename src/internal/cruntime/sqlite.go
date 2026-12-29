@@ -20,6 +20,7 @@ const Sqlite = `
 typedef struct AionSqliteDB {
     pthread_mutex_t mu;
     sqlite3* db;
+    uint32_t gen;
     int32_t refs;
     int32_t closing;
     char last_err[512];
@@ -29,13 +30,37 @@ typedef struct AionSqliteStmt {
     int64_t db_handle;
     AionSqliteDB* db_obj;
     sqlite3_stmt* stmt;
+    uint32_t gen;
     int32_t refs;
     int32_t closing;
 } AionSqliteStmt;
 
 AION_GLOBAL pthread_mutex_t aion_sqlite_tbl_mu AION_INIT(PTHREAD_MUTEX_INITIALIZER);
 AION_GLOBAL AionSqliteDB* aion_sqlite_dbs[AION_SQLITE_MAX_DBS] AION_INIT({0});
+AION_GLOBAL uint32_t aion_sqlite_db_gens[AION_SQLITE_MAX_DBS] AION_INIT({0});
 AION_GLOBAL AionSqliteStmt* aion_sqlite_stmts[AION_SQLITE_MAX_STMTS] AION_INIT({0});
+AION_GLOBAL uint32_t aion_sqlite_stmt_gens[AION_SQLITE_MAX_STMTS] AION_INIT({0});
+
+static inline int64_t aion_sqlite_pack_handle(int slot, uint32_t gen) {
+    return (((int64_t)gen) << 16) | (int64_t)(slot + 1);
+}
+
+static inline int aion_sqlite_unpack_handle(int64_t handle, int max_slots, int* out_slot, uint32_t* out_gen) {
+    if (handle <= 0) return 0;
+    uint64_t u = (uint64_t)handle;
+    int slot = (int)(u & 0xFFFFULL) - 1;
+    uint64_t gen = u >> 16;
+    if (slot < 0 || slot >= max_slots || gen == 0 || gen > 0x7FFFFFFFULL) return 0;
+    *out_slot = slot;
+    *out_gen = (uint32_t)gen;
+    return 1;
+}
+
+static inline uint32_t aion_sqlite_next_gen(uint32_t cur) {
+    uint32_t nxt = cur + 1U;
+    if (nxt == 0U || nxt > 0x7FFFFFFFU) nxt = 1U;
+    return nxt;
+}
 
 AION_GLOBAL _Thread_local char aion_sqlite_tls_err[512] AION_INIT({0});
 
@@ -110,6 +135,7 @@ static int aion_sqlite_authorizer(
     switch (action) {
     case SQLITE_ATTACH:
     case SQLITE_DETACH:
+        // Blocks ATTACH, DETACH, VACUUM, and VACUUM INTO (all trigger SQLITE_ATTACH).
         return SQLITE_DENY;
     case SQLITE_PRAGMA:
         return aion_sqlite_pragma_allowed(arg1, arg2) ? SQLITE_OK : SQLITE_DENY;
@@ -118,24 +144,18 @@ static int aion_sqlite_authorizer(
             return SQLITE_DENY;
         }
         return SQLITE_OK;
-#ifdef SQLITE_VACUUM
-    case SQLITE_VACUUM:
-        // Allow plain in-memory VACUUM; deny VACUUM INTO (which also triggers SQLITE_ATTACH).
-        if (arg1 != NULL && arg1[0] != '\0' && strcmp(arg1, "main") != 0) {
-            return SQLITE_DENY;
-        }
-        return SQLITE_OK;
-#endif
     default:
         return SQLITE_OK;
     }
 }
 
 static AionSqliteDB* aion_sqlite_db_acquire(int64_t handle) {
-    if (handle <= 0 || handle > AION_SQLITE_MAX_DBS) return NULL;
+    int slot = 0;
+    uint32_t gen = 0;
+    if (!aion_sqlite_unpack_handle(handle, AION_SQLITE_MAX_DBS, &slot, &gen)) return NULL;
     pthread_mutex_lock(&aion_sqlite_tbl_mu);
-    AionSqliteDB* h = aion_sqlite_dbs[handle - 1];
-    if (h != NULL && !h->closing) {
+    AionSqliteDB* h = aion_sqlite_dbs[slot];
+    if (h != NULL && !h->closing && h->gen == gen) {
         h->refs++;
     } else {
         h = NULL;
@@ -166,10 +186,12 @@ static void aion_sqlite_db_release(AionSqliteDB* h) {
 }
 
 static AionSqliteStmt* aion_sqlite_stmt_acquire(int64_t sh) {
-    if (sh <= 0 || sh > AION_SQLITE_MAX_STMTS) return NULL;
+    int slot = 0;
+    uint32_t gen = 0;
+    if (!aion_sqlite_unpack_handle(sh, AION_SQLITE_MAX_STMTS, &slot, &gen)) return NULL;
     pthread_mutex_lock(&aion_sqlite_tbl_mu);
-    AionSqliteStmt* s = aion_sqlite_stmts[sh - 1];
-    if (s != NULL && !s->closing) {
+    AionSqliteStmt* s = aion_sqlite_stmts[slot];
+    if (s != NULL && !s->closing && s->gen == gen) {
         s->refs++;
     } else {
         s = NULL;
@@ -262,10 +284,28 @@ static int64_t aion_sqlite_open_common(const uint8_t* snap_ptr, int64_t snap_len
         return -1;
     }
 
-    sqlite3_db_config(db, SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION, 0, NULL);
-    sqlite3_db_config(db, SQLITE_DBCONFIG_DEFENSIVE, 1, NULL);
+    int cfg_actual = 0;
+    rc = sqlite3_db_config(db, SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION, 0, &cfg_actual);
+    if (rc == SQLITE_OK && cfg_actual != 0) {
+        aion_sqlite_set_tls_err("failed to disable SQLite load_extension");
+        sqlite3_close_v2(db);
+        return -1;
+    }
+    cfg_actual = 0;
+    rc = sqlite3_db_config(db, SQLITE_DBCONFIG_DEFENSIVE, 1, &cfg_actual);
+    if (rc != SQLITE_OK || cfg_actual != 1) {
+        aion_sqlite_set_tls_err("failed to enable SQLITE_DBCONFIG_DEFENSIVE");
+        sqlite3_close_v2(db);
+        return -1;
+    }
 #ifdef SQLITE_DBCONFIG_TRUSTED_SCHEMA
-    sqlite3_db_config(db, SQLITE_DBCONFIG_TRUSTED_SCHEMA, 0, NULL);
+    cfg_actual = 1;
+    rc = sqlite3_db_config(db, SQLITE_DBCONFIG_TRUSTED_SCHEMA, 0, &cfg_actual);
+    if (rc != SQLITE_OK || cfg_actual != 0) {
+        aion_sqlite_set_tls_err("failed to disable SQLITE_DBCONFIG_TRUSTED_SCHEMA");
+        sqlite3_close_v2(db);
+        return -1;
+    }
 #endif
 
     // Force in-memory temp store and foreign keys BEFORE installing the authorizer.
@@ -327,8 +367,11 @@ static int64_t aion_sqlite_open_common(const uint8_t* snap_ptr, int64_t snap_len
     pthread_mutex_lock(&aion_sqlite_tbl_mu);
     for (int i = 0; i < AION_SQLITE_MAX_DBS; i++) {
         if (aion_sqlite_dbs[i] == NULL) {
+            uint32_t gen = aion_sqlite_next_gen(aion_sqlite_db_gens[i]);
+            aion_sqlite_db_gens[i] = gen;
+            h->gen = gen;
             aion_sqlite_dbs[i] = h;
-            handle = (int64_t)(i + 1);
+            handle = aion_sqlite_pack_handle(i, gen);
             break;
         }
     }
@@ -360,12 +403,14 @@ static int64_t aion_sqlite_open_bytes(AionSliceU8 data) {
 }
 
 static int64_t aion_sqlite_close(int64_t handle) {
-    if (handle <= 0 || handle > AION_SQLITE_MAX_DBS) return 0;
+    int slot = 0;
+    uint32_t gen = 0;
+    if (!aion_sqlite_unpack_handle(handle, AION_SQLITE_MAX_DBS, &slot, &gen)) return 0;
     AionSqliteDB* h = NULL;
     pthread_mutex_lock(&aion_sqlite_tbl_mu);
-    h = aion_sqlite_dbs[handle - 1];
-    if (h != NULL && !h->closing) {
-        aion_sqlite_dbs[handle - 1] = NULL;
+    h = aion_sqlite_dbs[slot];
+    if (h != NULL && !h->closing && h->gen == gen) {
+        aion_sqlite_dbs[slot] = NULL;
         h->closing = 1;
     } else {
         h = NULL;
@@ -400,6 +445,12 @@ static AionSliceU8 aion_sqlite_serialize(int64_t handle) {
         return AionSliceU8_new(0);
     }
     pthread_mutex_lock(&h->mu);
+    if (sqlite3_get_autocommit(h->db) == 0) {
+        aion_sqlite_set_db_err(h, "cannot serialize SQLite database while a transaction is active; commit or rollback first");
+        pthread_mutex_unlock(&h->mu);
+        aion_sqlite_db_release(h);
+        return AionSliceU8_new(0);
+    }
     // Temporarily lift authorizer strictly inside h->mu for SQLite's internal
     // sqlite3_serialize() metadata queries, then unconditionally restore it.
     sqlite3_set_authorizer(h->db, NULL, NULL);
@@ -410,6 +461,13 @@ static AionSliceU8 aion_sqlite_serialize(int64_t handle) {
         const char* em = sqlite3_errmsg(h->db);
         aion_sqlite_set_db_err(h, (em && em[0]) ? em : "sqlite3_serialize failed (database empty or uninitialized)");
         if (raw) sqlite3_free(raw);
+        pthread_mutex_unlock(&h->mu);
+        aion_sqlite_db_release(h);
+        return AionSliceU8_new(0);
+    }
+    if ((int64_t)sz > AION_SQLITE_MAX_SNAPSHOT_BYTES) {
+        sqlite3_free(raw);
+        aion_sqlite_set_db_err(h, "SQLite snapshot exceeds 256 MiB limit");
         pthread_mutex_unlock(&h->mu);
         aion_sqlite_db_release(h);
         return AionSliceU8_new(0);
@@ -523,8 +581,11 @@ static int64_t aion_sqlite_prepare(int64_t handle, AionStr sql) {
     pthread_mutex_lock(&aion_sqlite_tbl_mu);
     for (int i = 0; i < AION_SQLITE_MAX_STMTS; i++) {
         if (aion_sqlite_stmts[i] == NULL) {
+            uint32_t gen = aion_sqlite_next_gen(aion_sqlite_stmt_gens[i]);
+            aion_sqlite_stmt_gens[i] = gen;
+            s->gen = gen;
             aion_sqlite_stmts[i] = s;
-            sh = (int64_t)(i + 1);
+            sh = aion_sqlite_pack_handle(i, gen);
             break;
         }
     }
@@ -556,6 +617,7 @@ static int64_t aion_sqlite_param_count(int64_t sh) {
 }
 
 static int64_t aion_sqlite_bind_null(int64_t sh, int64_t idx) {
+    if (idx < 1 || idx > INT32_MAX) { aion_sqlite_set_tls_err("SQL parameter index out of range"); return -1; }
     AionSqliteStmt* s = aion_sqlite_stmt_acquire(sh);
     if (!s) return -1;
     pthread_mutex_lock(&s->db_obj->mu);
@@ -567,6 +629,7 @@ static int64_t aion_sqlite_bind_null(int64_t sh, int64_t idx) {
 }
 
 static int64_t aion_sqlite_bind_i64(int64_t sh, int64_t idx, int64_t v) {
+    if (idx < 1 || idx > INT32_MAX) { aion_sqlite_set_tls_err("SQL parameter index out of range"); return -1; }
     AionSqliteStmt* s = aion_sqlite_stmt_acquire(sh);
     if (!s) return -1;
     pthread_mutex_lock(&s->db_obj->mu);
@@ -578,6 +641,7 @@ static int64_t aion_sqlite_bind_i64(int64_t sh, int64_t idx, int64_t v) {
 }
 
 static int64_t aion_sqlite_bind_f64(int64_t sh, int64_t idx, double v) {
+    if (idx < 1 || idx > INT32_MAX) { aion_sqlite_set_tls_err("SQL parameter index out of range"); return -1; }
     AionSqliteStmt* s = aion_sqlite_stmt_acquire(sh);
     if (!s) return -1;
     pthread_mutex_lock(&s->db_obj->mu);
@@ -589,6 +653,7 @@ static int64_t aion_sqlite_bind_f64(int64_t sh, int64_t idx, double v) {
 }
 
 static int64_t aion_sqlite_bind_text(int64_t sh, int64_t idx, AionStr v) {
+    if (idx < 1 || idx > INT32_MAX) { aion_sqlite_set_tls_err("SQL parameter index out of range"); return -1; }
     AionSqliteStmt* s = aion_sqlite_stmt_acquire(sh);
     if (!s) return -1;
     pthread_mutex_lock(&s->db_obj->mu);
@@ -601,6 +666,7 @@ static int64_t aion_sqlite_bind_text(int64_t sh, int64_t idx, AionStr v) {
 }
 
 static int64_t aion_sqlite_bind_blob(int64_t sh, int64_t idx, AionSliceU8 v) {
+    if (idx < 1 || idx > INT32_MAX) { aion_sqlite_set_tls_err("SQL parameter index out of range"); return -1; }
     AionSqliteStmt* s = aion_sqlite_stmt_acquire(sh);
     if (!s) return -1;
     pthread_mutex_lock(&s->db_obj->mu);
@@ -729,13 +795,12 @@ static int64_t aion_sqlite_reset(int64_t sh) {
     AionSqliteStmt* s = aion_sqlite_stmt_acquire(sh);
     if (!s) return -1;
     pthread_mutex_lock(&s->db_obj->mu);
-    int rc = sqlite3_reset(s->stmt);
-    int rc2 = sqlite3_clear_bindings(s->stmt);
+    // sqlite3_reset returns the prior sqlite3_step error code even though the
+    // reset itself succeeded; check sqlite3_clear_bindings for actual reset errors.
+    (void)sqlite3_reset(s->stmt);
+    int rc = sqlite3_clear_bindings(s->stmt);
     if (rc != SQLITE_OK) {
         aion_sqlite_set_db_err(s->db_obj, sqlite3_errmsg(s->db_obj->db));
-    } else if (rc2 != SQLITE_OK) {
-        aion_sqlite_set_db_err(s->db_obj, sqlite3_errmsg(s->db_obj->db));
-        rc = rc2;
     }
     pthread_mutex_unlock(&s->db_obj->mu);
     aion_sqlite_stmt_release(s);
@@ -743,12 +808,14 @@ static int64_t aion_sqlite_reset(int64_t sh) {
 }
 
 static int64_t aion_sqlite_finalize(int64_t sh) {
-    if (sh <= 0 || sh > AION_SQLITE_MAX_STMTS) return 0;
+    int slot = 0;
+    uint32_t gen = 0;
+    if (!aion_sqlite_unpack_handle(sh, AION_SQLITE_MAX_STMTS, &slot, &gen)) return 0;
     AionSqliteStmt* s = NULL;
     pthread_mutex_lock(&aion_sqlite_tbl_mu);
-    s = aion_sqlite_stmts[sh - 1];
-    if (s != NULL && !s->closing) {
-        aion_sqlite_stmts[sh - 1] = NULL;
+    s = aion_sqlite_stmts[slot];
+    if (s != NULL && !s->closing && s->gen == gen) {
+        aion_sqlite_stmts[slot] = NULL;
         s->closing = 1;
     } else {
         s = NULL;

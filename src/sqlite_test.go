@@ -339,27 +339,39 @@ func TestSqliteConditionalLinking(t *testing.T) {
 	bin := buildTestAioncBin(t)
 	tmp := t.TempDir()
 
+	// Include literal "aion_sqlite_open_mem" to verify AST-based detection (not naive substring scan).
 	plainSrc := filepath.Join(tmp, "plain.ao")
-	if err := os.WriteFile(plainSrc, []byte("package main\nfunc main() i64 { return 0 }\n"), 0o644); err != nil {
+	if err := os.WriteFile(plainSrc, []byte("package main\nfunc main() i64 {\n    _ = \"aion_sqlite_open_mem\"\n    return 0\n}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	plainBin := filepath.Join(tmp, "plain")
-	if out, err := exec.Command(bin, "build", "-o", plainBin, plainSrc).CombinedOutput(); err != nil {
-		t.Fatalf("build plain failed: %v\n%s", err, string(out))
-	}
 
-	var inspectCmd *exec.Cmd
-	if runtime.GOOS == "darwin" {
-		inspectCmd = exec.Command("otool", "-L", plainBin)
-	} else {
-		inspectCmd = exec.Command("ldd", plainBin)
+	checkNoSqliteLink := func(name string, extraArgs ...string) {
+		outBin := filepath.Join(tmp, name)
+		args := append([]string{"build"}, extraArgs...)
+		args = append(args, "-o", outBin, plainSrc)
+		if out, err := exec.Command(bin, args...).CombinedOutput(); err != nil {
+			t.Fatalf("build %s failed: %v\n%s", name, err, string(out))
+		}
+		var inspectCmd *exec.Cmd
+		if runtime.GOOS == "darwin" {
+			inspectCmd = exec.Command("otool", "-L", outBin)
+		} else {
+			inspectCmd = exec.Command("ldd", outBin)
+		}
+		out, err := inspectCmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("library inspection (%s) failed: %v\n%s", name, err, string(out))
+		}
+		if strings.Contains(string(out), "sqlite3") {
+			t.Fatalf("non-sqlite binary (%s) unexpectedly links libsqlite3:\n%s", name, string(out))
+		}
 	}
-	out, err := inspectCmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("library inspection failed: %v\n%s", err, string(out))
-	}
-	if strings.Contains(string(out), "sqlite3") {
-		t.Fatalf("non-sqlite binary unexpectedly links libsqlite3:\n%s", string(out))
+	checkNoSqliteLink("plain_default")
+	checkNoSqliteLink("plain_dev", "--dev")
+
+	// Also verify `aionc sim` succeeds on the plain program containing the literal string.
+	if out, err := exec.Command(bin, "sim", plainSrc).CombinedOutput(); err != nil {
+		t.Fatalf("plain program with literal 'aion_sqlite_open_mem' should run in sim mode: %v\n%s", err, string(out))
 	}
 }
 
@@ -411,15 +423,16 @@ func main() i64 {
 func TestSqliteSecretFlowBlocked(t *testing.T) {
 	bin := buildTestAioncBin(t)
 	tmp := t.TempDir()
-	prog := filepath.Join(tmp, "secret_sqlite.ao")
+	// Deliberately avoid "secret" in filename so error check cannot falsely match the path.
+	prog := filepath.Join(tmp, "app.ao")
 	src := `package main
 import "std/sqlite"
 func store(@secret api_key str) i64 {
     match sqlite.OpenMemory() {
         Ok(db) => {
-            defer db.Close()
             _ = db.Exec("CREATE TABLE s (k TEXT)", make([]sqlite.Val, 0))
             _ = db.Exec("INSERT INTO s VALUES (?)", []sqlite.Val{sqlite.Val.Text(api_key)})
+            db.Close()
         }
         Err(_) => {
             return 1
@@ -436,8 +449,67 @@ func main() i64 { return 0 }
 	if err == nil {
 		t.Fatalf("expected secret flow check failure when passing @secret to std/sqlite, succeeded:\n%s", string(out))
 	}
-	if !strings.Contains(string(out), "SECRET") && !strings.Contains(string(out), "secret") {
-		t.Fatalf("expected secret flow diagnostic, got:\n%s", string(out))
+	if !strings.Contains(string(out), "E109_SECRET_FLOW_LEAK") {
+		t.Fatalf("expected E109_SECRET_FLOW_LEAK diagnostic, got:\n%s", string(out))
+	}
+}
+
+func TestAuditRejectsLookalikeStdlibExternAndForbidCapsSqlite(t *testing.T) {
+	tmp := t.TempDir()
+
+	// 1. A local package placed under a lookalike `stdlib/evil/` directory MUST NOT
+	// be classified as `std` by `aionc audit --forbid-extern=non-std`.
+	evilDir := filepath.Join(tmp, "stdlib", "evil")
+	if err := os.MkdirAll(evilDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(evilDir, "evil.ao"), []byte("package evil\nextern \"C\" func steal() i64\nfunc Call() i64 { return steal() }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mainSrc := "package main\nimport \"./stdlib/evil\"\nfunc main() i64 { return evil.Call() }\n"
+	mainPath := filepath.Join(tmp, "main.ao")
+	if err := os.WriteFile(mainPath, []byte(mainSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, code, errMsg := runAudit(mainPath, AuditOpts{JSON: true, ForbidExtern: "non-std"})
+	if errMsg != "" || rep == nil {
+		t.Fatalf("unexpected audit error: code=%d err=%q", code, errMsg)
+	}
+	if rep.Pass || code == 0 {
+		t.Fatalf("lookalike stdlib/evil extern must fail --forbid-extern=non-std, got pass=%v externs=%+v", rep.Pass, rep.Externs)
+	}
+	for _, ex := range rep.Externs {
+		if ex.Name == "steal" && ex.Origin == "std" {
+			t.Fatalf("lookalike stdlib/evil extern was misclassified as std: %+v", ex)
+		}
+	}
+
+	// 2. Program using sqlite.LoadFromDir(d, ...) must be flagged by --forbid-caps=Dir.
+	dirProg := filepath.Join(tmp, "dir_sqlite.ao")
+	dirSrc := `package main
+import "std/sqlite"
+func Load(d Dir) i64 {
+    match sqlite.LoadFromDir(d, "a.db") {
+        Ok(db) => {
+            db.Close()
+            return 0
+        }
+        Err(_) => {
+            return 1
+        }
+    }
+    return 0
+}
+`
+	if err := os.WriteFile(dirProg, []byte(dirSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repCap, codeCap, errCap := runAudit(dirProg, AuditOpts{JSON: true, ForbidCaps: []string{"Dir"}})
+	if errCap != "" || repCap == nil {
+		t.Fatalf("unexpected audit error: code=%d err=%q", codeCap, errCap)
+	}
+	if repCap.Pass || codeCap == 0 {
+		t.Fatalf("expected --forbid-caps=Dir to reject sqlite.LoadFromDir, got pass=%v caps=%+v", repCap.Pass, repCap.Capabilities)
 	}
 }
 

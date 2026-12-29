@@ -57,17 +57,8 @@ func hostSDKPath() string {
 // stdPkgKey returns a sanitized cache key (e.g. "std_http", "std_encoding_json") if filePath
 // lies under the Aion stdlib directory, or "" otherwise.
 func stdPkgKey(filePath string) string {
-	if filePath == "" {
-		return ""
-	}
-	sl := filepath.ToSlash(filePath)
-	idx := strings.Index(sl, "/stdlib/")
-	var rel string
-	if idx >= 0 {
-		rel = sl[idx+len("/stdlib/"):]
-	} else if strings.HasPrefix(sl, "stdlib/") {
-		rel = strings.TrimPrefix(sl, "stdlib/")
-	} else {
+	rel, ok := canonicalStdlibRel(filePath)
+	if !ok {
 		return ""
 	}
 	dir := filepath.ToSlash(filepath.Dir(rel))
@@ -1039,13 +1030,10 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 		return false, nil, err
 	}
 
-	needCrypto, needSqlite, needGPU, needSimd := false, false, false, false
+	needCrypto, needSqlite, needGPU, needSimd := false, fileUsesSqlite(f), false, false
 	checkRuntimeNeeds := func(s string) {
 		if strings.Contains(s, "aion_ed25519_") || strings.Contains(s, "aion_csprng_bytes") {
 			needCrypto = true
-		}
-		if strings.Contains(s, "aion_sqlite_") {
-			needSqlite = true
 		}
 		if strings.Contains(s, "aion_cap_gpu_") || strings.Contains(s, "aion_cap_os_gpu(") {
 			needGPU = true

@@ -299,3 +299,93 @@ func test_serialize_and_snapshot_guards() {
     var bad []u8 = make([]u8, 128)
     assert(is_err_db(OpenBytes(bad)), "corrupt snapshot rejected")
 }
+
+func test_generational_handles_prevent_cross_db_clobber() {
+    a := open_ok()
+    a.Close()
+
+    // Reusing slot 0 must allocate a fresh generation so stale handle `a` cannot touch `b`.
+    b := open_ok()
+    defer b.Close()
+    _ = exec_ok(b, "CREATE TABLE secret_b (x INTEGER)", empty_params())
+    _ = exec_ok(b, "INSERT INTO secret_b VALUES (?)", []Val{Val.Int(42)})
+
+    // Stale `a.Close()` must be a no-op (must NOT close `b`), and `a.Query` must fail.
+    a.Close()
+    assert(is_err_rows(a.Query("SELECT x FROM secret_b", empty_params())), "stale DB handle cannot read new DB")
+
+    rows := query_ok(b, "SELECT x FROM secret_b", empty_params())
+    assert(len(rows) == 1, "new DB still alive and intact")
+    r0 := rows[0]
+    match r0.Int("x") {
+        Some(v) => { assert(v == 42, "new DB value intact") }
+        None => { assert(false, "missing x") }
+    }
+
+    // Same generation guard for prepared statements
+    var s1 Stmt = Stmt{handle: 0, db_handle: 0}
+    match b.Prepare("SELECT x FROM secret_b") {
+        Ok(st) => { s1 = st }
+        Err(e) => { assert(false, "prep s1: " + e.Msg) }
+    }
+    s1.Close()
+
+    var s2 Stmt = Stmt{handle: 0, db_handle: 0}
+    match b.Prepare("SELECT x FROM secret_b") {
+        Ok(st) => { s2 = st }
+        Err(e) => { assert(false, "prep s2: " + e.Msg) }
+    }
+    defer s2.Close()
+
+    // Stale s1.Close() must not close s2; s1.Step() must fail; s2.Step() must succeed.
+    s1.Close()
+    match s1.Step() {
+        Ok(_) => { assert(false, "stale stmt must fail") }
+        Err(_) => {}
+    }
+    match s2.Step() {
+        Ok(opt) => {
+            match opt {
+                Some(_) => {}
+                None => { assert(false, "live s2 must still return row") }
+            }
+        }
+        Err(e) => { assert(false, "live s2 must not be closed by stale s1: " + e.Msg) }
+    }
+}
+
+func test_serialize_mid_transaction_and_bind_bounds() {
+    db := open_ok()
+    defer db.Close()
+
+    _ = exec_ok(db, "CREATE TABLE tx (v INTEGER)", empty_params())
+    match db.Begin() {
+        Ok(_) => {}
+        Err(e) => { assert(false, "begin: " + e.Msg) }
+    }
+    _ = exec_ok(db, "INSERT INTO tx VALUES (?)", []Val{Val.Int(9)})
+    match db.Serialize() {
+        Ok(_) => { assert(false, "Serialize mid-transaction must be rejected") }
+        Err(_) => {}
+    }
+    match db.Commit() {
+        Ok(_) => {}
+        Err(e) => { assert(false, "commit: " + e.Msg) }
+    }
+    match db.Serialize() {
+        Ok(snap) => { assert(len(snap) >= 100, "Serialize after commit succeeds") }
+        Err(e) => { assert(false, "Serialize after commit failed: " + e.Msg) }
+    }
+
+    // Parameter index exceeding INT32_MAX must not wrap to slot 1
+    var st Stmt = Stmt{handle: 0, db_handle: 0}
+    match db.Prepare("INSERT INTO tx VALUES (?)") {
+        Ok(s) => { st = s }
+        Err(e) => { assert(false, "prep: " + e.Msg) }
+    }
+    defer st.Close()
+    match st.Bind(4294967297, Val.Int(1)) {
+        Ok(_) => { assert(false, "32-bit wrapped param index must fail") }
+        Err(_) => {}
+    }
+}

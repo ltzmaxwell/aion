@@ -205,8 +205,7 @@ func auditOriginForFile(filePath, targetDir string, imported bool) string {
 	if !imported {
 		return "user"
 	}
-	slashed := filepath.ToSlash(filePath)
-	if strings.Contains(slashed, "/stdlib/") || strings.HasPrefix(slashed, "src/stdlib/") {
+	if _, ok := canonicalStdlibRel(filePath); ok {
 		return "std"
 	}
 	if absF, err1 := filepath.Abs(filePath); err1 == nil {

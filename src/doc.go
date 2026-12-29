@@ -104,10 +104,9 @@ func resolveDocTarget(target string) (files []string, importLabel string, err er
 			return nil, "", fmt.Errorf("cannot resolve standard library package %q", target)
 		}
 		target = dir
-		importLabel = strings.TrimPrefix(filepath.ToSlash(target), "")
-		// Keep clean `std/...` import label
-		if idx := strings.LastIndex(filepath.ToSlash(dir), "/stdlib/"); idx >= 0 {
-			importLabel = "std/" + filepath.ToSlash(dir)[idx+len("/stdlib/"):]
+		importLabel = target
+		if rel, ok := canonicalStdlibRel(dir); ok {
+			importLabel = "std/" + rel
 		}
 	}
 	st, serr := os.Stat(target)
@@ -115,6 +114,14 @@ func resolveDocTarget(target string) (files []string, importLabel string, err er
 		return nil, "", serr
 	}
 	if !st.IsDir() {
+		if importLabel == "" {
+			if rel, ok := canonicalStdlibRel(target); ok {
+				dir := filepath.ToSlash(filepath.Dir(rel))
+				if dir != "." && dir != "" {
+					importLabel = "std/" + dir
+				}
+			}
+		}
 		return []string{target}, importLabel, nil
 	}
 	entries, rerr := os.ReadDir(target)
@@ -136,9 +143,8 @@ func resolveDocTarget(target string) (files []string, importLabel string, err er
 		return nil, "", fmt.Errorf("no non-test .ao files found in %q", target)
 	}
 	if importLabel == "" {
-		sl := filepath.ToSlash(target)
-		if idx := strings.LastIndex(sl, "/stdlib/"); idx >= 0 {
-			importLabel = "std/" + sl[idx+len("/stdlib/"):]
+		if rel, ok := canonicalStdlibRel(target); ok {
+			importLabel = "std/" + rel
 		}
 	}
 	return files, importLabel, nil
@@ -151,7 +157,7 @@ func extractLeadingComment(lines []string, declLine int) string {
 		return ""
 	}
 	end := declLine - 2 // 0-based index of line directly above declLine
-	// Allow skipping up to one attribute line (`@derive(...)`, `@pure`, etc.) directly above declLine.
+	// Skip any stacked attribute lines (`@derive(...)`, `@pure`, etc.) directly above declLine.
 	for end >= 0 && strings.HasPrefix(strings.TrimSpace(lines[end]), "@") {
 		end--
 	}
@@ -346,6 +352,9 @@ func generateDocs(target, format string, showAll bool) (string, error) {
 					ds.Methods = append(ds.Methods, df)
 				} else if de, ok := enumMap[recvBase]; ok {
 					de.Methods = append(de.Methods, df)
+				} else {
+					// Keep orphaned methods (e.g. single-file doc whose receiver type lives in a sibling file).
+					dp.Funcs = append(dp.Funcs, df)
 				}
 				continue
 			}
