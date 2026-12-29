@@ -321,6 +321,11 @@ static int64_t aion_sleep_ms(int64_t ms) {
     return 0;
 }
 
+#ifdef AION_TEST_HOOKS
+extern void aion_test_thread_enter(void);
+extern void aion_test_thread_exit(void);
+#endif
+
 static void* sim_fiber_trampoline(void* raw) {
     int fid = (int)(intptr_t)raw;
     sim_tls_fid = fid;
@@ -354,6 +359,9 @@ static void* sim_fiber_trampoline(void* raw) {
         pthread_cond_signal(&sim_fibers[next].cv);
     }
     pthread_mutex_unlock(&sim_mu);
+#ifdef AION_TEST_HOOKS
+    aion_test_thread_exit();
+#endif
     return NULL;
 }
 
@@ -377,9 +385,15 @@ static int64_t aion_thread_spawn(int64_t (*fn)(void*), void* env, void (*inc)(vo
     sim_fibers[slot].env = env;
     sim_fibers[slot].dec = dec;
     pthread_cond_init(&sim_fibers[slot].cv, NULL);
+#ifdef AION_TEST_HOOKS
+    aion_test_thread_enter();
+#endif
     if (pthread_create(&sim_fibers[slot].tid, NULL, sim_fiber_trampoline, (void*)(intptr_t)slot) != 0) {
         sim_fibers[slot].state = SIM_FREE;
         pthread_mutex_unlock(&sim_mu);
+#ifdef AION_TEST_HOOKS
+        aion_test_thread_exit();
+#endif
         if (env != NULL && dec != NULL) dec(env);
         return 0;
     }
