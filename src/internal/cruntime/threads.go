@@ -125,10 +125,11 @@ static inline int aion_chan_handover(AionChanHeader* h) {
     return 1;
 }
 
+AION_GLOBAL _Thread_local int64_t aion_chan_rr_cursor AION_INIT(0);
+
 static int64_t aion_chan_select_hdrs(int64_t timeout_ms, int64_t n, AionChanHeader** chs) {
     if (n <= 0) return -1;
-    static _Thread_local int64_t rr_cursor = 0;
-    int64_t start = (rr_cursor++) % n;
+    int64_t start = (aion_chan_rr_cursor++) % n;
     if (start < 0) start += n;
 
     // 1. Fast non-blocking fair round-robin probe.
@@ -285,9 +286,9 @@ typedef struct {
     size_t cap;
 } AionHandleTable;
 
-static AionHandleTable aion_ht_mutex  = { PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0 };
-static AionHandleTable aion_ht_chan   = { PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0 };
-static AionHandleTable aion_ht_thread = { PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0 };
+AION_GLOBAL AionHandleTable aion_ht_mutex  AION_INIT({ PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0 });
+AION_GLOBAL AionHandleTable aion_ht_chan   AION_INIT({ PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0 });
+AION_GLOBAL AionHandleTable aion_ht_thread AION_INIT({ PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0 });
 
 static inline int64_t aion_ht_pack(uint64_t tag, uint32_t gen, size_t idx) {
     return (int64_t)((tag << 56) | (((uint64_t)(gen & 0xFFFFFFU)) << 32) | ((uint64_t)(idx + 1) & 0xFFFFFFFFULL));
@@ -543,7 +544,7 @@ typedef struct {
 #ifdef AION_SANDBOX_MODE
 #define AION_THREAD_STACK ((size_t)4 * 1024 * 1024)
 #define AION_SANDBOX_MAX_THREADS 64
-static int64_t aion_threads_unjoined = 0;
+AION_GLOBAL int64_t aion_threads_unjoined AION_INIT(0);
 #else
 #define AION_THREAD_STACK ((size_t)64 * 1024 * 1024)
 #endif
@@ -640,19 +641,19 @@ typedef struct {
     void (*dec)(void*);
 } AionTimerEntry;
 
-static pthread_mutex_t aion_timer_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t aion_timer_cv;
-static pthread_cond_t aion_timer_done_cv = PTHREAD_COND_INITIALIZER;
-static int aion_timer_cv_inited = 0;
-static int aion_timer_started = 0;
-static int aion_timer_stop = 0;
-static int64_t aion_timer_thread_starts_count = 0;
-static int64_t aion_timer_next_id = 1;
-static int64_t aion_timer_in_flight_id = 0;
-static pthread_t aion_timer_tid;
-static AionTimerEntry* aion_timer_heap = NULL;
-static int64_t aion_timer_len = 0;
-static int64_t aion_timer_cap = 0;
+AION_GLOBAL pthread_mutex_t aion_timer_mu AION_INIT(PTHREAD_MUTEX_INITIALIZER);
+AION_GLOBAL pthread_cond_t aion_timer_cv;
+AION_GLOBAL pthread_cond_t aion_timer_done_cv AION_INIT(PTHREAD_COND_INITIALIZER);
+AION_GLOBAL int aion_timer_cv_inited AION_INIT(0);
+AION_GLOBAL int aion_timer_started AION_INIT(0);
+AION_GLOBAL int aion_timer_stop AION_INIT(0);
+AION_GLOBAL int64_t aion_timer_thread_starts_count AION_INIT(0);
+AION_GLOBAL int64_t aion_timer_next_id AION_INIT(1);
+AION_GLOBAL int64_t aion_timer_in_flight_id AION_INIT(0);
+AION_GLOBAL pthread_t aion_timer_tid;
+AION_GLOBAL AionTimerEntry* aion_timer_heap AION_INIT(NULL);
+AION_GLOBAL int64_t aion_timer_len AION_INIT(0);
+AION_GLOBAL int64_t aion_timer_cap AION_INIT(0);
 
 static inline int64_t aion_mono_now_ns(void) {
     struct timespec ts;

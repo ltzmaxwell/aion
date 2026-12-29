@@ -22,7 +22,8 @@ typedef struct { int64_t _token; } AionCapSpawn;
 typedef struct { int64_t _token; } AionCapIO;
 typedef struct { int64_t _token; } AionCapExec;
 
-static uint64_t aion_dir_id_seq = 0;
+AION_GLOBAL uint64_t aion_dir_id_seq AION_INIT(0);
+AION_GLOBAL uint64_t aion_write_atomic_seq AION_INIT(0);
 
 static inline void aion_cap_check_token(int64_t tok, const char* name) {
     if (tok != 1) aion_fail(name);
@@ -285,9 +286,9 @@ typedef struct {
 } AionDirFdSlot;
 
 #define AION_MAX_DIR_FDS 1024
-static AionDirFdSlot aion_dir_fd_tab[AION_MAX_DIR_FDS];
-static pthread_mutex_t aion_dir_fd_mu = PTHREAD_MUTEX_INITIALIZER;
-static int64_t aion_dir_fd_live = 0; // slots in use, so dropping a Dir can skip the scan
+AION_GLOBAL AionDirFdSlot aion_dir_fd_tab[AION_MAX_DIR_FDS];
+AION_GLOBAL pthread_mutex_t aion_dir_fd_mu AION_INIT(PTHREAD_MUTEX_INITIALIZER);
+AION_GLOBAL int64_t aion_dir_fd_live AION_INIT(0); // slots in use, so dropping a Dir can skip the scan
 
 static int64_t aion_dir_fd_alloc(uint64_t dir_id, int os_fd, int32_t writable) {
     pthread_mutex_lock(&aion_dir_fd_mu);
@@ -838,7 +839,6 @@ static int64_t aion_cap_dir_write_atomic(AionCapDir d, AionStr rel, AionSliceU8 
     if (pfd < 0) return -1;
     // A fresh name per call and O_EXCL: concurrent calls never share a temp file
     // and an existing file is never truncated.
-    static uint64_t aion_write_atomic_seq = 0;
     char tmp_leaf[1100];
     int fd = -1;
     for (int attempt = 0; attempt < 16 && fd < 0; attempt++) {

@@ -148,7 +148,7 @@ static void aion_gpu_need(const char* op, const char* what, int64_t have, int64_
     }
 }
 
-static int aion_gpu_det_mode = 0;
+AION_GLOBAL int aion_gpu_det_mode AION_INIT(0);
 
 static inline int aion_gpu_is_deterministic(void) {
     if (aion_gpu_det_mode) return 1;

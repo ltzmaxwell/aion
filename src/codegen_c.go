@@ -90,6 +90,7 @@ type cgen struct {
 	rules          *rulePlan
 	fnRules        *fnRules        // plan of the function being emitted; nil where no rule is checked
 	cover          *coverCollector // Track 8a statement-line coverage instrumentation
+	multiTU        bool            // Track 4A-lite: external linkage for Aion functions across .o TUs
 	deepRule       map[string]bool // memo of holdsRule
 	lent           []string        // checks to run after the C call being emitted
 	arounds        *[]around       // when set, collects the structs a `mut` place goes through
@@ -154,11 +155,6 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 	if name := unjudgedNopanic(f); name != "" {
 		return fmt.Errorf("%q is `nopanic`, but the prover has not looked at it", name)
 	}
-	prelude, body, err := genCSplit(f)
-	if err != nil {
-		return err
-	}
-	src := prelude + body
 	cc, err := findCCompiler()
 	if err != nil {
 		return err
@@ -189,6 +185,34 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 	if runtime.GOOS != "darwin" {
 		linkFlags = append(linkFlags, "-lm", "-lpthread")
 	}
+
+	// Resolve persistent cache root (used for build cache, runtime PCH, and dev separate .o cache).
+	hintPath := ""
+	if f != nil {
+		hintPath = f.Path
+	}
+	storeRoot := ""
+	if !cfg.NoCache && !cfg.DebugInfo && !cfg.RCStats && (f == nil || f.Sandbox == nil) {
+		storeRoot = resolveCacheRoot(hintPath)
+	}
+
+	// Track 4A-lite: Dev separate .o compilation (runtime_<profile>.o + cached per-std .o + user .o).
+	// Release builds (--release), --viper-opt, --sim, sandboxed builds, Metal, and -g remain single-file.
+	if canSeparateBuild(f, cc, storeRoot) {
+		used, _, sepErr := buildNativeSeparate(ctx, f, outBin, cSources, cc, flags, linkFlags, storeRoot)
+		if sepErr != nil {
+			return sepErr
+		}
+		if used {
+			return nil
+		}
+	}
+
+	prelude, body, err := genCSplit(f)
+	if err != nil {
+		return err
+	}
+	src := prelude + body
 	useMetal := runtime.GOOS == "darwin" && cfg.TargetMetal
 	if runtime.GOOS == "darwin" && (strings.Contains(body, "aion_cap_gpu_") || useMetal) {
 		flags = append(flags, "-DAION_USE_ACCELERATE=1")
@@ -197,16 +221,6 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 	if useMetal {
 		flags = append(flags, "-DAION_USE_METAL=1")
 		linkFlags = append(linkFlags, "-framework", "Metal", "-framework", "Foundation")
-	}
-
-	// Resolve persistent cache root (used for both build cache and runtime PCH).
-	hintPath := ""
-	if f != nil {
-		hintPath = f.Path
-	}
-	storeRoot := ""
-	if !cfg.NoCache && !cfg.DebugInfo && !cfg.RCStats && (f == nil || f.Sandbox == nil) {
-		storeRoot = resolveCacheRoot(hintPath)
 	}
 
 	// Content-addressed native build cache under `AION_CACHE_DIR` or `<UserCacheDir>/aion/build`,
