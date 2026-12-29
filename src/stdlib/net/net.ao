@@ -95,6 +95,13 @@ func Dial(n Net, host str, port i64) Result[Ref[Conn], errors.Error] {
     return Result[Ref[Conn], errors.Error].Ok(new(Conn{net_cap: n, fd: fd, closed: false}))
 }
 
+func WrapFd(n Net, fd i64) Result[Ref[Conn], errors.Error] {
+    if fd < 0 {
+        return Result[Ref[Conn], errors.Error].Err(errors.Invalid("invalid socket handle"))
+    }
+    return Result[Ref[Conn], errors.Error].Ok(new(Conn{net_cap: n, fd: fd, closed: false}))
+}
+
 func (c mut Conn) Read(max_bytes i64) io.ReadResult {
     if c.closed || c.fd < 0 {
         return io.ReadResult{Data: make([]u8, 0), Err: errors.Closed()}
