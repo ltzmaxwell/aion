@@ -1181,8 +1181,11 @@ func main() {
 		}
 		var csrc string
 		var err error
+		_, hasMainFn := funcMapHasMain(f)
 		if freestandingFlag {
 			csrc, err = genCFreestanding(f, noMainFlag)
+		} else if len(cExportsInFile(f)) > 0 && !hasMainFn {
+			err = fmt.Errorf("file defines export \"C\" functions without `func main`; use `aionc build --buildmode=c-archive|c-shared` to emit C ABI wrappers and header")
 		} else {
 			csrc, err = genC(f)
 			if err == nil && noMainFlag {

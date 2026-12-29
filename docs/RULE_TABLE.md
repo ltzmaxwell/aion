@@ -584,6 +584,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | c-export-forbids-capability | yes | - | - | - | - | - | - |
 | c-export-forbids-secret | yes | - | - | - | - | - | - |
+| c-export-forbids-secret-field | yes | - | - | - | - | - | - |
+| c-export-forbids-generic-struct | yes | - | - | - | - | - | - |
 | c-export-forbids-ref | yes | - | - | - | - | - | - |
 | c-export-forbids-weak | yes | - | - | - | - | - | - |
 | c-export-forbids-chan | yes | - | - | - | - | - | - |

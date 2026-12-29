@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,11 +40,50 @@ type Range struct {
     weights [4]i32
 } invariant (r) r.lo <= r.hi
 
+type DivPair struct {
+    n i64
+    d i64
+} invariant (p) p.n % p.d == 0
+
 export "C" func alpha_add(a i64, b i64) i64
     requires a >= 0 && b >= 0 && a + b <= 1000
     ensures result == a + b
 {
     return a + b
+}
+
+export "C" func alpha_u64_pre(x u64) u64
+    requires x - 1 < 10
+{
+    return x
+}
+
+export "C" func alpha_div_pre(a i64, b i64) i64
+    requires b != 0 && a / b >= 0
+{
+    return a
+}
+
+export "C" func alpha_head_pos(xs []i64) i64
+    requires xs[0] > 0
+{
+    return len(xs)
+}
+
+export "C" func alpha_shift_pre(x i64, s i64) i64
+    requires (x << s) > 0
+{
+    return x
+}
+
+export "C" may_abort func alpha_preserves_pos(x i64) i64
+    preserves x > 0
+{
+    return x
+}
+
+export "C" func alpha_check_divpair(p DivPair) i64 {
+    return p.n
 }
 
 export "C" func alpha_sum_slice(xs []i64) i64
@@ -124,30 +164,55 @@ export "C" func beta_echo_bytes(bs []u8) []u8
 		t.Fatalf("build libbeta.a failed (code=%d):\n%s", code, errOut)
 	}
 
-	// Verify headers exist and document nopanic / may_abort honestly.
+	// Verify headers exist and document nopanic / may_abort / exit(1) honestly.
 	alphaHBytes, err := os.ReadFile(filepath.Join(dir, "libalpha.h"))
 	if err != nil {
 		t.Fatalf("missing libalpha.h: %v", err)
 	}
 	alphaH := string(alphaHBytes)
-	if !strings.Contains(alphaH, "nopanic: proven") || !strings.Contains(alphaH, "may_abort:") {
-		t.Fatalf("libalpha.h missing nopanic/may_abort docs:\n%s", alphaH)
+	if !strings.Contains(alphaH, "nopanic: proven") || !strings.Contains(alphaH, "may_abort:") || !strings.Contains(alphaH, "exit(1)") {
+		t.Fatalf("libalpha.h missing honest nopanic/may_abort/exit(1) docs:\n%s", alphaH)
 	}
 	if !strings.Contains(alphaH, "alpha_bytes_free") || !strings.Contains(alphaH, "alpha_shutdown") {
 		t.Fatalf("libalpha.h missing library-prefixed helpers:\n%s", alphaH)
 	}
 
-	// Verify nm symbol hygiene: zero global Aion runtime symbols leaked from static archives.
+	// Exact nm symbol allowlist check: EVERY defined external symbol in libalpha.a must be in the allowlist!
 	if nmPath, err := exec.LookPath("nm"); err == nil {
+		allowed := map[string]bool{
+			"alpha_add": true, "alpha_u64_pre": true, "alpha_div_pre": true,
+			"alpha_head_pos": true, "alpha_shift_pre": true, "alpha_preserves_pos": true,
+			"alpha_check_divpair": true, "alpha_sum_slice": true, "alpha_norm_range": true,
+			"alpha_greet": true, "alpha_may_abort": true, "alpha_bytes_free": true, "alpha_shutdown": true,
+		}
 		nmOut, nmErr := exec.Command(nmPath, "-g", "--defined-only", alphaArc).CombinedOutput()
 		if nmErr != nil {
-			// macOS nm uses -g -U instead of --defined-only
 			nmOut, nmErr = exec.Command(nmPath, "-g", "-U", alphaArc).CombinedOutput()
 		}
 		if nmErr == nil {
+			found := map[string]bool{}
 			for _, line := range strings.Split(string(nmOut), "\n") {
-				if strings.Contains(line, "aion_live_allocs") || strings.Contains(line, "aion_fn_") || strings.Contains(line, "aion_str_alloc") {
-					t.Fatalf("unexpected leaked global runtime symbol in libalpha.a: %s", line)
+				fields := strings.Fields(line)
+				if len(fields) < 3 {
+					continue
+				}
+				symType, sym := fields[1], fields[2]
+				// Ignore non-exported/debug/sanitizer-instrumentation symbols (e.g. __asan_*, ___asan_*, .L*).
+				if symType != "T" && symType != "D" && symType != "B" && symType != "C" && symType != "S" {
+					continue
+				}
+				norm := strings.TrimPrefix(sym, "_")
+				if strings.Contains(norm, "asan") || strings.Contains(norm, "ubsan") || strings.HasPrefix(norm, "sancov.") || strings.HasPrefix(norm, "llvm.") {
+					continue
+				}
+				if !allowed[norm] {
+					t.Fatalf("unexpected global symbol %q (%s) leaked from libalpha.a (line: %s)", sym, symType, line)
+				}
+				found[norm] = true
+			}
+			for want := range allowed {
+				if !found[want] {
+					t.Fatalf("expected exported symbol %q missing from libalpha.a", want)
 				}
 			}
 		}
@@ -188,22 +253,53 @@ static void* worker_fn(void* arg) {
 int main(void) {
     // 1. Happy path: primitives & requires
     int64_t res = 0;
+    uint64_t ures = 0;
     assert(alpha_add(40, 2, &res) == alpha_OK && res == 42);
     assert(beta_mul(-7, 6, &res) == beta_OK && res == -42);
     assert(alpha_may_abort(21, 3, &res) == alpha_OK && res == 7);
+    assert(alpha_u64_pre(5, &ures) == alpha_OK && ures == 5);
+    assert(alpha_div_pre(10, 2, &res) == alpha_OK && res == 10);
+    assert(alpha_shift_pre(1, 3, &res) == alpha_OK && res == 1);
+    assert(alpha_preserves_pos(7, &res) == alpha_OK && res == 7);
 
-    // 2. Hostile ingress: NULL out_result, requires failure, overflow probe in requires!
+    // 2. Hostile ingress (CP9 Blockers 1-4): NONE may abort/exit(1)!
     assert(alpha_add(1, 2, NULL) == alpha_ERR_NULL_ARG);
     assert(alpha_add(-1, 5, &res) == alpha_ERR_REQUIRES);
     assert(alpha_add(500, 501, &res) == alpha_ERR_REQUIRES);
     assert(alpha_add(INT64_MAX, 1, &res) == alpha_ERR_REQUIRES);
+    // Blocker 1: u64 underflow in requires (0 - 1 < 10) & INT64_MIN / -1
+    assert(alpha_u64_pre(0, &ures) == alpha_ERR_REQUIRES);
+    assert(alpha_div_pre(INT64_MIN, -1, &res) == alpha_ERR_REQUIRES);
+    // Blocker 2: empty slice indexing & out-of-range shift in requires
+    alpha_SliceView_i64 sv_empty = { NULL, 0 };
+    assert(alpha_head_pos(sv_empty, &res) == alpha_ERR_REQUIRES);
+    assert(alpha_shift_pre(1, 99, &res) == alpha_ERR_REQUIRES);
+    assert(alpha_shift_pre(1, -1, &res) == alpha_ERR_REQUIRES);
+    // preserves check on ingress
+    assert(alpha_preserves_pos(0, &res) == alpha_ERR_REQUIRES);
+    // Blocker 3: struct invariant with div-by-zero (p.n % p.d == 0 with d = 0)
+    alpha_DivPair dp_ok = { 12, 4 };
+    assert(alpha_check_divpair(dp_ok, &res) == alpha_OK && res == 12);
+    alpha_DivPair dp_zero = { 12, 0 };
+    assert(alpha_check_divpair(dp_zero, &res) == alpha_ERR_INVARIANT);
+    alpha_DivPair dp_bad = { 13, 4 };
+    assert(alpha_check_divpair(dp_bad, &res) == alpha_ERR_INVARIANT);
+
+    // Blocker 4: huge lengths checked BEFORE copy (never OOM-aborts host!)
+    int64_t dummy = 1;
+    alpha_SliceView_i64 sv_huge_req = { &dummy, ((int64_t)1 << 58) };
+    assert(alpha_sum_slice(sv_huge_req, &res) == alpha_ERR_REQUIRES);
+    alpha_SliceView_i64 sv_huge_overflow = { &dummy, ((int64_t)1 << 61) };
+    assert(alpha_sum_slice(sv_huge_overflow, &res) == alpha_ERR_BAD_LEN);
+    const uint8_t ch = 'x';
+    alpha_StrView str_huge_req = { &ch, ((int64_t)1 << 60) };
+    alpha_Bytes gout = { NULL, 0 };
+    assert(alpha_greet(str_huge_req, &gout) == alpha_ERR_REQUIRES);
 
     // 3. SliceView ingress: happy, empty NULL+0, hostile NULL+len>0, hostile negative len
     int64_t nums[3] = { 10, 20, 30 };
     alpha_SliceView_i64 sv_ok = { nums, 3 };
     assert(alpha_sum_slice(sv_ok, &res) == alpha_OK && res == 60);
-
-    alpha_SliceView_i64 sv_empty = { NULL, 0 };
     assert(alpha_sum_slice(sv_empty, &res) == alpha_OK && res == 0);
 
     alpha_SliceView_i64 sv_null = { NULL, 4 };
@@ -227,14 +323,12 @@ int main(void) {
     assert(r_out.lo == 3 && r_out.hi == 9 && r_out.active == 0 && r_out.kind == alpha_Kind_Low);
     assert(r_out.weights[0] == 1 && r_out.weights[3] == 4);
 
-    // Verify padding bytes in r_out were zeroed by comparing against a zero-initialized reference.
     alpha_Range r_ref;
     memset(&r_ref, 0, sizeof(r_ref));
     r_ref.lo = 3; r_ref.hi = 9; r_ref.active = 0; r_ref.kind = alpha_Kind_Low;
     r_ref.weights[0] = 1; r_ref.weights[1] = 2; r_ref.weights[2] = 3; r_ref.weights[3] = 4;
     assert(memcmp(&r_out, &r_ref, sizeof(alpha_Range)) == 0);
 
-    // Hostile struct ingress: invariant failure, bad bool, bad enum
     alpha_Range r_bad_inv = r_in;
     r_bad_inv.lo = 10; r_bad_inv.hi = 2;
     assert(alpha_norm_range(r_bad_inv, &r_out) == alpha_ERR_INVARIANT);
@@ -260,7 +354,7 @@ int main(void) {
     assert(bout.len == 0 && bout.ptr == NULL);
     beta_bytes_free(bout.ptr, bout.len);
 
-    // 6. Concurrent foreign OS threads calling into BOTH archives simultaneously (ForceAtomicRC + stack guard)
+    // 6. Concurrent foreign OS threads calling into BOTH archives simultaneously
     pthread_t th[4];
     int64_t ids[4] = { 1, 2, 3, 4 };
     for (int i = 0; i < 4; i++) {
@@ -270,7 +364,10 @@ int main(void) {
         assert(pthread_join(th[i], NULL) == 0);
     }
 
+    // 7. Idempotent shutdown (double-call safe)
     alpha_shutdown();
+    alpha_shutdown();
+    beta_shutdown();
     beta_shutdown();
     printf("DUAL_ARCHIVE_OK\n");
     return 0;
@@ -350,6 +447,28 @@ export "C" may_abort func py_tag(s str) str
 	}
 	if _, err := os.Stat(filepath.Join(dir, "libpydemo.h")); err != nil {
 		t.Fatalf("missing generated header libpydemo.h: %v", err)
+	}
+
+	// Verify `aionc audit --json` reports exported C functions and may_abort honestly.
+	auditOut, auditErr, auditCode := runAionc(t, dir, "audit", "--json", aoPath)
+	if auditCode != 0 {
+		t.Fatalf("audit --json failed (code=%d): %s", auditCode, auditErr)
+	}
+	var rep AuditReport
+	if err := json.Unmarshal([]byte(auditOut), &rep); err != nil {
+		t.Fatalf("invalid audit JSON: %v\n%s", err, auditOut)
+	}
+	if len(rep.Exports) != 3 {
+		t.Fatalf("expected 3 audit export entries, got %+v", rep.Exports)
+	}
+	foundMayAbort := false
+	for _, ex := range rep.Exports {
+		if ex.Name == "py_tag" && ex.MayAbort && ex.ABI == "C" {
+			foundMayAbort = true
+		}
+	}
+	if !foundMayAbort {
+		t.Fatalf("audit report missing may_abort export py_tag: %+v", rep.Exports)
 	}
 
 	pyScript := `
@@ -433,6 +552,26 @@ func TestCABINegativeCompileRefusals(t *testing.T) {
 			wantCode: "E215_C_EXPORT_TYPE",
 		},
 		{
+			name:     "secret_struct_field",
+			src:      "package p\ntype Cred struct { @secret token i64 }\nexport \"C\" func bad(c Cred) i64 { return 0 }\n",
+			wantCode: "E215_C_EXPORT_TYPE",
+		},
+		{
+			name:     "generic_struct_param",
+			src:      "package p\ntype Pair[T] struct { a T  b T }\nexport \"C\" func bad(x Pair[i64]) i64 { return x.a }\n",
+			wantCode: "E215_C_EXPORT_TYPE",
+		},
+		{
+			name:     "reserved_libc_export_name",
+			src:      "package p\nexport \"C\" func malloc(x i64) i64 { return x }\n",
+			wantCode: "E215_C_EXPORT_TYPE",
+		},
+		{
+			name:     "reserved_generated_type_name",
+			src:      "package p\ntype Status struct { code i64 }\nexport \"C\" func bad(s Status) i64 { return s.code }\n",
+			wantCode: "E215_C_EXPORT_TYPE",
+		},
+		{
 			name:     "ref_param",
 			src:      "package p\ntype Box struct { x i64 }\nexport \"C\" func bad(b Ref[Box]) i64 { return 0 }\n",
 			wantCode: "E215_C_EXPORT_TYPE",
@@ -477,6 +616,16 @@ func TestCABINegativeCompileRefusals(t *testing.T) {
 			src:      "package p\nghost func ok_val(x i64) bool { return x >= 0 }\nexport \"C\" func bad(x i64) i64\n    requires ok_val(x)\n{ return x }\n",
 			wantCode: "E216_C_EXPORT_CONTRACT",
 		},
+		{
+			name:     "non_executable_preserves",
+			src:      "package p\nghost func ok_val(x i64) bool { return x >= 0 }\nexport \"C\" func bad(x i64) i64\n    preserves ok_val(x)\n{ return x }\n",
+			wantCode: "E216_C_EXPORT_CONTRACT",
+		},
+		{
+			name:     "user_call_in_requires",
+			src:      "package p\nfunc helper(x i64) bool { return x > 0 }\nexport \"C\" func bad(x i64) i64\n    requires helper(x)\n{ return x }\n",
+			wantCode: "E216_C_EXPORT_CONTRACT",
+		},
 	}
 
 	for _, tc := range cases {
@@ -496,7 +645,6 @@ func TestCABINegativeCompileRefusals(t *testing.T) {
 		})
 	}
 
-	// Non-C backend (emit-gno) must explicitly refuse export "C".
 	t.Run("emit_gno_refuses_export_c", func(t *testing.T) {
 		dir := t.TempDir()
 		p := filepath.Join(dir, "ok.ao")
@@ -510,7 +658,36 @@ func TestCABINegativeCompileRefusals(t *testing.T) {
 		}
 	})
 
-	// Building --buildmode=c-archive with zero exports must fail cleanly with E217_C_EXPORT_NONE.
+	t.Run("emit_c_freestanding_refuses_export_c", func(t *testing.T) {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "ok.ao")
+		src := "package p\nexport \"C\" func add(a i64, b i64) i64 requires a >= 0 && b >= 0 && a + b <= 100 { return a + b }\nfunc main() i64 { return 0 }\n"
+		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, errOut, code := runAionc(t, dir, "emit-c", "--freestanding", p)
+		if code == 0 || !strings.Contains(errOut, "export") {
+			t.Fatalf("expected emit-c --freestanding to refuse export \"C\", got code=%d err=%s", code, errOut)
+		}
+	})
+
+	t.Run("c_archive_refuses_c_src", func(t *testing.T) {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "ok.ao")
+		extra := filepath.Join(dir, "extra.c")
+		src := "package p\nexport \"C\" func add(a i64, b i64) i64 requires a >= 0 && b >= 0 && a + b <= 100 { return a + b }\n"
+		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(extra, []byte("int helper(void) { return 1; }\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, errOut, code := runAionc(t, dir, "build", "--buildmode=c-archive", "--c-src", extra, "-o", filepath.Join(dir, "libx.a"), p)
+		if code == 0 || !strings.Contains(errOut, "--c-src") {
+			t.Fatalf("expected c-archive to refuse --c-src, got code=%d err=%s", code, errOut)
+		}
+	})
+
 	t.Run("buildmode_without_exports", func(t *testing.T) {
 		dir := t.TempDir()
 		p := filepath.Join(dir, "noexp.ao")

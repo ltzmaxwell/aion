@@ -130,6 +130,7 @@ type EnumVariant struct {
 type EnumDecl struct {
 	Name            string
 	TypeParams      []string
+	FromGeneric     bool // true for monomorphized instantiations of generic enums
 	TypeParamBounds []TypeParamBound
 	Variants        []EnumVariant
 	Derives        []string
@@ -163,6 +164,7 @@ type StructInvariant struct {
 type StructDecl struct {
 	Name            string
 	TypeParams      []string
+	FromGeneric     bool // true for monomorphized instantiations of generic structs
 	TypeParamBounds []TypeParamBound
 	Fields          []StructField
 	Invariants     []StructInvariant

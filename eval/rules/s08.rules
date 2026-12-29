@@ -8,6 +8,18 @@ export "C" func bad(@secret k i64) i64 { return 0 }
 func main() i64 { return 0 }
 > refused E215_C_EXPORT_TYPE "@secret"
 
+== c-export-forbids-secret-field
+type Cred struct { @secret token i64 }
+export "C" func bad(c Cred) i64 { return 0 }
+func main() i64 { return 0 }
+> refused E215_C_EXPORT_TYPE "@secret"
+
+== c-export-forbids-generic-struct
+type Pair[T] struct { a T  b T }
+export "C" func bad(x Pair[i64]) i64 { return x.a }
+func main() i64 { return 0 }
+> refused E215_C_EXPORT_TYPE "generic struct"
+
 == c-export-forbids-ref
 type Box struct { x i64 }
 export "C" func bad(b Ref[Box]) i64 { return 0 }

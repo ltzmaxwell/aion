@@ -20,6 +20,7 @@ import (
 // linker symbol collisions when a C11 host links multiple independent Aion `.a` archives.
 
 var cABIReservedNames = map[string]bool{
+	// C11 keywords
 	"main": true, "auto": true, "break": true, "case": true, "char": true, "const": true,
 	"continue": true, "default": true, "do": true, "double": true, "else": true, "enum": true,
 	"extern": true, "float": true, "for": true, "goto": true, "if": true, "inline": true,
@@ -27,6 +28,23 @@ var cABIReservedNames = map[string]bool{
 	"signed": true, "sizeof": true, "static": true, "struct": true, "switch": true, "typedef": true,
 	"union": true, "unsigned": true, "void": true, "volatile": true, "while": true,
 	"_Bool": true, "_Complex": true, "_Imaginary": true, "_Static_assert": true,
+	// Standard C11 / POSIX libc symbols that must never be shadowed by an exported function
+	"malloc": true, "calloc": true, "realloc": true, "free": true, "exit": true, "_Exit": true,
+	"abort": true, "atexit": true, "printf": true, "fprintf": true, "sprintf": true, "snprintf": true,
+	"puts": true, "fwrite": true, "fread": true, "fopen": true, "fclose": true, "fflush": true,
+	"memcpy": true, "memmove": true, "memset": true, "memcmp": true, "strlen": true, "strcmp": true,
+	"strncmp": true, "strcpy": true, "strncpy": true, "read": true, "write": true, "open": true,
+	"close": true, "mmap": true, "munmap": true, "dlopen": true, "dlclose": true, "dlsym": true,
+	"dladdr": true, "pthread_create": true, "pthread_join": true, "pthread_self": true,
+	"signal": true, "raise": true, "getenv": true, "system": true, "fork": true, "execve": true,
+}
+
+var cABIReservedTypeNames = map[string]bool{
+	"Status": true, "Bytes": true, "StrView": true,
+}
+
+func isCABIReservedTypeName(name string) bool {
+	return cABIReservedTypeNames[name] || strings.HasPrefix(name, "SliceView_")
 }
 
 func isCABIPrim(name string) bool {
@@ -129,8 +147,31 @@ func (c *Checker) errAt(sp Span, code, msg string) *Diagnostic {
 	return &Diagnostic{ErrorCode: code, File: c.file, Span: sp, Message: msg}
 }
 
+// checkCExportSafeContractExpr ensures an ingress-checked `requires`, `preserves`, or
+// POD struct `invariant` expression is executable and does not invoke arbitrary functions
+// or operations that could trap outside the non-trapping C ingress evaluator.
+func (c *Checker) checkCExportSafeContractExpr(owner string, kind string, e Expr, sp Span) *Diagnostic {
+	if isSpecOnlyExpr(e) || exprHasGhostRef(e, c.funcs, nil) {
+		return c.errAt(sp, "E216_C_EXPORT_CONTRACT", fmt.Sprintf("export \"C\" %s has a non-executable `%s` clause that cannot be checked on C ingress", owner, kind))
+	}
+	var bad *Diagnostic
+	visitExpr(e, func(sub Expr) {
+		if bad != nil {
+			return
+		}
+		if ce, ok := sub.(*CallExpr); ok {
+			switch ce.Callee {
+			case "len", "str_byte":
+				return
+			}
+			bad = c.errAt(ce.Span, "E216_C_EXPORT_CONTRACT", fmt.Sprintf("export \"C\" %s `%s` cannot call %q on C ingress (only side-effect-free expressions, len, and str_byte are permitted)", owner, kind, ce.Callee))
+		}
+	}, nil)
+	return bad
+}
+
 // checkCExports validates every `export "C"` function in f during type checking,
-// enforcing fail-closed C ABI type boundaries, executable `requires`/struct `invariant`s,
+// enforcing fail-closed C ABI type boundaries, executable `requires`/`preserves`/struct `invariant`s,
 // and default `nopanic` proof requirements (unless `may_abort` is opted in).
 func (c *Checker) checkCExports(f *File) *Diagnostic {
 	seenNames := map[string]bool{}
@@ -149,7 +190,7 @@ func (c *Checker) checkCExports(f *File) *Diagnostic {
 			return c.errAt(fn.NameSpan, "E215_C_EXPORT_TYPE", fmt.Sprintf("unsupported export ABI %q (only \"C\" is supported)", fn.ExportABI))
 		}
 		if cABIReservedNames[fn.Name] {
-			return c.errAt(fn.NameSpan, "E215_C_EXPORT_TYPE", fmt.Sprintf("export \"C\" function name %q conflicts with a reserved C identifier", fn.Name))
+			return c.errAt(fn.NameSpan, "E215_C_EXPORT_TYPE", fmt.Sprintf("export \"C\" function name %q conflicts with a reserved C/libc identifier", fn.Name))
 		}
 		if seenNames[fn.Name] {
 			return c.errAt(fn.NameSpan, "E215_C_EXPORT_TYPE", fmt.Sprintf("duplicate export \"C\" symbol %q", fn.Name))
@@ -187,9 +228,9 @@ func (c *Checker) checkCExports(f *File) *Diagnostic {
 			}
 		}
 		for _, ct := range fn.Contracts {
-			if ct.Kind == "requires" {
-				if isSpecOnlyExpr(ct.Expr) || exprHasGhostRef(ct.Expr, c.funcs, nil) {
-					return c.errAt(ct.Span, "E216_C_EXPORT_CONTRACT", fmt.Sprintf("export \"C\" function %q has a non-executable `requires` clause that cannot be checked on C ingress", fn.Name))
+			if ct.Kind == "requires" || ct.Kind == "preserves" {
+				if d := c.checkCExportSafeContractExpr(fmt.Sprintf("function %q", fn.Name), ct.Kind, ct.Expr, ct.Span); d != nil {
+					return d
 				}
 			}
 		}
@@ -263,8 +304,11 @@ func (c *Checker) checkCExportReturnType(fn *FnDecl, t TypeRef, sp Span) *Diagno
 }
 
 func (c *Checker) checkCExportEnum(fn *FnDecl, ed *EnumDecl, sp Span) *Diagnostic {
-	if len(ed.TypeParams) > 0 {
+	if len(ed.TypeParams) > 0 || ed.FromGeneric {
 		return c.errAt(sp, "E215_C_EXPORT_TYPE", fmt.Sprintf("export \"C\" function %q cannot use generic enum %q", fn.Name, ed.Name))
+	}
+	if isCABIReservedTypeName(ed.Name) {
+		return c.errAt(sp, "E215_C_EXPORT_TYPE", fmt.Sprintf("export \"C\" enum name %q conflicts with a generated C ABI type name", ed.Name))
 	}
 	if len(ed.Variants) == 0 {
 		return c.errAt(sp, "E215_C_EXPORT_TYPE", fmt.Sprintf("export \"C\" function %q cannot use empty enum %q", fn.Name, ed.Name))
@@ -278,8 +322,11 @@ func (c *Checker) checkCExportEnum(fn *FnDecl, ed *EnumDecl, sp Span) *Diagnosti
 }
 
 func (c *Checker) checkCExportPODStruct(fn *FnDecl, sd *StructDecl, sp Span, visiting map[string]bool) *Diagnostic {
-	if len(sd.TypeParams) > 0 {
+	if len(sd.TypeParams) > 0 || sd.FromGeneric {
 		return c.errAt(sp, "E215_C_EXPORT_TYPE", fmt.Sprintf("export \"C\" function %q cannot use generic struct %q", fn.Name, sd.Name))
+	}
+	if isCABIReservedTypeName(sd.Name) {
+		return c.errAt(sp, "E215_C_EXPORT_TYPE", fmt.Sprintf("export \"C\" struct name %q conflicts with a generated C ABI type name", sd.Name))
 	}
 	if visiting[sd.Name] {
 		return c.errAt(sp, "E215_C_EXPORT_TYPE", fmt.Sprintf("export \"C\" function %q cannot use recursive struct %q", fn.Name, sd.Name))
@@ -287,11 +334,14 @@ func (c *Checker) checkCExportPODStruct(fn *FnDecl, sd *StructDecl, sp Span, vis
 	visiting[sd.Name] = true
 	defer delete(visiting, sd.Name)
 	for _, inv := range sd.Invariants {
-		if isSpecOnlyExpr(inv.Expr) || exprHasGhostRef(inv.Expr, c.funcs, nil) {
-			return c.errAt(inv.Span, "E216_C_EXPORT_CONTRACT", fmt.Sprintf("export \"C\" struct %q has a non-executable `invariant` that cannot be checked on C ingress", sd.Name))
+		if d := c.checkCExportSafeContractExpr(fmt.Sprintf("struct %q", sd.Name), "invariant", inv.Expr, inv.Span); d != nil {
+			return d
 		}
 	}
 	for _, fld := range sd.Fields {
+		if fld.Secret {
+			return c.errAt(sp, "E215_C_EXPORT_TYPE", fmt.Sprintf("export \"C\" struct %q field %q cannot be @secret across the C ABI boundary", sd.Name, fld.Name))
+		}
 		if cABIReservedNames[fld.Name] {
 			return c.errAt(sp, "E215_C_EXPORT_TYPE", fmt.Sprintf("export \"C\" struct %q field %q conflicts with a reserved C identifier", sd.Name, fld.Name))
 		}
@@ -328,7 +378,62 @@ func (c *Checker) checkCExportPODStruct(fn *FnDecl, sd *StructDecl, sp Span, vis
 	return nil
 }
 
-// cExportTypes collects all enums, POD structs (in dependency order), slice view
+// isPreCopySafeClause reports whether contract expression e only touches scalar/enum
+// parameters and `len(viewParam)` (never dereferencing view data or struct fields),
+// so it can be evaluated BEFORE allocating/copying any str/SliceView buffer.
+func isPreCopySafeClause(fn *FnDecl, e Expr) bool {
+	viewParams := map[string]bool{}
+	structParams := map[string]bool{}
+	for _, p := range fn.Params {
+		if p.Type.Name == "str" || p.Type.Name == "Slice" {
+			viewParams[p.Name] = true
+		} else if !isCABIPrim(p.Type.Name) {
+			structParams[p.Name] = true
+		}
+	}
+	if len(viewParams) == 0 {
+		return false
+	}
+	safe := true
+	var walk func(ex Expr)
+	walk = func(ex Expr) {
+		if !safe || ex == nil {
+			return
+		}
+		switch x := ex.(type) {
+		case *CallExpr:
+			if x.Callee == "len" && len(x.Args) == 1 {
+				if id, ok := x.Args[0].Expr.(*IdentExpr); ok && viewParams[id.Name] {
+					return
+				}
+			}
+			for _, a := range x.Args {
+				walk(a.Expr)
+			}
+		case *IdentExpr:
+			if viewParams[x.Name] || structParams[x.Name] {
+				safe = false
+			}
+		case *UnaryExpr:
+			walk(x.X)
+		case *BinaryExpr:
+			walk(x.Left)
+			walk(x.Right)
+		case *FieldExpr:
+			safe = false
+		case *IndexExpr:
+			safe = false
+		case *IntLitExpr, *FloatLitExpr, *BoolLitExpr, *StrLitExpr:
+			return
+		default:
+			safe = false
+		}
+	}
+	walk(e)
+	return safe
+}
+
+// cExportPlan collects all enums, POD structs (in dependency order), slice view
 // element types, and str usage referenced by `export "C"` signatures.
 type cExportPlan struct {
 	prefix     string
@@ -506,14 +611,15 @@ func (p *cExportPlan) emitHeader(apiMacro string) string {
 	}
 	fmt.Fprintf(&h, "/* Frees owned byte buffers returned in %s_Bytes by this library only. */\n", p.prefix)
 	fmt.Fprintf(&h, "%svoid %s_bytes_free(uint8_t* ptr, int64_t len);\n", apiSp, p.prefix)
-	fmt.Fprintf(&h, "/* Stops background runtime helpers (e.g. timers) owned by this library. */\n")
+	fmt.Fprintf(&h, "/* Idempotent one-time teardown of background runtime helpers (e.g. timers).\n")
+	fmt.Fprintf(&h, " * Call once after all in-flight calls complete; timers scheduled afterwards are dropped. */\n")
 	fmt.Fprintf(&h, "%svoid %s_shutdown(void);\n\n", apiSp, p.prefix)
 
 	for _, fn := range p.exports {
 		if fn.ExportMayAbort {
-			fmt.Fprintf(&h, "/* may_abort: panics inside Aion body abort the process; ingress checks still return error status. */\n")
+			fmt.Fprintf(&h, "/* may_abort: panics inside Aion body terminate the process via aion_fail/exit(1); ingress checks return error status. */\n")
 		} else {
-			fmt.Fprintf(&h, "/* nopanic: proven (caveats: host OOM or host stack overflow may still abort). */\n")
+			fmt.Fprintf(&h, "/* nopanic: proven (caveats: host OOM inside body or host stack overflow terminates the process via aion_fail/exit(1)). */\n")
 		}
 		fmt.Fprintf(&h, "%s;\n", p.cFnSig(fn, apiMacro))
 	}
@@ -523,7 +629,136 @@ func (p *cExportPlan) emitHeader(apiMacro string) string {
 	return h.String()
 }
 
-func (g *cgen) emitCExportPreFn(out *bytes.Buffer, fn *FnDecl) {
+const cABISafeRuntimeHelpers = `
+#define AION_DEFINE_CABI_SINT(SUF, CT, MINV) \
+static inline CT aion_cabi_chk_add_##SUF(CT a, CT b, int* trap) { CT r; if (__builtin_add_overflow(a, b, &r)) { *trap = 1; return 0; } return r; } \
+static inline CT aion_cabi_chk_sub_##SUF(CT a, CT b, int* trap) { CT r; if (__builtin_sub_overflow(a, b, &r)) { *trap = 1; return 0; } return r; } \
+static inline CT aion_cabi_chk_mul_##SUF(CT a, CT b, int* trap) { CT r; if (__builtin_mul_overflow(a, b, &r)) { *trap = 1; return 0; } return r; } \
+static inline CT aion_cabi_chk_neg_##SUF(CT a, int* trap) { if (a == (MINV)) { *trap = 1; return 0; } return (CT)(-a); } \
+static inline CT aion_cabi_chk_div_##SUF(CT a, CT b, int* trap) { if (b == 0 || (a == (MINV) && b == -1)) { *trap = 1; return 0; } return (CT)(a / b); } \
+static inline CT aion_cabi_chk_mod_##SUF(CT a, CT b, int* trap) { if (b == 0 || (a == (MINV) && b == -1)) { *trap = 1; return 0; } return (CT)(a % b); }
+
+#define AION_DEFINE_CABI_UINT(SUF, CT) \
+static inline CT aion_cabi_chk_add_##SUF(CT a, CT b, int* trap) { CT r; if (__builtin_add_overflow(a, b, &r)) { *trap = 1; return 0; } return r; } \
+static inline CT aion_cabi_chk_sub_##SUF(CT a, CT b, int* trap) { CT r; if (__builtin_sub_overflow(a, b, &r)) { *trap = 1; return 0; } return r; } \
+static inline CT aion_cabi_chk_mul_##SUF(CT a, CT b, int* trap) { CT r; if (__builtin_mul_overflow(a, b, &r)) { *trap = 1; return 0; } return r; } \
+static inline CT aion_cabi_chk_neg_##SUF(CT a, int* trap) { if (a != 0) { *trap = 1; return 0; } return 0; } \
+static inline CT aion_cabi_chk_div_##SUF(CT a, CT b, int* trap) { if (b == 0) { *trap = 1; return 0; } return (CT)(a / b); } \
+static inline CT aion_cabi_chk_mod_##SUF(CT a, CT b, int* trap) { if (b == 0) { *trap = 1; return 0; } return (CT)(a % b); }
+
+AION_DEFINE_CABI_SINT(i8,  int8_t,  INT8_MIN)
+AION_DEFINE_CABI_SINT(i16, int16_t, INT16_MIN)
+AION_DEFINE_CABI_SINT(i32, int32_t, INT32_MIN)
+AION_DEFINE_CABI_SINT(i64, int64_t, INT64_MIN)
+AION_DEFINE_CABI_UINT(u8,  uint8_t)
+AION_DEFINE_CABI_UINT(u16, uint16_t)
+AION_DEFINE_CABI_UINT(u32, uint32_t)
+AION_DEFINE_CABI_UINT(u64, uint64_t)
+
+static inline __int128 aion_cabi_wide_add(__int128 a, __int128 b, int* trap) { __int128 r; if (__builtin_add_overflow(a, b, &r)) { *trap = 1; return 0; } return r; }
+static inline __int128 aion_cabi_wide_sub(__int128 a, __int128 b, int* trap) { __int128 r; if (__builtin_sub_overflow(a, b, &r)) { *trap = 1; return 0; } return r; }
+static inline __int128 aion_cabi_wide_mul(__int128 a, __int128 b, int* trap) { __int128 r; if (__builtin_mul_overflow(a, b, &r)) { *trap = 1; return 0; } return r; }
+static inline __int128 aion_cabi_wide_div(__int128 a, __int128 b, int* trap) { if (b == 0) { *trap = 1; return 0; } return a / b; }
+static inline __int128 aion_cabi_wide_mod(__int128 a, __int128 b, int* trap) { if (b == 0) { *trap = 1; return 0; } return a % b; }
+static inline __int128 aion_cabi_wide_fit(__int128 v, __int128 lo, __int128 hi, int* trap) { if (v < lo || v > hi) { *trap = 1; return 0; } return v; }
+
+static inline int64_t aion_cabi_shl_i64(int64_t a, int64_t b, int* trap) { if (b < 0 || b >= 64) { *trap = 1; return 0; } return (int64_t)((uint64_t)a << (unsigned)b); }
+static inline int64_t aion_cabi_shr_i64(int64_t a, int64_t b, int* trap) { if (b < 0 || b >= 64) { *trap = 1; return 0; } return a >> b; }
+static inline uint64_t aion_cabi_shl_u64(uint64_t a, uint64_t b, int* trap) { if (b >= 64) { *trap = 1; return 0; } return a << b; }
+static inline uint64_t aion_cabi_shr_u64(uint64_t a, uint64_t b, int* trap) { if (b >= 64) { *trap = 1; return 0; } return a >> b; }
+static inline uint64_t aion_cabi_shl_u64_s(uint64_t a, int64_t b, int* trap) { if (b < 0 || b >= 64) { *trap = 1; return 0; } return a << (unsigned)b; }
+static inline uint64_t aion_cabi_shr_u64_s(uint64_t a, int64_t b, int* trap) { if (b < 0 || b >= 64) { *trap = 1; return 0; } return a >> (unsigned)b; }
+static inline int64_t aion_cabi_str_byte(AionStr s, int64_t idx, int* trap) { if (idx < 0 || idx >= s.len || s.data == NULL) { *trap = 1; return 0; } return (int64_t)(unsigned char)s.data[idx]; }
+
+static void* aion_cabi_try_rc_alloc(int64_t bytes) {
+    if (bytes < 0 || (uint64_t)bytes > (uint64_t)INT64_MAX - (uint64_t)sizeof(AionRcHeader)) return NULL;
+    AionRcHeader* h = (AionRcHeader*)malloc(sizeof(AionRcHeader) + (size_t)bytes);
+    if (!h) return NULL;
+    aion_mem_track_add(bytes + (int64_t)sizeof(AionRcHeader));
+    h->arena = NULL;
+    h->rc = 1;
+    h->size = bytes;
+    h->borrow_state = 0;
+    __atomic_add_fetch(&aion_live_allocs, 1, __ATOMIC_RELAXED);
+    AION_STAT_INC(aion_stat_rc_allocs);
+    return (void*)(h + 1);
+}
+
+static int aion_cabi_try_str_copy(const uint8_t* ptr, int64_t len, AionStr* out) {
+    if (len == 0) { *out = aion_str_lit(""); return 1; }
+    if (len < 0 || (uint64_t)len > (uint64_t)INT64_MAX - (uint64_t)sizeof(AionRcHeader) - 16U) return 0;
+    char* p = (char*)aion_cabi_try_rc_alloc(len + 1);
+    if (!p) return 0;
+    memcpy(p, ptr, (size_t)len);
+    p[len] = '\0';
+    *out = (AionStr){ p, len, 1 };
+    return 1;
+}
+`
+
+func (g *cgen) emitCExportSafeRuleFns(out *bytes.Buffer, structs []*StructDecl) {
+	savedBuf, savedElisions, savedFn, savedRules, savedTrace := g.buf, g.elisions, g.fn, g.fnRules, g.traceActive
+	savedCNames, savedParamVars, savedGhost, savedDefer := g.cnames, g.paramVars, g.alwaysGhost, g.inDefer
+	savedSafePre, savedInReq := g.cabiSafePre, g.inRequires
+
+	for _, sd := range structs {
+		if g.ruledStruct("struct:"+sd.Name) != nil {
+			var body bytes.Buffer
+			if owner := g.meaning.StructInvOwners[sd]; owner != nil {
+				g.fn = owner
+			} else {
+				g.fn = &FnDecl{Name: sd.Name, File: sd.File, Span: sd.Span}
+			}
+			g.buf, g.elisions, g.fnRules, g.traceActive = &body, nil, nil, false
+			g.cnames, g.paramVars, g.alwaysGhost, g.inDefer = nil, nil, nil, false
+			g.resetOrder(nil, nil)
+			g.cabiSafePre = true
+			g.inRequires = true
+			fmt.Fprintf(&body, "static int aion_cabi_rule_%s(const AionStruct_%s* _self) {\n", sd.Name, sd.Name)
+			body.WriteString("    int _cabi_pre_trap = 0;\n")
+			for _, pt := range g.rules.partsOf(sd).run {
+				g.scopes = []*cscope{{vars: map[string]*cvar{pt.binder: {name: pt.binder, ty: "structptr:" + sd.Name, c: "((AionStruct_" + sd.Name + "*)_self)"}}}}
+				c, t := g.expr(pt.expr)
+				body.WriteString("    {\n")
+				g.flushPre("        ")
+				fmt.Fprintf(&body, "        int _ok = (%s) ? 1 : 0;\n", g.val(c, t, t))
+				g.flushTemps("        ")
+				body.WriteString("        if (_cabi_pre_trap || !_ok) return 0;\n    }\n")
+			}
+			body.WriteString("    (void)_cabi_pre_trap;\n    return 1;\n}\n")
+			out.Write(body.Bytes())
+			g.scopes = nil
+		}
+		if g.holdsRule("struct:" + sd.Name) {
+			fmt.Fprintf(out, "static int aion_cabi_deep_%s(const AionStruct_%s* _self) {\n", sd.Name, sd.Name)
+			for _, f := range sd.Fields {
+				if subSD, ok := g.structs[f.Type.Name]; ok && g.holdsRule("struct:"+subSD.Name) {
+					fmt.Fprintf(out, "    if (!aion_cabi_deep_%s(&_self->%s)) return 0;\n", subSD.Name, cIdent(f.Name))
+				}
+			}
+			if g.ruledStruct("struct:"+sd.Name) != nil {
+				fmt.Fprintf(out, "    if (!aion_cabi_rule_%s(_self)) return 0;\n", sd.Name)
+			}
+			out.WriteString("    return 1;\n}\n")
+		}
+	}
+
+	g.buf, g.elisions, g.fn, g.fnRules, g.traceActive = savedBuf, savedElisions, savedFn, savedRules, savedTrace
+	g.cnames, g.paramVars, g.alwaysGhost, g.inDefer = savedCNames, savedParamVars, savedGhost, savedDefer
+	g.cabiSafePre, g.inRequires = savedSafePre, savedInReq
+}
+
+func (g *cgen) emitCExportPreFn(out *bytes.Buffer, fn *FnDecl, suffix string, filter func(Contract) bool) bool {
+	var selected []Contract
+	for _, ct := range fn.Contracts {
+		if (ct.Kind == "requires" || ct.Kind == "preserves") && filter(ct) {
+			selected = append(selected, ct)
+		}
+	}
+	if len(selected) == 0 {
+		return false
+	}
+
 	savedBuf, savedElisions, savedFn, savedRules, savedTrace := g.buf, g.elisions, g.fn, g.fnRules, g.traceActive
 	savedCNames, savedParamVars, savedGhost, savedDefer := g.cnames, g.paramVars, g.alwaysGhost, g.inDefer
 	savedSafePre, savedInReq := g.cabiSafePre, g.inRequires
@@ -548,14 +783,14 @@ func (g *cgen) emitCExportPreFn(out *bytes.Buffer, fn *FnDecl) {
 	if len(params) > 0 {
 		paramSig = strings.Join(params, ", ")
 	}
-	fmt.Fprintf(&body, "static int aion_cabi_pre_%s(%s) {\n", mangleIdent(fn.Name), paramSig)
+	fmt.Fprintf(&body, "static int aion_cabi_pre%s_%s(%s) {\n", suffix, mangleIdent(fn.Name), paramSig)
+	for _, p := range fn.Params {
+		fmt.Fprintf(&body, "    (void)%s;\n", g.scopes[0].vars[p.Name].c)
+	}
 	body.WriteString("    int _cabi_pre_trap = 0;\n")
 	g.cabiSafePre = true
 	g.inRequires = true
-	for _, ct := range fn.Contracts {
-		if ct.Kind != "requires" {
-			continue
-		}
+	for _, ct := range selected {
 		c, t := g.expr(ct.Expr)
 		body.WriteString("    {\n")
 		g.flushPre("        ")
@@ -572,6 +807,7 @@ func (g *cgen) emitCExportPreFn(out *bytes.Buffer, fn *FnDecl) {
 	g.buf, g.elisions, g.fn, g.fnRules, g.traceActive = savedBuf, savedElisions, savedFn, savedRules, savedTrace
 	g.cnames, g.paramVars, g.alwaysGhost, g.inDefer = savedCNames, savedParamVars, savedGhost, savedDefer
 	g.cabiSafePre, g.inRequires = savedSafePre, savedInReq
+	return true
 }
 
 func (g *cgen) emitCExports(out *bytes.Buffer, f *File, libPrefix string, isShared bool) string {
@@ -583,7 +819,32 @@ func (g *cgen) emitCExports(out *bytes.Buffer, f *File, libPrefix string, isShar
 	out.WriteString("\n/* === Aion C ABI Export Boundary === */\n")
 	fmt.Fprintf(out, "#define %s __attribute__((visibility(\"default\")))\n", apiMacro)
 	out.WriteString(plan.emitHeader(apiMacro))
+	out.WriteString(cABISafeRuntimeHelpers)
 	out.WriteString("\n")
+
+	// Emit fallible slice-copy helpers for every exported slice view element type.
+	for _, elem := range plan.sliceElems {
+		sty := cType("slice:" + elem)
+		elemC := cType(elem)
+		pubElemC := cABIPrimCType(elem)
+		fmt.Fprintf(out, "static int aion_cabi_try_slice_copy_%s(const %s* ptr, int64_t len, %s* out) {\n", elem, pubElemC, sty)
+		fmt.Fprintf(out, "    if (len < 0) return 0;\n")
+		fmt.Fprintf(out, "    int64_t cap = len > 0 ? len : 4;\n")
+		fmt.Fprintf(out, "    if ((uint64_t)cap > ((uint64_t)INT64_MAX - (uint64_t)sizeof(AionRcHeader) - 16U) / sizeof(%s)) return 0;\n", elemC)
+		fmt.Fprintf(out, "    size_t bytes = (size_t)cap * sizeof(%s);\n", elemC)
+		fmt.Fprintf(out, "    %s* data = (%s*)malloc(bytes);\n", elemC, elemC)
+		fmt.Fprintf(out, "    if (!data) return 0;\n")
+		fmt.Fprintf(out, "    %s s = (%s)aion_cabi_try_rc_alloc((int64_t)sizeof(%sBody));\n", sty, sty, sty)
+		fmt.Fprintf(out, "    if (!s) { free(data); return 0; }\n")
+		fmt.Fprintf(out, "    aion_mem_track_add((int64_t)bytes);\n")
+		fmt.Fprintf(out, "    s->len = len; s->cap = cap; s->data = data;\n")
+		if elem == "bool" {
+			fmt.Fprintf(out, "    for (int64_t _i = 0; _i < len; _i++) s->data[_i] = (ptr[_i] != 0);\n")
+		} else {
+			fmt.Fprintf(out, "    if (len > 0) memcpy(s->data, ptr, (size_t)len * sizeof(%s));\n", elemC)
+		}
+		fmt.Fprintf(out, "    *out = s;\n    return 1;\n}\n")
+	}
 
 	if isShared {
 		out.WriteString(`#if defined(__APPLE__)
@@ -624,7 +885,10 @@ static __attribute__((constructor)) void aion_cabi_pin_dylib(void) {
 		}
 	}
 
-	// Emit POD struct ingress converters (validating bools, enums, nested structs, and struct invariants)
+	// Emit non-trapping C ABI struct invariant checkers before ingress converters.
+	g.emitCExportSafeRuleFns(out, plan.structs)
+
+	// Emit POD struct ingress converters (validating bools, enums, nested structs, and safe invariants)
 	// and egress converters (zeroing all struct padding via memset).
 	for _, sd := range plan.structs {
 		cPub := fmt.Sprintf("%s_%s", plan.prefix, sanitizeCIdent(sd.Name))
@@ -661,7 +925,7 @@ static __attribute__((constructor)) void aion_cabi_pin_dylib(void) {
 			}
 		}
 		if g.holdsRule("struct:" + sd.Name) {
-			fmt.Fprintf(out, "    if (!%s(dst)) return %s_ERR_INVARIANT;\n", deepRuleFn("struct:"+sd.Name), plan.prefix)
+			fmt.Fprintf(out, "    if (!aion_cabi_deep_%s(dst)) return %s_ERR_INVARIANT;\n", sd.Name, plan.prefix)
 		}
 		fmt.Fprintf(out, "    return %s_OK;\n}\n", plan.prefix)
 
@@ -695,22 +959,19 @@ static __attribute__((constructor)) void aion_cabi_pin_dylib(void) {
 		out.WriteString("}\n")
 	}
 
-	// Emit library-prefixed allocator free and runtime shutdown helpers.
+	// Emit library-prefixed allocator free and atomic-once guarded shutdown helpers.
 	fmt.Fprintf(out, "%s void %s_bytes_free(uint8_t* ptr, int64_t len) {\n    (void)len;\n    if (ptr != NULL) free(ptr);\n}\n", apiMacro, plan.prefix)
-	fmt.Fprintf(out, "%s void %s_shutdown(void) {\n    aion_timer_shutdown();\n}\n\n", apiMacro, plan.prefix)
+	fmt.Fprintf(out, "static int aion_cabi_shutdown_once = 0;\n")
+	fmt.Fprintf(out, "%s void %s_shutdown(void) {\n    if (__atomic_exchange_n(&aion_cabi_shutdown_once, 1, __ATOMIC_ACQ_REL) == 0) {\n        aion_timer_shutdown();\n    }\n}\n\n", apiMacro, plan.prefix)
 
 	// Emit each exported C wrapper function.
 	for _, fn := range plan.exports {
-		hasReq := false
-		for _, ct := range fn.Contracts {
-			if ct.Kind == "requires" {
-				hasReq = true
-				break
-			}
-		}
-		if hasReq {
-			g.emitCExportPreFn(out, fn)
-		}
+		hasPreLen := g.emitCExportPreFn(out, fn, "_len", func(ct Contract) bool {
+			return isPreCopySafeClause(fn, ct.Expr)
+		})
+		hasPreFull := g.emitCExportPreFn(out, fn, "", func(ct Contract) bool {
+			return true
+		})
 
 		fmt.Fprintf(out, "%s {\n", plan.cFnSig(fn, apiMacro))
 		if plan.cRetType(fn.RetType) != "" {
@@ -724,21 +985,59 @@ static __attribute__((constructor)) void aion_cabi_pin_dylib(void) {
 			case prm.Type.Name == "bool":
 				fmt.Fprintf(out, "    if (%s > 1) return %s_ERR_BAD_BOOL;\n", pn, plan.prefix)
 			case prm.Type.Name == "str":
-				fmt.Fprintf(out, "    if (%s.len < 0 || %s.len >= INT64_MAX - (int64_t)sizeof(AionRcHeader) - 1) return %s_ERR_BAD_LEN;\n", pn, pn, plan.prefix)
+				fmt.Fprintf(out, "    if (%s.len < 0 || (uint64_t)%s.len > (uint64_t)INT64_MAX - (uint64_t)sizeof(AionRcHeader) - 16U) return %s_ERR_BAD_LEN;\n", pn, pn, plan.prefix)
 				fmt.Fprintf(out, "    if (%s.len > 0 && %s.ptr == NULL) return %s_ERR_NULL_ARG;\n", pn, pn, plan.prefix)
 			case prm.Type.Name == "Slice":
 				elem := prm.Type.DType
-				fmt.Fprintf(out, "    if (%s.len < 0 || (uint64_t)%s.len > (uint64_t)SIZE_MAX / %s) return %s_ERR_BAD_LEN;\n",
+				fmt.Fprintf(out, "    if (%s.len < 0 || (uint64_t)%s.len > ((uint64_t)INT64_MAX - (uint64_t)sizeof(AionRcHeader) - 16U) / %s) return %s_ERR_BAD_LEN;\n",
 					pn, pn, cABISliceElemSizeExpr(elem), plan.prefix)
 				fmt.Fprintf(out, "    if (%s.len > 0 && %s.ptr == NULL) return %s_ERR_NULL_ARG;\n", pn, pn, plan.prefix)
-				if elem == "bool" {
-					fmt.Fprintf(out, "    for (int64_t _bi = 0; _bi < %s.len; _bi++) { if (%s.ptr[_bi] > 1) return %s_ERR_BAD_BOOL; }\n",
-						pn, pn, plan.prefix)
-				}
 			default:
 				if ed, ok := g.enums[prm.Type.Name]; ok {
 					fmt.Fprintf(out, "    if (%s < 0 || %s >= %d) return %s_ERR_BAD_ENUM;\n", pn, pn, len(ed.Variants), plan.prefix)
 				}
+			}
+		}
+
+		// Phase 1b: Evaluate length-only `requires`/`preserves` clauses BEFORE scanning/copying any view buffers,
+		// so hostile huge lengths (e.g. len = 1<<60 with `requires len(s) <= 1024`) return ERR_REQUIRES immediately!
+		if hasPreLen {
+			out.WriteString("    {\n")
+			var preLenArgs []string
+			for idx, prm := range fn.Params {
+				pn := cIdent(prm.Name)
+				lv := fmt.Sprintf("_pre_arg_%d", idx)
+				preLenArgs = append(preLenArgs, lv)
+				switch {
+				case prm.Type.Name == "bool":
+					fmt.Fprintf(out, "        bool %s = (%s != 0);\n", lv, pn)
+				case isCABIPrim(prm.Type.Name):
+					fmt.Fprintf(out, "        %s %s = %s;\n", cType(prm.Type.Name), lv, pn)
+				case prm.Type.Name == "str":
+					fmt.Fprintf(out, "        AionStr %s = { NULL, %s.len, 0 };\n", lv, pn)
+				case prm.Type.Name == "Slice":
+					sty := cType(g.valTy(prm.Type))
+					fmt.Fprintf(out, "        %sBody %s_hdr = { %s.len, 0, NULL };\n", sty, lv, pn)
+					fmt.Fprintf(out, "        %s %s = &%s_hdr;\n", sty, lv, lv)
+				default:
+					if ed, ok := g.enums[prm.Type.Name]; ok {
+						fmt.Fprintf(out, "        AionEnum_%s %s = { .tag = %s };\n", ed.Name, lv, pn)
+					} else if sd, ok := g.structs[prm.Type.Name]; ok {
+						fmt.Fprintf(out, "        AionStruct_%s %s; memset(&%s, 0, sizeof(%s));\n", sd.Name, lv, lv, lv)
+					}
+				}
+			}
+			fmt.Fprintf(out, "        if (!aion_cabi_pre_len_%s(%s)) return %s_ERR_REQUIRES;\n",
+				mangleIdent(fn.Name), strings.Join(preLenArgs, ", "), plan.prefix)
+			out.WriteString("    }\n")
+		}
+
+		// Phase 1c: Validate bool slice element values after length bounds pass.
+		for _, prm := range fn.Params {
+			if prm.Type.Name == "Slice" && prm.Type.DType == "bool" {
+				pn := cIdent(prm.Name)
+				fmt.Fprintf(out, "    for (int64_t _bi = 0; _bi < %s.len; _bi++) { if (%s.ptr[_bi] > 1) return %s_ERR_BAD_BOOL; }\n",
+					pn, pn, plan.prefix)
 			}
 		}
 
@@ -747,7 +1046,7 @@ static __attribute__((constructor)) void aion_cabi_pin_dylib(void) {
 		out.WriteString("    AionArenaChunk* _cabi_saved_arena = aion_cur_arena;\n")
 		fmt.Fprintf(out, "    %s_Status _cabi_status = %s_OK;\n", plan.prefix, plan.prefix)
 
-		// Phase 3: Convert/copy parameters into Aion values and check POD struct invariants.
+		// Phase 3: Convert/copy parameters into Aion values (fallible OOM) and check POD struct invariants.
 		var callArgs []string
 		var cleanups []string
 		for idx, prm := range fn.Params {
@@ -770,7 +1069,7 @@ static __attribute__((constructor)) void aion_cabi_pin_dylib(void) {
 				if ed, ok := g.enums[prm.Type.Name]; ok {
 					fmt.Fprintf(out, "    AionEnum_%s %s = { .tag = %s };\n", ed.Name, av, pn)
 				} else if sd, ok := g.structs[prm.Type.Name]; ok {
-					fmt.Fprintf(out, "    AionStruct_%s %s;\n", sd.Name, av)
+					fmt.Fprintf(out, "    AionStruct_%s %s; memset(&%s, 0, sizeof(%s));\n", sd.Name, av, av, av)
 				}
 			}
 		}
@@ -780,20 +1079,12 @@ static __attribute__((constructor)) void aion_cabi_pin_dylib(void) {
 			av := fmt.Sprintf("_aion_arg_%d", idx)
 			switch {
 			case prm.Type.Name == "str":
-				fmt.Fprintf(out, "    if (%s.len > 0) {\n", pn)
-				fmt.Fprintf(out, "        %s = aion_str_alloc(%s.len);\n", av, pn)
-				fmt.Fprintf(out, "        memcpy((char*)%s.data, %s.ptr, (size_t)%s.len);\n", av, pn, pn)
-				out.WriteString("    }\n")
+				fmt.Fprintf(out, "    if (!aion_cabi_try_str_copy(%s.ptr, %s.len, &%s)) { _cabi_status = %s_ERR_OOM; goto _cabi_cleanup; }\n",
+					pn, pn, av, plan.prefix)
 			case prm.Type.Name == "Slice":
-				sty := cType(g.valTy(prm.Type))
 				elem := prm.Type.DType
-				fmt.Fprintf(out, "    %s = %s_new(%s.len);\n", av, sty, pn)
-				if elem == "bool" {
-					fmt.Fprintf(out, "    for (int64_t _si = 0; _si < %s.len; _si++) { %s->data[_si] = (%s.ptr[_si] != 0); }\n", pn, av, pn)
-				} else {
-					fmt.Fprintf(out, "    if (%s.len > 0) memcpy(%s->data, %s.ptr, (size_t)%s.len * %s);\n",
-						pn, av, pn, pn, cABISliceElemSizeExpr(elem))
-				}
+				fmt.Fprintf(out, "    if (!aion_cabi_try_slice_copy_%s(%s.ptr, %s.len, &%s)) { _cabi_status = %s_ERR_OOM; goto _cabi_cleanup; }\n",
+					elem, pn, pn, av, plan.prefix)
 			default:
 				if sd, ok := g.structs[prm.Type.Name]; ok {
 					fmt.Fprintf(out, "    _cabi_status = aion_cabi_in_%s(&%s, &%s);\n", sd.Name, pn, av)
@@ -802,8 +1093,8 @@ static __attribute__((constructor)) void aion_cabi_pin_dylib(void) {
 			}
 		}
 
-		// Phase 4: Re-check all executable `requires` clauses on C ingress.
-		if hasReq {
+		// Phase 4: Re-check all executable `requires` and `preserves` clauses using exact body-matching non-trapping math.
+		if hasPreFull {
 			fmt.Fprintf(out, "    if (!aion_cabi_pre_%s(%s)) {\n", mangleIdent(fn.Name), strings.Join(callArgs, ", "))
 			fmt.Fprintf(out, "        _cabi_status = %s_ERR_REQUIRES;\n", plan.prefix)
 			out.WriteString("        goto _cabi_cleanup;\n    }\n")
@@ -863,6 +1154,9 @@ static __attribute__((constructor)) void aion_cabi_pin_dylib(void) {
 // buildCLibCtx builds a static archive (--buildmode=c-archive) or shared library
 // (--buildmode=c-shared) plus its matching C11 header file (<out-without-ext>.h).
 func buildCLibCtx(ctx context.Context, f *File, outPath string, cSources []string) error {
+	if runtime.GOOS == "windows" {
+		return fmt.Errorf("--buildmode=%s requires a POSIX host (Linux/macOS); Windows native runtime is not yet supported", f.cfg().BuildMode)
+	}
 	if d := refuseNopanic(f); d != nil {
 		return *d
 	}
@@ -879,6 +1173,10 @@ func buildCLibCtx(ctx context.Context, f *File, outPath string, cSources []strin
 	if cfg.ASan && cfg.TSan {
 		return fmt.Errorf("--asan and --tsan cannot be enabled simultaneously")
 	}
+	isShared := cfg.BuildMode == "c-shared"
+	if !isShared && len(cSources) > 0 {
+		return fmt.Errorf("--c-src is not supported with --buildmode=c-archive (compile and link extra C files into your host directly to preserve static-archive symbol isolation)")
+	}
 	if len(cExportsInFile(f)) == 0 {
 		return Diagnostic{
 			ErrorCode:     "E217_C_EXPORT_NONE",
@@ -889,7 +1187,6 @@ func buildCLibCtx(ctx context.Context, f *File, outPath string, cSources []strin
 		}
 	}
 
-	isShared := cfg.BuildMode == "c-shared"
 	libPrefix := cfg.CLibPrefix
 	if libPrefix == "" {
 		libPrefix = sanitizeCLibPrefix(outPath)
@@ -957,29 +1254,18 @@ func buildCLibCtx(ctx context.Context, f *File, outPath string, cSources []strin
 			return fmt.Errorf("%s shared library build failed: %v\n%s", filepath.Base(cc), cerr, string(out))
 		}
 	} else {
-		// c-archive: compile single-file static-runtime TU (plus any --c-src) into .o files and archive via `ar rcs`.
-		var objs []string
+		// c-archive: compile single-file static-runtime TU into a single .o and archive via `ar rcs`.
 		mainObj := filepath.Join(ccTmpDir, libPrefix+".o")
 		cArgs := append(append([]string{}, flags...), "-c", tmpC, "-o", mainObj)
 		if out, cerr := exec.CommandContext(ctx, cc, cArgs...).CombinedOutput(); cerr != nil {
 			return fmt.Errorf("%s compile failed: %v\n%s", filepath.Base(cc), cerr, string(out))
-		}
-		objs = append(objs, mainObj)
-		for i, cs := range cSources {
-			obj := filepath.Join(ccTmpDir, fmt.Sprintf("extra_%d.o", i))
-			eArgs := append(append([]string{}, flags...), "-c", cs, "-o", obj)
-			if out, cerr := exec.CommandContext(ctx, cc, eArgs...).CombinedOutput(); cerr != nil {
-				return fmt.Errorf("%s compile %s failed: %v\n%s", filepath.Base(cc), cs, cerr, string(out))
-			}
-			objs = append(objs, obj)
 		}
 		arBin, err := exec.LookPath("ar")
 		if err != nil {
 			return fmt.Errorf("`ar` archiver not found in PATH: %w", err)
 		}
 		tmpArc := filepath.Join(ccTmpDir, "out.a")
-		arArgs := append([]string{"rcs", tmpArc}, objs...)
-		if out, aerr := exec.CommandContext(ctx, arBin, arArgs...).CombinedOutput(); aerr != nil {
+		if out, aerr := exec.CommandContext(ctx, arBin, "rcs", tmpArc, mainObj).CombinedOutput(); aerr != nil {
 			return fmt.Errorf("ar failed: %v\n%s", aerr, string(out))
 		}
 		rawArc, err := os.ReadFile(tmpArc)

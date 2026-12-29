@@ -724,8 +724,9 @@ func (m *monomorphizer) instantiateStruct(tmpl *StructDecl, args []TypeRef, sp S
 		env[tp] = args[i]
 	}
 	inst := &StructDecl{
-		Name:       cname,
-		Derives:    tmpl.Derives,
+		Name:        cname,
+		FromGeneric: true,
+		Derives:     tmpl.Derives,
 		DeriveSpan: tmpl.DeriveSpan,
 		Span:       tmpl.Span,
 		NameSpan:   tmpl.NameSpan,
@@ -868,8 +869,9 @@ func (m *monomorphizer) instantiateEnum(tmpl *EnumDecl, args []TypeRef, sp Span)
 	origArgs := make([]TypeRef, len(args))
 	copy(origArgs, args)
 	inst := &EnumDecl{
-		Name:       cname,
-		Derives:    tmpl.Derives,
+		Name:        cname,
+		FromGeneric: true,
+		Derives:     tmpl.Derives,
 		DeriveSpan: tmpl.DeriveSpan,
 		OriginName: tmpl.OriginName,
 		OriginPkg:  tmpl.OriginPkg,
