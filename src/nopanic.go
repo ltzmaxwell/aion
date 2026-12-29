@@ -926,6 +926,9 @@ func refuseNopanic(f *File) *Diagnostic {
 		if g.by != byNothing {
 			add += "; or run with --viper, a stronger prover"
 		}
+		if r.fn.ExportABI == "C" {
+			add += "; or explicitly opt into abort-on-panic with `may_abort`"
+		}
 		msg := fmt.Sprintf("%q is `nopanic`, but %s: %s", r.fn.Name, g.What, add)
 		if n := len(r.gaps) - 1; n > 0 {
 			msg += fmt.Sprintf(" (and %d more to prove)", n)

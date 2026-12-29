@@ -130,6 +130,7 @@ type EnumVariant struct {
 type EnumDecl struct {
 	Name            string
 	TypeParams      []string
+	FromGeneric     bool // true for monomorphized instantiations of generic enums
 	TypeParamBounds []TypeParamBound
 	Variants        []EnumVariant
 	Derives        []string
@@ -163,6 +164,7 @@ type StructInvariant struct {
 type StructDecl struct {
 	Name            string
 	TypeParams      []string
+	FromGeneric     bool // true for monomorphized instantiations of generic structs
 	TypeParamBounds []TypeParamBound
 	Fields          []StructField
 	Invariants     []StructInvariant
@@ -226,7 +228,9 @@ type FnDecl struct {
 	Attr       string // "", "pure"
 	Ghost      bool   // true for `ghost func` and `lemma` (zero-cost proof-only, erased in C)
 	IsLemma    bool   // true for `lemma` declarations (verified proof helper method)
-	ExternABI  string // e.g. "C" for extern "C" declarations
+	ExternABI      string // e.g. "C" for extern "C" declarations
+	ExportABI      string // e.g. "C" for export "C" functions
+	ExportMayAbort bool   // true when export "C" explicitly opts into may_abort instead of default nopanic
 	Recv       *Param // optional method receiver: func (v mut Vault) deposit(...)
 	Name            string
 	TypeParams      []string         // generic type parameters e.g. [T, U]

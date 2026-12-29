@@ -1903,8 +1903,11 @@ func checkFileRaw(f *File, strictCaps bool) *Diagnostic {
 			}
 		}
 	}
+	if err := c.checkCExports(f); err != nil {
+		return err
+	}
 	c.file = f.Path
-	if (f.Package == "" && c.funcs["main"] == nil) || (f.Package == "main" && len(f.Funcs) == 0) {
+	if (f.Package == "" && c.funcs["main"] == nil && len(cExportsInFile(f)) == 0) || (f.Package == "main" && len(f.Funcs) == 0) {
 		return &Diagnostic{
 			ErrorCode:     "E200_TYPE_ERROR",
 			File:          c.file,

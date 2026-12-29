@@ -24,14 +24,16 @@ type CompilerConfig struct {
 	TSan          bool
 	Cover         bool
 	TestHooks     bool
+	BuildMode     string // "", "c-archive", "c-shared"
+	CLibPrefix    string // C ABI prefix derived from output library basename
 }
 
 // CacheSalt returns a deterministic fingerprint of every CompilerConfig field
 // that can alter generated code, proof verdicts, or runtime behavior.
 func (c CompilerConfig) CacheSalt() string {
-	return fmt.Sprintf("atomic=%t|strict=%t|noproof=%t|vopt=%t|rep=%t|dev=%t|dbg=%t|rcstats=%t|metal=%t|sim=%t|asan=%t|tsan=%t|cover=%t|thooks=%t",
+	return fmt.Sprintf("atomic=%t|strict=%t|noproof=%t|vopt=%t|rep=%t|dev=%t|dbg=%t|rcstats=%t|metal=%t|sim=%t|asan=%t|tsan=%t|cover=%t|thooks=%t|bmode=%s|cpfx=%s",
 		c.ForceAtomicRC, c.StrictCaps, c.NoProofOpt, c.ViperOpt, c.ReportElided, c.DevBuild,
-		c.DebugInfo, c.RCStats, c.TargetMetal, c.SimMode, c.ASan, c.TSan, c.Cover, c.TestHooks)
+		c.DebugInfo, c.RCStats, c.TargetMetal, c.SimMode, c.ASan, c.TSan, c.Cover, c.TestHooks, c.BuildMode, c.CLibPrefix)
 }
 
 // TestRunConfig carries per-invocation `aionc test` runner options.

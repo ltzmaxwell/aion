@@ -289,12 +289,12 @@ func (p *Parser) expectKeyword(kw string) (Token, *Diagnostic) {
 }
 
 func isContractKeywordStart(t Token) bool {
-	return t.Kind == TokIdent && (t.Text == "requires" || t.Text == "ensures" || t.Text == "preserves" || t.Text == "decreases" || t.Text == "nopanic")
+	return t.Kind == TokIdent && (t.Text == "requires" || t.Text == "ensures" || t.Text == "preserves" || t.Text == "decreases" || t.Text == "nopanic" || t.Text == "may_abort")
 }
 
 func isReturnStopKeyword(s string) bool {
 	switch s {
-	case "requires", "ensures", "preserves", "decreases", "nopanic", "fn", "func", "pure", "extern", "type", "enum", "ghost", "lemma":
+	case "requires", "ensures", "preserves", "decreases", "nopanic", "may_abort", "fn", "func", "pure", "extern", "export", "type", "enum", "ghost", "lemma":
 		return true
 	}
 	return false
@@ -839,6 +839,18 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 		}
 		fn.ExternABI = abiTok.Text
 	}
+	if p.peek().Kind == TokIdent && p.peek().Text == "export" {
+		p.next()
+		abiTok, err := p.expectKind(TokString, "ABI string")
+		if err != nil {
+			return nil, err
+		}
+		fn.ExportABI = abiTok.Text
+		if p.peek().Kind == TokIdent && p.peek().Text == "may_abort" {
+			p.next()
+			fn.ExportMayAbort = true
+		}
+	}
 	if p.peek().Kind == TokIdent && p.peek().Text == "lemma" {
 		fn.IsLemma = true
 		fn.Ghost = true
@@ -1024,9 +1036,16 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 		fn.RetSecret = nil
 	}
 
-	// Optional inline contracts: requires / ensures / preserves / decreases / nopanic [if C]
-	for p.peek().Kind == TokIdent && (p.peek().Text == "requires" || p.peek().Text == "ensures" || p.peek().Text == "preserves" || p.peek().Text == "decreases" || p.peek().Text == "nopanic") {
+	// Optional inline contracts: requires / ensures / preserves / decreases / nopanic [if C] / may_abort
+	for p.peek().Kind == TokIdent && (p.peek().Text == "requires" || p.peek().Text == "ensures" || p.peek().Text == "preserves" || p.peek().Text == "decreases" || p.peek().Text == "nopanic" || p.peek().Text == "may_abort") {
 		kw := p.next()
+		if kw.Text == "may_abort" {
+			if fn.ExportABI == "" {
+				return nil, p.fail(kw.Span, "E001_PARSE_ERROR", "`may_abort` is only valid on an `export \"C\"` function")
+			}
+			fn.ExportMayAbort = true
+			continue
+		}
 		if kw.Text == "nopanic" {
 			if p.peek().Kind == TokIdent && p.peek().Text == "if" {
 				p.next()
@@ -1045,6 +1064,25 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 			return nil, err
 		}
 		fn.Contracts = append(fn.Contracts, Contract{Kind: kw.Text, Expr: expr, Span: kw.Span})
+	}
+
+	if fn.ExportABI != "" {
+		why := ""
+		switch {
+		case fn.ExportABI != "C":
+			why = fmt.Sprintf("export %q is unknown: only export \"C\" exists", fn.ExportABI)
+		case fn.ExternABI != "":
+			why = "a function cannot be both extern and export"
+		case fn.Ghost || fn.IsLemma:
+			why = "an export \"C\" function cannot be ghost or a lemma"
+		case fn.Recv != nil:
+			why = "an export \"C\" function cannot be a method: C has none"
+		case len(fn.TypeParams) > 0:
+			why = "an export \"C\" function cannot have type parameters: C has none"
+		}
+		if why != "" {
+			return nil, p.fail(fn.NameSpan, "E001_PARSE_ERROR", why)
+		}
 	}
 
 	if fn.ExternABI != "" {
