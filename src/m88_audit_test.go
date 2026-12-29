@@ -426,3 +426,77 @@ func main() i64 {
 		}
 	})
 }
+
+func TestM88AuditViperDischargesGhostSeqSum(t *testing.T) {
+	if why := noLiveSilicon(); why != "" {
+		t.Skip(why)
+	}
+	src := `package main
+
+@pure ghost func seq_sum(xs []i64, hi i64) i64
+	requires hi >= 0 && hi <= len(xs)
+	decreases hi
+{
+	if hi == 0 {
+		return 0
+	}
+	return seq_sum(xs, hi - 1) + xs[hi - 1]
+}
+
+lemma lemma_sum_update(a []i64, b []i64, idx i64, hi i64)
+	requires len(a) == len(b)
+	requires idx >= 0 && idx < len(a)
+	requires hi >= 0 && hi <= len(a)
+	requires forall k: i64 where k >= 0 && k < len(a) && k != idx: b[k] == a[k]
+	ensures hi <= idx ==> seq_sum(b, hi) == seq_sum(a, hi)
+	ensures hi > idx ==> seq_sum(b, hi) == seq_sum(a, hi) + b[idx] - a[idx]
+	decreases hi
+{
+	if hi > 0 {
+		lemma_sum_update(a, b, idx, hi - 1)
+	}
+}
+
+func transfer(mut bals []i64, s i64, d i64, amt i64) i64
+	requires len(bals) >= 2
+	requires s >= 0 && s < len(bals) && d >= 0 && d < len(bals) && s != d
+	requires amt > 0 && amt <= 1000
+	requires bals[s] >= amt && bals[s] <= 1000000 && bals[d] >= 0 && bals[d] <= 1000000 - amt
+	ensures len(bals) == len(old(bals))
+	ensures seq_sum(bals, len(bals)) == seq_sum(old(bals), len(old(bals)))
+{
+	ghost var before []i64 = bals
+	bals[s] = bals[s] - amt
+	ghost var mid []i64 = bals
+	ghost {
+		lemma_sum_update(before, mid, s, len(bals))
+	}
+	bals[d] = bals[d] + amt
+	ghost {
+		lemma_sum_update(mid, bals, d, len(bals))
+		proof_assert(seq_sum(bals, len(bals)) == seq_sum(before, len(before)))
+	}
+	return amt
+}
+
+func main() i64 {
+	return 0
+}
+`
+	p := writeAuditFixture(t, "ghost_sum.ao", src)
+	rep, code, errMsg := runAudit(p, AuditOpts{
+		StrictCaps:         true,
+		Viper:              true,
+		NoViperDaemon:      true,
+		RequireProven:      true,
+		RequireTerminating: true,
+		ForbidExtern:       "all",
+		ForbidCaps:         []string{"OS", "Dir", "Net", "Clock", "Rand", "Spawn", "IO", "GPU", "Exec"},
+	})
+	if code != 0 || errMsg != "" || rep == nil || !rep.Pass {
+		t.Fatalf("expected audit --viper --require-proven PASS on ghost seq_sum, got code=%d err=%q rep=%+v", code, errMsg, rep)
+	}
+	if rep.Proof.Status != "proven" || rep.Proof.Unknown != 0 || rep.Proof.Viper == 0 {
+		t.Fatalf("expected status=proven unknown=0 viper>0, got %+v", rep.Proof)
+	}
+}

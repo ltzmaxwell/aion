@@ -18,6 +18,7 @@ type AuditOpts struct {
 	StrictCaps         bool
 	Viper              bool
 	ViperIncremental   bool
+	NoViperDaemon      bool
 	RequireProven      bool
 	RequireTerminating bool
 	ForbidExtern       string   // "" | "non-std" | "all"
@@ -112,6 +113,8 @@ func runAuditCLI(args []string) int {
 			opts.Viper = true
 		case a == "--viper-incremental":
 			opts.ViperIncremental = true
+		case a == "--no-viper-daemon":
+			opts.NoViperDaemon = true
 		case a == "--require-proven":
 			opts.RequireProven = true
 		case a == "--require-terminating":
@@ -230,6 +233,9 @@ func runAudit(target string, opts AuditOpts) (*AuditReport, int, string) {
 		cfg := defaultViperConfig()
 		cfg.Enabled = true
 		cfg.Incremental = opts.ViperIncremental
+		if opts.NoViperDaemon {
+			cfg.UseDaemon = false
+		}
 		vpCfg = &cfg
 	}
 
@@ -287,26 +293,32 @@ func runAudit(target string, opts AuditOpts) (*AuditReport, int, string) {
 		return nil, 2, fmt.Sprintf("aionc audit: prover failed: %s", proveDiag.withSourceNames().Message)
 	}
 
-	// Optional Tier-2 Viper Silicon verification.
+	// Optional Tier-2 Viper Silicon verification (canonical discharge path matching `check --viper`).
 	viperCount := 0
 	viperDropped := 0
 	viperVerified := false
 	if opts.Viper {
-		vObs, vInfo, vEmit, vDiag := runViperBatch(f, *vpCfg, nil)
+		vObs, vInfo, vEmit, vDiag := runViperVerify(f, *vpCfg)
 		if vDiag != nil {
 			return nil, 2, fmt.Sprintf("aionc audit: viper failed: %s", vDiag.withSourceNames().Message)
 		}
 		if vInfo == nil || !vInfo.Available {
 			return nil, 2, "aionc audit: viper requested (--viper) but Viper solver is unavailable"
 		}
+		viperDropped = vInfo.Dropped
+		viperVerified = vInfo.Verdict == "verified" && vInfo.Dropped == 0
+		if vInfo.Verdict == "verified" && len(vInfo.VerifiedFns) > 0 {
+			obs = applyTier2Discharge(obs, vInfo.VerifiedFns, "viper-"+vInfo.Backend, vObs)
+			dischargeNopanic(f, obs, vEmit, vInfo)
+			if vEmit != nil {
+				mergeViperElisions(f, vEmit, vInfo)
+			}
+		} else {
+			obs = append(obs, vObs...)
+		}
 		viperCount = len(vObs)
 		if vInfo.Covered > viperCount {
 			viperCount = vInfo.Covered
-		}
-		viperDropped = vInfo.Dropped
-		viperVerified = vInfo.Verdict == "verified" && vInfo.Dropped == 0
-		if vEmit != nil {
-			mergeViperElisions(f, vEmit, vInfo)
 		}
 	}
 
@@ -345,13 +357,15 @@ func runAudit(target string, opts AuditOpts) (*AuditReport, int, string) {
 	sort.Strings(notShown)
 
 	// Proof summary (honest status: 0 obligations => "no_obligations", never "proven").
-	builtinCnt, z3Cnt, unknownCnt, pendingCnt := 0, 0, 0, 0
+	builtinCnt, z3Cnt, viperDischargedCnt, unknownCnt, pendingCnt := 0, 0, 0, 0, 0
 	for _, ob := range obs {
 		switch ob.Status {
 		case "proven":
-			switch ob.Solver {
-			case "z3":
+			switch {
+			case ob.Solver == "z3":
 				z3Cnt++
+			case strings.HasPrefix(ob.Solver, "viper-"):
+				viperDischargedCnt++
 			default:
 				builtinCnt++
 			}
@@ -361,9 +375,10 @@ func runAudit(target string, opts AuditOpts) (*AuditReport, int, string) {
 			unknownCnt++
 		}
 	}
+	if viperDischargedCnt > viperCount {
+		viperCount = viperDischargedCnt
+	}
 	if opts.Viper && viperVerified && viperCount > 0 {
-		// Viper verified every emitted method cleanly with Dropped==0: tier2_pending obligations are discharged.
-		// Non-Viper unknowns (e.g. nopanic) remain untouched unless proven by Tier-1.
 		pendingCnt = 0
 	}
 	proofStatus := "proven"
