@@ -214,8 +214,7 @@ func ReadAll(r Reader) Result[[]u8, errors.Error] {
     return Result[[]u8, errors.Error].Ok(out)
 }
 
-// Copy copies from src to dst until EOF and returns total bytes written.
-func Copy(dst Writer, src Reader) Result[i64, errors.Error] {
+func copy_counted(dst Writer, src Reader) (i64, errors.Error) {
     var written i64 = 0
     for true {
         res := src.Read(DEFAULT_CHUNK_SIZE)
@@ -227,21 +226,30 @@ func Copy(dst Writer, src Reader) Result[i64, errors.Error] {
                 written = 9223372036854775807
             }
             if errors.IsErr(wr.Err) {
-                return Result[i64, errors.Error].Err(wr.Err)
+                return written, wr.Err
             }
             if wr.N != len(res.Data) {
-                return Result[i64, errors.Error].Err(errors.ShortWrite())
+                return written, errors.ShortWrite()
             }
         }
         if errors.IsEOF(res.Err) {
-            return Result[i64, errors.Error].Ok(written)
+            return written, errors.OK()
         }
         if errors.IsErr(res.Err) {
-            return Result[i64, errors.Error].Err(res.Err)
+            return written, res.Err
         }
         if len(res.Data) == 0 {
-            return Result[i64, errors.Error].Ok(written)
+            return written, errors.OK()
         }
+    }
+    return written, errors.OK()
+}
+
+// Copy copies from src to dst until EOF and returns total bytes written.
+func Copy(dst Writer, src Reader) Result[i64, errors.Error] {
+    written, err := copy_counted(dst, src)
+    if errors.IsErr(err) {
+        return Result[i64, errors.Error].Err(err)
     }
     return Result[i64, errors.Error].Ok(written)
 }
@@ -252,11 +260,14 @@ func CopyN(dst Writer, src Reader, n i64) Result[i64, errors.Error] {
         return Result[i64, errors.Error].Ok(0)
     }
     lim := NewLimitReader(src, n)
-    written := Copy(dst, lim)?
-    if written < n {
-        return Result[i64, errors.Error].Err(errors.EOF())
+    written, err := copy_counted(dst, lim)
+    if written == n {
+        return Result[i64, errors.Error].Ok(written)
     }
-    return Result[i64, errors.Error].Ok(written)
+    if errors.IsErr(err) {
+        return Result[i64, errors.Error].Err(err)
+    }
+    return Result[i64, errors.Error].Err(errors.EOF())
 }
 
 // WriteString writes the bytes of s to w.

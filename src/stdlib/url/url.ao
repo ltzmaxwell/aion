@@ -6,7 +6,7 @@ import "std/errors"
 // and deterministic sorted-key query encoding (0 Perceus RC leaks).
 
 // URL holds `Path` decoded. `RawPath` is set by parse when the text used another encoding than
-// PathEscape would; ToStr prints it as long as it still stands for `Path`.
+// whole-path escaping (`escape_path_full`) would; ToStr prints it while it still stands for `Path`.
 type URL struct {
     Scheme str
     User str

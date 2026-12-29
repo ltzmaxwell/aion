@@ -25,6 +25,21 @@ func (w recording_writer) Str() str {
     return bytes_to_str(w.buf)
 }
 
+type wanted_and_err_reader struct {
+    calls i64
+}
+
+func (r mut wanted_and_err_reader) Read(max_bytes i64) ReadResult {
+    r.calls = r.calls + 1
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < max_bytes {
+        push(mut out, u8('x'))
+        i++
+    }
+    return ReadResult{Data: out, Err: errors.Timeout("late")}
+}
+
 func test_go_io_copy_and_copyn() {
     src := NewStringReader("hello, world.")
     dst := new_rec_writer()
@@ -53,11 +68,17 @@ func test_go_io_copy_and_copyn() {
         Ok(n) => { assert(n == 0 && dst3.Str() == "", "CopyN neg") }
         Err(_) => { assert(false, "CopyN neg err") }
     }
-    // Go TestCopyNEOF: short source returns EOF error
+    // Go TestCopyNEOF: short source returns EOF error (Aion omits partial count; docs/DIFFERENCES_FROM_GO.md)
     dst_short := new_rec_writer()
     match CopyN(dst_short, NewStringReader("abc"), 10) {
         Ok(_) => { assert(false, "CopyN short should return EOF") }
         Err(e) => { assert(errors.IsEOF(e) && dst_short.Str() == "abc", "CopyN short EOF") }
+    }
+    // Go TestCopyNEOF wantedAndErrReader: n bytes written + reader error succeeds with Ok(n)
+    dst_full := new_rec_writer()
+    match CopyN(dst_full, new(wanted_and_err_reader{calls: 0}), 5) {
+        Ok(n) => { assert(n == 5 && dst_full.Str() == "xxxxx", "CopyN wantedAndErrReader") }
+        Err(_) => { assert(false, "CopyN wantedAndErrReader should succeed") }
     }
 }
 

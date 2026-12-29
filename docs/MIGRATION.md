@@ -37,8 +37,9 @@ To compare old and new behaviour, keep the old compiler beside the new one and r
 | `map_get(m, k)` missing key, `mutex_get` on `nil` `Mutex`, or reading `v` after `!ok` `chan_recv` on a payload-first enum (such as `Result[T, E]`) or struct holding one | returned zero-init (`Ok(0)`) | stops: `map key not found`, `nil Mutex[T] dereference`, or `use of uninitialized enum value`; check `map_has` / `ok` first |
 | `slices.BinarySearchBy(xs, cmp)` with duplicate matching elements | returned whichever midpoint matched first | returns the first (lowest) matching index, as Go's `slices.BinarySearchFunc` does |
 | `bufio.Scanner.Scan()` (`SCAN_LINES`) on a final line ending in `\r` with no `\n` | kept the trailing `\r` | strips the trailing `\r`, matching Go's `bufio.ScanLines` |
-| `io.CopyN(dst, src, n)` when `src` has fewer than `n` bytes | returned `Ok(written)` | returns `Err(errors.EOF())`, matching Go's `io.CopyN` error condition |
-| `url.PathEscape(s)` on `/`, `,`, or `;` | left `/`, `,`, and `;` unescaped | escapes them (`%2F`, `%2C`, `%3B`), matching Go's `net/url.PathEscape` |
+| `bufio.Scanner.Scan()` (`SCAN_WORDS`) on Unicode whitespace (such as U+0085, U+00A0) | split only on ASCII whitespace | splits on `unicode.IsSpace`, matching Go's `bufio.ScanWords` |
+| `io.CopyN(dst, src, n)` when `src` has fewer than `n` bytes | returned `Ok(written)` | returns `Err(errors.EOF())` (without the partial count; use `io.Copy(dst, io.NewLimitReader(src, n))` or a counting writer if you need the count); when `n` bytes arrive together with a reader error, returns `Ok(n)` |
+| `url.PathEscape(s)` on `/`, `,`, or `;` | left `/`, `,`, and `;` unescaped | escapes them (`%2F`, `%2C`, `%3B`), matching Go's `net/url.PathEscape`; escape each segment separately or use `URL{Path: p}.ToStr()` for a whole path |
 | `url.ParseQuery(raw)` containing a raw `;` | kept `;` inside a value | returns `Err(errors.Invalid(...))`, matching Go's `net/url.ParseQuery` |
 
 A struct rule may be broken between two field writes. It is tested when the value is next used as a whole (SPEC §7.1).

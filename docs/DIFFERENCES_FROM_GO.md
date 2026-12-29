@@ -152,14 +152,20 @@ The same holds for an index: in `xs[i] += f()`, Aion reads `i` before the call, 
 
 | Package and call | Go | Aion |
 | :--- | :--- | :--- |
-| `strings.Repeat("ab", -1)`, `bytes.Repeat(b, -1)` | panics | clamps negative count to `0` and returns `""` / empty `[]u8` |
-| `url.Parse("http://host:99999/")` | accepts any all-digit port | rejects ports above `65535` |
-| `url.Parse("http://[fe80::1%25eth0]:80/")` | decodes IPv6 zone (`fe80::1%eth0`) | keeps `%25` (`fe80::1%25eth0`) |
+| `strings.Repeat("ab", -1)`, `bytes.Repeat(b, -1)` | panics (and huge counts panic immediately on overflow) | clamps negative count to `0` and returns `""` / empty `[]u8` (huge counts loop without pre-check) |
+| `url.Parse("http://[::1]:8080/a")` `Host` / `Port` | `u.Host == "[::1]:8080"` (includes port and IPv6 brackets) | `u.Host == "::1"` and `u.Port == "8080"` (split, no brackets; use `u.HostPort()`) |
+| `url.Parse("http://a%40b@h/")` `User` | `u.User.Username() == "a@b"` (percent-decoded) | `u.User == "a%40b"` (kept percent-encoded) |
+| `url.Parse("mailto:x@y")` | `u.Opaque == "x@y"`, `u.Path == ""` | `u.Path == "x@y"` (no `Opaque` field) |
+| `url.Parse("http://host:99999/")` | accepts any all-digit port (`u.Port() == "99999"`) | rejects ports above `65535` |
+| `url.Parse("http://[fe80::1%25eth0]:80/")` | `u.Hostname() == "fe80::1%eth0"` (`u.Host == "[fe80::1%eth0]:80"`) | `u.Host == "fe80::1%25eth0"` (keeps `%25`) |
+| `url.Parse("///evil.com/")` formatted back | `u.String() == "///evil.com/"` | `u.ToStr() == "/%2F/evil.com/"` (escapes second `/` so a path cannot become a host) |
 | `url.ParseQuery("a=1&a=2")` | keeps all values; `Get("a")` returns `"1"` | returns `Map[str, str]`; last value wins (`"2"`) |
 | `strconv.Atoi` / `ParseInt` / `ParseFloat` overflow | returns clamped `MaxInt64`/`MinInt64`/`+Inf` with `ErrRange` | returns `(0, false)` / `(0.0, false)` |
 | `encoding/json` nesting limit and invalid UTF-8 | max depth `10000`; invalid UTF-8 replaced by U+FFFD | max depth `128`; invalid UTF-8 bytes preserved in strings |
+| `io.CopyN(dst, src, 10)` on 3-byte `src` | returns `(3, io.EOF)` (count and error together) | returns `Err(EOF)` (partial byte count is not in the error) |
 | `bufio.Reader.ReadString` at EOF without delimiter | returns `(line, io.EOF)` together | returns `Ok(line)`, then `Err(EOF)` on the next call |
-| `bufio.Reader.Peek(n)` past EOF | returns `(available, io.EOF)` | returns `Err(EOF)` without partial bytes |
+| `bufio.Reader.Peek` edge cases | past EOF: `(partial, io.EOF)`; `Peek(-1)`: `ErrNegativeCount`; `n > buf`: `ErrBufferFull` | past EOF: `Err(EOF)` without partial bytes; `Peek(-1)`: `Ok([])`; `n > buf`: grows buffer |
+| `bufio.Scanner` very long lines (> 64 KB) | stops with `bufio.ErrTooLong` at 64 KB by default | no 64 KB token cap |
 
 ## Same spelling, but the program stops
 

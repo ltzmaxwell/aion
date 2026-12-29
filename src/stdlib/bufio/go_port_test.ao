@@ -81,14 +81,20 @@ func test_go_bufio_scanner_lines_words_bytes() {
     assert(sc_ecr.Scan() && sc_ecr.Text() == "a", "ScanLines empty final CR line 1")
     assert(sc_ecr.Scan() && sc_ecr.Text() == "" && !sc_ecr.Scan(), "ScanLines empty final CR line 2")
 
-    // ScanWords
-    var scw = NewScanner(io.NewStringReader("  foo\tbar\n\rbaz  "))
+    // ScanWords including Unicode whitespace (Go wordScanTests)
+    var scw = NewScanner(io.NewStringReader(" abc\tdef\nghi\rjkl\fmno\vpqr\u0085stu\u00a0\n"))
     scw.SetMode(SCAN_WORDS)
     var words []str = make([]str, 0)
     for scw.Scan() {
         push(mut words, scw.Text())
     }
-    assert(len(words) == 3 && words[0] == "foo" && words[1] == "bar" && words[2] == "baz", "ScanWords tokens")
+    want_w := []str{"abc", "def", "ghi", "jkl", "mno", "pqr", "stu"}
+    assert(len(words) == len(want_w), "ScanWords count")
+    var wi i64 = 0
+    for wi < len(want_w) {
+        assert(words[wi] == want_w[wi], "ScanWords Unicode token")
+        wi++
+    }
 
     // ScanBytes
     var scb = NewScanner(io.NewStringReader("abc"))
