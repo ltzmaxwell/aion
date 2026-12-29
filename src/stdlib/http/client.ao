@@ -280,10 +280,10 @@ func DoRequest(n Net, host str, port i64, method str, target str, headers Map[st
         return Response{}, false
     }
     var f HttpFramer = ResponseFramer(MAX_RESPONSE_BODY, method == "HEAD")
-    var r i64 = read_message(n, fd, mut f)
+    var r i64 = read_message(n, fd, mut f, false, nil)
     for r == 1 && !is_final(parse_status_code(f.head)) {
         f.Next()
-        r = read_message(n, fd, mut f)
+        r = read_message(n, fd, mut f, false, nil)
     }
     _ = n.close(fd)
     if r != 1 {

@@ -1410,12 +1410,13 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 	var viperFnKeys map[string]string
 	var viperCachedFns []string
 	solveSrc := vprSrc
-	if cfg.Incremental && !noCacheFlag && !cfg.WantCounterexample && len(emitted.EmittedFns) > 0 {
+	if cfg.Incremental && !f.cfg().NoCache && !cfg.WantCounterexample && len(emitted.EmittedFns) > 0 {
 		viperStore = openIncStore(f.Path)
 		if viperStore != nil {
 			dg := buildDefGraph(f)
-			viperSalt := fmt.Sprintf("backend=%s|solver=%s|z3=%s|ovf=%t|vac=%t|sai=%t|af=%t|lean=%s",
-				backend, viperSolverTag(cfg), findViperZ3(cfg.Z3Path),
+			viperSalt := fmt.Sprintf("backend=%s|solver=%s|jar=%s|z3=%s|ovf=%t|vac=%t|sai=%t|af=%t|lean=%s",
+				backend, viperSolverTag(cfg), fileFingerprint(findViperLocalJar(cfg.LocalJar)),
+				fileFingerprint(findViperZ3(cfg.Z3Path)),
 				cfg.CheckOverflow, cfg.Vacuity, cfg.StrictAI, cfg.AutoFold, cfg.LeanManifest)
 			allTargets := uniqueSorted(emitted.EmittedFns)
 			viperFnKeys = make(map[string]string, len(allTargets))

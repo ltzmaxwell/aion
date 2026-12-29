@@ -172,6 +172,17 @@ func main() i64 {
 `,
 			want: "forbids extern",
 		},
+		{
+			name: "refuses_Map",
+			src: `package main
+func main() i64 {
+	var m Map[str, i64] = make(Map[str, i64])
+	_ = map_set(mut m, "a", 42)
+	return map_get(m, "a")
+}
+`,
+			want: "non-freestanding runtime symbol",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -180,5 +191,147 @@ func main() i64 {
 				t.Fatalf("expected error containing %q, got %v", tc.want, err)
 			}
 		})
+	}
+}
+
+func TestFreestandingCEmitFixedArrayAndWasmSelfContained(t *testing.T) {
+	src := `package main
+
+func copy_and_sum(a [64]i64) i64 {
+	var b [64]i64 = a
+	b[0] = b[0] + 10
+	b[63] = b[63] + 20
+	return b[0] + b[63]
+}
+
+func main() i64 {
+	var a [64]i64 = [64]i64{}
+	a[0] = 5
+	a[63] = 7
+	return copy_and_sum(a)
+}
+`
+	f := compileCheckPureForFreestanding(t, src)
+	csrc, err := genCFreestanding(f, true)
+	if err != nil {
+		t.Fatalf("genCFreestanding failed on [64]i64: %v", err)
+	}
+	dir := t.TempDir()
+	genPath := filepath.Join(dir, "gen.c")
+	if err := os.WriteFile(genPath, []byte(csrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 1. Native execution test.
+	harness := `#include "gen.c"
+int main(void) {
+    if (aion_main() != 42) return 11;
+    if (aion_live_allocs != 0) return 12;
+    return 0;
+}
+`
+	harnessPath := filepath.Join(dir, "harness.c")
+	if err := os.WriteFile(harnessPath, []byte(harness), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cc, err := findCCompiler()
+	if err != nil {
+		t.Skipf("no C compiler available: %v", err)
+	}
+	binPath := filepath.Join(dir, "fs_arr_test")
+	if out, err := exec.Command(cc, "-O2", "-std=c11", "-Wno-parentheses-equality", "-Wno-unused-function", harnessPath, "-o", binPath).CombinedOutput(); err != nil {
+		t.Fatalf("native compile of [64]i64 freestanding C failed: %v\n%s", err, string(out))
+	}
+	if out, err := exec.Command(binPath).CombinedOutput(); err != nil {
+		t.Fatalf("native execution of [64]i64 freestanding C failed: %v\n%s", err, string(out))
+	}
+
+	// 2. Verify wasm32 freestanding object has ZERO undefined external symbols (incl. memcpy/memset).
+	wasmClang := "/opt/homebrew/opt/llvm/bin/clang"
+	wasmNm := "/opt/homebrew/opt/llvm/bin/llvm-nm"
+	if _, err := os.Stat(wasmClang); err == nil {
+		wasmHarness := `#include "gen.c"
+__attribute__((export_name("run")))
+int64_t wasm_run(void) {
+    return aion_main();
+}
+`
+		wasmHarnessPath := filepath.Join(dir, "wasm_arr.c")
+		if err := os.WriteFile(wasmHarnessPath, []byte(wasmHarness), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		wasmObj := filepath.Join(dir, "arr.wasm.o")
+		if out, err := exec.Command(wasmClang, "--target=wasm32", "-O2", "-std=c11", "-ffreestanding", "-Wno-parentheses-equality", "-Wno-unused-function", "-c", wasmHarnessPath, "-o", wasmObj).CombinedOutput(); err != nil {
+			t.Fatalf("wasm32 [64]i64 compile failed: %v\n%s", err, string(out))
+		}
+		if _, err := os.Stat(wasmNm); err == nil {
+			out, err := exec.Command(wasmNm, "-u", wasmObj).CombinedOutput()
+			if err != nil {
+				t.Fatalf("llvm-nm -u failed: %v\n%s", err, string(out))
+			}
+			var unexpected []string
+			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+				flds := strings.Fields(line)
+				if len(flds) < 2 {
+					continue
+				}
+				sym := flds[len(flds)-1]
+				if sym == "__indirect_function_table" || sym == "__stack_pointer" || sym == "__memory_base" || sym == "__table_base" {
+					continue
+				}
+				unexpected = append(unexpected, line)
+			}
+			if len(unexpected) > 0 {
+				t.Fatalf("wasm32 freestanding object has undefined external symbols:\n%s", strings.Join(unexpected, "\n"))
+			}
+		}
+	}
+}
+
+func TestFreestandingCEmitRespectsCompilerConfigProofOpt(t *testing.T) {
+	src := `package main
+
+func read_safe(xs []i64, i i64) i64
+	requires i >= 0 && i < len(xs)
+{
+	return xs[i]
+}
+
+func main() i64 {
+	var xs []i64 = make([]i64, 3)
+	xs[1] = 99
+	return read_safe(xs, 1)
+}
+`
+	runCfg := func(proofOpt bool) string {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "opt.ao")
+		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		u, diag, err := loadUnit(p, nil)
+		if err != nil || diag != nil {
+			t.Fatalf("loadUnit failed: %v %v", err, diag)
+		}
+		f := u.File
+		f.setCfg(CompilerConfig{NoProofOpt: !proofOpt})
+		if cdiag := checkAndLower(f); cdiag != nil {
+			t.Fatalf("checkAndLower failed: %s", cdiag.Message)
+		}
+		if _, _, pdiag := proveFileCtxWithCache(t.Context(), f, nil, true); pdiag != nil {
+			t.Fatalf("proveFile failed: %s", pdiag.Message)
+		}
+		csrc, err := genCFreestanding(f, true)
+		if err != nil {
+			t.Fatalf("genCFreestanding failed: %v", err)
+		}
+		return csrc
+	}
+	withOpt := runCfg(true)
+	withoutOpt := runCfg(false)
+	if !strings.Contains(withOpt, "AionSliceI64_get_unchecked(") {
+		t.Fatalf("expected --proof-opt freestanding output to elide proven bounds check")
+	}
+	if strings.Contains(withoutOpt, "AionSliceI64_get_unchecked(") {
+		t.Fatalf("expected --no-proof-opt freestanding output to keep runtime bounds check")
 	}
 }

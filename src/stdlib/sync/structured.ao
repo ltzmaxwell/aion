@@ -124,8 +124,8 @@ func WithScope[R](sp Spawn, parent context.Context, body func(TaskScope) R) R {
 }
 
 // WithScopeTimeout runs `body` with a deadline-enforced child Context clamped to `clk.now_ms() + timeout_ms`
-// (and any earlier parent deadline). A joined timer task wakes blocked workers on expiry and exits
-// immediately when the scope completes normally (zero leaked threads, zero leaks).
+// (and any earlier parent deadline). Uses the runtime's single shared monotonic timer scheduler
+// (no OS pthread spawned per timeout) and cancels the timer cleanly on scope exit (0 orphan threads, 0 leaks).
 func WithScopeTimeout[R](sp Spawn, clk Clock, parent context.Context, timeout_ms i64, body func(TaskScope) R) R {
     var t i64 = timeout_ms
     if t < 0 {
@@ -140,10 +140,19 @@ func WithScopeTimeout[R](sp Spawn, clk Clock, parent context.Context, timeout_ms
         dl = now + t
     }
     child := context.CtxDeriveDeadline(parent, dl)
-    watcher_tid := sp.run(func() i64 {
-        _ = context.CtxWaitClock(child, clk, -1)
-        return 0
-    })
+    var rem_ms i64 = context.CtxRemainingAt(child, now)
+    var timer_id i64 = 0
+    if rem_ms <= 0 {
+        _ = context.CtxCancel(child, "deadline exceeded")
+    } else {
+        timer_id = clk.timer_schedule(rem_ms, func() i64 {
+            _ = context.CtxCancel(child, "deadline exceeded")
+            return 0
+        })
+        if timer_id == 0 {
+            _ = context.CtxCancel(child, "deadline exceeded")
+        }
+    }
     sc := TaskScope{
         sp:  sp,
         ctx: child,
@@ -151,7 +160,9 @@ func WithScopeTimeout[R](sp Spawn, clk Clock, parent context.Context, timeout_ms
     }
     res := body(sc)
     scope_close_and_join(sc, true)
-    _ = sp.join(watcher_tid)
+    if timer_id > 0 {
+        _ = clk.timer_cancel(timer_id)
+    }
     context.CtxPrune(child, "scope exit")
     return res
 }

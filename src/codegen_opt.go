@@ -27,7 +27,12 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 		return false
 	}
 	switch ex := e.(type) {
-	case *IntLitExpr, *FloatLitExpr, *BoolLitExpr, *NilLitExpr, *StrLitExpr, *IdentExpr:
+	case *IntLitExpr, *FloatLitExpr, *BoolLitExpr, *NilLitExpr, *StrLitExpr:
+		return false
+	case *IdentExpr:
+		if v := g.find(ex.Name); v != nil && v.okVar != "" {
+			return true
+		}
 		return false
 	case *UnaryExpr:
 		if g.exprCanTrapOrCall(ex.X) {
@@ -138,7 +143,7 @@ func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
 	if g.isErasedGhostStmt(st) {
 		return false
 	}
-	if debugInfoFlag || g.sandbox != nil {
+	if g.cfg.DebugInfo || g.sandbox != nil {
 		return true
 	}
 	switch s := st.(type) {
@@ -212,7 +217,7 @@ func (g *cgen) stmtsNeedTrace(stmts []Stmt) bool {
 // fnNeedsTrace returns false only for pure, non-trapping, non-calling leaf functions
 // (e.g., lcg_next) that can never invoke aion_fail or push a child frame.
 func (g *cgen) fnNeedsTrace(fn *FnDecl) bool {
-	if debugInfoFlag || g.sandbox != nil || fn == nil {
+	if g.cfg.DebugInfo || g.sandbox != nil || fn == nil {
 		return true
 	}
 	fm := g.meaning.Fns[fn]
@@ -297,7 +302,7 @@ func (g *cgen) canMoveReturnLocal(e Expr, wantTy string) (string, bool) {
 		return "", false
 	}
 	v := g.find(id.Name)
-	if v == nil || v.ghost || v.byRef || v.ptr || v.ty != wantTy {
+	if v == nil || v.ghost || v.byRef || v.ptr || v.okVar != "" || v.ty != wantTy {
 		return "", false
 	}
 	if g.paramVars[id.Name] == v {

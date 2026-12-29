@@ -70,6 +70,9 @@ func (p *SandboxPolicy) validate() error {
 	if !p.AllowDirRO && !p.AllowDirRW {
 		p.DirRoot = ""
 	}
+	if p.AllowExec && p.AllowNet {
+		return fmt.Errorf("sandbox policy cannot combine exec and net: spawned host binaries bypass the --allow-net host allowlist")
+	}
 	if (p.AllowDirRO || p.AllowDirRW) && p.DirRoot == "" {
 		return fmt.Errorf("sandbox policy grants Dir capability without --dir <root>")
 	}
@@ -343,7 +346,7 @@ func (p *SandboxPolicy) checkCapMethod(capName, methName, file string, sp Span) 
 		if methName == "unix_connect" || methName == "unix_listen" {
 			return deny("Unix domain sockets are disabled in sandbox", "use TCP/UDP to an allowlisted host:port instead of Unix sockets")
 		}
-		if (methName == "listen" || methName == "listen_shared" || methName == "accept_timeout" || methName == "udp_bind") && !p.AllowNetListen {
+		if (methName == "listen" || methName == "listen_shared" || methName == "listen_addr" || methName == "accept_timeout" || methName == "udp_bind") && !p.AllowNetListen {
 			return deny("Net listening is disabled in sandbox", "use outbound connect to an allowlisted host or pass --allow-caps=net-listen")
 		}
 	case "Clock":
@@ -532,8 +535,8 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 	// caller-supplied --dep-cert to bypass sandbox policy or contract verification).
 	// The policy is passed down, never set globally: MCP calls may overlap.
 	autoCerts, cleanDeps, d, err := autoProveDepsSandbox(buildCtx, aoPath, policy)
+	defer cleanDeps()
 	if buildTimedOut() {
-		cleanDeps()
 		return res
 	}
 	if err != nil {

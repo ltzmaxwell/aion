@@ -16,6 +16,11 @@ import (
 
 func runAionCode(t *testing.T, code string) (stdout string, stderr string, exitCode int, elisions *ProofElisions) {
 	t.Helper()
+	return runAionCodeCfg(t, code, CompilerConfig{})
+}
+
+func runAionCodeCfg(t *testing.T, code string, cfg CompilerConfig) (stdout string, stderr string, exitCode int, elisions *ProofElisions) {
+	t.Helper()
 	td := t.TempDir()
 	ao := filepath.Join(td, "prog.ao")
 	if err := os.WriteFile(ao, []byte(code), 0o644); err != nil {
@@ -28,6 +33,7 @@ func runAionCode(t *testing.T, code string) (stdout string, stderr string, exitC
 	if diag != nil {
 		t.Fatalf("unexpected load diag: %+v", diag)
 	}
+	u.File.setCfg(cfg)
 	if d := checkFile(u.File); d != nil {
 		t.Fatalf("unexpected check diag: %+v", d)
 	}

@@ -40,6 +40,12 @@ For the same reason `cap(a[0:1])` is the room of that slice alone, not of all of
 To share, put the slice in a struct behind a `Ref[T]`, or pass it as `mut`.
 A function that writes to a slice parameter without `mut` is refused (`E103_IMMUTABLE_MUT`).
 
+### A loop shows a list that a called function replaces (SPEC §4.4)
+
+In `for _, x := range a { renew(mut a) }`, where `renew` gives its parameter a new list, the next `x`
+comes from the new list, and the program stops if that is too short. Go's loop, with `renew(&a)` and
+`*q = …`, stays with the old list. `a = …` in the loop itself does not change the loop, as in Go.
+
 ### `defer` reads its arguments at the end (SPEC §4.4)
 
 ```go
@@ -127,6 +133,7 @@ The message says why. A stop ends the whole program: no `defer` runs, and there 
 | `-x`, `x / -1`, `x` the smallest `i64` | gives `x` | stops: `integer overflow` (§3.1) |
 | `x << n`, `n` 64 or more | gives 0 | stops: `shift count out of range` (§3.3) |
 | `s := r`, `s.v = 3` in a call that has the `Ref` `r` | changes `r.v` | stops: `exclusivity violation` (§5.5); make `r` a `mut` parameter and write `r.v = 3` |
+| `map_get(m, k)` on a missing key where `V` has no zero value (e.g. `Result[T, E]`) | Go `m[k]` gives zero value | stops: `map key not found` (§2.2); check `map_has(m, k)` first |
 | more than 2048 calls inside each other | goes on | stops: `stack overflow` (§4.4) |
 
 ## Refused by the compiler
@@ -144,11 +151,14 @@ You cannot miss these, so this is only a list of what to write.
 | `m[k]`, `v, ok := m[k]`, `m[k] = v`, `delete(m, k)` | `map_get(m, k)`, `map_has(m, k)`, `map_set(mut m, k, v)`, `map_del(mut m, k)` |
 | `[]byte(s)`, `string(b)` | `str_to_bytes(s)`, `bytes_to_str(b)` |
 | `x &^ y`, `^x` | `x & (-1 - y)`, `-1 - x` for signed integers |
+| `1<<n - 1`, `a & 1 << 3`, `a \| b ^ c` (unparenthesized mixes where Go and Aion levels differ) | add parentheses: `(1 << n) - 1`, `(a & 1) << 3`, `(a \| b) ^ c` (refused with `E001_PARSE_ERROR`) |
 | `func f() (n int, err error)` | `func f() Result[i64, str]`: results have no names |
 | `f := x.m`, where `m` changes `x` | `f := func(n i64) i64 { return x.m(n) }` |
 | `var a A = b`, both interfaces | make the `A` from the value of its own type |
 | `chan int`, `c <- v`, `<-c`, `v, ok := <-c`, `close(c)`, `len(c)` | `Chan[i64]`, `chan_send(c, v)`, `chan_recv(c)`, `v, ok := chan_recv(c)`, `chan_close(c)`, `chan_len(c)` |
+| `T{}`, `make([]T, n)`, `make(Mutex[T])`, `r, ok = <-c` for a type without a zero value (e.g. `Result[T, E]`) | refused (`E200_TYPE_ERROR`): initialize every such field, use `make([]T, 0)` or a slice literal, `make(Mutex[T], init)`, and fresh `v, ok := chan_recv(c)` |
 | `go f(x)` | `_ = thread_spawn(func() i64 { … })` with `f(x)` and `return 0` in it; the closure may not use a variable that changes |
+| `http.Serve(l, h)` | `http.Serve(os.net(), os.spawn(), l, router, stop)`: also a thread for each visitor, at most 100 at once; closing the channel `stop` ends it |
 | `select` with receives; with one send and `default` | `switch chan_select(-1, a, b) { case 0: … }`, 0 instead of -1 with `default`; `chan_try_send(c, v)` |
 | variables of a package | pass a value, or keep them in a struct |
 | arrays, `struct` embedding, `goto`, labels, `fallthrough`, variadic functions | none |

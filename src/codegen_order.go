@@ -74,7 +74,7 @@ func builtinEffect(callee string) builtinKind {
 		return builtinPure
 	}
 	switch callee {
-	case "push", "map_set", "map_del":
+	case "push", "map_set", "map_del", "idmap_put":
 		return builtinMutates
 	case "new", "is_nil", "str_cmp", "rsqrt", "sqrt", "exp", "log", "cos", "sin", "pow",
 		"f32", "f64", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
@@ -83,7 +83,8 @@ func builtinEffect(callee string) builtinKind {
 		"str_eq", "str_concat", "str_slice", "str_find", "str_byte", "i64_to_str", "str_to_i64",
 		"str_to_bytes", "bytes_to_str", "len", "sha256_hex", "ed25519_pubkey", "ed25519_sign", "ed25519_verify",
 		"make_map_str_i64", "make_map_str_str", "map_get", "map_has", "map_keys", "append",
-		sliceLit, "proof_assert", "unfold", "fold", "declassify", "old", "wrap_add", "wrap_sub", "wrap_mul", "assert":
+		sliceLit, arrayLit, zeroBuiltin, "idmap_new", "idmap_get", "idmap_len",
+		"proof_assert", "unfold", "fold", "declassify", "old", "wrap_add", "wrap_sub", "wrap_mul", "assert":
 		return builtinPure
 	}
 	for _, p := range []string{"make_slice_", "make_map:", "make_chan:", "make_mutex:"} {
@@ -226,6 +227,11 @@ func (g *cgen) scanFns() {
 			}
 			for _, a := range ce.Args {
 				if a.Mode == ModeMut {
+					g.wrFns[name] = true
+				}
+			}
+			if builtinEffect(ce.Callee) == builtinMutates && len(ce.Args) > 0 {
+				if _, isIdent := ce.Args[0].Expr.(*IdentExpr); !isIdent {
 					g.wrFns[name] = true
 				}
 			}
@@ -750,7 +756,7 @@ func (g *cgen) pinBuiltinArgs(ex *CallExpr) func() {
 
 // resetOrder starts the per-function facts for a function or closure body.
 func (g *cgen) resetOrder(params []Param, body []Stmt) {
-	g.pins, g.fxMemo, g.refCaptured = nil, nil, refCapturedNames(body)
+	g.pins, g.fxMemo, g.refCaptured, g.cowKnownUnique = nil, nil, refCapturedNames(body), nil
 	g.localNames = runtimeDecls(body)
 	for _, p := range params {
 		g.localNames[p.Name] = true

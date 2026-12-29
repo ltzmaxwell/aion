@@ -123,6 +123,23 @@ func mcopy(v mval) mval {
 	return v
 }
 
+func (t *mtype) hasZero() bool {
+	if t.kind == "enum" {
+		if strings.HasPrefix(t.name, "Option[") {
+			return true
+		}
+		return len(t.fields) > 0 && t.fields[0].t == nil
+	}
+	if t.kind == "struct" {
+		for _, f := range t.fields {
+			if !f.t.hasZero() {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (t *mtype) zero() mval {
 	switch t.kind {
 	case "int":
@@ -137,6 +154,13 @@ func (t *mtype) zero() mval {
 		return &mlist{}
 	case "map":
 		return &mmap{}
+	case "enum":
+		if strings.HasPrefix(t.name, "Option[") {
+			return &mchoice{1, nil}
+		}
+		if len(t.fields) > 0 && t.fields[0].t == nil {
+			return &mchoice{0, nil}
+		}
 	case "struct":
 		l := &mlist{}
 		for _, f := range t.fields {
@@ -276,17 +300,19 @@ func (p *mprinter) list(es []*mexpr, depth int) string {
 	return strings.Join(out, ", ")
 }
 
-// expr prints with no more parentheses than the levels of SPEC §1.3 ask for.
+// expr prints with no more parentheses than SPEC §1.3 and precConflict ask for.
 func (p *mprinter) expr(e *mexpr, depth int) string {
-	sub := func(x *mexpr, level int) string {
+	sub := func(x *mexpr, level int, parentOp string, isRight bool) string {
 		s := p.expr(x, depth)
 		for (x.op == "widen" || x.op == "box") && len(x.a) > 0 {
 			x = x.a[0]
 		}
 		l := 12
+		conflict := false
 		switch x.op {
 		case "bin":
 			l = mlevel[x.s]
+			conflict = precConflict(parentOp, x.s, isRight)
 		case "un":
 			l = 11
 		case "lit":
@@ -294,7 +320,7 @@ func (p *mprinter) expr(e *mexpr, depth int) string {
 				l = 11
 			}
 		}
-		if l < level || p.head && level == 12 && (x.op == "struct" || x.op == "tuple") {
+		if l < level || conflict || p.head && level == 12 && (x.op == "struct" || x.op == "tuple") {
 			return "(" + s + ")"
 		}
 		return s
@@ -311,21 +337,21 @@ func (p *mprinter) expr(e *mexpr, depth int) string {
 	case "bin":
 		l := mlevel[e.s]
 		if e.s == "==>" || e.s == "??" {
-			return sub(e.a[0], l+1) + " " + e.s + " " + sub(e.a[1], l)
+			return sub(e.a[0], l+1, e.s, false) + " " + e.s + " " + sub(e.a[1], l, e.s, true)
 		}
-		return sub(e.a[0], l) + " " + e.s + " " + sub(e.a[1], l+1)
+		return sub(e.a[0], l, e.s, false) + " " + e.s + " " + sub(e.a[1], l+1, e.s, true)
 	case "un":
-		return e.s + sub(e.a[0], 12)
+		return e.s + sub(e.a[0], 12, "", false)
 	case "try":
-		return sub(e.a[0], 12) + "?"
+		return sub(e.a[0], 12, "", false) + "?"
 	case "cast":
 		return e.t.name + "(" + p.expr(e.a[0], depth) + ")"
 	case "widen", "box":
 		return p.expr(e.a[0], depth)
 	case "field":
-		return sub(e.a[0], 12) + "." + e.s
+		return sub(e.a[0], 12, "", false) + "." + e.s
 	case "index":
-		return sub(e.a[0], 12) + "[" + p.expr(e.a[1], depth) + "]"
+		return sub(e.a[0], 12, "", false) + "[" + p.expr(e.a[1], depth) + "]"
 	case "slice":
 		return e.a[0].s + "[" + p.expr(e.a[1], depth) + ":" + p.expr(e.a[2], depth) + "]"
 	case "list":
@@ -678,6 +704,13 @@ type machine struct {
 	methods      map[string]*mfunc
 	heap         []*mshared // everything that `new` made
 	alarms       []string   // stops in functions that promise none
+	loops        []*mloop   // the range loops that run
+}
+
+// An mloop reads the list l, which it found at the place at.
+type mloop struct {
+	at *mval
+	l  *mlist
 }
 
 // ring says if a Ref still holds itself at the end.
@@ -1047,9 +1080,16 @@ func (m *machine) eval(e *mexpr, env *menv, fr *mframe) mval {
 		}
 		return l
 	case "struct", "tuple":
-		l := e.t.zero().(*mlist)
+		l := &mlist{e: make([]mval, len(e.t.fields))}
+		seen := make([]bool, len(e.t.fields))
 		for i := range e.a {
 			l.e[e.n[i]] = m.eval(e.a[i], env, fr)
+			seen[e.n[i]] = true
+		}
+		for i, f := range e.t.fields {
+			if !seen[i] {
+				l.e[i] = f.t.zero()
+			}
 		}
 		return l
 	case "new":
@@ -1192,6 +1232,9 @@ func (m *machine) builtin(e *mexpr, env *menv, fr *mframe) mval {
 		if i, ok := t.find(v[1]); ok {
 			return t.v[i]
 		}
+		if !e.t.hasZero() {
+			panic(mstop{"map key not found"})
+		}
 		return e.t.zero()
 	case "map_has":
 		_, ok := v[0].(*mmap).find(v[1])
@@ -1263,6 +1306,7 @@ func (m *machine) call(fn *mfunc, args []*mexpr, env *menv, fr *mframe) []mval {
 	}
 	cells := make([]*mval, len(args))
 	places := make([]func() *mval, len(args))
+	was := make([]*mlist, len(args))
 	var unlock []func()
 	for i, a := range args {
 		if r, ok := m.through(fn, i, a, env); ok {
@@ -1295,6 +1339,7 @@ func (m *machine) call(fn *mfunc, args []*mexpr, env *menv, fr *mframe) []mval {
 	for i, p := range places {
 		if p != nil {
 			cells[i] = p()
+			was[i], _ = (*cells[i]).(*mlist)
 			unlock = append(unlock, takeLock(m.holder(args[i], env, fr)))
 		}
 	}
@@ -1345,6 +1390,16 @@ func (m *machine) call(fn *mfunc, args []*mexpr, env *menv, fr *mframe) []mval {
 	}
 	for _, f := range unlock {
 		f()
+	}
+	// SPEC §4.4: a loop shows what a `mut` argument did to its list, also a new value.
+	for i, p := range places {
+		if p != nil {
+			for _, lp := range m.loops {
+				if l, ok := (*cells[i]).(*mlist); ok && lp.at == cells[i] && lp.l == was[i] {
+					lp.l = l
+				}
+			}
+		}
 	}
 	m.at = at
 	m.depth--
@@ -1463,8 +1518,11 @@ func (m *machine) stmt(s *mstmt, env *menv, fr *mframe) int {
 			}
 		}
 	case "range": // SPEC §4.4: the length is read once, a later element shows a change by the body, a new list does not
-		l := (*m.place(s.e[0], env, fr)()).(*mlist)
-		n, i := len(l.e), 0
+		at := m.place(s.e[0], env, fr)()
+		lp := &mloop{at, (*at).(*mlist)}
+		m.loops = append(m.loops, lp)
+		defer func(n int) { m.loops = m.loops[:n] }(len(m.loops) - 1)
+		n, i := len(lp.l.e), 0
 		check := func() {
 			for _, c := range s.e[1:] {
 				m.promise(c, "loop invariant failed", env.with(s.ss[0], num(int64(i))), fr)
@@ -1472,10 +1530,10 @@ func (m *machine) stmt(s *mstmt, env *menv, fr *mframe) int {
 		}
 		for check(); i < n; check() {
 			m.tick()
-			if i >= len(l.e) {
+			if i >= len(lp.l.e) {
 				panic(mstop{"out of bounds"})
 			}
-			in := env.with(s.ss[0], num(int64(i))).with(s.ss[1], mcopy(l.e[i]))
+			in := env.with(s.ss[0], num(int64(i))).with(s.ss[1], mcopy(lp.l.e[i]))
 			next := m.block(s.b[0], in, fr)
 			m.at = s
 			if next == mreturn {

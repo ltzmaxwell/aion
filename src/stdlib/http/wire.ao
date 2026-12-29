@@ -739,9 +739,39 @@ func ParseResponseChecked(raw str, head_request bool) (Response, bool)
     return f.Response(), true
 }
 
+const WAIT_STEP_MS = 100
+
+// After a stop, a visitor in the middle of a request may still be silent for 20 steps.
+const STEPS_AFTER_STOP = 20
+
+// read_visitor waits IDLE_TIMEOUT_MS for bytes, in short steps so that a stop is noticed; a closed
+// connection ends every step at once. begun: a part of the request is here. The time limit is
+// put back each time, since it holds for writes too.
+func read_visitor(n Net, fd i64, stop Chan[i64], begun bool) []u8 {
+    var data = []u8{}
+    var left = IDLE_TIMEOUT_MS / WAIT_STEP_MS
+    _ = n.set_timeout(fd, WAIT_STEP_MS)
+    for left > 0 && len(data) == 0
+        invariant left >= 0
+    {
+        if chan_select(0, stop) == 0 {
+            if !begun {
+                break
+            }
+            if left > STEPS_AFTER_STOP {
+                left = STEPS_AFTER_STOP
+            }
+        }
+        data = n.read_bytes(fd, READ_SIZE)
+        left -= 1
+    }
+    _ = n.set_timeout(fd, IDLE_TIMEOUT_MS)
+    return data
+}
+
 // read_message reads from the socket until one message is complete: 1, an error status, or 0 when
-// the peer closed before sending anything.
-func read_message(n Net, fd i64, mut f HttpFramer) i64 {
+// the peer closed before sending anything. visitor: wait as read_visitor does, else without a limit.
+func read_message(n Net, fd i64, mut f HttpFramer, visitor bool, stop Chan[i64]) i64 {
     for true
         invariant f.pos >= 0 && f.pos <= len(f.buf) && f.need >= 0 && f.max_body >= -2
     {
@@ -753,7 +783,12 @@ func read_message(n Net, fd i64, mut f HttpFramer) i64 {
             f.expects = false
             _ = n.write(fd, "HTTP/1.1 100 Continue\r\n\r\n")
         }
-        data := n.read_bytes(fd, READ_SIZE)
+        var data = []u8{}
+        if visitor {
+            data = read_visitor(n, fd, stop, len(f.buf) > 0)
+        } else {
+            data = n.read_bytes(fd, READ_SIZE)
+        }
         if len(data) == 0 {
             if len(f.buf) == 0 {
                 return 0

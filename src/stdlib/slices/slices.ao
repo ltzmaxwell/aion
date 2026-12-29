@@ -272,3 +272,35 @@ func BinarySearchBy[T](xs []T, cmp func(T) i64) (i64, bool) {
     }
     return lo, false
 }
+
+// Index returns the first index of target in xs, or -1 if absent.
+func Index[T: comparable](xs []T, target T) i64 {
+    var i i64 = 0
+    for i < len(xs) {
+        if xs[i] == target {
+            return i
+        }
+        i++
+    }
+    return -1
+}
+
+// Contains reports whether target occurs in xs.
+func Contains[T: comparable](xs []T, target T) bool {
+    return Index[T](xs, target) >= 0
+}
+
+// Equal reports whether a and b have the same length and equal elements.
+func Equal[T: comparable](a []T, b []T) bool {
+    if len(a) != len(b) {
+        return false
+    }
+    var i i64 = 0
+    for i < len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+        i++
+    }
+    return true
+}

@@ -140,10 +140,12 @@ func (p *prover) walkStmt(st Stmt) bool {
 		}
 	case *IndexAssignStmt:
 		base := &IdentExpr{Name: s.Base}
-		vals := p.evalAll(append(append([]Expr{base, s.Index}, s.Rest...), s.Value)...)
+		otherArgs := append(append([]Expr{s.Index}, s.Rest...), s.Value)
+		vals := p.evalAll(append([]Expr{base}, otherArgs...)...)
+		baseVal := p.freshBaseVal(base, vals[0], otherArgs...)
 		inside, sure := false, false
 		if len(s.Rest) == 0 {
-			inside, sure = p.checkIndex(vals[0], vals[1])
+			inside, sure = p.checkIndex(baseVal, vals[1])
 			if im := p.meaning.Indexes[s]; im != nil {
 				p.markCheck(im.Check, inside, sure)
 			}
@@ -155,7 +157,7 @@ func (p *prover) walkStmt(st Stmt) bool {
 		p.flush()
 		if t := p.lookVar(s.Base); t == nil {
 			p.forget(&effects{all: true})
-		} else if t.ty.Name != "Slice" {
+		} else if t.ty.Name != "Slice" && t.ty.Name != "Array" {
 			p.forget(p.spread(&effects{places: map[string]bool{t.key: true}, fields: map[string]bool{}}))
 		}
 	case *ExprStmt:

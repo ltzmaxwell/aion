@@ -74,12 +74,66 @@ static inline int aion_fs_memcmp(const void* a, const void* b, size_t n) {
     return 0;
 }
 
+static inline void* aion_fs_memmove(void* dst, const void* src, size_t n) {
+    uint8_t* d = (uint8_t*)dst;
+    const uint8_t* s = (const uint8_t*)src;
+    if (d < s) {
+        for (size_t i = 0; i < n; i++) d[i] = s[i];
+    } else if (d > s) {
+        for (size_t i = n; i > 0; i--) d[i - 1] = s[i - 1];
+    }
+    return dst;
+}
+
 static inline size_t aion_fs_strlen(const char* s) {
     size_t n = 0;
     if (!s) return 0;
     while (s[n] != '\0') n++;
     return n;
 }
+
+// Under freestanding / wasm32 targets, compilers may synthesize calls to
+// memcpy/memset/memmove/memcmp for aggregate copies (e.g. [N]T by value).
+// Provide self-contained weak definitions unless AION_FS_NO_MEM_BUILTINS is set.
+#if (defined(__wasm__) || (defined(__STDC_HOSTED__) && __STDC_HOSTED__ == 0)) && !defined(AION_FS_NO_MEM_BUILTINS)
+#if defined(__clang__)
+#define AION_FS_NO_BUILTIN __attribute__((no_builtin, weak))
+#elif defined(__GNUC__)
+#define AION_FS_NO_BUILTIN __attribute__((optimize("no-tree-loop-distribute-patterns"), weak))
+#else
+#define AION_FS_NO_BUILTIN
+#endif
+AION_FS_NO_BUILTIN void* memcpy(void* dst, const void* src, size_t n) {
+    uint8_t* d = (uint8_t*)dst;
+    const uint8_t* s = (const uint8_t*)src;
+    for (size_t i = 0; i < n; i++) d[i] = s[i];
+    return dst;
+}
+AION_FS_NO_BUILTIN void* memmove(void* dst, const void* src, size_t n) {
+    uint8_t* d = (uint8_t*)dst;
+    const uint8_t* s = (const uint8_t*)src;
+    if (d < s) {
+        for (size_t i = 0; i < n; i++) d[i] = s[i];
+    } else if (d > s) {
+        for (size_t i = n; i > 0; i--) d[i - 1] = s[i - 1];
+    }
+    return dst;
+}
+AION_FS_NO_BUILTIN void* memset(void* dst, int v, size_t n) {
+    uint8_t* d = (uint8_t*)dst;
+    uint8_t b = (uint8_t)v;
+    for (size_t i = 0; i < n; i++) d[i] = b;
+    return dst;
+}
+AION_FS_NO_BUILTIN int memcmp(const void* a, const void* b, size_t n) {
+    const uint8_t* x = (const uint8_t*)a;
+    const uint8_t* y = (const uint8_t*)b;
+    for (size_t i = 0; i < n; i++) {
+        if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
+    }
+    return 0;
+}
+#endif
 
 // Minimal coalescing free-list heap allocator over static 16-byte-aligned linear memory.
 // Define AION_FS_CUSTOM_ALLOC (and provide aion_xmalloc/aion_xrealloc/aion_xfree) before
@@ -589,9 +643,13 @@ var freestandingForbiddenBodyTokens = []string{
 	"aion_mutex_",
 	"aion_waitgroup_",
 	"aion_net_",
+	"aion_poller_",
+	"aion_timer_",
 	"aion_unix_",
 	"aion_exec_",
 	"aion_args_",
+	"AION_DEFINE_MAP",
+	"AionMap",
 	"fprintf(",
 	"printf(",
 }

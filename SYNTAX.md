@@ -108,18 +108,20 @@ SliceLit    := "[" "]" Type "{" (Element ("," Element)* ","?)? "}"
 Element     := Expr | "{" ... "}"   ; the inner type name may be left out for a struct or slice
 ```
 
-- **Operators (exact precedence, low → high, see `SPEC.md §1.3`):**
+- **Operators (precedence, low → high, see `SPEC.md §1.3`):**
   1. `==>` *(right-associative logical implication)*
-  2. `||` *(short-circuit OR)*
-  3. `&&` *(short-circuit AND)*
-  4. `==`, `!=`, `<`, `<=`, `>`, `>=`
-  5. `|`
-  6. `^`
-  7. `&`
-  8. `<<`, `>>` *(checked shifts in `[0, 64)`)*
-  9. `+`, `-` *(checked trapping)*
-  10. `*`, `/`, `%` *(checked trapping)*
-  11. unary `-`, `!`; postfix `.field`, `(...)`, `[i]`, `[lo:hi]`, `T{...}`, `[]T{...}`
+  2. `??` *(right-associative Option coalesce)*
+  3. `||` *(short-circuit OR)*
+  4. `&&` *(short-circuit AND)*
+  5. `==`, `!=`, `<`, `<=`, `>`, `>=`
+  6. `|`
+  7. `^`
+  8. `&`
+  9. `<<`, `>>` *(checked shifts in `[0, 64)`)*
+  10. `+`, `-` *(checked trapping)*
+  11. `*`, `/`, `%` *(checked trapping)*
+  12. unary `-`, `!`; postfix `.field`, `(...)`, `[i]`, `[lo:hi]`, `T{...}`, `[]T{...}`, `?`
+  Unparenthesized mixes of levels 6–11 whose grouping differs from Go (`+ - | ^` below `* / % << >> &`) are refused with `E001_PARSE_ERROR` (e.g. `a + 1 << 2`, `a & 1 << 3`, `a | b ^ c`); add parentheses.
 - A postfix may follow a literal directly: `"abc"[1:2]`, `[]i64{1}[0]`, `P{X: 1}.X`. It starts on the line where the value ends; only `.field` may start the next line.
 - In a header (`if`, `for`, `switch`, `match`, `with`) and in contracts, a struct literal needs parentheses: `if (P{X: 1}).X == 1 { ... }`.
 

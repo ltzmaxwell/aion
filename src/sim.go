@@ -19,8 +19,6 @@ import (
 	"time"
 )
 
-var simModeFlag bool
-
 type SimConfig struct {
 	SeedStart  int64
 	SeedEnd    int64
@@ -126,9 +124,9 @@ func buildSimBinary(filePath string, depCerts []string, outBin string) (*File, *
 		return nil, diag, nil
 	}
 
-	prevSim := simModeFlag
-	simModeFlag = true
-	defer func() { simModeFlag = prevSim }()
+	prevSim := u.File.cfg().SimMode
+	u.File.mutateCfg(func(c *CompilerConfig) { c.SimMode = true })
+	defer u.File.mutateCfg(func(c *CompilerConfig) { c.SimMode = prevSim })
 
 	if err := buildNative(u.File, outBin, nil); err != nil {
 		return nil, nil, err

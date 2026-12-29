@@ -81,3 +81,19 @@ func test_sort_by_crafted_order_and_loose_comparison() {
     SortBy[i64](mut ys, func(a i64, b i64) bool { return true })
     assert(len(ys) == n, "a comparison that is always true ends")
 }
+
+func test_comparable_helpers() {
+    xs := []i64{10, 20, 30, 20}
+    assert(Index[i64](xs, 20) == 1, "index first match")
+    assert(Index[i64](xs, 99) == -1, "index miss")
+    assert(Contains[i64](xs, 30), "contains hit")
+    assert(!Contains[i64](xs, 7), "contains miss")
+    assert(Equal[i64](xs, []i64{10, 20, 30, 20}), "equal true")
+    assert(!Equal[i64](xs, []i64{10, 20, 30}), "equal len diff")
+    assert(!Equal[i64](xs, []i64{10, 20, 31, 20}), "equal elem diff")
+
+    ss := []str{"alpha", "beta", "gamma"}
+    assert(Index[str](ss, "gamma") == 2, "index str")
+    assert(Contains[str](ss, "beta"), "contains str")
+    assert(Equal[str](ss, []str{"alpha", "beta", "gamma"}), "equal str")
+}

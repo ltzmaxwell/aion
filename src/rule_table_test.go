@@ -107,6 +107,9 @@ func (r *langRule) rename(i int) {
 	}
 	for _, m := range topNameRe.FindAllStringSubmatch(r.code, -1) {
 		name := m[1] + m[2]
+		if m[2] == "Send" {
+			continue
+		}
 		r.code = regexp.MustCompile(`\b`+name+`\b`).ReplaceAllString(r.code, fmt.Sprintf("%s_%d", name, i))
 	}
 }

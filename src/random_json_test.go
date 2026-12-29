@@ -428,7 +428,8 @@ func (t *jtype) read(x any) (v jvalue, ok bool) {
 	if b.Cmp(big.NewInt(1<<40)) > 0 {
 		v.n = 1 << 40 // only compared with small numbers
 	}
-	return v, b.Cmp(lo) >= 0 && b.Cmp(hi) <= 0
+	minus := t.kind[0] == 'u' && n[0] == '-' // -0 is no unsigned number, as in encoding/json
+	return v, !minus && b.Cmp(lo) >= 0 && b.Cmp(hi) <= 0
 }
 
 // jwant is what the program must print for raw read as a t.

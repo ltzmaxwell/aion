@@ -47,7 +47,10 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | compare-looser-than-bits | yes | yes | silent | silent | yes | refused | refused |
 | or-xor-and-levels | yes | yes | silent | silent | yes | refused | refused |
 | shift-level | yes | yes | silent | silent | yes | refused | refused |
-| and-looser-than-shift | yes | yes | silent | silent | yes | refused | refused |
+| shift-before-and | yes | yes | silent | silent | yes | refused | refused |
+| prec-conflict-add-shift | yes | - | - | - | - | - | - |
+| prec-conflict-and-shift | yes | - | - | - | - | - | - |
+| prec-conflict-or-xor | yes | - | - | - | - | - | - |
 | multiply-level | yes | yes | yes | yes | yes | yes | yes |
 | left-to-right-same-level | yes | yes | yes | yes | yes | yes | refused |
 | unary-level | yes | - | yes | yes | yes | yes | yes |
@@ -100,7 +103,10 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | interface-calls-own-method | yes | - | silent | silent | yes | refused | refused |
 | interface-several-results | yes | - | silent | silent | yes | refused | refused |
 | interface-wrong-signature | yes | - | - | - | - | - | - |
-| interface-from-another-interface | yes | - | - | - | - | - | - |
+| interface-from-another-interface | yes | - | silent | silent | yes | refused | refused |
+| interface-upcast-nil | yes | - | silent | silent | yes | refused | refused |
+| interface-upcast-missing-method | yes | - | - | - | - | - | - |
+| interface-upcast-contract-refused | yes | - | - | - | - | - | - |
 | ref-shares | yes | - | silent | yes | yes | refused | refused |
 | ref-nil | yes | - | part | yes | yes | refused | refused |
 | ref-write-nil | yes | - | yes | yes | yes | refused | refused |
@@ -173,6 +179,27 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | function-type-several-results-one-value | yes | - | - | - | - | - | - |
 | function-type-several-results-type-parameter | yes | - | - | - | - | - | - |
 | function-type-several-results-promise | yes | - | silent | yes | refused | refused | refused |
+| array-value-copy-and-eq | yes | - | silent | refused | yes | refused | refused |
+| array-slice-copy | yes | - | silent | refused | yes | refused | refused |
+| array-oob-traps | yes | - | part | refused | yes | refused | refused |
+| array-cap-element-refused | yes | - | - | - | - | - | - |
+| array-stack-limit-refused | yes | - | - | - | - | - | - |
+| zero-generic-value | yes | - | silent | silent | yes | refused | refused |
+| zero-cap-refused | yes | - | - | - | - | - | - |
+| zero-invariant-refused | yes | - | - | - | - | - | - |
+| generic-bound-composite | yes | - | silent | silent | yes | refused | refused |
+| generic-bound-missing-method | yes | - | - | - | - | - | - |
+| generic-bound-send-refused | yes | - | - | - | - | - | - |
+| generic-bound-contract-refused | yes | - | - | - | - | - | - |
+| generic-mono-depth-refused | yes | - | - | - | - | - | - |
+| enum-zero-omitted-field | yes | - | - | - | - | - | - |
+| enum-zero-make-slice | yes | - | - | - | - | - | - |
+| enum-zero-make-mutex | yes | - | - | - | - | - | - |
+| enum-chan-recv-nonfresh | yes | - | - | - | - | - | - |
+| enum-map-get-miss | yes | - | part | yes | yes | refused | refused |
+| enum-map-get-short-circuit | yes | - | silent | part | yes | refused | refused |
+| enum-chan-recv-uninit | yes | - | part | part | refused | refused | refused |
+| enum-nil-mutex-get | yes | - | yes | part | refused | refused | refused |
 
 - nil-ref-behind-interface, gno: f(2) stops with Gno's own message, and only because get reads a field
 
@@ -320,6 +347,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | recursion-limit | yes | - | part | refused | yes | refused | refused |
 | range-loop | yes | - | silent | silent | yes | refused | refused |
 | range-changes | yes | - | silent | silent | yes | refused | refused |
+| range-changes-through-mut | yes | - | part | part | yes | refused | refused |
 | range-body-block | yes | - | silent | silent | yes | refused | refused |
 | range-of-a-field | yes | - | silent | silent | refused | refused | refused |
 | range-gets-shorter | yes | - | part | part | yes | refused | refused |
@@ -441,6 +469,10 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | closure-loop-promise | yes | - | silent | silent | refused | refused | refused |
 | scoped-escapes | yes | - | - | - | - | - | - |
 | not-send | yes | - | - | - | - | - | - |
+| send-interface | yes | - | silent | silent | refused | refused | refused |
+| send-interface-rejects-ref | yes | - | - | - | - | - | - |
+| send-interface-rejects-mut-recv | yes | - | - | - | - | - | - |
+| send-interface-upcast-refused | yes | - | - | - | - | - | - |
 | thread-joined-twice | yes | - | - | - | - | - | - |
 | channel-closed | yes | - | silent | silent | refused | refused | refused |
 | with-ref-double-lock | yes | - | part | part | refused | refused | refused |

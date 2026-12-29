@@ -43,16 +43,13 @@ func makeSanitizerCCWrapper(t *testing.T) string {
 func runAionUnderSanitizer(t *testing.T, wrapper, srcPath string) (string, error) {
 	t.Helper()
 	origCC := os.Getenv("CC")
-	origNoCache := noCacheFlag
 	_ = os.Setenv("CC", wrapper)
-	noCacheFlag = true
 	defer func() {
 		if origCC == "" {
 			_ = os.Unsetenv("CC")
 		} else {
 			_ = os.Setenv("CC", origCC)
 		}
-		noCacheFlag = origNoCache
 	}()
 	return runSanitizedHere(t, srcPath)
 }
@@ -64,6 +61,7 @@ func runSanitizedHere(t *testing.T, srcPath string) (string, error) {
 	if err != nil || d != nil {
 		t.Fatalf("loadUnit(%s): err=%v diag=%+v", srcPath, err, d)
 	}
+	u.File.mutateCfg(func(c *CompilerConfig) { c.NoCache = true })
 	if cd := checkFile(u.File); cd != nil {
 		t.Fatalf("checkFile(%s): %+v", srcPath, cd)
 	}

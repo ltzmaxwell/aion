@@ -1408,7 +1408,7 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 	}
 
 	var dg *DefGraph
-	useStore := store != nil && !noCacheFlag && !needElisions && (f == nil || f.Sandbox == nil)
+	useStore := store != nil && !f.cfg().NoCache && !needElisions && (f == nil || f.Sandbox == nil)
 	if useStore {
 		dg = buildDefGraph(f)
 	}
@@ -1423,7 +1423,10 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 				if rebasedObs, lineDelta, okHit := rebaseCachedProveHit(fn, hit); okHit {
 					stats.Hits++
 					p.obs = append(p.obs, rebasedObs...)
-					p.hidden = append(p.hidden, hit.HiddenPromises...)
+					for _, hp := range hit.HiddenPromises {
+						hp.Line += lineDelta
+						p.hidden = append(p.hidden, hp)
+					}
 					if len(hit.FieldSummary) > 0 {
 						fs := make(map[string]lin, len(hit.FieldSummary))
 						for fld, cl := range hit.FieldSummary {
@@ -1435,7 +1438,7 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 						}
 						p.fieldSummaries[fn.Name] = fs
 					}
-					if hit.EndSummary != nil && hit.EndSummary.Valid {
+					if hit.EndSummary != nil && hit.EndSummary.Valid && !hit.EndSummary.Recursive {
 						gaps := make([]endGap, len(hit.EndSummary.Gaps))
 						copy(gaps, hit.EndSummary.Gaps)
 						for i := range gaps {
@@ -1615,7 +1618,7 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 					}
 				}
 				if canCacheEnd {
-					cfe := &cachedFnEnd{Valid: true, Gaps: e.gaps}
+					cfe := &cachedFnEnd{Valid: true, Recursive: rec.self[fn], Gaps: e.gaps}
 					for _, ec := range e.calls {
 						if ec.fn != nil {
 							cfe.Calls = append(cfe.Calls, cachedEndCall{FnName: ec.fn.Name, Span: ec.sp})
@@ -1643,11 +1646,14 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 			f.HiddenPromises = append(f.HiddenPromises, u.HiddenPromise)
 		}
 	}
+	if d := p.checkBoundRefinements(f); d != nil {
+		return nil, stats, d
+	}
 	// Also collect sound proof-opt elisions for imported package functions in isolated
 	// elision-only passes (no Z3 calls, never alters f's certificate obligations, and
 	// re-proves each imported body from its AST + runtime-checked requires/ensures so
 	// forged certs can never bypass runtime checks).
-	if needElisions && !noProofOptFlag {
+	if needElisions && !f.cfg().NoProofOpt {
 		for _, fn := range f.Funcs {
 			if !fn.Imported || fn.ExternABI != "" || fn.Ghost || len(fn.TypeParams) > 0 || len(fn.Body) == 0 {
 				continue

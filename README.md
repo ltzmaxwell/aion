@@ -127,7 +127,7 @@ bash case-studies/clearing-engine/verify.sh
 # stock z3 --export-smt2 unsat, --export-lean, prove-assist synthesis, and --viper-opt elisions:
 bash case-studies/custody-vault/verify.sh
 
-# Whole-package Tier-2 Silicon verification across 34 core stdlib packages (578 fns, ZERO --viper-fn filtering, incl. std/avl):
+# Whole-package Tier-2 Silicon verification across 41 of 52 stdlib packages (765 fns, ZERO --viper-fn filtering, incl. std/avl, std/hash, std/bigint, std/net, std/time, std/bytes, std/ws):
 bash scripts/verify_stdlib_viper.sh
 
 # Quick Go tests while you work (no real Viper runs, fewer random programs); run `make test-go` before a pull request

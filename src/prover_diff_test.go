@@ -576,9 +576,6 @@ func TestProverDiffOptVsNoOpt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("findCCompiler: %v", err)
 	}
-	prevNoOpt := noProofOptFlag
-	noProofOptFlag = false
-	defer func() { noProofOptFlag = prevNoOpt }()
 
 	td := t.TempDir()
 	var totalGenerated atomic.Int64

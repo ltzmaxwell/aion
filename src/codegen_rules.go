@@ -45,18 +45,22 @@ func (g *cgen) holdsRule(ty string) bool {
 				out = out || v.HasType && g.holdsRule(g.valTy(v.Type))
 			}
 		}
+	case "arr":
+		if n, et, ok := arrayValTyParts(ty); ok && n > 0 {
+			out = g.holdsRule(et)
+		}
 	}
 	g.deepRule[ty] = out
 	return out
 }
 
 func deepRuleFn(ty string) string {
-	return "aion_deep_" + mangleIdent(strings.Replace(ty, ":", "_", 1))
+	return "aion_deep_" + sanitizeCIdent(mangleIdent(ty))
 }
 
 // emitRuleFns writes the test functions; protos only declares them.
-func (g *cgen) emitRuleFns(out *bytes.Buffer, structs []*StructDecl, enums []*EnumDecl, protos bool) {
-	tys := make([]string, 0, len(structs)+len(enums))
+func (g *cgen) emitRuleFns(out *bytes.Buffer, structs []*StructDecl, enums []*EnumDecl, arrays []string, protos bool) {
+	tys := make([]string, 0, len(structs)+len(enums)+len(arrays))
 	for _, sd := range structs {
 		ty := "struct:" + sd.Name
 		tys = append(tys, ty)
@@ -72,6 +76,9 @@ func (g *cgen) emitRuleFns(out *bytes.Buffer, structs []*StructDecl, enums []*En
 	}
 	for _, ed := range enums {
 		tys = append(tys, "enum:"+ed.Name)
+	}
+	for _, at := range arrays {
+		tys = append(tys, at)
 	}
 	for _, ty := range tys {
 		if !g.holdsRule(ty) {
@@ -92,12 +99,14 @@ func (g *cgen) emitRuleFns(out *bytes.Buffer, structs []*StructDecl, enums []*En
 			if g.ruledStruct(ty) != nil {
 				fmt.Fprintf(out, "    if (!aion_rule_%s(_self)) return 0;\n", sd.Name)
 			}
-		} else if ed := g.enums[strings.TrimPrefix(ty, "enum:")]; ed != nil {
+		} else if ed := g.enums[strings.TrimPrefix(ty, "enum:")]; ed != nil && strings.HasPrefix(ty, "enum:") {
 			for i, v := range ed.Variants {
 				if v.HasType && g.holdsRule(g.valTy(v.Type)) {
 					fmt.Fprintf(out, "    if (_self->tag == %d) return %s(&_self->u.v_%s);\n", i, deepRuleFn(g.valTy(v.Type)), v.Name)
 				}
 			}
+		} else if n, et, ok := arrayValTyParts(ty); ok && n > 0 && g.holdsRule(et) {
+			fmt.Fprintf(out, "    for (int64_t _i = 0; _i < %d; _i++) { if (!%s(&_self->data[_i])) return 0; }\n", n, deepRuleFn(et))
 		}
 		out.WriteString("    return 1;\n}\n")
 	}
@@ -428,6 +437,9 @@ func (g *cgen) withRules(s *WithStmt, sc *cscope, as []around) {
 
 // captureRule checks a variable that a closure copies.
 func (g *cgen) captureRule(fl *FnLitExpr, v *cvar) {
+	if v.okVar != "" {
+		g.preCheck(fmt.Sprintf("if (AION_UNLIKELY(!%s)) aion_fail(AION_MSG_UNINIT_ENUM);", v.okVar))
+	}
 	own, deep := g.wholeUse(&IdentExpr{Name: v.name}, v.ty)
 	key := ruleKey{node: fl, name: v.name}
 	if deep {
@@ -439,11 +451,18 @@ func (g *cgen) captureRule(fl *FnLitExpr, v *cvar) {
 
 // lentToC remembers an object that C code may change during the call being emitted.
 func (g *cgen) lentToC(e Expr, ptr, ty string) string {
-	if g.fnRules == nil || !g.holdsRule(ty) {
+	needRule := g.fnRules != nil && g.holdsRule(ty)
+	needEnum := g.valTyHasEnum(ty)
+	if !needRule && !needEnum {
 		return ptr
 	}
 	p := g.plainTemp(ptr, "structptr:"+strings.TrimPrefix(ty, "struct:"))
-	g.lent = append(g.lent, g.deepRuleCheck(p, ty, ruleKey{node: e, name: "C"}, e.exprSpan()))
+	if needEnum {
+		g.lent = append(g.lent, fmt.Sprintf("if (AION_UNLIKELY(%s != NULL && !%s(%s))) aion_fail(AION_MSG_INVALID_ENUM_TAG);", p, enumValidFn(ty), p))
+	}
+	if needRule {
+		g.lent = append(g.lent, g.deepRuleCheck(p, ty, ruleKey{node: e, name: "C"}, e.exprSpan()))
+	}
 	return p
 }
 
@@ -452,7 +471,8 @@ func (g *cgen) externCall(fn *FnDecl, ex *CallExpr, c, retTy string, near []arou
 	lines := append(g.lent, g.aroundChecks(ruleKey{node: ex}, ex.Span, near)...)
 	g.lent = nil
 	ty := retTy
-	if len(lines) > 0 || g.isManagedRC(retTy) {
+	hasEnumRet := g.valTyHasEnum(retTy)
+	if len(lines) > 0 || hasEnumRet || g.isManagedRC(retTy) {
 		switch {
 		case g.isManagedRC(retTy):
 			c = g.hoistTemp(c, retTy)
@@ -465,6 +485,9 @@ func (g *cgen) externCall(fn *FnDecl, ex *CallExpr, c, retTy string, near []arou
 	}
 	for _, l := range lines {
 		g.preCheck(l)
+	}
+	if hasEnumRet {
+		g.preCheck(fmt.Sprintf("if (AION_UNLIKELY(!%s(&%s))) aion_fail(AION_MSG_INVALID_ENUM_TAG);", enumValidFn(retTy), c))
 	}
 	return g.checkedResult(ex, c, ty), ty
 }
@@ -495,36 +518,6 @@ func (g *cgen) fromWide(c, want string) string {
 	return fmt.Sprintf("aion_wide_fit(%s, %s, %s)", c, lo, hi)
 }
 
-const wideRuntimeC = `
-static __attribute__((unused)) __int128 aion_wide_add(__int128 a, __int128 b) {
-    __int128 r;
-    if (AION_UNLIKELY(__builtin_add_overflow(a, b, &r))) aion_fail(AION_MSG_STRUCT_INV_TOO_LARGE);
-    return r;
-}
-static __attribute__((unused)) __int128 aion_wide_sub(__int128 a, __int128 b) {
-    __int128 r;
-    if (AION_UNLIKELY(__builtin_sub_overflow(a, b, &r))) aion_fail(AION_MSG_STRUCT_INV_TOO_LARGE);
-    return r;
-}
-static __attribute__((unused)) __int128 aion_wide_mul(__int128 a, __int128 b) {
-    __int128 r;
-    if (AION_UNLIKELY(__builtin_mul_overflow(a, b, &r))) aion_fail(AION_MSG_STRUCT_INV_TOO_LARGE);
-    return r;
-}
-static __attribute__((unused)) __int128 aion_wide_div(__int128 a, __int128 b) {
-    if (AION_UNLIKELY(b == 0)) aion_fail(AION_MSG_STRUCT_INV_DIV_ZERO);
-    return b == -1 ? aion_wide_sub(0, a) : a / b;
-}
-static __attribute__((unused)) __int128 aion_wide_mod(__int128 a, __int128 b) {
-    if (AION_UNLIKELY(b == 0)) aion_fail(AION_MSG_STRUCT_INV_DIV_ZERO);
-    return b == -1 ? 0 : a % b;
-}
-static __attribute__((unused)) __int128 aion_wide_fit(__int128 v, __int128 lo, __int128 hi) {
-    if (AION_UNLIKELY(v < lo || v > hi)) aion_fail(AION_MSG_STRUCT_INV_NARROW);
-    return v;
-}
-`
-
 // mutPlace is the address of a `mut` argument, with the structs around it.
 func (g *cgen) mutPlace(e Expr, onRef func(string, string, Expr) string) (addr, ty string, near []around, ok bool) {
 	near = g.collectAround(func() { addr, ty, ok = g.lvalueAddrWithRefHook(e, true, nil, onRef) })
@@ -533,6 +526,22 @@ func (g *cgen) mutPlace(e Expr, onRef func(string, string, Expr) string) (addr, 
 
 // ruleMayStop reports an expression that may carry a check of its own, so its place in the order matters.
 func (g *cgen) ruleMayStop(e Expr) bool {
+	if !g.inRequires && !g.inEnsures {
+		switch x := e.(type) {
+		case *IdentExpr:
+			if v := g.find(x.Name); v != nil && v.okVar != "" {
+				return true
+			}
+		case *FnLitExpr:
+			for _, ci := range x.Captures {
+				if !ci.ByRef {
+					if v := g.find(ci.Name); v != nil && v.okVar != "" {
+						return true
+					}
+				}
+			}
+		}
+	}
 	if g.fnRules == nil || g.inRequires || g.inEnsures {
 		return false
 	}

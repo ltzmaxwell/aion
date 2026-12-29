@@ -38,6 +38,17 @@ func withNearName(d *Diagnostic, name string, others []string) *Diagnostic {
 	return d
 }
 
+// typedCase says how to write a value of Option or Result; the short name works only in a `match`.
+func typedCase(name string) string {
+	switch name {
+	case "Some", "None":
+		return fmt.Sprintf("; write the type before it, such as `Option[i64].%s`", name)
+	case "Ok", "Err":
+		return fmt.Sprintf("; write the type before it, such as `Result[i64, str].%s`", name)
+	}
+	return ""
+}
+
 // here is the package whose code is being checked.
 func (c *Checker) here() string {
 	if c.cur != nil {
@@ -434,6 +445,13 @@ func (u *privateUses) walk(v reflect.Value) {
 	case reflect.Struct:
 		switch x := v.Interface().(type) {
 		case Span:
+			return
+		case TypeParamBound:
+			for _, b := range x.Bounds {
+				if !isBuiltinBound(b.Name) {
+					u.typeName(b.Name, b.Span)
+				}
+			}
 			return
 		case TypeRef:
 			u.typeName(x.Name, x.Span)

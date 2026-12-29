@@ -53,12 +53,12 @@ func checkAndLowerEx(f *File, strictCaps bool) *Diagnostic {
 
 // checkAndLower checks f with the default strict-caps rule and lowers shared meaning.
 func checkAndLower(f *File) *Diagnostic {
-	return checkAndLowerEx(f, strictCapsFlag || f.Sandbox != nil || hasOSMain(f))
+	return checkAndLowerEx(f, f.cfg().StrictCaps || f.Sandbox != nil || hasOSMain(f))
 }
 
 // checkAndLowerCaps checks f in strict-caps mode when requested and lowers shared meaning.
 func checkAndLowerCaps(f *File, strict bool) *Diagnostic {
-	return checkAndLowerEx(f, strict || strictCapsFlag || f.Sandbox != nil || hasOSMain(f))
+	return checkAndLowerEx(f, strict || f.cfg().StrictCaps || f.Sandbox != nil || hasOSMain(f))
 }
 
 type mlVar struct {
@@ -621,6 +621,14 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 				Target: &IdentExpr{Name: s.Base, Span: s.Span},
 				Type:   v.ty,
 			}
+		} else if v, ok := l.lookup(s.Base); ok && strings.HasPrefix(v.ty, "arr:") {
+			chk := l.m.addCheck(&CheckNode{
+				Kind:   CheckSliceBounds,
+				Origin: s,
+				Fn:     l.fn,
+				Span:   s.Span,
+			})
+			l.m.Indexes[s] = &IndexMeaning{Origin: s, BaseType: v.ty, Check: chk}
 		}
 	case *ReturnStmt:
 		if len(s.Values) > 0 {
@@ -1204,6 +1212,27 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 			}
 			return et
 		}
+		if strings.HasPrefix(bt, "arr:") {
+			l.m.Indexes[ex] = &IndexMeaning{
+				Origin:   ex,
+				BaseType: bt,
+				Check: l.m.addCheck(&CheckNode{
+					Kind:   CheckSliceBounds,
+					Origin: ex,
+					Fn:     l.fn,
+					Span:   ex.Span,
+				}),
+			}
+			_, et, _ := arrayValTyParts(bt)
+			for range ex.Rest {
+				if strings.HasPrefix(et, "arr:") {
+					_, et, _ = arrayValTyParts(et)
+				} else if strings.HasPrefix(et, "slice:") {
+					et = l.cg.sliceElemValTy(et)
+				}
+			}
+			return et
+		}
 		if tr, ok := l.f.ExprTypes[ex]; ok && tr.Name != "" {
 			return l.cg.valTy(tr)
 		}
@@ -1220,6 +1249,9 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 			l.lowerExpr(ex.Hi)
 		}
 		l.m.Slices[ex] = &SliceMeaning{Origin: ex, BaseType: bt, Clamps: true}
+		if _, et, ok := arrayValTyParts(bt); ok {
+			return l.cg.sliceValTyOfElem(et)
+		}
 		return bt
 	case *StructLitExpr:
 		for _, fld := range ex.Fields {
@@ -1338,7 +1370,13 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		retTy := l.cg.valTy(fn.RetType)
 		if fn.ExternABI != "" {
 			if l.fnRules != nil {
-				if !l.fnRules.lazy[ex] && l.cg.holdsRule(retTy) {
+				if len(fn.RetTypes) > 1 {
+					for i, rt := range fn.RetTypes {
+						if l.cg.holdsRule(l.cg.valTy(rt)) {
+							l.lowerRuleCheck(ruleKey{node: ex, name: fmt.Sprintf("r%d", i)}, ex.Span)
+						}
+					}
+				} else if !l.fnRules.lazy[ex] && l.cg.holdsRule(retTy) {
 					l.lowerRuleCheck(ruleKey{node: ex}, ex.Span)
 				}
 				for i, a := range ex.Args {
@@ -1432,15 +1470,26 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 	case "map_get":
 		if len(argTys) > 0 && strings.HasPrefix(argTys[0], "map:") {
 			kt, vt := l.cg.mapKeyValTy(argTys[0])
+			hasZ := l.cg.valTyHasZero(vt)
+			var missChk *CheckNode
+			if !hasZ {
+				missChk = l.m.addCheck(&CheckNode{
+					Kind:   CheckMapGetMissing,
+					Origin: ex,
+					Fn:     l.fn,
+					Span:   ex.Span,
+				})
+			}
 			l.m.Maps[ex] = &MapMeaning{
 				Origin:          ex,
 				Op:              "map_get",
 				MapType:         argTys[0],
 				KeyType:         kt,
 				ValType:         vt,
-				MissReturnsZero: true,
+				MissReturnsZero: hasZ,
+				MissCheck:       missChk,
 			}
-			if l.fnRules != nil && !l.fnRules.lazy[ex] && l.cg.holdsRule(vt) {
+			if hasZ && l.fnRules != nil && !l.fnRules.lazy[ex] && l.cg.holdsRule(vt) {
 				l.lowerRuleCheck(ruleKey{node: ex}, ex.Span)
 			}
 			return vt
@@ -1450,7 +1499,7 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		return "idmap"
 	case weakNew:
 		return "weak"
-	case sliceLit:
+	case sliceLit, arrayLit, zeroBuiltin:
 		return l.cg.valTy(*ex.MakeType)
 	case weakGet:
 		return argTys[1]
@@ -1602,7 +1651,7 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 				Span:   ex.Span,
 			}),
 		}
-		if l.fnRules != nil && l.cg.holdsRule(l.cg.sliceElemValTy(st)) {
+		if et := l.cg.sliceElemValTy(st); l.fnRules != nil && l.cg.valTyHasZero(et) && l.cg.holdsRule(et) {
 			l.lowerRuleCheck(ruleKey{node: ex}, ex.Span)
 		}
 		return st

@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 )
 
 func sbplQuote(s string) (string, error) {
@@ -227,8 +228,10 @@ func prepareSandboxExecWith(sandboxExec string, policy *SandboxPolicy, tmpDir, b
 		cmd = exec.Command(binPath, runArgs...)
 	}
 	// Isolate child in its own process group so timeout and post-exit cleanup
-	// deterministically SIGKILL the entire process tree.
+	// deterministically SIGKILL the entire process tree. WaitDelay ensures a
+	// detached descendant holding stdout/stderr open cannot hang cmd.Wait().
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 500 * time.Millisecond
 	return cmd, label, nil
 }
 

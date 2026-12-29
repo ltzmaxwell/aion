@@ -503,6 +503,9 @@ func (p *prover) builtinRules(x *CallExpr, vals []symVal, ty TypeRef) (symVal, b
 	elem := TypeRef{Name: ty.DType}
 	switch {
 	case strings.HasPrefix(x.Callee, "make_slice_") && len(vals) == 1:
+		if !p.typeHasZero(elem) {
+			break
+		}
 		less, some := vals[0].num.safeAdd(linConst(-1))
 		some = some && vals[0].hasNum && provesRel(p.bx, p.facts, cons{less, ">="})
 		p.checkZero(ruleKey{node: x}, elem, x.Span, some, "in this slice")
@@ -512,12 +515,18 @@ func (p *prover) builtinRules(x *CallExpr, vals []symVal, ty TypeRef) (symVal, b
 		if !p.hasRule(ty, nil) {
 			break
 		}
+		hasZ := p.typeHasZero(ty)
 		lazy := p.plan().lazy[x]
-		if !lazy {
+		if hasZ && !lazy {
 			p.checkZero(ruleKey{node: x}, ty, x.Span, false, "")
 		}
 		p.forget(p.effectsOf(func(s *effScan) { s.call(x) }))
 		v := p.unknownOf(ty)
+		if !hasZ {
+			// On miss or nil Mutex the program stops; a returned value kept the rule.
+			v = p.assumeRule(v)
+			return v, true
+		}
 		if lazy {
 			p.doubts = 0
 			lazy = p.zeroRule(ty) != ruleProven
@@ -528,7 +537,7 @@ func (p *prover) builtinRules(x *CallExpr, vals []symVal, ty TypeRef) (symVal, b
 			v = p.assumeRule(v)
 		}
 		return v, true
-	case len(x.Args) > 0 && x.Args[0].Mode == ModeMut:
+	case len(x.Args) > 0 && (x.Args[0].Mode == ModeMut || builtinEffect(x.Callee) == builtinMutates):
 		p.aroundRules(x.Args[0].Expr, x.Span)
 	}
 	return symVal{}, false
