@@ -401,17 +401,38 @@ func (p *Parser) peekTypeDeclKind() string {
 	return ""
 }
 
-func (p *Parser) parseTypeParams() ([]string, *Diagnostic) {
+func (p *Parser) parseTypeBoundRef() (TypeRef, *Diagnostic) {
+	id, err := p.expectIdent()
+	if err != nil {
+		return TypeRef{}, err
+	}
+	name := id.Text
+	sp := id.Span
+	var msp Span
+	if p.peek().Kind == TokDot {
+		p.next()
+		sub, err := p.expectIdent()
+		if err != nil {
+			return TypeRef{}, err
+		}
+		name += "." + sub.Text
+		msp = sub.Span
+	}
+	return TypeRef{Name: name, Span: sp, MemberSpan: msp}, nil
+}
+
+func (p *Parser) parseTypeParams() ([]string, []TypeParamBound, *Diagnostic) {
 	if _, err := p.expectKind(TokLBracket, "["); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var params []string
+	var bounds []TypeParamBound
 	for p.peek().Kind != TokRBracket && p.peek().Kind != TokEOF {
 		if p.peek().Kind == TokIdent && p.peek().Text == "const" {
 			p.next()
 			tp, err := p.expectIdent()
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			params = append(params, tp.Text)
 			if p.peek().Kind == TokIdent && isIntType(p.peek().Text) {
@@ -420,22 +441,42 @@ func (p *Parser) parseTypeParams() ([]string, *Diagnostic) {
 		} else {
 			tp, err := p.expectIdent()
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			params = append(params, tp.Text)
-			// Allow optional Go-style constraint `T any` or `T comparable`
-			if p.peek().Kind == TokIdent && (p.peek().Text == "any" || p.peek().Text == "comparable") {
+			if p.peek().Kind == TokColon {
 				p.next()
+				var bs []TypeRef
+				b, err := p.parseTypeBoundRef()
+				if err != nil {
+					return nil, nil, err
+				}
+				bs = append(bs, b)
+				for p.peek().Kind == TokPlus {
+					p.next()
+					b2, err := p.parseTypeBoundRef()
+					if err != nil {
+						return nil, nil, err
+					}
+					bs = append(bs, b2)
+				}
+				bounds = append(bounds, TypeParamBound{Param: tp.Text, Bounds: bs})
+			} else if p.peek().Kind == TokIdent && (p.peek().Text == "any" || p.peek().Text == "comparable") {
+				// Allow optional Go-style constraint `T any` or `T comparable`
+				bt := p.next()
+				if bt.Text == "comparable" {
+					bounds = append(bounds, TypeParamBound{Param: tp.Text, Bounds: []TypeRef{{Name: "comparable", Span: bt.Span}}})
+				}
 			}
 		}
 		if err := p.listSep(TokRBracket); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if _, err := p.expectKind(TokRBracket, "]"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return params, nil
+	return params, bounds, nil
 }
 
 func (p *Parser) parseEnum() (*EnumDecl, *Diagnostic) {
@@ -448,13 +489,14 @@ func (p *Parser) parseEnum() (*EnumDecl, *Diagnostic) {
 		return nil, err
 	}
 	var tparams []string
+	var tbounds []TypeParamBound
 	if p.peek().Kind == TokLBracket {
-		tparams, err = p.parseTypeParams()
+		tparams, tbounds, err = p.parseTypeParams()
 		if err != nil {
 			return nil, err
 		}
 	}
-	return p.parseEnumBody(nameTok.Text, tparams, kw.Span, nameTok.Span)
+	return p.parseEnumBody(nameTok.Text, tparams, tbounds, kw.Span, nameTok.Span)
 }
 
 func (p *Parser) parseEnumAfterType() (*EnumDecl, *Diagnostic) {
@@ -463,8 +505,9 @@ func (p *Parser) parseEnumAfterType() (*EnumDecl, *Diagnostic) {
 		return nil, err
 	}
 	var tparams []string
+	var tbounds []TypeParamBound
 	if p.peek().Kind == TokLBracket {
-		tparams, err = p.parseTypeParams()
+		tparams, tbounds, err = p.parseTypeParams()
 		if err != nil {
 			return nil, err
 		}
@@ -472,14 +515,14 @@ func (p *Parser) parseEnumAfterType() (*EnumDecl, *Diagnostic) {
 	if _, err := p.expectKeyword("enum"); err != nil {
 		return nil, err
 	}
-	return p.parseEnumBody(nameTok.Text, tparams, nameTok.Span, nameTok.Span)
+	return p.parseEnumBody(nameTok.Text, tparams, tbounds, nameTok.Span, nameTok.Span)
 }
 
-func (p *Parser) parseEnumBody(name string, tparams []string, sp, nameSpan Span) (*EnumDecl, *Diagnostic) {
+func (p *Parser) parseEnumBody(name string, tparams []string, tbounds []TypeParamBound, sp, nameSpan Span) (*EnumDecl, *Diagnostic) {
 	if _, err := p.expectKind(TokLBrace, "{"); err != nil {
 		return nil, err
 	}
-	ed := &EnumDecl{Name: name, TypeParams: tparams, Span: sp, NameSpan: nameSpan}
+	ed := &EnumDecl{Name: name, TypeParams: tparams, TypeParamBounds: tbounds, Span: sp, NameSpan: nameSpan}
 	for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF {
 		vTok, err := p.expectIdent()
 		if err != nil {
@@ -521,8 +564,9 @@ func (p *Parser) parseStruct() (*StructDecl, *Diagnostic) {
 		return nil, err
 	}
 	var tparams []string
+	var tbounds []TypeParamBound
 	if p.peek().Kind == TokLBracket {
-		tparams, err = p.parseTypeParams()
+		tparams, tbounds, err = p.parseTypeParams()
 		if err != nil {
 			return nil, err
 		}
@@ -533,7 +577,7 @@ func (p *Parser) parseStruct() (*StructDecl, *Diagnostic) {
 	if _, err := p.expectKind(TokLBrace, "{"); err != nil {
 		return nil, err
 	}
-	sd := &StructDecl{Name: nameTok.Text, TypeParams: tparams, Span: kw.Span, NameSpan: nameTok.Span}
+	sd := &StructDecl{Name: nameTok.Text, TypeParams: tparams, TypeParamBounds: tbounds, Span: kw.Span, NameSpan: nameTok.Span}
 	for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF {
 		fSecret := false
 		if p.peek().Kind == TokAt && p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "secret" {
@@ -608,6 +652,15 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 	}
 	id := &InterfaceDecl{Name: nameTok.Text, Span: kw.Span, NameSpan: nameTok.Span}
 	for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF {
+		mPure := false
+		if p.peek().Kind == TokAt && p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "pure" {
+			p.next()
+			p.next()
+			mPure = true
+		} else if p.peek().Kind == TokIdent && p.peek().Text == "pure" && p.peekAt(1).Kind == TokIdent {
+			p.next()
+			mPure = true
+		}
 		mName, err := p.expectIdent()
 		if err != nil {
 			return nil, err
@@ -660,7 +713,7 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 		if _, err := p.expectKind(TokRParen, ")"); err != nil {
 			return nil, err
 		}
-		m := IfaceMethod{Name: mName.Text, Params: params, Span: mName.Span}
+		m := IfaceMethod{Name: mName.Text, Pure: mPure, Params: params, Span: mName.Span}
 		scope := len(p.locals)
 		for _, pm := range params {
 			p.bind(pm.Name)
@@ -695,8 +748,12 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 			}
 			m.RetType = rt
 		}
-		for p.peek().Kind == TokIdent && (p.peek().Text == "requires" || p.peek().Text == "ensures" || p.peek().Text == "preserves") {
+		for p.peek().Kind == TokIdent && (p.peek().Text == "requires" || p.peek().Text == "ensures" || p.peek().Text == "preserves" || p.peek().Text == "nopanic") {
 			ckw := p.next()
+			if ckw.Text == "nopanic" {
+				m.NoPanic = true
+				continue
+			}
 			cexpr, err := p.parseClause(ckw.Text)
 			if err != nil {
 				return nil, err
@@ -822,11 +879,12 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 		fn.Name = nameTok.Text
 	}
 	if p.peek().Kind == TokLBracket {
-		tparams, err := p.parseTypeParams()
+		tparams, tbounds, err := p.parseTypeParams()
 		if err != nil {
 			return nil, err
 		}
 		fn.TypeParams = append(fn.TypeParams, tparams...)
+		fn.TypeParamBounds = append(fn.TypeParamBounds, tbounds...)
 	}
 
 	if _, err := p.expectKind(TokLParen, "("); err != nil {

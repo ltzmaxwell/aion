@@ -2628,6 +2628,29 @@ func formatParam(p Param) string {
 	return strings.Join(parts, " ")
 }
 
+func formatTypeParamsList(params []string, bounds []TypeParamBound) string {
+	if len(params) == 0 {
+		return ""
+	}
+	bmap := make(map[string][]TypeRef, len(bounds))
+	for _, tb := range bounds {
+		bmap[tb.Param] = tb.Bounds
+	}
+	parts := make([]string, len(params))
+	for i, tp := range params {
+		if bs := bmap[tp]; len(bs) > 0 {
+			bn := make([]string, len(bs))
+			for j, b := range bs {
+				bn[j] = formatTypeRef(b)
+			}
+			parts[i] = tp + ": " + strings.Join(bn, " + ")
+		} else {
+			parts[i] = tp
+		}
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
+}
+
 func formatFnSig(fn *FnDecl) string {
 	var sb strings.Builder
 	if fn.Attr != "" {
@@ -2647,6 +2670,9 @@ func formatFnSig(fn *FnDecl) string {
 		}
 	}
 	sb.WriteString(name)
+	if fn.Recv == nil && len(fn.TypeParams) > 0 {
+		sb.WriteString(formatTypeParamsList(fn.TypeParams, fn.TypeParamBounds))
+	}
 	sb.WriteByte('(')
 	for i := startIdx; i < len(fn.Params); i++ {
 		if i > startIdx {
@@ -2688,7 +2714,7 @@ func formatIfaceMethodSig(ifaceName string, m *IfaceMethod) string {
 
 func formatStructHeader(sd *StructDecl) string {
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "type %s struct {", sd.Name)
+	fmt.Fprintf(&sb, "type %s%s struct {", sd.Name, formatTypeParamsList(sd.TypeParams, sd.TypeParamBounds))
 	maxFields := len(sd.Fields)
 	if maxFields > 20 {
 		maxFields = 20
@@ -2709,7 +2735,7 @@ func formatStructHeader(sd *StructDecl) string {
 
 func formatEnumHeader(ed *EnumDecl) string {
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "type %s enum {\n", ed.Name)
+	fmt.Fprintf(&sb, "type %s%s enum {\n", ed.Name, formatTypeParamsList(ed.TypeParams, ed.TypeParamBounds))
 	for _, v := range ed.Variants {
 		if v.HasType {
 			fmt.Fprintf(&sb, "    %s(%s)\n", v.Name, formatTypeRef(v.Type))

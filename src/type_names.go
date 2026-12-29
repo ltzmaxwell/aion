@@ -399,6 +399,18 @@ func (n *typeNamer) walk(v reflect.Value) {
 		switch v.Interface().(type) {
 		case Span:
 			return
+		case TypeParamBound:
+			tb := v.Addr().Interface().(*TypeParamBound)
+			if n.done(tb) {
+				return
+			}
+			for i := range tb.Bounds {
+				if isBuiltinBound(tb.Bounds[i].Name) {
+					continue
+				}
+				tb.Bounds[i].Name = n.name(tb.Bounds[i].Name, tb.Bounds[i].Span, false)
+			}
+			return
 		case TypeRef:
 			t := v.Addr().Interface().(*TypeRef)
 			if n.done(t) {

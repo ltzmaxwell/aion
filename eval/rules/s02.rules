@@ -1409,3 +1409,55 @@ func main() i64 {
     return p.v
 }
 > refused E200_TYPE_ERROR
+
+== generic-bound-composite
+: Constrained generics `[T: A + B]` verify all bounds at monomorphization
+type Sizer interface { size() i64 }
+type Named interface { name() str }
+type Item struct { n i64; label str }
+func (it Item) size() i64 { return it.n }
+func (it Item) name() str { return it.label }
+func describe_len[T: Sizer + Named](x T) i64 { return x.size() + len(x.name()) }
+func f(k i64) i64 {
+    return describe_len(Item{n: k, label: "ab"})
+}
+> f(10) = 12
+
+== generic-bound-missing-method
+: Bounded generic instantiation refuses types missing a required method
+type Sizer interface { size() i64 }
+type Plain struct { n i64 }
+func measure[T: Sizer](x T) i64 { return x.size() }
+func main() i64 { return measure(Plain{n: 1}) }
+> refused E209_MISSING_METHOD
+
+== generic-bound-send-refused
+: `Send` bound refuses thread-unsafe `!Send` types
+type Box struct { x i64 }
+func take_send[T: Send](x T) i64 { return 0 }
+func main() i64 { return take_send(new(Box{x: 1})) }
+> refused E112_THREAD_UNSAFE_CAPTURE
+
+== generic-bound-contract-refused
+: Bounded generic instantiation refuses stricter method requires than the bound
+type Scorer interface {
+    score(x i64) i64
+        requires x >= 0
+}
+type Strict struct { k i64 }
+func (s Strict) score(x i64) i64
+    requires x > 5
+{ return x + s.k }
+func run[T: Scorer](s T) i64 { return s.score(10) }
+func main() i64 { return run(Strict{k: 1}) }
+> refused E301_CONTRACT_VIOLATION
+
+== generic-mono-depth-refused
+: Infinite recursive generic instantiation stops at depth 64
+type Box[T] struct { v T }
+func loop[T](x T, n i64) i64 {
+    if n <= 0 { return 0 }
+    return loop[Box[T]](Box[T]{v: x}, n - 1)
+}
+func main() i64 { return loop[i64](1, 10) }
+> refused E200_TYPE_ERROR

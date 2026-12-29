@@ -592,6 +592,13 @@ func (g *vipergen) selectTargets(f *File) {
 			g.keepIfaces[id.Name] = true
 		}
 	}
+	for _, mb := range f.monoBounds {
+		for _, b := range mb.Bounds {
+			if _, ok := g.ifaces[b.Name]; ok {
+				g.keepIfaces[b.Name] = true
+			}
+		}
+	}
 	for {
 		beforeQ := len(queue)
 		for _, id := range f.Interfaces {

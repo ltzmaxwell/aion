@@ -181,6 +181,11 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | zero-generic-value | yes | - | silent | silent | yes | refused | refused |
 | zero-cap-refused | yes | - | - | - | - | - | - |
 | zero-invariant-refused | yes | - | - | - | - | - | - |
+| generic-bound-composite | yes | - | silent | silent | yes | refused | refused |
+| generic-bound-missing-method | yes | - | - | - | - | - | - |
+| generic-bound-send-refused | yes | - | - | - | - | - | - |
+| generic-bound-contract-refused | yes | - | - | - | - | - | - |
+| generic-mono-depth-refused | yes | - | - | - | - | - | - |
 
 - nil-ref-behind-interface, gno: f(2) stops with Gno's own message, and only because get reads a field
 

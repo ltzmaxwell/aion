@@ -41,8 +41,37 @@ type File struct {
 	readImported bool                 // emit-gno: also record calls and types in imported bodies
 	methodValues map[Expr]methodValue // `x.m` and names of functions with several results, as values
 	packedCalls  map[Expr]int         // calls of a function value with that many results, taken whole
-	unused       []*Diagnostic        // variables that nothing reads, see unusedVars
-	DeriveDiag   *Diagnostic          // deferred error from @derive expansion during lowerPackage
+	unused           []*Diagnostic        // variables that nothing reads, see unusedVars
+	DeriveDiag       *Diagnostic          // deferred error from @derive expansion during lowerPackage
+	monoBounds       []monoBoundCheck     // generic type bound obligations recorded during monomorphization
+	boundRefinements []boundRefinement    // Liskov contract refinement obligations for bounded generics / iface upcasts
+}
+
+// TypeParamBound holds the bounds declared on a single generic type parameter, e.g. `T: Reader + Send`.
+type TypeParamBound struct {
+	Param  string
+	Bounds []TypeRef
+}
+
+type monoBoundCheck struct {
+	TemplateName string
+	TypeParam    string
+	Concrete     TypeRef
+	Bounds       []TypeRef
+	OwnerFn      string
+	Span         Span
+	File         string
+	Pkg          string
+}
+
+type boundRefinement struct {
+	Context  string  // e.g. "generic bound Scorer on T" or "interface upcast B -> A"
+	Concrete *FnDecl // concrete (or sub-interface) method signature + contracts
+	Iface    *FnDecl // bound (or super-interface) method signature + contracts
+	IfaceName string
+	MethName  string
+	File     string
+	Span     Span
 }
 
 type ConstDecl struct {
@@ -58,6 +87,8 @@ type ConstDecl struct {
 
 type IfaceMethod struct {
 	Name      string
+	Pure      bool
+	NoPanic   bool
 	Params    []Param
 	RetType   TypeRef
 	RetTypes  []TypeRef
@@ -96,9 +127,10 @@ type EnumVariant struct {
 }
 
 type EnumDecl struct {
-	Name           string
-	TypeParams     []string
-	Variants       []EnumVariant
+	Name            string
+	TypeParams      []string
+	TypeParamBounds []TypeParamBound
+	Variants        []EnumVariant
 	Derives        []string
 	DeriveSpan     Span
 	DeriveExpanded bool
@@ -128,9 +160,10 @@ type StructInvariant struct {
 }
 
 type StructDecl struct {
-	Name           string
-	TypeParams     []string
-	Fields         []StructField
+	Name            string
+	TypeParams      []string
+	TypeParamBounds []TypeParamBound
+	Fields          []StructField
 	Invariants     []StructInvariant
 	Derives        []string
 	DeriveSpan     Span
@@ -194,9 +227,10 @@ type FnDecl struct {
 	IsLemma    bool   // true for `lemma` declarations (verified proof helper method)
 	ExternABI  string // e.g. "C" for extern "C" declarations
 	Recv       *Param // optional method receiver: func (v mut Vault) deposit(...)
-	Name       string
-	TypeParams []string // generic type parameters e.g. [T, U]
-	Params     []Param
+	Name            string
+	TypeParams      []string         // generic type parameters e.g. [T, U]
+	TypeParamBounds []TypeParamBound // optional bounds e.g. [T: Reader + Send]
+	Params          []Param
 	RetType    TypeRef
 	RetTypes   []TypeRef // non-empty for Go-style multi-return: func f() (T1, T2)
 	RetSecret  []bool    // which results are `@secret`; nil when none is marked

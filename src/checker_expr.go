@@ -849,15 +849,6 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 							return spec.ret, nil
 						}
 						if iface, isIface := c.ifaces[vi.ty.Name]; isIface {
-							if c.cur != nil && (c.cur.Attr == "pure" || c.cur.Attr == "kernel") {
-								return TypeRef{}, &Diagnostic{
-									ErrorCode:     "E106_IMPURE_EFFECT",
-									File:          c.file,
-									Span:          ex.Span,
-									Message:       fmt.Sprintf("@%s function %q cannot invoke interface method %s.%s (dynamic dispatch may perform side effects)", c.cur.Attr, c.cur.Name, iface.Name, methName),
-									SuggestedEdit: "call a concrete pure function instead of an interface method inside `@" + c.cur.Attr + "`",
-								}
-							}
 							im := iface.method(methName)
 							if im == nil {
 								return TypeRef{}, withNearName(&Diagnostic{
@@ -866,6 +857,15 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 									Span:      ex.Span,
 									Message:   fmt.Sprintf("interface %q has no method %q", iface.Name, methName),
 								}, methName, methodNames(iface))
+							}
+							if c.cur != nil && (c.cur.Attr == "kernel" || (c.cur.Attr == "pure" && !im.Pure)) {
+								return TypeRef{}, &Diagnostic{
+									ErrorCode:     "E106_IMPURE_EFFECT",
+									File:          c.file,
+									Span:          ex.Span,
+									Message:       fmt.Sprintf("@%s function %q cannot invoke interface method %s.%s (dynamic dispatch may perform side effects)", c.cur.Attr, c.cur.Name, iface.Name, methName),
+									SuggestedEdit: "call a concrete pure function or mark the interface method `@pure`",
+								}
 							}
 							if len(ex.Args) != len(im.Params) {
 								return TypeRef{}, &Diagnostic{

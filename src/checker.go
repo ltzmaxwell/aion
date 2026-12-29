@@ -1590,6 +1590,10 @@ func checkFileRaw(f *File, strictCaps bool) *Diagnostic {
 		}
 		c.funcs[fn.Name] = fn
 	}
+	f.boundRefinements = nil
+	if err := c.checkGenericBounds(f); err != nil {
+		return err
+	}
 	for _, sd := range f.Structs {
 		c.inFile(sd.File)
 		c.pkg = sd.Pkg

@@ -13,7 +13,12 @@ import (
 // Zero-GC, zero-boxing: every concrete instantiation becomes a regular concrete AST decl
 // before checker.go, prover.go, and codegen_c.go run.
 
-const maxMonoInstances = 128
+const (
+	maxMonoInstances = 128
+	maxMonoDepth     = 64
+	maxMonoTotal     = 4096
+	maxMonoNameLen   = 2048
+)
 
 type monomorphizer struct {
 	file            *File
@@ -27,12 +32,17 @@ type monomorphizer struct {
 	concreteEnums   map[string]*EnumDecl
 	concreteFuncs   map[string]*FnDecl
 
-	helpers   map[string]string // file, package and purpose -> name of the made function
-	instCount map[string]int    // templateName -> instantiation count
-	queue     []*FnDecl         // newly instantiated concrete functions to rewrite
-	err       *Diagnostic
-	curFile   string // file and package of the function being rewritten
-	curPkg    string
+	helpers    map[string]string // file, package and purpose -> name of the made function
+	instCount  map[string]int    // templateName -> instantiation count
+	totalInst  int               // total generic instantiations across the whole unit
+	fnDepth    map[*FnDecl]int   // instantiated function -> recursion depth
+	instDepth  int               // current nested instantiation call-stack depth
+	curFnDepth int               // depth of the function currently being rewritten
+	curOwnerFn string            // name of the function currently being rewritten
+	queue      []*FnDecl         // newly instantiated concrete functions to rewrite
+	err        *Diagnostic
+	curFile    string // file and package of the function being rewritten
+	curPkg     string
 }
 
 func declName(fn *FnDecl) string {
@@ -130,6 +140,7 @@ func monomorphizeFile(f *File) *Diagnostic {
 	if d := checkDuplicateDecls(f); d != nil {
 		return d
 	}
+	f.monoBounds = nil
 	m := &monomorphizer{
 		file:            f,
 		structTemplates: map[string]*StructDecl{},
@@ -141,6 +152,7 @@ func monomorphizeFile(f *File) *Diagnostic {
 		concreteEnums:   map[string]*EnumDecl{},
 		concreteFuncs:   map[string]*FnDecl{},
 		instCount:       map[string]int{},
+		fnDepth:         map[*FnDecl]int{},
 		helpers:         map[string]string{},
 	}
 
@@ -203,6 +215,7 @@ func monomorphizeFile(f *File) *Diagnostic {
 		if len(sd.TypeParams) > 0 {
 			continue
 		}
+		m.curFile, m.curPkg = sd.File, sd.Pkg
 		for i := range sd.Fields {
 			sd.Fields[i].Type = m.rewriteType(sd.Fields[i].Type, nil)
 		}
@@ -211,6 +224,7 @@ func monomorphizeFile(f *File) *Diagnostic {
 		if len(ed.TypeParams) > 0 {
 			continue
 		}
+		m.curFile, m.curPkg = ed.File, ed.Pkg
 		for i := range ed.Variants {
 			if ed.Variants[i].HasType {
 				ed.Variants[i].Type = m.rewriteType(ed.Variants[i].Type, nil)
@@ -218,6 +232,7 @@ func monomorphizeFile(f *File) *Diagnostic {
 		}
 	}
 	for _, id := range f.Interfaces {
+		m.curFile, m.curPkg = id.File, id.Pkg
 		for i := range id.Methods {
 			for j := range id.Methods[i].Params {
 				id.Methods[i].Params[j].Type = m.rewriteType(id.Methods[i].Params[j].Type, nil)
@@ -234,6 +249,8 @@ func monomorphizeFile(f *File) *Diagnostic {
 		if len(fn.TypeParams) > 0 {
 			continue
 		}
+		m.curFnDepth = 0
+		m.curOwnerFn = fn.Name
 		m.rewriteFn(fn, nil)
 		if m.err != nil {
 			return m.err
@@ -244,6 +261,8 @@ func monomorphizeFile(f *File) *Diagnostic {
 	for len(m.queue) > 0 {
 		fn := m.queue[0]
 		m.queue = m.queue[1:]
+		m.curFnDepth = m.fnDepth[fn]
+		m.curOwnerFn = fn.Name
 		m.rewriteFn(fn, nil)
 		if m.err != nil {
 			return m.err
@@ -584,7 +603,66 @@ func (m *monomorphizer) rewriteType(tr TypeRef, env map[string]TypeRef) TypeRef 
 	return tr
 }
 
+func (m *monomorphizer) recordBounds(tmplName string, tparams []string, tbounds []TypeParamBound, args []TypeRef, sp Span) {
+	if len(tbounds) == 0 {
+		return
+	}
+	idx := make(map[string]int, len(tparams))
+	for i, tp := range tparams {
+		idx[tp] = i
+	}
+	f := m.curFile
+	if f == "" {
+		f = m.file.Path
+	}
+	for _, tb := range tbounds {
+		pos, ok := idx[tb.Param]
+		if !ok || pos >= len(args) {
+			continue
+		}
+		m.file.monoBounds = append(m.file.monoBounds, monoBoundCheck{
+			TemplateName: tmplName,
+			TypeParam:    tb.Param,
+			Concrete:     args[pos],
+			Bounds:       tb.Bounds,
+			OwnerFn:      m.curOwnerFn,
+			Span:         sp,
+			File:         f,
+			Pkg:          m.curPkg,
+		})
+	}
+}
+
+func (m *monomorphizer) checkMonoLimits(kind, tmplName, cname string, sp Span) (int, bool) {
+	nextDepth := m.curFnDepth + m.instDepth + 1
+	if nextDepth > maxMonoDepth {
+		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic monomorphization recursion depth limit (%d) exceeded for %q", maxMonoDepth, tmplName))
+		return nextDepth, false
+	}
+	if len(cname) > maxMonoNameLen {
+		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic instantiated type size limit (%d bytes) exceeded for %q", maxMonoNameLen, tmplName))
+		return nextDepth, false
+	}
+	m.totalInst++
+	if m.totalInst > maxMonoTotal {
+		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("total generic instantiation budget (%d) exceeded at %q", maxMonoTotal, tmplName))
+		return nextDepth, false
+	}
+	if kind != "" {
+		key := kind + ":" + tmplName
+		m.instCount[key]++
+		if m.instCount[key] > maxMonoInstances {
+			m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic instantiation limit exceeded for %q", tmplName))
+			return nextDepth, false
+		}
+	}
+	return nextDepth, true
+}
+
 func (m *monomorphizer) instantiateStruct(tmpl *StructDecl, args []TypeRef, sp Span) string {
+	if m.err != nil {
+		return tmpl.Name
+	}
 	if len(args) != len(tmpl.TypeParams) {
 		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic struct %q expects %d type arg(s), got %d", tmpl.Name, len(tmpl.TypeParams), len(args)))
 		return tmpl.Name
@@ -594,11 +672,12 @@ func (m *monomorphizer) instantiateStruct(tmpl *StructDecl, args []TypeRef, sp S
 	if _, exists := m.concreteStructs[cname]; exists {
 		return cname
 	}
-	m.instCount["struct:"+tmpl.Name]++
-	if m.instCount["struct:"+tmpl.Name] > maxMonoInstances {
-		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic instantiation limit exceeded for %q", tmpl.Name))
+	if _, ok := m.checkMonoLimits("struct", tmpl.Name, cname, sp); !ok {
 		return cname
 	}
+	m.instDepth++
+	defer func() { m.instDepth-- }()
+	m.recordBounds(tmpl.Name, tmpl.TypeParams, tmpl.TypeParamBounds, args, sp)
 	env := make(map[string]TypeRef, len(tmpl.TypeParams))
 	for i, tp := range tmpl.TypeParams {
 		env[tp] = args[i]
@@ -694,6 +773,9 @@ func storeCopyText(cname, name string, args []TypeRef) {
 }
 
 func (m *monomorphizer) instantiateMethod(tmpl *FnDecl, concreteStruct string, env map[string]TypeRef, sp Span) string {
+	if m.err != nil {
+		return tmpl.Name
+	}
 	dot := strings.LastIndexByte(tmpl.Name, '.')
 	methName := tmpl.Name
 	if dot >= 0 {
@@ -707,14 +789,22 @@ func (m *monomorphizer) instantiateMethod(tmpl *FnDecl, concreteStruct string, e
 	if _, exists := m.concreteFuncs[cname]; exists {
 		return cname
 	}
+	nextDepth, ok := m.checkMonoLimits("", tmpl.Name, cname, sp)
+	if !ok {
+		return cname
+	}
 	inst := m.cloneAndSubstFn(tmpl, cname, env)
 	m.concreteFuncs[cname] = inst
+	m.fnDepth[inst] = nextDepth
 	m.file.Funcs = append(m.file.Funcs, inst)
 	m.queue = append(m.queue, inst)
 	return cname
 }
 
 func (m *monomorphizer) instantiateEnum(tmpl *EnumDecl, args []TypeRef, sp Span) string {
+	if m.err != nil {
+		return tmpl.Name
+	}
 	if len(args) != len(tmpl.TypeParams) {
 		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic enum %q expects %d type arg(s), got %d", tmpl.Name, len(tmpl.TypeParams), len(args)))
 		return tmpl.Name
@@ -724,11 +814,12 @@ func (m *monomorphizer) instantiateEnum(tmpl *EnumDecl, args []TypeRef, sp Span)
 	if _, exists := m.concreteEnums[cname]; exists {
 		return cname
 	}
-	m.instCount["enum:"+tmpl.Name]++
-	if m.instCount["enum:"+tmpl.Name] > maxMonoInstances {
-		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic instantiation limit exceeded for %q", tmpl.Name))
+	if _, ok := m.checkMonoLimits("enum", tmpl.Name, cname, sp); !ok {
 		return cname
 	}
+	m.instDepth++
+	defer func() { m.instDepth-- }()
+	m.recordBounds(tmpl.Name, tmpl.TypeParams, tmpl.TypeParamBounds, args, sp)
 	env := make(map[string]TypeRef, len(tmpl.TypeParams))
 	for i, tp := range tmpl.TypeParams {
 		env[tp] = args[i]
@@ -767,6 +858,9 @@ func (m *monomorphizer) instantiateEnum(tmpl *EnumDecl, args []TypeRef, sp Span)
 }
 
 func (m *monomorphizer) instantiateFn(tmpl *FnDecl, args []TypeRef, sp Span) string {
+	if m.err != nil {
+		return tmpl.Name
+	}
 	if len(args) != len(tmpl.TypeParams) {
 		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic function %q expects %d type arg(s), got %d", tmpl.Name, len(tmpl.TypeParams), len(args)))
 		return tmpl.Name
@@ -776,18 +870,21 @@ func (m *monomorphizer) instantiateFn(tmpl *FnDecl, args []TypeRef, sp Span) str
 	if _, exists := m.concreteFuncs[cname]; exists {
 		return cname
 	}
-	storeCopyText(cname, tmpl.Name, args)
-	m.instCount["fn:"+tmpl.Name]++
-	if m.instCount["fn:"+tmpl.Name] > maxMonoInstances {
-		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic instantiation limit exceeded for %q", tmpl.Name))
+	nextDepth, ok := m.checkMonoLimits("fn", tmpl.Name, cname, sp)
+	if !ok {
 		return cname
 	}
+	m.instDepth++
+	defer func() { m.instDepth-- }()
+	m.recordBounds(tmpl.Name, tmpl.TypeParams, tmpl.TypeParamBounds, args, sp)
+	storeCopyText(cname, tmpl.Name, args)
 	env := make(map[string]TypeRef, len(tmpl.TypeParams))
 	for i, tp := range tmpl.TypeParams {
 		env[tp] = args[i]
 	}
 	inst := m.cloneAndSubstFn(tmpl, cname, env)
 	m.concreteFuncs[cname] = inst
+	m.fnDepth[inst] = nextDepth
 	m.file.Funcs = append(m.file.Funcs, inst)
 	m.queue = append(m.queue, inst)
 	return cname

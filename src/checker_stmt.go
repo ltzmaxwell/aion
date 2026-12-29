@@ -840,6 +840,24 @@ func (c *Checker) checkIfaceSatisfied(concrete TypeRef, ifaceName string, sp Spa
 		if d := c.checkGhostCallee(mfn, sp, as); d != nil {
 			return d
 		}
+		if m.Pure && mfn.Attr != "pure" {
+			return &Diagnostic{
+				ErrorCode:     "E106_IMPURE_EFFECT",
+				File:          c.file,
+				Span:          sp,
+				Message:       fmt.Sprintf("type %q method %q must be @pure to satisfy interface %q", sn, m.Name, ifaceName),
+				SuggestedEdit: fmt.Sprintf("annotate `%s.%s` with `@pure`", sn, m.Name),
+			}
+		}
+		if m.NoPanic && !fnHasNoPanic(mfn) {
+			return &Diagnostic{
+				ErrorCode:     "E314_NOPANIC_UNPROVEN",
+				File:          c.file,
+				Span:          sp,
+				Message:       fmt.Sprintf("type %q method %q must declare `nopanic` to satisfy interface %q", sn, m.Name, ifaceName),
+				SuggestedEdit: fmt.Sprintf("add `nopanic` to `%s.%s`", sn, m.Name),
+			}
+		}
 		for i := range m.RetTypes {
 			if !typeRefExactEqual(mfn.RetTypes[i], m.RetTypes[i]) {
 				return &Diagnostic{

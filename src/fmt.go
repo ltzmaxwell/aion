@@ -533,10 +533,25 @@ func shouldSpaceBetween(lineToks []fmtTok, pi, ci int, braceDepth int, stack []b
 		return false
 	}
 
-	// Colon spacing: `s[lo:hi]` has no space after `:`, except `[D: dim]`; struct field `a: 1` has space after `:`.
+	// Colon spacing: `s[lo:hi]` has no space after `:`, except `[D: dim]` and declaration type bounds `[T: Bound]`;
+	// struct field `a: 1` has space after `:`.
 	if p.Raw == ":" {
 		if len(stack) > 0 && stack[len(stack)-1] == '[' {
-			return c.Kind == fTokIdent && c.Raw == "dim"
+			if c.Kind == fTokIdent && c.Raw == "dim" {
+				return true
+			}
+			// Inside a declaration header `func`/`fn`/`type`/`enum` before any `(` or `{`, `[T: Bound]` gets a space.
+			hasDeclKw := false
+			for k := 0; k < pi; k++ {
+				if lineToks[k].Raw == "(" || lineToks[k].Raw == "{" {
+					hasDeclKw = false
+					break
+				}
+				if lineToks[k].Kind == fTokIdent && (lineToks[k].Raw == "func" || lineToks[k].Raw == "fn" || lineToks[k].Raw == "type" || lineToks[k].Raw == "enum") {
+					hasDeclKw = true
+				}
+			}
+			return hasDeclKw
 		}
 		return true
 	}

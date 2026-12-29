@@ -937,10 +937,30 @@ func writeCanonDerives(buf *bytes.Buffer, names []string, expanded bool) {
 	fmt.Fprintf(buf, "derive:%q:%v", names, expanded)
 }
 
+func writeCanonTypeParamBounds(buf *bytes.Buffer, tbounds []TypeParamBound) {
+	if len(tbounds) == 0 {
+		return
+	}
+	buf.WriteString("[bounds:")
+	for _, tb := range tbounds {
+		buf.WriteString(tb.Param)
+		buf.WriteByte(':')
+		for i, b := range tb.Bounds {
+			if i > 0 {
+				buf.WriteByte('+')
+			}
+			writeCanonType(buf, b)
+		}
+		buf.WriteByte(',')
+	}
+	buf.WriteByte(']')
+}
+
 func hashStructDecl(sd *StructDecl) string {
 	var buf bytes.Buffer
 	buf.WriteString("struct:")
 	buf.WriteString(sd.Name)
+	writeCanonTypeParamBounds(&buf, sd.TypeParamBounds)
 	writeCanonDerives(&buf, sd.Derives, sd.DeriveExpanded)
 	if sd.WeakOf != nil {
 		buf.WriteString("weak:")
@@ -971,6 +991,7 @@ func hashEnumDecl(ed *EnumDecl) string {
 	var buf bytes.Buffer
 	buf.WriteString("enum:")
 	buf.WriteString(ed.Name)
+	writeCanonTypeParamBounds(&buf, ed.TypeParamBounds)
 	writeCanonDerives(&buf, ed.Derives, ed.DeriveExpanded)
 	fmt.Fprintf(&buf, "from:%q.%q", ed.OriginPkg, ed.OriginName) // `?` and `??` go by it
 	for _, a := range ed.OriginArgs {
@@ -997,6 +1018,12 @@ func hashInterfaceDecl(id *InterfaceDecl) string {
 	buf.WriteString(id.Name)
 	buf.WriteByte('{')
 	for _, m := range id.Methods {
+		if m.Pure {
+			buf.WriteString("@pure ")
+		}
+		if m.NoPanic {
+			buf.WriteString("nopanic ")
+		}
 		buf.WriteString(m.Name)
 		buf.WriteByte('(')
 		for _, p := range m.Params {
@@ -1039,6 +1066,7 @@ func writeCanonFnSig(buf *bytes.Buffer, fn *FnDecl) {
 		buf.WriteByte(')')
 	}
 	buf.WriteString(fn.Name)
+	writeCanonTypeParamBounds(buf, fn.TypeParamBounds)
 	buf.WriteByte('(')
 	for _, p := range fn.Params {
 		writeCanonParam(buf, p)

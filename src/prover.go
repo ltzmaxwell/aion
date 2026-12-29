@@ -1643,6 +1643,9 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 			f.HiddenPromises = append(f.HiddenPromises, u.HiddenPromise)
 		}
 	}
+	if d := p.checkBoundRefinements(f); d != nil {
+		return nil, stats, d
+	}
 	// Also collect sound proof-opt elisions for imported package functions in isolated
 	// elision-only passes (no Z3 calls, never alters f's certificate obligations, and
 	// re-proves each imported body from its AST + runtime-checked requires/ensures so
