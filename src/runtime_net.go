@@ -8,6 +8,7 @@ const aionCNetRuntime = `
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/time.h>
+#include <time.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -42,7 +43,11 @@ static int aion_accept_cloexec(int fd) {
     return accept4(fd, NULL, NULL, SOCK_CLOEXEC);
 #else
     int cfd = accept(fd, NULL, NULL);
-    if (cfd >= 0) fcntl(cfd, F_SETFD, FD_CLOEXEC);
+    if (cfd >= 0) {
+        fcntl(cfd, F_SETFD, FD_CLOEXEC);
+        int fl = fcntl(cfd, F_GETFL, 0);
+        if (fl >= 0 && (fl & O_NONBLOCK)) fcntl(cfd, F_SETFL, fl & ~O_NONBLOCK);
+    }
     return cfd;
 #endif
 }
@@ -360,12 +365,29 @@ static int aion_net_resolve4(AionStr host, int64_t port, struct sockaddr_in* out
     return -1;
 }
 
-static int64_t aion_tcp_listen_opt(int64_t port, int shared) {
+static int64_t aion_tcp_listen_addr_opt(AionStr host, int64_t port, int shared) {
 #if defined(AION_SANDBOX_MODE) && !defined(AION_SANDBOX_NET_LISTEN)
-    (void)port; (void)shared;
+    (void)host; (void)port; (void)shared;
     aion_fail("sandbox violation: net listen denied");
 #endif
-    if (port < 0 || port > 65535) return -1; // htons would wrap it onto another port
+    if (!host.data || host.len <= 0 || host.len >= 64 || port < 0 || port > 65535) return -1;
+    if (memchr(host.data, '\0', (size_t)host.len) != NULL) return -1;
+    char hbuf[64];
+    memcpy(hbuf, host.data, (size_t)host.len);
+    hbuf[host.len] = '\0';
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    if (strcmp(hbuf, "localhost") == 0) {
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    } else if (inet_pton(AF_INET, hbuf, &addr.sin_addr) != 1) {
+        return -1;
+    }
+#if defined(AION_SANDBOX_MODE)
+    if (addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) {
+        aion_fail("sandbox violation: non-loopback net listen denied");
+    }
+#endif
     int fd = aion_socket_cloexec(AF_INET, SOCK_STREAM);
     if (fd < 0) return -1;
     int yes = 1;
@@ -374,25 +396,63 @@ static int64_t aion_tcp_listen_opt(int64_t port, int shared) {
         close(fd);
         return -1;
     }
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = htons((uint16_t)port);
     if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
         close(fd);
         return -1;
     }
-    if (listen(fd, 64) < 0) {
+    if (listen(fd, 128) < 0) {
         close(fd);
         return -1;
     }
+    int lfl = fcntl(fd, F_GETFL, 0);
+    if (lfl >= 0) fcntl(fd, F_SETFL, lfl | O_NONBLOCK);
     return aion_net_fd_alloc(fd);
 }
 
+static int64_t aion_tcp_listen_opt(int64_t port, int shared) {
+    return aion_tcp_listen_addr_opt(aion_str_lit("127.0.0.1"), port, shared);
+}
+
 static int64_t aion_tcp_listen(int64_t port) { return aion_tcp_listen_opt(port, 0); }
+static int64_t aion_tcp_listen_addr(AionStr host, int64_t port) { return aion_tcp_listen_addr_opt(host, port, 0); }
 // Each program that shares the port must ask for it; the system refuses other users.
 static int64_t aion_tcp_listen_shared(int64_t port) { return aion_tcp_listen_opt(port, 1); }
+
+static AionStr aion_tcp_peer_addr(int64_t fd) {
+    AionNetFdSlot* slot;
+    int os_fd = aion_net_fd_get(fd, &slot);
+    struct sockaddr_in addr;
+    socklen_t alen = sizeof(addr);
+    int rc = getpeername(os_fd, (struct sockaddr*)&addr, &alen);
+    aion_net_fd_put(slot);
+    if (rc < 0 || addr.sin_family != AF_INET) return aion_str_lit("");
+    char ipbuf[INET_ADDRSTRLEN];
+    if (inet_ntop(AF_INET, &addr.sin_addr, ipbuf, sizeof(ipbuf)) == NULL) return aion_str_lit("");
+    size_t n = strlen(ipbuf);
+    AionStr out = aion_str_alloc((int64_t)n);
+    if (n > 0) memcpy((char*)out.data, ipbuf, n);
+    return out;
+}
+
+// Non-trapping shutdown(SHUT_RDWR) to wake blocked reader/writer threads cleanly before single-owner close.
+static int64_t aion_tcp_shutdown(int64_t handle) {
+    int64_t slot_num = (handle & 0xFFFFFLL) - 1;
+    uint32_t gen = (uint32_t)((uint64_t)handle >> 20);
+    if (handle <= 0 || slot_num < 0 || slot_num >= AION_MAX_NET_FDS || gen == 0U) return -1;
+    pthread_mutex_lock(&aion_net_fd_mu);
+    AionNetFdSlot* s = &aion_net_fd_tab[slot_num];
+    if (!s->in_use || s->closing || s->gen != gen) {
+        pthread_mutex_unlock(&aion_net_fd_mu);
+        return -1;
+    }
+    s->refs++;
+    int os_fd = s->os_fd;
+    pthread_mutex_unlock(&aion_net_fd_mu);
+    int rc = shutdown(os_fd, SHUT_RDWR);
+    aion_net_fd_put(s);
+    return rc == 0 ? 0 : -1;
+}
 
 static int64_t aion_tcp_port(int64_t fd) {
     AionNetFdSlot* slot;
@@ -405,10 +465,37 @@ static int64_t aion_tcp_port(int64_t fd) {
     return (int64_t)ntohs(addr.sin_port);
 }
 
+static int64_t aion_mono_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
+}
+
+static int aion_tcp_accept_wait(AionNetFdSlot* slot, int os_fd, int64_t timeout_ms) {
+    int64_t deadline = timeout_ms >= 0 ? (aion_mono_ms() + timeout_ms) : -1;
+    for (;;) {
+        int64_t rem = -1;
+        if (deadline >= 0) {
+            rem = deadline - aion_mono_ms();
+            if (rem < 0) rem = 0;
+        }
+        int pr = aion_net_poll_in(slot, os_fd, rem);
+        if (pr <= 0) return -1;
+        int cfd = aion_accept_cloexec(os_fd);
+        if (cfd >= 0) return cfd;
+        int e = errno;
+        if (e == EAGAIN || e == EWOULDBLOCK || e == EINTR || e == ECONNABORTED) {
+            if (deadline >= 0 && aion_mono_ms() >= deadline) return -1;
+            continue;
+        }
+        return -1;
+    }
+}
+
 static int64_t aion_tcp_accept(int64_t fd) {
     AionNetFdSlot* slot;
     int os_fd = aion_net_fd_get(fd, &slot);
-    int cfd = aion_net_poll_in(slot, os_fd, -1) > 0 ? aion_accept_cloexec(os_fd) : -1;
+    int cfd = aion_tcp_accept_wait(slot, os_fd, -1);
     aion_net_fd_put(slot);
     return aion_net_fd_alloc(cfd);
 }
@@ -416,7 +503,7 @@ static int64_t aion_tcp_accept(int64_t fd) {
 static int64_t aion_tcp_accept_timeout(int64_t fd, int64_t ms) {
     AionNetFdSlot* slot;
     int os_fd = aion_net_fd_get(fd, &slot);
-    int cfd = aion_net_poll_in(slot, os_fd, ms < 0 ? 0 : ms) > 0 ? aion_accept_cloexec(os_fd) : -1;
+    int cfd = aion_tcp_accept_wait(slot, os_fd, ms < 0 ? 0 : ms);
     aion_net_fd_put(slot);
     return aion_net_fd_alloc(cfd);
 }
@@ -429,6 +516,60 @@ static int64_t aion_tcp_connect(AionStr host, int64_t port) {
     struct sockaddr_in addr;
     if (aion_net_resolve4(host, port, &addr) != 0) { close(fd); return -1; }
     if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        return -1;
+    }
+    return aion_net_fd_alloc(fd);
+}
+
+// Connect with a bounded TCP handshake timeout (note: DNS resolution runs before connect; use IP literals for strict deadlines).
+static int64_t aion_tcp_connect_timeout(AionStr host, int64_t port, int64_t timeout_ms) {
+    if (!host.data || host.len <= 0 || memchr(host.data, '\0', (size_t)host.len) != NULL || port < 1 || port > 65535) return -1;
+    aion_sandbox_check_net_dest(host, port);
+    if (timeout_ms <= 0) timeout_ms = 1;
+    if (timeout_ms > 3600000LL) timeout_ms = 3600000LL;
+    struct sockaddr_in addr;
+    if (aion_net_resolve4(host, port, &addr) != 0) return -1;
+    int fd = aion_socket_cloexec(AF_INET, SOCK_STREAM);
+    if (fd < 0) return -1;
+    int orig_fl = fcntl(fd, F_GETFL, 0);
+    if (orig_fl < 0 || fcntl(fd, F_SETFL, orig_fl | O_NONBLOCK) < 0) {
+        close(fd);
+        return -1;
+    }
+    int rc = connect(fd, (struct sockaddr*)&addr, sizeof(addr));
+    if (rc < 0) {
+        if (errno != EINPROGRESS && errno != EINTR) {
+            close(fd);
+            return -1;
+        }
+        int64_t deadline = aion_mono_ms() + timeout_ms;
+        for (;;) {
+            int64_t rem = deadline - aion_mono_ms();
+            if (rem <= 0) {
+                close(fd);
+                return -1;
+            }
+            struct pollfd pfd;
+            pfd.fd = fd;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            int pr = poll(&pfd, 1, (int)rem);
+            if (pr < 0 && errno == EINTR) continue;
+            if (pr <= 0) {
+                close(fd);
+                return -1;
+            }
+            int so_err = 0;
+            socklen_t so_len = sizeof(so_err);
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &so_len) < 0 || so_err != 0) {
+                close(fd);
+                return -1;
+            }
+            break;
+        }
+    }
+    if (fcntl(fd, F_SETFL, orig_fl) < 0) {
         close(fd);
         return -1;
     }

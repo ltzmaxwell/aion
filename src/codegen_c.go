@@ -4896,9 +4896,16 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	case "tcp_listen":
 		c, t := unary()
 		return fmt.Sprintf("aion_tcp_listen(%s)", g.val(c, t, "i64")), "i64"
+	case "tcp_listen_addr":
+		hc, _ := argv(0)
+		pc, pt := argv(1)
+		return fmt.Sprintf("aion_tcp_listen_addr(%s, %s)", hc, g.val(pc, pt, "i64")), "i64"
 	case "tcp_port":
 		c, t := unary()
 		return fmt.Sprintf("aion_tcp_port(%s)", g.val(c, t, "i64")), "i64"
+	case "tcp_peer_addr":
+		c, t := unary()
+		return g.hoistTemp(fmt.Sprintf("aion_tcp_peer_addr(%s)", g.val(c, t, "i64")), "str"), "str"
 	case "tcp_accept":
 		c, t := unary()
 		return fmt.Sprintf("aion_tcp_accept(%s)", g.val(c, t, "i64")), "i64"
@@ -4921,10 +4928,18 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	case "tcp_close":
 		c, t := unary()
 		return fmt.Sprintf("aion_tcp_close(%s)", g.val(c, t, "i64")), "i64"
+	case "tcp_shutdown":
+		c, t := unary()
+		return fmt.Sprintf("aion_tcp_shutdown(%s)", g.val(c, t, "i64")), "i64"
 	case "tcp_connect":
 		hc, _ := argv(0)
 		pc, pt := argv(1)
 		return fmt.Sprintf("aion_tcp_connect(%s, %s)", hc, g.val(pc, pt, "i64")), "i64"
+	case "tcp_connect_timeout":
+		hc, _ := argv(0)
+		pc, pt := argv(1)
+		mc, mt := argv(2)
+		return fmt.Sprintf("aion_tcp_connect_timeout(%s, %s, %s)", hc, g.val(pc, pt, "i64"), g.val(mc, mt, "i64")), "i64"
 	case "tcp_set_timeout":
 		fc, ft := argv(0)
 		mc, mt := argv(1)

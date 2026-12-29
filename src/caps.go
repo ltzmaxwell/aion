@@ -152,8 +152,16 @@ func capMethodLookup(capName, method string, sp Span) (capMethodSpec, bool) {
 		switch method {
 		case "listen", "listen_shared":
 			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		case "listen_addr":
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "peer_addr":
+			return capMethodSpec{1, TypeRef{Name: "str", Span: sp}}, true
+		case "shutdown":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
 		case "connect":
 			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "connect_timeout":
+			return capMethodSpec{3, TypeRef{Name: "i64", Span: sp}}, true
 		case "accept_timeout":
 			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
 		case "read":
@@ -418,10 +426,25 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 		case "listen_shared":
 			pc, pt := argv(0)
 			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tcp_listen_shared(%s))", recvC, g.val(pc, pt, "i64")), "i64"
+		case "listen_addr":
+			hc, _ := argv(0)
+			pc, pt := argv(1)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tcp_listen_addr(%s, %s))", recvC, hc, g.val(pc, pt, "i64")), "i64"
+		case "peer_addr":
+			fc, ft := argv(0)
+			return g.hoistTemp(fmt.Sprintf("(aion_cap_check_net(%s), aion_tcp_peer_addr(%s))", recvC, g.val(fc, ft, "i64")), "str"), "str"
+		case "shutdown":
+			fc, ft := argv(0)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tcp_shutdown(%s))", recvC, g.val(fc, ft, "i64")), "i64"
 		case "connect":
 			hc, _ := argv(0)
 			pc, pt := argv(1)
 			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tcp_connect(%s, %s))", recvC, hc, g.val(pc, pt, "i64")), "i64"
+		case "connect_timeout":
+			hc, _ := argv(0)
+			pc, pt := argv(1)
+			mc, mt := argv(2)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tcp_connect_timeout(%s, %s, %s))", recvC, hc, g.val(pc, pt, "i64"), g.val(mc, mt, "i64")), "i64"
 		case "accept_timeout":
 			fc, ft := argv(0)
 			mc, mt := argv(1)
