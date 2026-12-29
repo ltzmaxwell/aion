@@ -114,12 +114,13 @@ func (g *cgen) reachableFrom(seeds []string, includeStructRules bool, stdAllowed
 			} else if dot := strings.IndexByte(c.Callee, '.'); dot > 0 {
 				suffix := c.Callee[dot:]
 				for fname, cand := range g.funcs {
+					if cand.Recv == nil || !strings.HasSuffix(fname, suffix) {
+						continue
+					}
 					if stdAllowed != nil && !stdAllowed(cand) {
 						continue
 					}
-					if cand.Recv != nil && strings.HasSuffix(fname, suffix) {
-						visit(fname)
-					}
+					visit(fname)
 				}
 			}
 		}

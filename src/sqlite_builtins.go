@@ -2,8 +2,10 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // Track 8b: Internal compiler builtin table for capability-isolated `std/sqlite`.
@@ -55,13 +57,33 @@ func sqliteTypeRef(kind string, sp Span) TypeRef {
 	return TypeRef{Name: kind, Span: sp}
 }
 
+type stdlibRelCacheEntry struct {
+	rel string
+	ok  bool
+}
+
+var (
+	stdlibCacheMu   sync.RWMutex
+	stdlibRootCache = map[string]string{}
+	stdlibRelCache  = map[string]stdlibRelCacheEntry{}
+)
+
 func canonicalStdlibRoot() string {
-	if stdRoot, err := resolveFixedStdlibRoot(); err == nil && stdRoot != "" {
-		return stdRoot
+	wd, _ := os.Getwd()
+	rootKey := sandboxStdlibRootForTests + "\x00" + wd
+	stdlibCacheMu.RLock()
+	if cached, ok := stdlibRootCache[rootKey]; ok {
+		stdlibCacheMu.RUnlock()
+		return cached
 	}
-	// Fallback for `go test` binaries whose executable lives in a temp dir:
-	// locate the compiler repo's `stdlib/errors` directory and take its parent.
-	if errDir, err := resolveImportDirChecked("", "std/errors"); err == nil && errDir != "" {
+	stdlibCacheMu.RUnlock()
+
+	resolved := ""
+	if stdRoot, err := resolveFixedStdlibRoot(); err == nil && stdRoot != "" {
+		resolved = stdRoot
+	} else if errDir, err := resolveImportDirChecked("", "std/errors"); err == nil && errDir != "" {
+		// Fallback for `go test` binaries whose executable lives in a temp dir:
+		// locate the compiler repo's `stdlib/errors` directory and take its parent.
 		parent := filepath.Dir(errDir)
 		if abs, err := filepath.Abs(parent); err == nil {
 			parent = abs
@@ -69,9 +91,12 @@ func canonicalStdlibRoot() string {
 		if real, err := filepath.EvalSymlinks(parent); err == nil {
 			parent = real
 		}
-		return parent
+		resolved = parent
 	}
-	return ""
+	stdlibCacheMu.Lock()
+	stdlibRootCache[rootKey] = resolved
+	stdlibCacheMu.Unlock()
+	return resolved
 }
 
 // canonicalStdlibRel reports whether filePath lies strictly inside the real
@@ -84,6 +109,14 @@ func canonicalStdlibRel(filePath string) (string, bool) {
 	if stdRoot == "" {
 		return "", false
 	}
+	cacheKey := stdRoot + "\x00" + filePath
+	stdlibCacheMu.RLock()
+	if ent, ok := stdlibRelCache[cacheKey]; ok {
+		stdlibCacheMu.RUnlock()
+		return ent.rel, ent.ok
+	}
+	stdlibCacheMu.RUnlock()
+
 	absFile, err := filepath.Abs(filePath)
 	if err != nil {
 		return "", false
@@ -92,10 +125,14 @@ func canonicalStdlibRel(filePath string) (string, bool) {
 		absFile = realFile
 	}
 	rel, err := filepath.Rel(stdRoot, absFile)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
-		return "", false
+	ent := stdlibRelCacheEntry{}
+	if err == nil && rel != "." && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel) {
+		ent = stdlibRelCacheEntry{rel: filepath.ToSlash(rel), ok: true}
 	}
-	return filepath.ToSlash(rel), true
+	stdlibCacheMu.Lock()
+	stdlibRelCache[cacheKey] = ent
+	stdlibCacheMu.Unlock()
+	return ent.rel, ent.ok
 }
 
 func isStdSqliteFile(filePath string) bool {
@@ -282,6 +319,9 @@ func fileUsesSqlite(f *File) bool {
 		}
 	}
 	for _, fn := range f.Funcs {
+		if !isStdSqliteFile(fn.File) {
+			continue
+		}
 		walkStmts(fn.Body)
 		if found {
 			return true

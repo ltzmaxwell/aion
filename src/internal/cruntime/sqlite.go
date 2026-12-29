@@ -617,10 +617,15 @@ static int64_t aion_sqlite_param_count(int64_t sh) {
 }
 
 static int64_t aion_sqlite_bind_null(int64_t sh, int64_t idx) {
-    if (idx < 1 || idx > INT32_MAX) { aion_sqlite_set_tls_err("SQL parameter index out of range"); return -1; }
     AionSqliteStmt* s = aion_sqlite_stmt_acquire(sh);
-    if (!s) return -1;
+    if (!s) { aion_sqlite_set_tls_err("statement is closed"); return -1; }
     pthread_mutex_lock(&s->db_obj->mu);
+    if (idx < 1 || idx > INT32_MAX) {
+        aion_sqlite_set_db_err(s->db_obj, "SQL parameter index out of range");
+        pthread_mutex_unlock(&s->db_obj->mu);
+        aion_sqlite_stmt_release(s);
+        return -1;
+    }
     int rc = sqlite3_bind_null(s->stmt, (int)idx);
     if (rc != SQLITE_OK) aion_sqlite_set_db_err(s->db_obj, sqlite3_errmsg(s->db_obj->db));
     pthread_mutex_unlock(&s->db_obj->mu);
@@ -629,10 +634,15 @@ static int64_t aion_sqlite_bind_null(int64_t sh, int64_t idx) {
 }
 
 static int64_t aion_sqlite_bind_i64(int64_t sh, int64_t idx, int64_t v) {
-    if (idx < 1 || idx > INT32_MAX) { aion_sqlite_set_tls_err("SQL parameter index out of range"); return -1; }
     AionSqliteStmt* s = aion_sqlite_stmt_acquire(sh);
-    if (!s) return -1;
+    if (!s) { aion_sqlite_set_tls_err("statement is closed"); return -1; }
     pthread_mutex_lock(&s->db_obj->mu);
+    if (idx < 1 || idx > INT32_MAX) {
+        aion_sqlite_set_db_err(s->db_obj, "SQL parameter index out of range");
+        pthread_mutex_unlock(&s->db_obj->mu);
+        aion_sqlite_stmt_release(s);
+        return -1;
+    }
     int rc = sqlite3_bind_int64(s->stmt, (int)idx, (sqlite3_int64)v);
     if (rc != SQLITE_OK) aion_sqlite_set_db_err(s->db_obj, sqlite3_errmsg(s->db_obj->db));
     pthread_mutex_unlock(&s->db_obj->mu);
@@ -641,10 +651,15 @@ static int64_t aion_sqlite_bind_i64(int64_t sh, int64_t idx, int64_t v) {
 }
 
 static int64_t aion_sqlite_bind_f64(int64_t sh, int64_t idx, double v) {
-    if (idx < 1 || idx > INT32_MAX) { aion_sqlite_set_tls_err("SQL parameter index out of range"); return -1; }
     AionSqliteStmt* s = aion_sqlite_stmt_acquire(sh);
-    if (!s) return -1;
+    if (!s) { aion_sqlite_set_tls_err("statement is closed"); return -1; }
     pthread_mutex_lock(&s->db_obj->mu);
+    if (idx < 1 || idx > INT32_MAX) {
+        aion_sqlite_set_db_err(s->db_obj, "SQL parameter index out of range");
+        pthread_mutex_unlock(&s->db_obj->mu);
+        aion_sqlite_stmt_release(s);
+        return -1;
+    }
     int rc = sqlite3_bind_double(s->stmt, (int)idx, v);
     if (rc != SQLITE_OK) aion_sqlite_set_db_err(s->db_obj, sqlite3_errmsg(s->db_obj->db));
     pthread_mutex_unlock(&s->db_obj->mu);
@@ -653,10 +668,15 @@ static int64_t aion_sqlite_bind_f64(int64_t sh, int64_t idx, double v) {
 }
 
 static int64_t aion_sqlite_bind_text(int64_t sh, int64_t idx, AionStr v) {
-    if (idx < 1 || idx > INT32_MAX) { aion_sqlite_set_tls_err("SQL parameter index out of range"); return -1; }
     AionSqliteStmt* s = aion_sqlite_stmt_acquire(sh);
-    if (!s) return -1;
+    if (!s) { aion_sqlite_set_tls_err("statement is closed"); return -1; }
     pthread_mutex_lock(&s->db_obj->mu);
+    if (idx < 1 || idx > INT32_MAX) {
+        aion_sqlite_set_db_err(s->db_obj, "SQL parameter index out of range");
+        pthread_mutex_unlock(&s->db_obj->mu);
+        aion_sqlite_stmt_release(s);
+        return -1;
+    }
     const char* ptr = (v.data != NULL && v.len > 0) ? v.data : "";
     int rc = sqlite3_bind_text64(s->stmt, (int)idx, ptr, (sqlite3_uint64)(v.len > 0 ? v.len : 0), SQLITE_TRANSIENT, SQLITE_UTF8);
     if (rc != SQLITE_OK) aion_sqlite_set_db_err(s->db_obj, sqlite3_errmsg(s->db_obj->db));
@@ -666,10 +686,15 @@ static int64_t aion_sqlite_bind_text(int64_t sh, int64_t idx, AionStr v) {
 }
 
 static int64_t aion_sqlite_bind_blob(int64_t sh, int64_t idx, AionSliceU8 v) {
-    if (idx < 1 || idx > INT32_MAX) { aion_sqlite_set_tls_err("SQL parameter index out of range"); return -1; }
     AionSqliteStmt* s = aion_sqlite_stmt_acquire(sh);
-    if (!s) return -1;
+    if (!s) { aion_sqlite_set_tls_err("statement is closed"); return -1; }
     pthread_mutex_lock(&s->db_obj->mu);
+    if (idx < 1 || idx > INT32_MAX) {
+        aion_sqlite_set_db_err(s->db_obj, "SQL parameter index out of range");
+        pthread_mutex_unlock(&s->db_obj->mu);
+        aion_sqlite_stmt_release(s);
+        return -1;
+    }
     const void* ptr = (v != NULL && v->len > 0) ? (const void*)v->data : (const void*)"";
     sqlite3_uint64 n = (v != NULL && v->len > 0) ? (sqlite3_uint64)v->len : 0;
     int rc = sqlite3_bind_blob64(s->stmt, (int)idx, ptr, n, SQLITE_TRANSIENT);
