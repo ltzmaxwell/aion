@@ -111,6 +111,21 @@ python3 scripts/bench_compare.py --smoke           # Fast CI parity check (~15s)
 
 *Honest note on wall time (`55.28 ms` vs `14.79–37.83 ms`): Aion's `@derive(Json)` prioritizes zero-boilerplate RFC 8259 safety (duplicate/unknown/missing key rejection, overflow-checked integers, runtime `invariant` validation before struct construction) and allocates owned Perceus-managed `str` fields & `[]u8` encode buffers per round-trip, whereas the hand-written Go/Rust/C11 baselines borrow slices directly from the input buffer. Reducing per-field owned-string copies in `@derive(Json)` decoding is a straightforward future optimization.*
 
+### 2.8 `08_live_https_sqlite` — Live HTTPS (TLS 1.3) + On-Disk SQLite3 Server (`Aion` vs `Go`)
+*Live network + storage benchmark in [`benchmarks/08_live_https_sqlite/`](benchmarks/08_live_https_sqlite/README.md): median (and min–max spread) of **5 alternating runs** (`10,000` reads + `200` ACID writes per run, `4` concurrent TLS 1.3 keep-alive workers, parallel connection warmup, kernel `os.wait4` Peak RSS, isolated build caches, `apfs`). Both servers dynamically link `/usr/lib/libsqlite3.dylib` (`3.51.0`) with a single `Mutex`-serialized connection; Aion dynamically links Homebrew `openssl@3` (`OpenSSL 3.6.3`) while Go bundles `crypto/tls`. Exact conservation (`total_supply == 11000000`), `PRAGMA integrity_check == ok`, and 0 errors verified on every run.*
+
+| Metric | Aion (`std/https` + `std/sqlite` `OpenInDir`) | Go (`net/http` + cgo `libsqlite3`) | Notes |
+| :--- | ---: | ---: | :--- |
+| Read-heavy QPS (median, min–max) | **6,167.2** (4,598–6,718) req/s | 6,087.7 (4,726–7,544) req/s | ~Tied (1.01×; overlapping spread after setting `MaxKeepaliveReq=100000`) |
+| Read latency p50 / p95 / p99 | 0.33 / **2.19** / 5.17 ms | **0.25** / 2.74 / **5.05** ms | Go 1.3× lower p50; similar p95/p99 |
+| Write-heavy QPS (median, min–max) | 61.4 (60.9–61.9) req/s | **323.3** (280.4–388.8) req/s | **Go is 5.27× faster** (Aion calls macOS `F_FULLFSYNC` on every file & dir sync) |
+| Write latency p50 / p95 / p99 | 64.04 / 71.01 / 72.70 ms | **11.78 / 19.05 / 23.73** ms | **Go is 5.4× lower p50** |
+| Peak RSS (`wait4 ru_maxrss`) | **9.05** (9.00–9.14) MiB | 21.38 (20.86–21.75) MiB | **Aion uses 2.36× less RAM** (0 Perceus leaks on `SIGTERM`) |
+| Binary size (excl. shared libs) | **482.9 KB** | 8,905.4 KB | **Aion binary is 18.4× smaller** (dynamically links OpenSSL + `libsqlite3`) |
+| Build: cold / warm / 1-line edit | **10.86** / 4.90 / 5.12 s (`--dev`) | 12.89 / **0.28** / **2.49** s (`go build`) | **Go is 17.8× faster unchanged & 2.06× faster on 1-line edit** (Aion release cold: 13.92 s) |
+
+*Reproduce:* `python3 benchmarks/08_live_https_sqlite/run_bench.py --runs 5 --reads 10000 --writes 200 --concurrency 4` (or `--smoke`).
+
 ---
 
 ## 3. Honest Analysis: Where Aion Wins vs. Where Rust / C11 / Go Still Win
@@ -129,6 +144,7 @@ python3 scripts/bench_compare.py --smoke           # Fast CI parity check (~15s)
 1. **Branchy integer-overflow-checked clearing loops (`01_clearing_p99`):** Rust (`9.81 ms`, release wrapping arithmetic) and C11 (`10.40 ms`) are **~2.5× faster** than Aion (`25.40 ms`, ~tied with Go `24.42 ms`). Aion keeps trapping overflow checks on unproven account balances (`a_src.balance - debit`, `a_dst.balance + amt`) and `total_fees`, plus per-write CoW uniqueness checks; proving struct-field balance invariants across slice elements is a Track 2 prover goal.
 2. **Per-node recursive `Ref[T]` RC & exclusivity checks (`02_tree_arena`):** Growing escape-safe `region` slabs cut Aion from `60.68 ms` to `36.55 ms`, but Go (`22.46 ms`, trading 5.1× higher Peak RSS) and Rust/C11 (`25.66–25.69 ms`) remain **~1.4–1.6× faster** because `Ref[T]` performs runtime borrow-exclusivity checks (`aion_ref_rd`) and RC updates on every tree traversal/drop step.
 3. **Owned-string allocation in `@derive(Json)` decoding (`07_json_derive_try`) & sorted-map micro-workloads (`05_json_map`):** Hand-written borrowed-slice parsers in Go (`14.79 ms`), Rust (`21.39 ms`), and C11 (`37.83 ms`) beat Aion's zero-boilerplate derived decoder (`55.28 ms`) by 1.5–3.7× due to per-field owned `str`/`[]u8` allocation; on `05_json_map`, Rust (`2.84 ms`) and C11 (`3.31 ms`) remain ~1.3–1.5× faster than Aion (`4.20 ms`) and Go (`4.07 ms`).
+4. **macOS ACID SQLite write throughput & warm incremental builds (`08_live_https_sqlite`):** On macOS APFS, Go (`323.3 req/s`, p50 `11.78 ms`) is **5.27× faster** than Aion (`61.4 req/s`, p50 `64.04 ms`) because Aion's `aion_dir` VFS calls `fcntl(fd, F_FULLFSYNC)` on every file and parent-directory sync. On warm multi-package builds of the HTTPS+SQLite server, `go build` (`275 ms` unchanged / `2.49 s` 1-line edit) beats `aionc --dev` (`4.90 s` / `5.12 s`) by **17.8×** and **2.06×** respectively.
 
 ---
 
