@@ -38,6 +38,8 @@ type AuditReport struct {
 	Files            []string           `json:"files"`
 	Capabilities     AuditCapSummary    `json:"capabilities"`
 	Externs          []AuditExternEntry `json:"externs"`
+	TrustedRuntimes  []string           `json:"trusted_runtimes,omitempty"`
+	Exports          []AuditExportEntry `json:"exports,omitempty"`
 	Secrets          []AuditSecretEntry `json:"secrets"`
 	Derives          []AuditDeriveEntry `json:"derives"`
 	Proof            AuditProofSummary  `json:"proof"`
@@ -71,6 +73,14 @@ type AuditExternEntry struct {
 	Origin string `json:"origin"` // "user" | "dep" | "std"
 	File   string `json:"file"`
 	Line   int    `json:"line"`
+}
+
+type AuditExportEntry struct {
+	Name     string `json:"name"`
+	ABI      string `json:"abi"`
+	MayAbort bool   `json:"may_abort"`
+	File     string `json:"file"`
+	Line     int    `json:"line"`
 }
 
 type AuditSecretEntry struct {
@@ -206,8 +216,7 @@ func auditOriginForFile(filePath, targetDir string, imported bool) string {
 	if !imported {
 		return "user"
 	}
-	slashed := filepath.ToSlash(filePath)
-	if strings.Contains(slashed, "/stdlib/") || strings.HasPrefix(slashed, "src/stdlib/") {
+	if _, ok := canonicalStdlibRel(filePath); ok {
 		return "std"
 	}
 	if absF, err1 := filepath.Abs(filePath); err1 == nil {
@@ -266,6 +275,7 @@ func runAudit(target string, opts AuditOpts) (*AuditReport, int, string) {
 	deriveEntries := collectAuditDerives(f, baseDir)
 	secretEntries := collectAuditSecrets(f, baseDir)
 	externEntries := collectAuditExterns(f, baseDir)
+	exportEntries := collectAuditExports(f, baseDir)
 	auditedFiles := collectAuditFiles(f, baseDir)
 
 	// Always check with strictCaps=false first so we can still collect the full audit report
@@ -394,6 +404,10 @@ func runAudit(target string, opts AuditOpts) (*AuditReport, int, string) {
 
 	assumedContracts := collectAssumedContracts(f)
 	capSummary := collectAuditCapabilities(f)
+	var trustedRuntimes []string
+	if fileUsesSqlite(f) {
+		trustedRuntimes = append(trustedRuntimes, "sqlite3 (std/sqlite): trusted native C engine (not formally proven); capability-isolated via in-memory/Dir snapshots and sqlite3_set_authorizer")
+	}
 
 	// Compute deterministic combined source_hash over unit hash + sorted dep hashes.
 	h := sha256.New()
@@ -445,6 +459,11 @@ func runAudit(target string, opts AuditOpts) (*AuditReport, int, string) {
 				violations = append(violations, fmt.Sprintf("forbid-extern: %s extern %q %q (%s:%d)", ex.Origin, ex.ABI, ex.Name, ex.File, ex.Line))
 			}
 		}
+		if opts.ForbidExtern == "all" {
+			for _, tr := range trustedRuntimes {
+				violations = append(violations, fmt.Sprintf("forbid-extern: trusted runtime %s", tr))
+			}
+		}
 	}
 	if len(opts.ForbidCaps) > 0 {
 		declSet := map[string]bool{}
@@ -482,6 +501,8 @@ func runAudit(target string, opts AuditOpts) (*AuditReport, int, string) {
 		Files:           auditedFiles,
 		Capabilities:    capSummary,
 		Externs:         externEntries,
+		TrustedRuntimes: trustedRuntimes,
+		Exports:         exportEntries,
 		Secrets:         secretEntries,
 		Derives:         deriveEntries,
 		Proof: AuditProofSummary{
@@ -614,6 +635,24 @@ func collectAuditExterns(f *File, baseDir string) []AuditExternEntry {
 		}
 		return out[i].Name < out[j].Name
 	})
+	return out
+}
+
+func collectAuditExports(f *File, baseDir string) []AuditExportEntry {
+	out := []AuditExportEntry{}
+	for _, fn := range f.Funcs {
+		if fn.ExportABI == "" || fn.Imported {
+			continue
+		}
+		out = append(out, AuditExportEntry{
+			Name:     fn.Name,
+			ABI:      fn.ExportABI,
+			MayAbort: fn.ExportMayAbort,
+			File:     auditRelPath(baseDir, fn.File),
+			Line:     fn.Span.Line,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
@@ -1250,7 +1289,17 @@ func formatAuditReportText(rep *AuditReport) string {
 	if len(rep.Capabilities.UnresolvedCalls) > 0 {
 		fmt.Fprintf(&b, "  unresolved:   [%s]\n", strings.Join(rep.Capabilities.UnresolvedCalls, "; "))
 	}
-	fmt.Fprintf(&b, "  externs:      %d  secrets: %d  derives: %d\n", len(rep.Externs), len(rep.Secrets), len(rep.Derives))
+	fmt.Fprintf(&b, "  externs:      %d  exports: %d  secrets: %d  derives: %d\n", len(rep.Externs), len(rep.Exports), len(rep.Secrets), len(rep.Derives))
+	for _, tr := range rep.TrustedRuntimes {
+		fmt.Fprintf(&b, "  trusted:      %s\n", tr)
+	}
+	for _, ex := range rep.Exports {
+		mode := "nopanic"
+		if ex.MayAbort {
+			mode = "may_abort"
+		}
+		fmt.Fprintf(&b, "    export %q %s (%s) at %s:%d\n", ex.ABI, ex.Name, mode, ex.File, ex.Line)
+	}
 	fmt.Fprintf(&b, "  proof:        status=%s obligations=%d (builtin=%d z3=%d viper=%d unknown=%d pending=%d) always_ends=%d not_shown=%d\n",
 		rep.Proof.Status, rep.Proof.ObligationsTotal, rep.Proof.Builtin, rep.Proof.Z3, rep.Proof.Viper, rep.Proof.Unknown, rep.Proof.Tier2Pending,
 		len(rep.Proof.AlwaysEnds), len(rep.Proof.NotShownToEnd))

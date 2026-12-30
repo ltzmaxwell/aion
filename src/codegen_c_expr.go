@@ -181,6 +181,9 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			if isIntType(t) && ty != t {
 				g.fail(ex.Span, "internal: lowered unary %q type %q disagrees with %q", ex.Op, ty, t)
 			}
+			if g.cabiSafePre {
+				return fmt.Sprintf("aion_cabi_chk_neg_%s(%s, &_cabi_pre_trap)", ty, g.val(c, t, ty)), ty
+			}
 			if isSignedIntType(ty) {
 				if am.AllChecksProven() {
 					if g.elisions != nil {
@@ -348,6 +351,9 @@ func (g *cgen) exprText(e Expr) (string, string) {
 				g.fail(ex.Span, "internal: missing lowered str bounds check")
 				return "0", "i64"
 			}
+			if g.cabiSafePre {
+				return fmt.Sprintf("aion_cabi_str_byte(%s, %s, &_cabi_pre_trap)", bc, idxExpr), "i64"
+			}
 			if im.Check.IsProven() {
 				if g.elisions != nil {
 					g.elisions.Stats.BoundsElided++
@@ -374,6 +380,11 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			if im == nil || im.Check == nil {
 				g.fail(ex.Span, "internal: missing lowered slice bounds check")
 				return "0", "i64"
+			}
+			if g.cabiSafePre {
+				et := g.sliceElemValTy(bt)
+				return fmt.Sprintf("((%s) != NULL && (%s) >= 0 && (%s) < (%s)->len ? (%s)->data[(%s)] : (_cabi_pre_trap = 1, %s))",
+					bc, idxExpr, idxExpr, bc, bc, idxExpr, g.zeroExprFor(et)), et
 			}
 			elided := im.Check.IsProven()
 			if g.elisions != nil {
@@ -404,6 +415,13 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			if im == nil || im.Check == nil {
 				g.fail(ex.Span, "internal: missing lowered array bounds check")
 				return "0", "i64"
+			}
+			if g.cabiSafePre {
+				if n == 0 {
+					return fmt.Sprintf("(_cabi_pre_trap = 1, %s)", g.zeroExprFor(et)), et
+				}
+				return fmt.Sprintf("((%s) >= 0 && (%s) < %d ? ((%s).data[(%s)]) : (_cabi_pre_trap = 1, %s))",
+					idxExpr, idxExpr, n, bc, idxExpr, g.zeroExprFor(et)), et
 			}
 			elided := im.Check.IsProven()
 			if g.elisions != nil {
@@ -486,6 +504,10 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			}
 			if am.Mode == ArithChecked {
 				lv, rv := g.val(lc, lt, ty), g.val(rc, rt, ty)
+				opName := map[string]string{"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "mod"}[ex.Op]
+				if g.cabiSafePre {
+					return fmt.Sprintf("aion_cabi_chk_%s_%s(%s, %s, &_cabi_pre_trap)", opName, ty, lv, rv), ty
+				}
 				if ex.Op == "/" || ex.Op == "%" {
 					if am.AllChecksProven() {
 						if g.elisions != nil {
@@ -507,7 +529,6 @@ func (g *cgen) exprText(e Expr) (string, string) {
 						g.elisions.Stats.OverflowKept++
 					}
 				}
-				opName := map[string]string{"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "mod"}[ex.Op]
 				return fmt.Sprintf("aion_%s_%s(%s, %s)", opName, ty, lv, rv), ty
 			}
 			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, ty), ex.Op, g.val(rc, rt, ty)), ty
@@ -529,11 +550,20 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			}
 			if am.LeftType == "u64" {
 				if am.RightType == "u64" {
+					if g.cabiSafePre {
+						return fmt.Sprintf("aion_cabi_%s_u64(%s, %s, &_cabi_pre_trap)", fnOp, g.val(lc, lt, "u64"), g.val(rc, rt, "u64")), "u64"
+					}
 					return fmt.Sprintf("aion_%s_u64(%s, %s)", fnOp, g.val(lc, lt, "u64"), g.val(rc, rt, "u64")), "u64"
+				}
+				if g.cabiSafePre {
+					return fmt.Sprintf("aion_cabi_%s_u64_s(%s, %s, &_cabi_pre_trap)", fnOp, g.val(lc, lt, "u64"), g.val(rc, rt, "i64")), "u64"
 				}
 				return fmt.Sprintf("aion_%s_u64_s(%s, %s)", fnOp, g.val(lc, lt, "u64"), g.val(rc, rt, "i64")), "u64"
 			}
 			ty := bitType(ex.Op, ex.Left, ex.Right, lt, rt)
+			if g.cabiSafePre {
+				return fmt.Sprintf("((%s)aion_cabi_%s_i64(%s, %s, &_cabi_pre_trap))", cType(ty), fnOp, g.val(lc, lt, "i64"), g.val(rc, rt, "i64")), ty
+			}
 			return fmt.Sprintf("((%s)aion_%s_i64(%s, %s))", cType(ty), fnOp, g.val(lc, lt, "i64"), g.val(rc, rt, "i64")), ty
 		case "&&", "||":
 			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, lt), ex.Op, g.val(rc, rt, rt)), "bool"
@@ -830,6 +860,9 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		}
 		return g.hoistTemp(fmt.Sprintf("%s_new(%s)", mutexCType(mut), initExpr), mut), mut
 	}
+	if c, t, ok := g.emitSqliteBuiltinCall(ex, argv); ok {
+		return c, t
+	}
 	switch ex.Callee {
 	case "new":
 		vc, vt := unary()
@@ -987,6 +1020,9 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		}
 		sc, _ := argv(0)
 		ic, it := argv(1)
+		if g.cabiSafePre {
+			return fmt.Sprintf("aion_cabi_str_byte(%s, %s, &_cabi_pre_trap)", sc, g.val(ic, it, "i64")), "i64"
+		}
 		return fmt.Sprintf("aion_str_byte(%s, %s)", sc, g.val(ic, it, "i64")), "i64"
 	case "i64_to_str":
 		c, t := unary()

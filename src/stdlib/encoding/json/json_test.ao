@@ -97,3 +97,17 @@ func test_pretty_print_layout() {
     v := parse_ok("{\"a\":[1,{}],\"b\":[]}")
     assert(StringifyIndent(v, "  ") == "{\n  \"a\": [\n    1,\n    {}\n  ],\n  \"b\": []\n}", "indentation")
 }
+
+func test_max_depth_round_trip() {
+    var open []u8 = make([]u8, 0)
+    var close []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < 128 {
+        push(mut open, u8(91))
+        push(mut close, u8(93))
+        i++
+    }
+    text := bytes_to_str(open) + "1" + bytes_to_str(close)
+    v := parse_ok(text)
+    assert(Stringify(v) == text, "depth-128 parsed value must round-trip intact")
+}

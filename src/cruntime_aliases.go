@@ -17,5 +17,6 @@ const (
 	aionCSimdRuntime         = cruntime.Simd
 	aionCSimdI32SliceHelpers = cruntime.SimdI32SliceHelpers
 	aionCSandboxOSRuntime    = cruntime.SandboxOS
+	aionCSqliteRuntime       = cruntime.Sqlite
 	wideRuntimeC             = cruntime.Wide
 )

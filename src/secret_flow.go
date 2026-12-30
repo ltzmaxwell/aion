@@ -30,7 +30,8 @@ func isSecretLeakSinkBuiltin(name string) bool {
 	if strings.HasPrefix(name, "print_") || strings.HasPrefix(name, "file_") ||
 		strings.HasPrefix(name, "http_") || strings.HasPrefix(name, "tcp_") ||
 		strings.HasPrefix(name, "udp_") || strings.HasPrefix(name, "net_") ||
-		strings.HasPrefix(name, "env_") || strings.HasPrefix(name, "dir_") {
+		strings.HasPrefix(name, "env_") || strings.HasPrefix(name, "dir_") ||
+		strings.HasPrefix(name, "sqlite_") {
 		return true
 	}
 	switch name {

@@ -1,0 +1,447 @@
+// Capability-isolated embedded SQLite3 driver (`std/sqlite`).
+//
+// Security & Isolation Model:
+// - Opens SQLite strictly in-memory (`SQLITE_OPEN_MEMORY | SQLITE_OPEN_FULLMUTEX`,
+//   never `SQLITE_OPEN_URI`) with `ENABLE_LOAD_EXTENSION=0`, `DEFENSIVE=1`,
+//   `TRUSTED_SCHEMA=0`, `PRAGMA temp_store=MEMORY`, and `PRAGMA foreign_keys=ON`.
+// - Never accepts ambient filesystem paths. Persistent snapshots are loaded and
+//   saved exclusively through an explicit `Dir` capability via `LoadFromDir` and
+//   `SaveToDir` (using `std/fs` `ReadBytes` and `WriteAtomic` with `openat` + `O_NOFOLLOW`).
+// - Installs a strict `sqlite3_set_authorizer` blocking `ATTACH`, `DETACH`,
+//   `VACUUM INTO`, `load_extension`, non-allowlisted `PRAGMA`s, and non-`main`/`temp`
+//   schemas.
+// - Rejects multi-statement SQL strings, embedded NUL bytes, WAL-mode snapshot
+//   headers (header bytes 18/19 == 2), and snapshots that fail `PRAGMA quick_check`.
+// - All queries use bound parameters (`[]Val`), never string interpolation.
+// - Note: SQLite3 itself is a trusted native C engine (not formally proven by Viper).
+package sqlite
+
+import "std/errors"
+import "std/fs"
+
+const (
+    col_int = 1
+    col_float = 2
+    col_text = 3
+    col_blob = 4
+    col_null = 5
+
+    step_row = 100
+    step_done = 101
+)
+
+// Val represents a typed SQLite parameter or column value.
+enum Val {
+    Null
+    Int(i64)
+    Float(f64)
+    Text(str)
+    Blob([]u8)
+}
+
+// IsNull returns true when the value is SQL NULL.
+func (v Val) IsNull() bool {
+    match v {
+        Val.Null => { return true }
+        Val.Int(_) => { return false }
+        Val.Float(_) => { return false }
+        Val.Text(_) => { return false }
+        Val.Blob(_) => { return false }
+    }
+    return false
+}
+
+// AsInt extracts the integer payload when the value is `Val.Int`.
+func (v Val) AsInt() Option[i64] {
+    match v {
+        Val.Int(n) => { return Option[i64].Some(n) }
+        Val.Null => { return Option[i64].None }
+        Val.Float(_) => { return Option[i64].None }
+        Val.Text(_) => { return Option[i64].None }
+        Val.Blob(_) => { return Option[i64].None }
+    }
+    return Option[i64].None
+}
+
+// AsFloat extracts the floating-point payload when the value is `Val.Float`.
+func (v Val) AsFloat() Option[f64] {
+    match v {
+        Val.Float(x) => { return Option[f64].Some(x) }
+        Val.Null => { return Option[f64].None }
+        Val.Int(_) => { return Option[f64].None }
+        Val.Text(_) => { return Option[f64].None }
+        Val.Blob(_) => { return Option[f64].None }
+    }
+    return Option[f64].None
+}
+
+// AsText extracts the UTF-8 string payload when the value is `Val.Text`.
+func (v Val) AsText() Option[str] {
+    match v {
+        Val.Text(s) => { return Option[str].Some(s) }
+        Val.Null => { return Option[str].None }
+        Val.Int(_) => { return Option[str].None }
+        Val.Float(_) => { return Option[str].None }
+        Val.Blob(_) => { return Option[str].None }
+    }
+    return Option[str].None
+}
+
+// AsBlob extracts the byte-slice payload when the value is `Val.Blob`.
+func (v Val) AsBlob() Option[[]u8] {
+    match v {
+        Val.Blob(b) => { return Option[[]u8].Some(b) }
+        Val.Null => { return Option[[]u8].None }
+        Val.Int(_) => { return Option[[]u8].None }
+        Val.Float(_) => { return Option[[]u8].None }
+        Val.Text(_) => { return Option[[]u8].None }
+    }
+    return Option[[]u8].None
+}
+
+// Row holds column names and typed values returned by a SQLite query.
+type Row struct {
+    Cols []str
+    Vals []Val
+}
+
+// Len returns the number of columns in the row.
+func (r Row) Len() i64 {
+    return len(r.Vals)
+}
+
+// At returns the column value at zero-based index `idx`, if in bounds.
+func (r Row) At(idx i64) Option[Val] {
+    if idx < 0 || idx >= len(r.Vals) {
+        return Option[Val].None
+    }
+    return Option[Val].Some(r.Vals[idx])
+}
+
+// Get looks up a column value by exact column name.
+func (r Row) Get(col str) Option[Val] {
+    var i i64 = 0
+    n := len(r.Cols)
+    nv := len(r.Vals)
+    for i < n && i < nv {
+        if r.Cols[i] == col {
+            return Option[Val].Some(r.Vals[i])
+        }
+        i++
+    }
+    return Option[Val].None
+}
+
+// Int looks up an integer column by name.
+func (r Row) Int(col str) Option[i64] {
+    opt := r.Get(col)
+    match opt {
+        Option[Val].Some(v) => { return v.AsInt() }
+        Option[Val].None => { return Option[i64].None }
+    }
+    return Option[i64].None
+}
+
+// Float looks up a floating-point column by name.
+func (r Row) Float(col str) Option[f64] {
+    opt := r.Get(col)
+    match opt {
+        Option[Val].Some(v) => { return v.AsFloat() }
+        Option[Val].None => { return Option[f64].None }
+    }
+    return Option[f64].None
+}
+
+// Text looks up a text column by name.
+func (r Row) Text(col str) Option[str] {
+    opt := r.Get(col)
+    match opt {
+        Option[Val].Some(v) => { return v.AsText() }
+        Option[Val].None => { return Option[str].None }
+    }
+    return Option[str].None
+}
+
+// Blob looks up a blob column by name.
+func (r Row) Blob(col str) Option[[]u8] {
+    opt := r.Get(col)
+    match opt {
+        Option[Val].Some(v) => { return v.AsBlob() }
+        Option[Val].None => { return Option[[]u8].None }
+    }
+    return Option[[]u8].None
+}
+
+// DB is an isolated, thread-safe in-memory SQLite database handle.
+// Call `Close()` when finished (for example via `defer db.Close()`).
+type DB struct {
+    handle i64
+}
+
+// Stmt is a prepared single-statement SQLite query handle.
+// Call `Close()` when finished (for example via `defer st.Close()`).
+type Stmt struct {
+    handle i64
+    db_handle i64
+}
+
+// OpenMemory creates a new isolated in-memory SQLite database.
+func OpenMemory() Result[DB, errors.Error] {
+    h := sqlite_open_mem()
+    if h < 0 {
+        return Result[DB, errors.Error].Err(errors.Err(sqlite_last_err(0)))
+    }
+    return Result[DB, errors.Error].Ok(DB{handle: h})
+}
+
+// OpenBytes deserializes a verified SQLite database image into an isolated
+// in-memory database. Rejects WAL-mode snapshots and corrupt images.
+func OpenBytes(snapshot []u8) Result[DB, errors.Error] {
+    h := sqlite_open_bytes(snapshot)
+    if h < 0 {
+        return Result[DB, errors.Error].Err(errors.Invalid(sqlite_last_err(0)))
+    }
+    return Result[DB, errors.Error].Ok(DB{handle: h})
+}
+
+// LoadFromDir reads a SQLite database snapshot from capability directory `d`
+// at relative path `rel_path` and loads it into an isolated in-memory database.
+func LoadFromDir(d Dir, rel_path str) Result[DB, errors.Error] {
+    raw := fs.ReadBytes(d, rel_path)?
+    return OpenBytes(raw)
+}
+
+// Close releases the underlying SQLite connection and associated resources.
+// Calling `Close` more than once is a safe no-op.
+func (db DB) Close() {
+    if db.handle > 0 {
+        _ = sqlite_close(db.handle)
+    }
+}
+
+// Serialize snapshots the in-memory `main` database into a self-contained
+// SQLite binary image.
+func (db DB) Serialize() Result[[]u8, errors.Error] {
+    if db.handle <= 0 {
+        return Result[[]u8, errors.Error].Err(errors.Closed())
+    }
+    snap := sqlite_serialize(db.handle)
+    if len(snap) == 0 {
+        return Result[[]u8, errors.Error].Err(errors.Err(sqlite_last_err(db.handle)))
+    }
+    return Result[[]u8, errors.Error].Ok(snap)
+}
+
+// SaveToDir serializes the in-memory database and writes it atomically to
+// `rel_path` inside capability directory `d`.
+func (db DB) SaveToDir(d Dir, rel_path str) Result[Unit, errors.Error] {
+    snap := db.Serialize()?
+    return fs.WriteAtomic(d, rel_path, snap)
+}
+
+// Prepare compiles a single parameterized SQL statement. Multi-statement SQL,
+// embedded NUL bytes, and unauthorized operations are rejected.
+func (db DB) Prepare(sql str) Result[Stmt, errors.Error] {
+    if db.handle <= 0 {
+        return Result[Stmt, errors.Error].Err(errors.Closed())
+    }
+    sh := sqlite_prepare(db.handle, sql)
+    if sh < 0 {
+        return Result[Stmt, errors.Error].Err(errors.Invalid(sqlite_last_err(db.handle)))
+    }
+    return Result[Stmt, errors.Error].Ok(Stmt{handle: sh, db_handle: db.handle})
+}
+
+// ParamCount returns the number of bound parameters in the prepared statement.
+func (st Stmt) ParamCount() i64 {
+    if st.handle <= 0 {
+        return 0
+    }
+    n := sqlite_param_count(st.handle)
+    if n < 0 {
+        return 0
+    }
+    return n
+}
+
+// Bind binds a typed `Val` to the 1-based parameter slot `idx`.
+func (st Stmt) Bind(idx i64, v Val) Result[Unit, errors.Error] {
+    if st.handle <= 0 {
+        return Result[Unit, errors.Error].Err(errors.Closed())
+    }
+    if idx < 1 {
+        return Result[Unit, errors.Error].Err(errors.Invalid("parameter index must be >= 1"))
+    }
+    var rc i64 = -1
+    match v {
+        Val.Null => {
+            rc = sqlite_bind_null(st.handle, idx)
+        }
+        Val.Int(n) => {
+            rc = sqlite_bind_i64(st.handle, idx, n)
+        }
+        Val.Float(x) => {
+            rc = sqlite_bind_f64(st.handle, idx, x)
+        }
+        Val.Text(s) => {
+            rc = sqlite_bind_text(st.handle, idx, s)
+        }
+        Val.Blob(b) => {
+            rc = sqlite_bind_blob(st.handle, idx, b)
+        }
+    }
+    if rc < 0 {
+        return Result[Unit, errors.Error].Err(errors.Err(sqlite_last_err(st.db_handle)))
+    }
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
+// BindAll binds `params` sequentially to parameter slots `1..len(params)`.
+// Fails if `len(params)` does not match `st.ParamCount()`.
+func (st Stmt) BindAll(params []Val) Result[Unit, errors.Error] {
+    if st.handle <= 0 {
+        return Result[Unit, errors.Error].Err(errors.Closed())
+    }
+    expected := sqlite_param_count(st.handle)
+    if expected < 0 {
+        return Result[Unit, errors.Error].Err(errors.Closed())
+    }
+    if len(params) != expected {
+        return Result[Unit, errors.Error].Err(errors.Invalid("SQL parameter count mismatch"))
+    }
+    var i i64 = 0
+    for i < len(params) {
+        st.Bind(i + 1, params[i])?
+        i++
+    }
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
+func read_current_row(sh i64) Row {
+    ncols := sqlite_col_count(sh)
+    var cols []str = make([]str, 0)
+    var vals []Val = make([]Val, 0)
+    var c i64 = 0
+    for c < ncols {
+        push(mut cols, sqlite_col_name(sh, c))
+        ct := sqlite_col_type(sh, c)
+        if ct == col_int {
+            push(mut vals, Val.Int(sqlite_col_i64(sh, c)))
+        } else if ct == col_float {
+            push(mut vals, Val.Float(sqlite_col_f64(sh, c)))
+        } else if ct == col_text {
+            push(mut vals, Val.Text(sqlite_col_text(sh, c)))
+        } else if ct == col_blob {
+            push(mut vals, Val.Blob(sqlite_col_blob(sh, c)))
+        } else {
+            push(mut vals, Val.Null)
+        }
+        c++
+    }
+    return Row{Cols: cols, Vals: vals}
+}
+
+// Step advances the prepared statement by one row. Returns `Ok(Some(row))` when
+// a row is produced, `Ok(None)` when execution completes, or `Err` on failure.
+func (st Stmt) Step() Result[Option[Row], errors.Error] {
+    if st.handle <= 0 {
+        return Result[Option[Row], errors.Error].Err(errors.Closed())
+    }
+    rc := sqlite_step(st.handle)
+    if rc == step_row {
+        return Result[Option[Row], errors.Error].Ok(Option[Row].Some(read_current_row(st.handle)))
+    }
+    if rc == step_done {
+        return Result[Option[Row], errors.Error].Ok(Option[Row].None)
+    }
+    return Result[Option[Row], errors.Error].Err(errors.Err(sqlite_last_err(st.db_handle)))
+}
+
+// Reset resets a prepared statement and clears its bound parameters for reuse.
+func (st Stmt) Reset() Result[Unit, errors.Error] {
+    if st.handle <= 0 {
+        return Result[Unit, errors.Error].Err(errors.Closed())
+    }
+    rc := sqlite_reset(st.handle)
+    if rc < 0 {
+        return Result[Unit, errors.Error].Err(errors.Err(sqlite_last_err(st.db_handle)))
+    }
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
+// Close finalizes the prepared statement and frees its C resources.
+// Calling `Close` more than once is a safe no-op.
+func (st Stmt) Close() {
+    if st.handle > 0 {
+        _ = sqlite_finalize(st.handle)
+    }
+}
+
+// Exec executes a single parameterized statement (DDL, INSERT, UPDATE, DELETE)
+// and returns the number of rows modified by the statement.
+func (db DB) Exec(sql str, params []Val) Result[i64, errors.Error] {
+    st := db.Prepare(sql)?
+    defer st.Close()
+    st.BindAll(params)?
+    for true {
+        rc := sqlite_step(st.handle)
+        if rc == step_done {
+            break
+        }
+        if rc == step_row {
+            continue
+        }
+        return Result[i64, errors.Error].Err(errors.Err(sqlite_last_err(db.handle)))
+    }
+    return Result[i64, errors.Error].Ok(sqlite_changes(db.handle))
+}
+
+// Query executes a single parameterized SELECT statement and collects all rows.
+func (db DB) Query(sql str, params []Val) Result[[]Row, errors.Error] {
+    st := db.Prepare(sql)?
+    defer st.Close()
+    st.BindAll(params)?
+    var rows []Row = make([]Row, 0)
+    for true {
+        rc := sqlite_step(st.handle)
+        if rc == step_done {
+            break
+        }
+        if rc == step_row {
+            push(mut rows, read_current_row(st.handle))
+            continue
+        }
+        return Result[[]Row, errors.Error].Err(errors.Err(sqlite_last_err(db.handle)))
+    }
+    return Result[[]Row, errors.Error].Ok(rows)
+}
+
+// QueryOne executes a single parameterized query and returns the first row, if any.
+func (db DB) QueryOne(sql str, params []Val) Result[Option[Row], errors.Error] {
+    rows := db.Query(sql, params)?
+    if len(rows) == 0 {
+        return Result[Option[Row], errors.Error].Ok(Option[Row].None)
+    }
+    return Result[Option[Row], errors.Error].Ok(Option[Row].Some(rows[0]))
+}
+
+// Begin starts an explicit transaction (`BEGIN IMMEDIATE`).
+func (db DB) Begin() Result[Unit, errors.Error] {
+    var empty []Val = make([]Val, 0)
+    _ = db.Exec("BEGIN IMMEDIATE", empty)?
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
+// Commit commits the active transaction.
+func (db DB) Commit() Result[Unit, errors.Error] {
+    var empty []Val = make([]Val, 0)
+    _ = db.Exec("COMMIT", empty)?
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
+// Rollback rolls back the active transaction.
+func (db DB) Rollback() Result[Unit, errors.Error] {
+    var empty []Val = make([]Val, 0)
+    _ = db.Exec("ROLLBACK", empty)?
+    return Result[Unit, errors.Error].Ok(Unit{})
+}

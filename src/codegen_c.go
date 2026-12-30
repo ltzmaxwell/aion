@@ -95,6 +95,7 @@ type cgen struct {
 	lent           []string        // checks to run after the C call being emitted
 	arounds        *[]around       // when set, collects the structs a `mut` place goes through
 	inRequires     bool
+	cabiSafePre    bool // true when emitting non-aborting C ABI ingress `requires` checks
 }
 
 func (g *cgen) exprUsesGhost(e Expr) bool {
@@ -221,6 +222,12 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 	if useMetal {
 		flags = append(flags, "-DAION_USE_METAL=1")
 		linkFlags = append(linkFlags, "-framework", "Metal", "-framework", "Foundation")
+	}
+	if fileUsesSqlite(f) {
+		if cfg.SimMode {
+			return fmt.Errorf("std/sqlite is not supported in --sim mode")
+		}
+		linkFlags = append(linkFlags, "-lsqlite3")
 	}
 	if strings.Contains(body, "aion_tls_sys_") {
 		if cfg.SimMode {
@@ -399,15 +406,24 @@ func genC(f *File) (string, error) {
 }
 
 func genCSplit(f *File) (string, string, error) {
+	prelude, body, _, err := genCSplitInternal(f, "", false, false)
+	return prelude, body, err
+}
+
+func genCLibSplit(f *File, libPrefix string, isShared bool) (string, string, string, error) {
+	return genCSplitInternal(f, libPrefix, true, isShared)
+}
+
+func genCSplitInternal(f *File, libPrefix string, isCLib bool, isShared bool) (string, string, string, error) {
 	m, err := requireMeaning(f, "genC")
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if f.Elisions != nil {
 		f.Elisions.Stats = ProofElisionStats{NotConfirmed: m.notConfirmed()}
 	}
 	cfg := f.cfg()
-	if cfg.TSan {
+	if cfg.TSan || isCLib {
 		cfg.ForceAtomicRC = true
 	}
 	g := &cgen{
@@ -475,14 +491,14 @@ func genCSplit(f *File) (string, string, error) {
 			break
 		}
 	}
-	emitCheckKindMacrosC(&head, hasStructInvs, false)
+	emitCheckKindMacrosC(&head, hasStructInvs || isCLib, false)
 	head.WriteString(aionCRuntimeHeader)
 	head.WriteString(aionCSysRuntime)
 	head.WriteString(aionCNetRuntime)
 	head.WriteString(aionCThreadsRuntime)
 	head.WriteString(aionCCapsRuntime)
 	head.WriteString(aionCNetUnixRuntime)
-	if hasStructInvs {
+	if hasStructInvs || isCLib {
 		head.WriteString(wideRuntimeC)
 	}
 	if g.sandbox != nil {
@@ -681,34 +697,41 @@ func genCSplit(f *File) (string, string, error) {
 		}
 	}
 	if g.err != nil {
-		return "", "", g.err
+		return "", "", "", g.err
 	}
-	if g.funcs["main"] == nil {
-		return "", "", fmt.Errorf("missing entry point: func main is not defined")
-	}
-
-	mainCall := "aion_main()"
-	if mainFn := g.funcs["main"]; mainFn != nil && len(mainFn.Params) == 1 && mainFn.Params[0].Type.Name == "OS" {
-		mainCall = "aion_main((AionCapOS){1})"
-	}
-	simInitCall := ""
-	simShutdownCall := ""
-	if cfg.SimMode {
-		simInitCall = "    sim_init();\n"
-		simShutdownCall = "    sim_shutdown();\n"
-	} else {
-		if g.sandbox != nil {
-			simInitCall = "    aion_sandbox_os_init();\n"
+	headerText := ""
+	if isCLib {
+		headerText = g.emitCExports(&out, f, libPrefix, isShared)
+		if g.err != nil {
+			return "", "", "", g.err
 		}
-		simShutdownCall = "    aion_timer_shutdown();\n"
-	}
-	coverInitCall := ""
-	coverFlushCall := ""
-	if g.cover != nil {
-		coverInitCall = "    aion_cover_flush_hook = aion_cover_flush;\n    atexit(aion_cover_flush);\n"
-		coverFlushCall = "    aion_cover_flush();\n"
-	}
-	fmt.Fprintf(&out, `int main(int argc, char** argv) {
+	} else {
+		if g.funcs["main"] == nil {
+			return "", "", "", fmt.Errorf("missing entry point: func main is not defined")
+		}
+
+		mainCall := "aion_main()"
+		if mainFn := g.funcs["main"]; mainFn != nil && len(mainFn.Params) == 1 && mainFn.Params[0].Type.Name == "OS" {
+			mainCall = "aion_main((AionCapOS){1})"
+		}
+		simInitCall := ""
+		simShutdownCall := ""
+		if cfg.SimMode {
+			simInitCall = "    sim_init();\n"
+			simShutdownCall = "    sim_shutdown();\n"
+		} else {
+			if g.sandbox != nil {
+				simInitCall = "    aion_sandbox_os_init();\n"
+			}
+			simShutdownCall = "    aion_timer_shutdown();\n"
+		}
+		coverInitCall := ""
+		coverFlushCall := ""
+		if g.cover != nil {
+			coverInitCall = "    aion_cover_flush_hook = aion_cover_flush;\n    atexit(aion_cover_flush);\n"
+			coverFlushCall = "    aion_cover_flush();\n"
+		}
+		fmt.Fprintf(&out, `int main(int argc, char** argv) {
     aion_argc = argc;
     aion_argv = argv;
 %s%s    int64_t code = %s;
@@ -726,16 +749,24 @@ func genCSplit(f *File) (string, string, error) {
 %s    return (int)code;
 }
 `, coverInitCall, simInitCall, mainCall, simShutdownCall, coverFlushCall, coverFlushCall)
+	}
 	tailBytes := slices.Insert(out.Bytes(), eqAt, g.eqFns.Bytes()...)
 	needCrypto := bytes.Contains(tailBytes, []byte("aion_ed25519_")) || bytes.Contains(tailBytes, []byte("aion_csprng_bytes"))
+	needSqlite := fileUsesSqlite(f)
 	needTLS := bytes.Contains(tailBytes, []byte("aion_tls_sys_"))
 	needGPU := cfg.TargetMetal || bytes.Contains(tailBytes, []byte("aion_cap_gpu_")) || bytes.Contains(tailBytes, []byte("aion_cap_os_gpu("))
 	needSimd := bytes.Contains(tailBytes, []byte("aion_simd_")) || bytes.Contains(tailBytes, []byte("AionU8x")) || bytes.Contains(tailBytes, []byte("AionF32x4")) || bytes.Contains(tailBytes, []byte("AionI32x4"))
+	if needSqlite && cfg.SimMode {
+		return "", "", "", fmt.Errorf("std/sqlite is not supported in --sim mode")
+	}
 	if needTLS && cfg.SimMode {
-		return "", "", fmt.Errorf("std/tls/sys (OpenSSL) is not supported in deterministic --sim mode")
+		return "", "", "", fmt.Errorf("std/tls/sys (OpenSSL) is not supported in deterministic --sim mode")
 	}
 	if needCrypto {
 		head.WriteString(aionCCryptoRuntime)
+	}
+	if needSqlite {
+		head.WriteString(aionCSqliteRuntime)
 	}
 	if needTLS {
 		head.WriteString(aionCTlsOpenSSLRuntime)
@@ -751,7 +782,7 @@ func genCSplit(f *File) (string, string, error) {
 		}
 		head.WriteString(aionCSimdRuntime)
 	}
-	return head.String(), string(tailBytes), nil
+	return head.String(), string(tailBytes), headerText, nil
 }
 
 // reachable returns the functions called transitively from main; unreachable fns are not emitted.
@@ -793,6 +824,11 @@ func (g *cgen) reachable() map[string]bool {
 		})
 	}
 	visit("main")
+	for _, fn := range g.funcs {
+		if fn.ExportABI == "C" && !fn.Imported {
+			visit(fn.Name)
+		}
+	}
 	for _, sd := range g.structs {
 		for _, pt := range g.rules.partsOf(sd).run {
 			visitExpr(pt.expr, func(e Expr) {
