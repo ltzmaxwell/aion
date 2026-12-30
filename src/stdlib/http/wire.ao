@@ -806,7 +806,7 @@ func read_visitor(n Net, fd i64, stop Chan[i64], begun bool) []u8 {
 }
 
 // read_message reads from the socket until one message is complete: 1, an error status, or 0 when
-// the peer closed before sending anything. visitor: wait as read_visitor does, else without a limit.
+// the peer closed before sending anything. Note: read_bytes collapses EOF and RST into empty slice.
 func read_message(n Net, fd i64, mut f HttpFramer, visitor bool, stop Chan[i64]) i64 {
     for true
         invariant f.pos >= 0 && f.pos <= len(f.buf) && f.need >= 0 && f.max_body >= -2
@@ -826,6 +826,42 @@ func read_message(n Net, fd i64, mut f HttpFramer, visitor bool, stop Chan[i64])
             data = n.read_bytes(fd, READ_SIZE)
         }
         if len(data) == 0 {
+            if len(f.buf) == 0 {
+                return 0
+            }
+            return f.Advance(true)
+        }
+        f.Feed(data)
+    }
+    return 0
+}
+
+// read_message_deadline reads one HTTP message within a shared Clock deadline (ms).
+// Returns 1 on complete message, -1 on timeout, 0 on empty EOF, or an error status.
+// Note: before deadline, read_bytes collapses clean EOF and socket RST into an empty slice.
+func read_message_deadline(n Net, clk Clock, fd i64, mut f HttpFramer, deadline i64) i64 {
+    for true
+        invariant f.pos >= 0 && f.pos <= len(f.buf) && f.need >= 0 && f.max_body >= -2
+    {
+        r := f.Advance(false)
+        if r != 0 {
+            return r
+        }
+        now := clk.now_ms()
+        if now >= deadline {
+            return -1
+        }
+        var rem i64 = deadline - now
+        var sock_ms i64 = rem
+        if sock_ms < 9223372036854775807 {
+            sock_ms = sock_ms + 1
+        }
+        _ = n.set_timeout(fd, sock_ms)
+        data := n.read_bytes(fd, READ_SIZE)
+        if len(data) == 0 {
+            if clk.now_ms() >= deadline {
+                return -1
+            }
             if len(f.buf) == 0 {
                 return 0
             }

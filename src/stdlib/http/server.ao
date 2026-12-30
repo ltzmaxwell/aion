@@ -108,6 +108,17 @@ func TextResponse(status i64, body str) Response {
     }
 }
 
+func HTMLResponse(status i64, body str) Response {
+    var hdrs = make(Map[str, str])
+    map_set(mut hdrs, "Content-Type", "text/html; charset=utf-8")
+    return Response{
+        Status: status,
+        Reason: StatusText(status),
+        Headers: hdrs,
+        Body: body,
+    }
+}
+
 func JsonrpcOK(id_raw str, result_json str) Response {
     var id str = id_raw
     if len(id) == 0 {

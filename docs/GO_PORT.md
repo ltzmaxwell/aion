@@ -120,7 +120,7 @@ Counts in `Go / TF / T` are `(GoFiles / active TestGoFiles+XTestGoFiles / active
 | `encoding/binary` | `std/binary` | `adapt` | 3 / 3 / 32 | 4/14 Go fns (10 total) | Keep `BigEndian`/`LittleEndian` + varints; refuse `Read`/`Write` on `any` (uses `reflect`); port varint/endian tests. |
 | `encoding/csv` | `std/encoding/csv` | `adapt` | 2 / 4 / 3 | 4 fns (`ParseAll*`/`WriteAll*`) | Keep existing nested path (`src/stdlib/encoding/csv/`); keep `Result[[]Row, errors.Error]` API and 3 contracts; port Go's CSV parsing/quoting test cases (phase 3). |
 | `encoding/gob` | — | `refuse` | 9 / 8 / 98 | none | Go-only wire protocol built entirely on runtime `reflect` and `any`. |
-| `encoding/hex` | `std/hex` | `adapt` | 1 / 2 / 12 | 4/12 Go fns | Phase 2 (existing fns) + Phase 3 (`Dump`, `EncodeToString`, etc. + remaining tests); keep existing `Decode(s str) ([]u8, bool)` and `Encode(src []u8) str` (see §3). |
+| `encoding/hex` | `std/hex` | `adapt` | 1 / 2 / 12 | 5/12 Go fns | Phase 2 (existing fns) + Phase 3 Batch 3D (`Dump` with Go `TestDump` + live Go parity); streaming `NewEncoder`/`NewDecoder`/`Dumper` deferred; keep existing `Decode(s str) ([]u8, bool)` and `Encode(src []u8) str` (see §3). |
 | `encoding/json` | `std/encoding/json` + `@derive(Json)` | `adapt` | 8 / 13 / 89 | `JsonVal` (26 fns, 40 contracts) + `@derive(Json)` + `std/encoding` (5 fns) | Phase 2; keep existing nested `std/encoding/json` (`Parse`/`Valid`/`Stringify`/`JsonVal`) and `@derive(Json)` for typed structs. Go's `Marshal(any)`/`Unmarshal(b, any)` uses `reflect`+`any` (193 `any`, 63 `reflect` in Go tests) and is refused; port Go's JSON syntax, escaping, UTF-8, and number test vectors against `std/encoding/json` and `@derive(Json)` (note 2048 call-depth limit §4.4). |
 | `encoding/json/jsontext` | — | `leave` | 11 / 8 / 22 (tag) | none | Experimental `GOEXPERIMENT=jsonv2` package. |
 | `encoding/json/v2` | — | `leave` | 13 / 11 / 28 (tag) | none | Experimental `GOEXPERIMENT=jsonv2` package; depends on `reflect`/`any`. |
@@ -145,10 +145,10 @@ Counts in `Go / TF / T` are `(GoFiles / active TestGoFiles+XTestGoFiles / active
 | `go/types` | — | `leave` | 73 / 33 / 157 | none | Go type checker. |
 | `go/version` | — | `leave` | 1 / 1 / 3 | none | Go toolchain version strings. |
 | `hash` | `std/hash` | `adapt` | 1 / 2 / 1 | `Hash32`/`Hash64` | Already in `std/hash`; keep typed `Hash32`/`Hash64` interfaces with `mut` Write on `Ref` implementors. |
-| `hash/adler32` | `std/hash` | `adapt` | 1 / 1 / 3 | `Adler32` | Already in `std/hash`; port Go's 3 test vectors (with Rule 1 unsigned cast-back & parenthesized shifts). |
-| `hash/crc32` | `std/hash` | `adapt` | 4 / 2 / 9 | `Crc32` (IEEE/Castagnoli) | Already in `std/hash`; port Go's 9 test vectors. |
-| `hash/crc64` | `std/hash` | `adapt` | 1 / 1 / 4 | none | Small addition to `std/hash` (ISO/ECMA tables + 4 tests, with top-bit-set tests). |
-| `hash/fnv` | `std/hash` | `adapt` | 1 / 1 / 14 | `Fnv32a`/`64a` | Already in `std/hash`; port Go's 14 FNV test vectors. |
+| `hash/adler32` | `std/hash` | `adapt` | 1 / 1 / 3 | `Adler32` | Already in `std/hash`; all 43/43 Go `TestGolden` rows ported in Batch 3D (marshal/interface tests skipped). |
+| `hash/crc32` | `std/hash` | `adapt` | 4 / 2 / 9 | `Crc32` (IEEE/Castagnoli) | Already in `std/hash`; all 33/33 Go IEEE/Castagnoli `TestGolden` rows ported in Batch 3D (Koopman/MakeTable/marshal/arch tests skipped). |
+| `hash/crc64` | `std/hash` | `adapt` | 1 / 1 / 4 | `Crc64` (ISO/ECMA, `Hash64`) | Added in Phase 3 Batch 3D (`NewCrc64Iso`/`NewCrc64Ecma`/`Crc64Iso`/`Crc64Ecma` + all 32/32 Go `TestGolden` rows incl. top-bit-set `u64` values; no run-time stops checked by Viper, values checked by golden vectors). |
+| `hash/fnv` | `std/hash` | `adapt` | 1 / 1 / 14 | `Fnv32a`/`64a` | Already in `std/hash`; all 4/4 FNV-1a 32 and 4/4 FNV-1a 64 Go golden rows ported in Batch 3D (FNV-1/128/marshal tests skipped). |
 | `hash/maphash` | — | `leave` | 2 / 3 / 28 | none | Go runtime-seeded non-deterministic hash; Aion maps are sorted and deterministic (§2.2). |
 | `html` | `std/html` | `take` | 2 / 4 / 3 | `template.HTMLEscape` | Pure `EscapeString` + full HTML5 entity `UnescapeString`; 0 vars, 0 variadics, 0 `iter.Seq`, 0 `recover`; port all 3 tests (phase 3). |
 | `html/template` | `std/template` | `adapt` | 18 / 13 / 104 | `RenderHTML` | Go's `html/template` depends on `reflect`/`any` (42 `any`, 8 `reflect`); keep typed `std/template` with HTML escaping. |
@@ -178,7 +178,7 @@ Counts in `Go / TF / T` are `(GoFiles / active TestGoFiles+XTestGoFiles / active
 | `mime/multipart` | — | `leave` | 4 / 4 / 33 | none | Add later only if HTTP multipart form uploads are needed. |
 | `mime/quotedprintable` | — | `leave` | 2 / 3 / 5 | none | Email encoding; niche, third-party. |
 | `net` | `std/net` | `adapt` | 65 / 59 / 286 | 33 fns | All sockets require `Net` cap ticket (§6.1); port pure IP/CIDR/HostPort parsing tests and loopback TCP/UDP tests. |
-| `net/http` | `std/http` | `adapt` | 30 / 37 / 608 | 45 fns | Cap-gated (`Net`+`Spawn`); add per-request client timeout and `HTMLResponse` (`text/html; charset=utf-8`); port HTTP/1.1 parser/chunked/router tests. Public-CA HTTPS client deferred with `crypto/tls` security workstream. |
+| `net/http` | `std/http` | `adapt` | 30 / 37 / 608 | 48 fns | Cap-gated (`Net`+`Clock`+`Spawn`); Phase 3 Batch 3D added `Net.write_timeout` and per-request shared-deadline client timeouts (`DoRequestTimeout`/`GetTimeout` with `Clock` cap, covering `connect_timeout`, `write_timeout`, and reads; `timeout_ms == 0` disables timeout, `< 0` fails immediately; DNS lookup unbounded; reads an early framed reply after a short write if time remains, not while write is still blocked; close-delimited mid-body RST before deadline cannot be distinguished from EOF due to `Net.read_bytes`) and `HTMLResponse` (`text/html; charset=utf-8`), verified by `TestHTTPClientTimeout` and `TestHTTPClientTimeoutSIGTERM`. Public-CA HTTPS client deferred with `crypto/tls` security workstream. |
 | `net/http/cgi` | — | `leave` | 3 / 3 / 32 | none | Legacy CGI gateway. |
 | `net/http/cookiejar` | — | `leave` | 2 / 4 / 17 | none | Browser cookie store; third-party. |
 | `net/http/fcgi` | — | `leave` | 2 / 1 / 8 | none | Legacy FastCGI gateway. |

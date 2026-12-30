@@ -248,3 +248,83 @@ func Fnv1a64(data []u8) u64 {
     _ = h.Write(data)
     return h.Sum64()
 }
+
+// --- CRC-64 (ISO 3309 & ECMA-182) ---
+
+func crc64_iso_poly() u64 {
+    return u64(0xD800000000000000)
+}
+
+func crc64_ecma_poly() u64 {
+    return u64(0xC96C5795D7870F42)
+}
+
+func crc64_byte_step(crc u64, b u8, poly u64) u64 {
+    var c u64 = crc ^ u64(b)
+    var k i64 = 0
+    for k < 8
+        invariant k >= 0
+        invariant k <= 8
+    {
+        if (c & u64(1)) != u64(0) {
+            c = (c >> u64(1)) ^ poly
+        } else {
+            c = c >> u64(1)
+        }
+        k++
+    }
+    return c
+}
+
+type Crc64 struct {
+    poly u64
+    state u64
+}
+
+func NewCrc64Iso() Ref[Crc64] {
+    return new(Crc64{poly: crc64_iso_poly(), state: u64(0xFFFFFFFFFFFFFFFF)})
+}
+
+func NewCrc64Ecma() Ref[Crc64] {
+    return new(Crc64{poly: crc64_ecma_poly(), state: u64(0xFFFFFFFFFFFFFFFF)})
+}
+
+func (c mut Crc64) Write(data []u8) i64 {
+    var n i64 = len(data)
+    var st u64 = c.state
+    var poly u64 = c.poly
+    var i i64 = 0
+    for i < n {
+        st = crc64_byte_step(st, data[i], poly)
+        i++
+    }
+    c.state = st
+    return n
+}
+
+func (c Crc64) Sum64() u64 {
+    return c.state ^ u64(0xFFFFFFFFFFFFFFFF)
+}
+
+func (c mut Crc64) Reset() i64 {
+    c.state = u64(0xFFFFFFFFFFFFFFFF)
+    return 0
+}
+
+func Crc64Iso(data []u8) u64 {
+    var h = NewCrc64Iso()
+    if is_nil(h) {
+        return u64(0)
+    }
+    _ = h.Write(data)
+    return h.Sum64()
+}
+
+func Crc64Ecma(data []u8) u64 {
+    var h = NewCrc64Ecma()
+    if is_nil(h) {
+        return u64(0)
+    }
+    _ = h.Write(data)
+    return h.Sum64()
+}

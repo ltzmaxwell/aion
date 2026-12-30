@@ -305,16 +305,21 @@ static int64_t aion_time_ms(void) {
     return t;
 }
 
+static int64_t sim_deadline_ms(int64_t now, int64_t add) {
+    if (add <= 0) return now;
+    return (now >= 0 && add > INT64_MAX - now) ? INT64_MAX : (now + add);
+}
+
 // Simulated wall clock: a fixed date (2026-01-01 UTC) plus virtual time, so runs replay.
 static int64_t aion_wall_ms(void) {
-    return 1767225600000LL + aion_time_ms();
+    return sim_deadline_ms(1767225600000LL, aion_time_ms());
 }
 
 static int64_t aion_sleep_ms(int64_t ms) {
     if (ms < 0) ms = 0;
     pthread_mutex_lock(&sim_mu);
     int self = sim_tls_fid;
-    sim_fibers[self].wake_ms = sim_now_ms + ms;
+    sim_fibers[self].wake_ms = sim_deadline_ms(sim_now_ms, ms);
     sim_fibers[self].state = (ms == 0) ? SIM_RUNNABLE : SIM_SLEEPING;
     sim_yield_locked();
     pthread_mutex_unlock(&sim_mu);
@@ -518,7 +523,7 @@ static int64_t aion_tcp_accept_timeout(int64_t fd, int64_t ms) {
     if (idx < 0 || idx >= SIM_MAX_SOCKS) return -1;
     pthread_mutex_lock(&sim_mu);
     int self = sim_tls_fid;
-    int64_t deadline = sim_now_ms + (ms > 0 ? ms : 1);
+    int64_t deadline = sim_deadline_ms(sim_now_ms, ms > 0 ? ms : 1);
     while (sim_socks[idx].in_use && !sim_socks[idx].closed && sim_socks[idx].accept_cnt == 0) {
         if (sim_now_ms >= deadline) {
             pthread_mutex_unlock(&sim_mu);
@@ -638,7 +643,7 @@ static int64_t aion_tcp_write(int64_t fd, AionStr data) {
         int64_t span = sim_delay_max_ms - sim_delay_min_ms + 1;
         int64_t delay = sim_delay_min_ms + (span > 1 ? (int64_t)(sim_rng_next_locked() % (uint64_t)span) : 0);
         SimChunk* last = sim_socks[peer].in_tail;
-        *c = (SimChunk){ .arrive_ms = sim_now_ms + delay, .len = data.len };
+        *c = (SimChunk){ .arrive_ms = sim_deadline_ms(sim_now_ms, delay), .len = data.len };
         memcpy(c->data, data.data, (size_t)data.len);
         if (last) {
             if (c->arrive_ms < last->arrive_ms) c->arrive_ms = last->arrive_ms;
@@ -655,13 +660,18 @@ static int64_t aion_tcp_write(int64_t fd, AionStr data) {
     return data.len;
 }
 
+static int64_t aion_tcp_write_timeout(int64_t fd, AionStr data, int64_t timeout_ms) {
+    if (timeout_ms <= 0) return -1;
+    return aion_tcp_write(fd, data);
+}
+
 static AionStr aion_tcp_read(int64_t fd, int64_t max_bytes) {
     int idx = (int)(fd - 1000);
     if (idx < 0 || idx >= SIM_MAX_SOCKS) return aion_str_lit("");
     if (max_bytes <= 0) max_bytes = 65536;
     pthread_mutex_lock(&sim_mu);
     int self = sim_tls_fid;
-    int64_t deadline = sim_now_ms + sim_socks[idx].timeout_ms;
+    int64_t deadline = sim_deadline_ms(sim_now_ms, sim_socks[idx].timeout_ms);
     while (sim_socks[idx].in_use && !sim_socks[idx].closed && !sim_readable_locked(idx)) {
         int peer = sim_socks[idx].peer_idx;
         int peer_gone = peer < 0 || !sim_socks[peer].in_use || sim_socks[peer].closed;
