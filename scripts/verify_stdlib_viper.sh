@@ -235,7 +235,7 @@ for pkg in "${PKGS[@]}"; do
     done
     pkg_ensures=0
     if [ "${#non_test_ao[@]}" -gt 0 ]; then
-        pkg_ensures="$(grep -hE '^[[:space:]]*ensures[[:space:]]+' "${non_test_ao[@]}" 2>/dev/null | wc -l | tr -d '[:space:]')"
+        pkg_ensures="$({ grep -hE '^[[:space:]]*ensures[[:space:]]+' "${non_test_ao[@]}" 2>/dev/null || true; } | wc -l | tr -d '[:space:]')"
         pkg_ensures="${pkg_ensures:-0}"
     fi
     total_ensures=$((total_ensures + pkg_ensures))

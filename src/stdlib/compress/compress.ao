@@ -904,6 +904,20 @@ func encode_dist_code(dist i64) codeEnc
     return codeEnc{sym: 29, extra: 13, val: dist - 24577}
 }
 
+func lz77_match_len(src []u8, cand i64, pos i64, max_m i64) i64
+    requires cand >= 0 && cand < pos && pos + max_m <= len(src)
+    requires max_m >= 3 && max_m <= 258
+    ensures result >= 3 && result <= max_m && result <= 258 && result <= len(src) - pos
+{
+    var mlen i64 = 3
+    for mlen < max_m && src[cand + mlen] == src[pos + mlen]
+        invariant mlen >= 3 && mlen <= max_m
+    {
+        mlen++
+    }
+    return mlen
+}
+
 func FlateCompress(src []u8) []u8 {
     var bw = new_bit_writer()
     // BFINAL=1, BTYPE=01 (fixed Huffman)
@@ -932,22 +946,17 @@ func FlateCompress(src []u8) []u8 {
                 invariant win_start >= 0 && win_start <= pos
                 invariant pos - win_start <= 4096
                 invariant steps >= 0 && steps <= 128
-                invariant best_len >= 0 && best_len <= 258 && best_len <= n - pos
+                invariant best_len >= 0 && best_len <= 258
                 invariant best_dist >= 0 && best_dist <= 4096
             {
                 if src[cand] == src[pos] && src[cand + 1] == src[pos + 1] && src[cand + 2] == src[pos + 2] {
-                    var mlen i64 = 3
                     var max_m i64 = n - pos
                     if max_m > 258 {
                         max_m = 258
                     }
                     if max_m >= 3 {
-                        for mlen < max_m && src[cand + mlen] == src[pos + mlen]
-                            invariant mlen >= 3 && mlen <= max_m && max_m <= 258 && max_m <= n - pos
-                        {
-                            mlen++
-                        }
-                        if mlen >= 3 && mlen <= 258 && mlen <= n - pos && mlen > best_len {
+                        var mlen i64 = lz77_match_len(src, cand, pos, max_m)
+                        if mlen > best_len {
                             best_len = mlen
                             best_dist = pos - cand
                             if best_len == 258 {
@@ -960,7 +969,7 @@ func FlateCompress(src []u8) []u8 {
                 steps++
             }
         }
-        if best_len >= 3 && best_dist >= 1 && best_dist <= 32768 {
+        if best_len >= 3 && best_len <= 258 && best_len <= n - pos && best_dist >= 1 && best_dist <= 32768 {
             le := encode_len_code(best_len)
             write_fixed_sym(mut bw, le.sym)
             if le.extra > 0 {
