@@ -15,4 +15,15 @@ func test_hex_roundtrip() {
     assert(!bad1, "odd length fails")
     _, bad2 := Decode("zz")
     assert(!bad2, "invalid char fails")
+
+    var n i64 = 0
+    for n < 16 {
+        assert(NibbleRoundtrip(n) == n, "nibble roundtrip")
+        n++
+    }
+    var b i64 = 0
+    for b < 256 {
+        assert(ByteRoundtrip(b) == b, "byte roundtrip")
+        b++
+    }
 }

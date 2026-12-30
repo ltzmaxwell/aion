@@ -234,6 +234,8 @@ func fileUsesSqlite(f *File) bool {
 			return
 		}
 		switch x := e.(type) {
+		case *IntLitExpr, *IdentExpr, *FloatLitExpr, *StrLitExpr, *BoolLitExpr, *NilLitExpr:
+			// leaf expressions
 		case *CallExpr:
 			if isSqliteBuiltin(x.Callee) {
 				found = true
@@ -255,6 +257,9 @@ func fileUsesSqlite(f *File) bool {
 		case *IndexExpr:
 			walkExpr(x.BaseExpr)
 			walkExpr(x.Index)
+			for _, r := range x.Rest {
+				walkExpr(r)
+			}
 		case *SliceExpr:
 			walkExpr(x.Lo)
 			walkExpr(x.Hi)
@@ -266,6 +271,10 @@ func fileUsesSqlite(f *File) bool {
 			}
 		case *FnLitExpr:
 			walkStmts(x.Body)
+		case *QuantExpr:
+			walkExpr(x.Collection)
+			walkExpr(x.Where)
+			walkExpr(x.Body)
 		}
 	}
 	walkStmts = func(ss []Stmt) {
@@ -274,8 +283,14 @@ func fileUsesSqlite(f *File) bool {
 				return
 			}
 			switch s := st.(type) {
+			case *BreakStmt, *ContinueStmt:
+				// leaf statements
 			case *VarDeclStmt:
 				walkExpr(s.Init)
+			case *ConstDeclStmt:
+				for _, d := range s.Decls {
+					walkExpr(d.Init)
+				}
 			case *MultiVarDeclStmt:
 				walkExpr(s.Init)
 			case *AssignStmt:
@@ -310,7 +325,10 @@ func fileUsesSqlite(f *File) bool {
 				walkStmts(s.Body)
 			case *RegionStmt:
 				walkStmts(s.Body)
+			case *GhostBlockStmt:
+				walkStmts(s.Body)
 			case *WithStmt:
+				walkExpr(s.Target)
 				walkStmts(s.Body)
 			case *MatchStmt:
 				walkExpr(s.Expr)
@@ -320,6 +338,9 @@ func fileUsesSqlite(f *File) bool {
 			case *SwitchStmt:
 				walkExpr(s.Expr)
 				for _, c := range s.Cases {
+					for _, v := range c.Values {
+						walkExpr(v)
+					}
 					walkStmts(c.Body)
 				}
 			}

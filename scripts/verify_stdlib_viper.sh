@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Whole-package native Viper verification of every concrete function across 47 core stdlib packages.
+# Whole-package native Viper verification of every concrete function across 49 core stdlib packages.
 # ZERO `--viper-fn` filtering: every concrete function in every listed package is verified
 # with overflow=true, vacuity=true, strict_ai=true, status=proven, unknown=0, dropped=0,
 # zero unsafe/trusted_nopanic/unproven_calls/hidden_promises/unlisted-assumed functions,
@@ -39,11 +39,11 @@ fi
 TMP_CERTS="$(mktemp -d)"
 trap 'rm -rf "$TMP_CERTS"' EXIT
 
-# Topological order across 47 whole stdlib packages (Tier 0 -> Tier 1 -> Tier 2 -> Tier 3).
+# Topological order across 49 whole stdlib packages (Tier 0 -> Tier 1 -> Tier 2 -> Tier 3).
 # Each package emits its Viper-verified certificate into $TMP_CERTS so downstream
 # packages consume genuine Silicon-certified `--dep-cert` contracts.
 PKGS=(
-    # Tier 0: zero stdlib dependencies (26 packages)
+    # Tier 0: zero stdlib dependencies (27 packages)
     "slices"
     "result"
     "errors"
@@ -70,7 +70,8 @@ PKGS=(
     "ws"
     "hash"
     "bigint"
-    # Tier 1: imports Tier 0 packages (15 packages)
+    "http/wire"
+    # Tier 1: imports Tier 0 packages (16 packages)
     "collections"
     "rand"
     "context"
@@ -86,6 +87,7 @@ PKGS=(
     "url"
     "template"
     "toml"
+    "compress"
     # Tier 2: imports Tier 0 + Tier 1 packages (5 packages)
     "fs"
     "sync"
@@ -215,6 +217,7 @@ PY
 
 total=0
 passed=0
+total_ensures=0
 
 echo "=== Whole-Package Native Viper (${EXPECTED_BACKEND}) Verification (${#PKGS[@]} stdlib packages, ZERO --viper-fn filtering, every concrete fn verified) ==="
 for pkg in "${PKGS[@]}"; do
@@ -230,6 +233,12 @@ for pkg in "${PKGS[@]}"; do
         case "$f" in *_test.ao) continue ;; esac
         non_test_ao+=("$f")
     done
+    pkg_ensures=0
+    if [ "${#non_test_ao[@]}" -gt 0 ]; then
+        pkg_ensures="$({ grep -hE '^[[:space:]]*ensures[[:space:]]+' "${non_test_ao[@]}" 2>/dev/null || true; } | wc -l | tr -d '[:space:]')"
+        pkg_ensures="${pkg_ensures:-0}"
+    fi
+    total_ensures=$((total_ensures + pkg_ensures))
     while IFS= read -r imp; do
         [ -z "$imp" ] && continue
         cpath="$(cert_path_for "$imp")"
@@ -251,11 +260,11 @@ for pkg in "${PKGS[@]}"; do
     gen_note="$(verify_cert_zero_gap "$pkg" "$pkg_dir" "$out_cert" "$EXPECTED_BACKEND" "$TMP_CERTS" ${dep_pkgs[@]+"${dep_pkgs[@]}"})"
     first_line="$(printf '%s\n' "$out" | head -n 1)"
     if [ -n "$gen_note" ]; then
-        printf "  [PASS %02d/%02d] std/%-16s %s %s\n" "$total" "${#PKGS[@]}" "$pkg" "$first_line" "$gen_note"
+        printf "  [PASS %02d/%02d] std/%-16s ensures=%-3s %s %s\n" "$total" "${#PKGS[@]}" "$pkg" "$pkg_ensures" "$first_line" "$gen_note"
     else
-        printf "  [PASS %02d/%02d] std/%-16s %s\n" "$total" "${#PKGS[@]}" "$pkg" "$first_line"
+        printf "  [PASS %02d/%02d] std/%-16s ensures=%-3s %s\n" "$total" "${#PKGS[@]}" "$pkg" "$pkg_ensures" "$first_line"
     fi
     passed=$((passed + 1))
 done
 
-echo "=== ALL $passed/$total CORE STDLIB PACKAGES CONCRETE-FUNCTION (${EXPECTED_BACKEND}) VERIFIED (CERT GATE PASS) ==="
+echo "=== ALL $passed/$total CORE STDLIB PACKAGES CONCRETE-FUNCTION (${EXPECTED_BACKEND}) VERIFIED (CERT GATE PASS; informational ensures=$total_ensures) ==="

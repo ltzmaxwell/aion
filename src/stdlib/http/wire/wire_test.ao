@@ -1,0 +1,58 @@
+package wire
+
+func test_wire_request_response_and_chunked() {
+    var req_hdrs = make(Map[str, str])
+    map_set(mut req_hdrs, "X-Trace", "wire")
+    raw := BuildRequest("POST", "aion.land", "/api/tx?mode=sync&v=2", req_hdrs, "{\"ok\":1}")
+    req, st := ParseRequestChecked(raw)
+    assert(st == 0, "request status ok")
+    assert(req.Method == "POST", "method")
+    assert(req.Path == "/api/tx", "path")
+    assert(map_get(req.Query, "mode") == "sync" && map_get(req.Query, "v") == "2", "query")
+    assert(Header(req.Headers, "x-trace") == "wire", "case-insensitive header")
+    assert(req.Body == "{\"ok\":1}", "body")
+
+    chunked := EncodeChunked("hello verified http wire!", 6)
+    dec, ok := DecodeChunked(chunked)
+    assert(ok && dec == "hello verified http wire!", "chunked roundtrip")
+
+    var resp_hdrs = make(Map[str, str])
+    map_set(mut resp_hdrs, "Transfer-Encoding", "chunked")
+    resp_raw := BuildResponse(200, resp_hdrs, chunked)
+    resp, rok := ParseResponseChecked(resp_raw, false)
+    assert(rok && resp.Status == 200 && resp.Reason == "OK", "status + reason")
+    assert(resp.Body == "hello verified http wire!", "response decoded chunked")
+    assert(ValidStatusCode(resp.Status) && !ValidStatusCode(99), "ValidStatusCode")
+    assert(IsFinal(200) && IsFinal(101) && !IsFinal(100), "IsFinal")
+}
+
+func test_wire_smuggling_and_hostile_inputs() {
+    post := "POST /len HTTP/1.1\r\nHost: a\r\n"
+    _, s1 := ParseRequestChecked(post + "Content-Length: 5\r\nContent-Length: 2\r\n\r\nhi")
+    assert(s1 == 400, "conflicting Content-Length rejected")
+    _, s2 := ParseRequestChecked(post + "Content-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+    assert(s2 == 400, "CL + TE rejected")
+    _, s3 := ParseRequestChecked(post + "Content-Length: 999999999999\r\n\r\nhi")
+    assert(s3 == 413, "oversized body rejected")
+    _, s4 := ParseRequestChecked("GET / HTTP/3.0\r\n\r\n")
+    assert(s4 == 505, "unsupported HTTP version rejected")
+
+    // Byte-by-byte streaming + pipelining
+    stream := "POST /a HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcPOST /b HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nde\r\n0\r\n\r\n"
+    var f HttpFramer = RequestFramer(100)
+    var got str = ""
+    var i i64 = 0
+    for i < len(stream) {
+        f.FeedStr(str_slice(stream, i, i + 1))
+        r := f.Advance(false)
+        assert(r == 0 || r == 1, "streaming no error")
+        if r == 1 {
+            q := f.Request()
+            got = got + q.Path + "=" + q.Body + ";"
+            f.Next()
+        }
+        i++
+    }
+    assert(got == "/a=abc;/b=de;", "pipelined byte-by-byte framing: " + got)
+    assert(f.CheckHeaderLimit(64), "empty head within limit")
+}

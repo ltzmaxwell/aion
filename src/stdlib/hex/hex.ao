@@ -1,6 +1,9 @@
 package hex
 
-// Certified RFC 4648 hex codec with contracts directly on live length & nibble helpers.
+// Certified RFC 4648 hex codec with nibble/byte round-trip identities
+// (`NibbleRoundtrip`/`ByteRoundtrip`) and output length contracts
+// (`Encode`/`EncodedLen`/`DecodedLen`) proven by both the built-in prover
+// (zero unknowns) and Viper Silicon.
 
 func EncodedLen(n i64) i64
     requires n >= 0 && n <= 4611686018427387903
@@ -9,7 +12,11 @@ func EncodedLen(n i64) i64
     return n * 2
 }
 
-func DecodedLen(n i64) i64 {
+func DecodedLen(n i64) i64
+    ensures result >= 0
+    ensures n > 0 || result == 0
+    ensures n <= 0 || result == n / 2
+{
     if n <= 0 {
         return 0
     }
@@ -19,6 +26,8 @@ func DecodedLen(n i64) i64 {
 func nibble_to_ascii(v i64) i64
     requires v >= 0 && v <= 15
     ensures result >= 48 && result <= 102
+    ensures v >= 10 || result == 48 + v
+    ensures v < 10 || result == 87 + v
 {
     if v < 10 {
         return 48 + v
@@ -26,31 +35,74 @@ func nibble_to_ascii(v i64) i64
     return 87 + v
 }
 
-func ascii_to_nibble(b u8) i64
+func ascii_val_to_nibble(x i64) i64
+    requires x >= 0 && x <= 255
     ensures result >= -1 && result <= 15
+    ensures x < 48 || x > 57 || result == x - 48
+    ensures x < 97 || x > 102 || result == x - 87
+    ensures x < 65 || x > 70 || result == x - 55
 {
-    var x i64 = i64(b)
-    if x >= 48 && x <= 57 {
+    if x < 48 {
+        return -1
+    } else if x <= 57 {
         return x - 48
-    }
-    if x >= 97 && x <= 102 {
-        return x - 87
-    }
-    if x >= 65 && x <= 70 {
+    } else if x < 65 {
+        return -1
+    } else if x <= 70 {
         return x - 55
+    } else if x < 97 {
+        return -1
+    } else if x <= 102 {
+        return x - 87
     }
     return -1
 }
 
-func Encode(src []u8) str {
+func ascii_to_nibble(b u8) i64
+    ensures result >= -1 && result <= 15
+{
+    return ascii_val_to_nibble(i64(b))
+}
+
+// NibbleRoundtrip proves that encoding a 4-bit nibble to ASCII hex and decoding
+// it back recovers the exact original nibble value.
+func NibbleRoundtrip(v i64) i64
+    requires v >= 0 && v <= 15
+    ensures result == v
+{
+    c := nibble_to_ascii(v)
+    if v < 10 {
+        return ascii_val_to_nibble(c)
+    }
+    return ascii_val_to_nibble(c)
+}
+
+// ByteRoundtrip proves that splitting any byte value `x` (0..255) into high/low
+// hex ASCII characters and decoding them back recovers the exact original byte.
+func ByteRoundtrip(x i64) i64
+    requires x >= 0 && x <= 255
+    ensures result == x
+{
+    hi := NibbleRoundtrip(x / 16)
+    lo := NibbleRoundtrip(x % 16)
+    return hi * 16 + lo
+}
+
+func Encode(src []u8) str
+    ensures len(src) > 4611686018427387903 || len(result) == len(src) * 2
+{
+    if len(src) > 4611686018427387903 {
+        return ""
+    }
     var out []u8 = make([]u8, 0)
     var i i64 = 0
     for i < len(src)
-        invariant i >= 0
+        invariant i >= 0 && i <= len(src)
+        invariant len(out) == i * 2
     {
         var b i64 = i64(src[i])
-        var hi i64 = (b >> 4) & 15
-        var lo i64 = b & 15
+        var hi i64 = b / 16
+        var lo i64 = b % 16
         push(mut out, u8(nibble_to_ascii(hi)))
         push(mut out, u8(nibble_to_ascii(lo)))
         i++
@@ -73,7 +125,7 @@ func Decode(s str) ([]u8, bool) {
         if hi < 0 || lo < 0 {
             return make([]u8, 0), false
         }
-        push(mut out, u8((hi << 4) | lo))
+        push(mut out, u8(hi * 16 + lo))
         i = i + 2
     }
     return out, true

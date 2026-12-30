@@ -19,12 +19,14 @@ jobs:
           go-version: "1.24"
           cache: false
 
-      - name: Install Z3, OpenSSL & SQLite3 dev headers (Ubuntu)
+      - name: Install Z3, OpenSSL, SQLite3 & WebAssembly toolchain (Ubuntu)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y z3 libssl-dev libsqlite3-dev
+          sudo apt-get install -y z3 libssl-dev libsqlite3-dev clang lld
           z3 --version
+          clang --version
+          wasm-ld --version
 
       - name: Install Z3 & OpenSSL 3 (macOS)
         if: runner.os == 'macOS'
@@ -41,6 +43,8 @@ jobs:
         run: make fmt-check
 
       - name: Run Go compiler & runtime tests
+        env:
+          AION_REQUIRE_WASM: ${{ runner.os == 'Linux' && '1' || '' }}
         run: go test -C src -timeout 40m -count=1 ./...
 
       - name: Verify OS-level sandbox kernel confinement, MCP red-team & Showcase B
@@ -153,7 +157,7 @@ jobs:
           ./bin/aionc viper-doctor | tee /tmp/viper-doctor.txt
           grep -q "Summary: READY (zero-Docker native" /tmp/viper-doctor.txt
 
-      - name: Run zero-Docker dual-backend (Silicon + Carbon), Lean 4 kernel & 47-pkg stdlib proofs
+      - name: Run zero-Docker dual-backend (Silicon + Carbon), Lean 4 kernel & 49-pkg stdlib proofs
         run: |
           mkdir -p /tmp/viper-ci
           trap './bin/aionc viper-daemon stop || true' EXIT
@@ -183,6 +187,8 @@ jobs:
           ./bin/aionc check --export-lean /tmp/viper-ci/BftSafety.lean --verify-lean case-studies/protocol-core/v2_proven_core/bft
           ./bin/aionc check --export-lean /tmp/viper-ci/DexCore.lean --verify-lean case-studies/protocol-core/v2_proven_core/dex
           ./bin/aionc audit --viper --strict-caps case-studies/verified-ledger-service/core
+          (set -o pipefail; ./bin/aionc check --strict-caps --viper --viper-fn ApplyTransfer --viper-mutate --viper-mutate-limit 6 --report case-studies/verified-ledger-service/core | tee /tmp/viper-ci/ledger_mutate.txt)
+          grep -qE 'mutate=([4-9]|[1-9][0-9]+)/[1-9]' /tmp/viper-ci/ledger_mutate.txt
           bash scripts/showcase_custody.sh --out-dir /tmp/viper-ci/showcase-gnosight
 
       - name: Ask every tool about every rule of SPEC.md

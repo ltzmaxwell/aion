@@ -113,3 +113,42 @@ func test_gzip_members_and_trailing_bytes() {
         Err(_) => {}
     }
 }
+
+func test_malformed_gzip_headers_and_flate_roundtrip() {
+    // Truncated FEXTRA (flg=0x04) claiming xlen=100 bytes on an 18-byte input: must return Err, never OOB.
+    var bad_fextra []u8 = []u8{0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0, 100, 0, 1, 2, 3, 4, 5, 6}
+    match GzipDecompress(bad_fextra) {
+        Ok(_) => { assert(false, "truncated FEXTRA must fail") }
+        Err(_) => {}
+    }
+    // Truncated FNAME (flg=0x08) with no NUL terminator
+    var bad_fname []u8 = []u8{0x1f, 0x8b, 0x08, 0x08, 0, 0, 0, 0, 0, 0, 65, 66, 67, 68, 69, 70, 71, 72}
+    match GzipDecompress(bad_fname) {
+        Ok(_) => { assert(false, "unterminated FNAME must fail") }
+        Err(_) => {}
+    }
+    // Truncated FCOMMENT (flg=0x10) with no NUL terminator
+    var bad_fcomment []u8 = []u8{0x1f, 0x8b, 0x08, 0x10, 0, 0, 0, 0, 0, 0, 97, 98, 99, 100, 101, 102, 103, 104}
+    match GzipDecompress(bad_fcomment) {
+        Ok(_) => { assert(false, "unterminated FCOMMENT must fail") }
+        Err(_) => {}
+    }
+    // Truncated FHCRC (flg=0x02) where header reaches EOF before trailer
+    var bad_fhcrc []u8 = []u8{0x1f, 0x8b, 0x08, 0x02, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8}
+    match GzipDecompress(bad_fhcrc) {
+        Ok(_) => { assert(false, "truncated FHCRC must fail") }
+        Err(_) => {}
+    }
+
+    // Empty and 1-byte raw flate roundtrip
+    var empty []u8 = make([]u8, 0)
+    match FlateDecompress(FlateCompress(empty)) {
+        Ok(out) => { assert(len(out) == 0, "empty flate roundtrip") }
+        Err(_) => { assert(false, "empty flate roundtrip") }
+    }
+    var single []u8 = []u8{42}
+    match FlateDecompress(FlateCompress(single)) {
+        Ok(out) => { assert(len(out) == 1 && out[0] == u8(42), "single-byte flate roundtrip") }
+        Err(_) => { assert(false, "single-byte flate roundtrip") }
+    }
+}

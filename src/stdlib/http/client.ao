@@ -1,36 +1,59 @@
 package http
 
+import "std/http/wire"
+
 // M69 `std/http` v2: structured Request/Response types, RFC 9112 chunked
-// transfer codec, HTTP/1.1 wire request/response builders, and capability-gated
-// HTTP/1.1 client (`Get`/`Post`/`DoRequest`) over an explicit `Net` ticket.
-// Self-contained (zero imports) to preserve Gate 76 standalone certification.
+// transfer codec, HTTP/1.1 wire request/response builders (delegated to
+// Viper-verified `std/http/wire`), and capability-gated HTTP/1.1 client
+// (`Get`/`Post`/`DoRequest`) over an explicit `Net` ticket.
 
 type Request struct {
-    Method  str
-    Target  str
-    Path    str
-    Query   Map[str, str]
+    Method str
+    Target str
+    Path str
+    Query Map[str, str]
     Headers Map[str, str]
-    Body    str
+    Body str
 }
 
 type Response struct {
-    Status  i64
-    Reason  str
+    Status i64
+    Reason str
     Headers Map[str, str]
-    Body    str
+    Body str
     // Every Set-Cookie value, in order; headers holds only the last one.
     SetCookies []str
 }
 
+func from_wire_request(w wire.Request) Request
+    nopanic
+{
+    return Request{
+        Method: w.Method,
+        Target: w.Target,
+        Path: w.Path,
+        Query: w.Query,
+        Headers: w.Headers,
+        Body: w.Body,
+    }
+}
+
+func from_wire_response(w wire.Response) Response
+    nopanic
+{
+    return Response{
+        Status: w.Status,
+        Reason: w.Reason,
+        Headers: w.Headers,
+        Body: w.Body,
+        SetCookies: w.SetCookies,
+    }
+}
+
 func valid_status_code(code i64) bool
     nopanic
-    ensures !result || (code >= 100 && code <= 599)
 {
-    if code >= 100 && code <= 599 {
-        return true
-    }
-    return false
+    return wire.ValidStatusCode(code)
 }
 
 // ParseRequest reads the first request in raw. Use ParseRequestChecked to learn whether it was
@@ -38,220 +61,52 @@ func valid_status_code(code i64) bool
 func ParseRequest(raw str) Request
     nopanic
 {
-    req, bad := ParseRequestChecked(raw)
-    if bad == 0 {
-        return req
-    }
-    tgt := ParseTarget(raw)
-    return Request{
-        Method: ParseMethod(raw),
-        Target: tgt,
-        Path: ParsePath(tgt),
-        Query: ParseQuery(tgt),
-        Headers: ParseHeaders(raw),
-        Body: "",
-    }
+    return from_wire_request(wire.ParseRequest(raw))
 }
 
 func parse_status_code(raw str) i64
     nopanic
 {
-    sp1 := str_find(raw, " ")
-    if sp1 < 0 || sp1 > len(raw) - 4 {
-        return 0
-    }
-    a := str_byte(raw, sp1 + 1) - 48
-    b := str_byte(raw, sp1 + 2) - 48
-    c := str_byte(raw, sp1 + 3) - 48
-    if a < 0 || a > 9 || b < 0 || b > 9 || c < 0 || c > 9 {
-        return 0
-    }
-    if sp1 + 4 < len(raw) && str_byte(raw, sp1 + 4) != 32 && str_byte(raw, sp1 + 4) != 13 {
-        return 0
-    }
-    return a * 100 + b * 10 + c
-}
-
-func parse_reason(raw str) str
-    nopanic
-{
-    nl := str_find(raw, "\r\n")
-    var line str = raw
-    if nl >= 0 {
-        line = str_slice(raw, 0, nl)
-    }
-    sp1 := str_find(line, " ")
-    if sp1 < 0 {
-        return ""
-    }
-    rest := str_slice(line, sp1 + 1, len(line))
-    sp2 := str_find(rest, " ")
-    if sp2 < 0 {
-        return ""
-    }
-    return str_slice(rest, sp2 + 1, len(rest))
-}
-
-func hex_nibble_http(b i64) i64
-    nopanic
-    ensures result >= -1
-    ensures result <= 15
-{
-    if b >= 48 && b <= 57 {
-        return b - 48
-    }
-    if b >= 97 && b <= 102 {
-        return b - 87
-    }
-    if b >= 65 && b <= 70 {
-        return b - 55
-    }
-    return -1
-}
-
-func hex_encode_i64(v i64) str {
-    if v <= 0 {
-        return "0"
-    }
-    digits := "0123456789abcdef"
-    var x i64 = v
-    var rev []u8 = make([]u8, 0)
-    for x > 0 {
-        push(mut rev, u8(str_byte(digits, x & 15)))
-        x = x >> 4
-    }
-    var out []u8 = make([]u8, 0)
-    var i i64 = len(rev) - 1
-    for i >= 0 {
-        push(mut out, rev[i])
-        i = i - 1
-    }
-    return bytes_to_str(out)
+    return wire.ParseStatusCode(raw)
 }
 
 // EncodeChunked encodes body using RFC 9112 chunked transfer coding.
 func EncodeChunked(body str, chunk_size i64) str {
-    var cs i64 = chunk_size
-    if cs <= 0 {
-        cs = 1024
-    }
-    var parts []str = make([]str, 0)
-    var n i64 = len(body)
-    var pos i64 = 0
-    for pos < n {
-        var end i64 = n
-        if n - pos > cs {
-            end = pos + cs
-        }
-        push(mut parts, hex_encode_i64(end - pos) + "\r\n" + str_slice(body, pos, end) + "\r\n")
-        pos = end
-    }
-    push(mut parts, "0\r\n\r\n")
-    return concat(parts)
-}
-
-func concat(parts []str) str {
-    var out []u8 = make([]u8, 0)
-    var i i64 = 0
-    for i < len(parts) {
-        p := parts[i]
-        var j i64 = 0
-        for j < len(p) {
-            push(mut out, u8(str_byte(p, j)))
-            j++
-        }
-        i++
-    }
-    return bytes_to_str(out)
+    return wire.EncodeChunked(body, chunk_size)
 }
 
 // DecodeChunked decodes a complete RFC 9112 chunked body of at most MAX_RESPONSE_BODY bytes.
 func DecodeChunked(raw str) (str, bool)
     nopanic
 {
-    var f HttpFramer = ResponseFramer(MAX_RESPONSE_BODY, false)
-    f.stage = STAGE_CHUNKED
-    f.FeedStr(raw)
-    if f.Advance(true) != 1 {
-        return "", false
-    }
-    return bytes_to_str(f.body), true
+    return wire.DecodeChunked(raw)
 }
 
 // ParseResponse returns a Response with status 0 when raw is malformed, cut off or too large.
 func ParseResponse(raw str) Response
     nopanic
 {
-    resp, _ := ParseResponseChecked(raw, false)
-    return resp
+    return from_wire_response(wire.ParseResponse(raw))
 }
 
 // header_text replaces line breaks and other control bytes, so a value cannot start a new header.
 func header_text(s str) str {
-    if !has_ctl(s, false) {
-        return s
-    }
-    var out []u8 = make([]u8, 0)
-    var i i64 = 0
-    for i < len(s) {
-        b := str_byte(s, i)
-        if b < 32 || b == 127 {
-            push(mut out, u8(32))
-        } else {
-            push(mut out, u8(b))
-        }
-        i++
-    }
-    return bytes_to_str(out)
+    return wire.HeaderText(s)
 }
 
 // header_lines writes the headers, leaving out those whose name is not a valid token.
 func header_lines(headers Map[str, str]) str {
-    var parts []str = make([]str, 0)
-    ks := map_keys(headers)
-    var i i64 = 0
-    for i < len(ks) {
-        if is_token(ks[i]) {
-            push(mut parts, ks[i] + ": " + header_text(map_get(headers, ks[i])) + "\r\n")
-        }
-        i++
-    }
-    return concat(parts)
+    return wire.HeaderLines(headers)
 }
 
 // BuildRequest returns "" when the method, host or target could not be sent as given
 // (blanks or control bytes in them would change the request).
 func BuildRequest(method str, host str, target str, headers Map[str, str], body str) str {
-    var tgt str = target
-    if len(tgt) == 0 {
-        tgt = "/"
-    }
-    if !is_token(method) || has_ctl(host, true) || has_ctl(tgt, true) {
-        return ""
-    }
-    var out str = method + " " + tgt + " HTTP/1.1\r\n"
-    if !HasHeader(headers, "Host") {
-        out = out + "Host: " + host + "\r\n"
-    }
-    if !HasHeader(headers, "Connection") {
-        out = out + "Connection: close\r\n"
-    }
-    expects_body := method == "POST" || method == "PUT" || method == "PATCH"
-    if (len(body) > 0 || expects_body) && !HasHeader(headers, "Content-Length") && !HasHeader(headers, "Transfer-Encoding") {
-        out = out + "Content-Length: " + i64_to_str(len(body)) + "\r\n"
-    }
-    return out + header_lines(headers) + "\r\n" + body
+    return wire.BuildRequest(method, host, target, headers, body)
 }
 
 func BuildResponse(status i64, headers Map[str, str], body str) str {
-    var out str = "HTTP/1.1 " + StatusText(status) + "\r\n"
-    if !HasHeader(headers, "Content-Length") && !HasHeader(headers, "Transfer-Encoding") && status != 204 && status >= 200 {
-        out = out + "Content-Length: " + i64_to_str(len(body)) + "\r\n"
-    }
-    if !HasHeader(headers, "Connection") {
-        out = out + "Connection: close\r\n"
-    }
-    return out + header_lines(headers) + "\r\n" + body
+    return wire.BuildResponse(status, headers, body)
 }
 
 // --- Capability-Gated HTTP/1.1 Client (explicit `Net` ticket) ---
@@ -267,21 +122,21 @@ func host_value(host str, port i64) str {
 // DoRequest returns ok only for a complete response (malformed, cut-off or oversized gives false).
 // Close-delimited bodies (no Content-Length/chunked) cannot tell mid-body RST from EOF (read_bytes <= 0).
 func DoRequest(n Net, host str, port i64, method str, target str, headers Map[str, str], body str) (Response, bool) {
-    wire := BuildRequest(method, host_value(host, port), target, headers, body)
-    if len(wire) == 0 {
+    raw_req := BuildRequest(method, host_value(host, port), target, headers, body)
+    if len(raw_req) == 0 {
         return Response{}, false
     }
     var fd i64 = n.connect(host, port)
     if fd < 0 {
         return Response{}, false
     }
-    if n.write(fd, wire) < 0 {
+    if n.write(fd, raw_req) < 0 {
         _ = n.close(fd)
         return Response{}, false
     }
     var f HttpFramer = ResponseFramer(MAX_RESPONSE_BODY, method == "HEAD")
     var r i64 = read_message(n, fd, mut f, false, nil)
-    for r == 1 && !is_final(parse_status_code(f.head)) {
+    for r == 1 && !is_final(parse_status_code(f.inner.Head())) {
         f.Next()
         r = read_message(n, fd, mut f, false, nil)
     }
@@ -302,8 +157,8 @@ func DoRequestTimeout(n Net, clk Clock, host str, port i64, method str, target s
     if timeout_ms == 0 {
         return DoRequest(n, host, port, method, target, headers, body)
     }
-    wire := BuildRequest(method, host_value(host, port), target, headers, body)
-    if len(wire) == 0 {
+    raw_req := BuildRequest(method, host_value(host, port), target, headers, body)
+    if len(raw_req) == 0 {
         return Response{}, false
     }
     now := clk.now_ms()
@@ -322,21 +177,21 @@ func DoRequestTimeout(n Net, clk Clock, host str, port i64, method str, target s
         _ = n.close(fd)
         return Response{}, false
     }
-    wrote := n.write_timeout(fd, wire, deadline - now2)
-    if wrote < len(wire) {
+    wrote := n.write_timeout(fd, raw_req, deadline - now2)
+    if wrote < len(raw_req) {
         // After a short write with time left, read an early framed reply (e.g. 413); ignore close-delimited
         // bodies here since a reset mid-write may truncate them. Does not read while write is still blocked.
         if wrote > 0 && clk.now_ms() < deadline {
             var ef HttpFramer = ResponseFramer(MAX_RESPONSE_BODY, method == "HEAD")
             var er i64 = read_message_deadline(n, clk, fd, mut ef, deadline)
             var ei i64 = 0
-            for er == 1 && !is_final(parse_status_code(ef.head)) && ei < 16 {
+            for er == 1 && !is_final(parse_status_code(ef.inner.Head())) && ei < 16 {
                 ef.Next()
                 er = read_message_deadline(n, clk, fd, mut ef, deadline)
                 ei++
             }
-            st := parse_status_code(ef.head)
-            framed := method == "HEAD" || st == 204 || st == 304 || HasHeader(ef.headers, "Content-Length") || HasHeader(ef.headers, "Transfer-Encoding")
+            st := parse_status_code(ef.inner.Head())
+            framed := method == "HEAD" || st == 204 || st == 304 || HasHeader(ef.inner.Headers(), "Content-Length") || HasHeader(ef.inner.Headers(), "Transfer-Encoding")
             if er == 1 && is_final(st) && framed {
                 _ = n.close(fd)
                 return ef.Response(), true
@@ -348,13 +203,13 @@ func DoRequestTimeout(n Net, clk Clock, host str, port i64, method str, target s
     var f HttpFramer = ResponseFramer(MAX_RESPONSE_BODY, method == "HEAD")
     var r i64 = read_message_deadline(n, clk, fd, mut f, deadline)
     var interims i64 = 0
-    for r == 1 && !is_final(parse_status_code(f.head)) && interims < 16 {
+    for r == 1 && !is_final(parse_status_code(f.inner.Head())) && interims < 16 {
         f.Next()
         r = read_message_deadline(n, clk, fd, mut f, deadline)
         interims++
     }
     _ = n.close(fd)
-    if r != 1 || !is_final(parse_status_code(f.head)) {
+    if r != 1 || !is_final(parse_status_code(f.inner.Head())) {
         return Response{}, false
     }
     return f.Response(), true

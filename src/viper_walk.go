@@ -22,10 +22,16 @@ func (w astWalk) oneExpr(e Expr) {
 		w.expr(e)
 	}
 	switch ex := e.(type) {
+	case *IntLitExpr, *IdentExpr, *FloatLitExpr, *StrLitExpr, *BoolLitExpr, *NilLitExpr:
+		// leaf expressions
 	case *BinaryExpr:
 		w.exprs(ex.Left, ex.Right)
 	case *UnaryExpr:
 		w.exprs(ex.X)
+	case *TryExpr:
+		w.exprs(ex.X)
+	case *CoalesceExpr:
+		w.exprs(ex.Left, ex.Right)
 	case *FieldExpr:
 		w.exprs(ex.X)
 	case *IndexExpr:
@@ -59,6 +65,8 @@ func (w astWalk) stmts(stmts []Stmt) {
 			w.stmt(st)
 		}
 		switch s := st.(type) {
+		case *BreakStmt, *ContinueStmt:
+			// leaf statements
 		case *VarDeclStmt:
 			w.exprs(s.Init)
 		case *ConstDeclStmt:

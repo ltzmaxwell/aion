@@ -6,10 +6,11 @@ import "std/hash"
 // Certified zero-GC `std/compress`: RFC 1951 DEFLATE (stored, fixed Huffman,
 // and dynamic Huffman decompression + LZ77 fixed-Huffman compression),
 // RFC 1950 zlib (with Adler-32), and RFC 1952 gzip (with CRC-32 IEEE).
+// Whole-package verified by Viper Silicon for bounds, shift, and overflow safety.
 // Interoperates byte-for-byte with Go `compress/{flate,zlib,gzip}` and Python.
 
 const (
-    MAX_BITS  = 15
+    MAX_BITS = 15
     MAX_LCODES = 286
     MAX_DCODES = 30
 )
@@ -23,11 +24,15 @@ func valid_btype(bt i64) bool
     return false
 }
 
-func reverse_bits(code i64, nbits i64) i64 {
+func reverse_bits(code i64, nbits i64) i64
+    requires nbits >= 0 && nbits <= 16
+{
     var v i64 = code
     var out i64 = 0
     var i i64 = 0
-    for i < nbits {
+    for i < nbits
+        invariant i >= 0 && i <= nbits
+    {
         out = (out << 1) | (v & 1)
         v = v >> 1
         i++
@@ -38,21 +43,32 @@ func reverse_bits(code i64, nbits i64) i64 {
 // --- Bit Reader (LSB-first per RFC 1951) ---
 
 type BitReader struct {
-    data    []u8
+    data []u8
     bytePos i64
-    bitBuf  u64
-    bitCnt  i64
+    bitBuf u64
+    bitCnt i64
+} invariant (br) br.bytePos >= 0 && br.bytePos <= len(br.data) && br.bitCnt >= 0 && br.bitCnt <= 56
+
+func new_bit_reader(data []u8) BitReader {
+    return BitReader{data: data, bytePos: 0, bitBuf: u64(0), bitCnt: 0}
 }
 
-func new_bit_reader(data []u8) Ref[BitReader] {
-    return new(BitReader{data: data, bytePos: 0, bitBuf: u64(0), bitCnt: 0})
+func new_bit_reader_at(data []u8, start i64) BitReader
+    requires start >= 0 && start <= len(data)
+{
+    return BitReader{data: data, bytePos: start, bitBuf: u64(0), bitCnt: 0}
 }
 
-func (br mut BitReader) read_bits(n i64) Result[i64, errors.Error] {
-    if n <= 0 {
+func (br mut BitReader) read_bits(n i64) Result[i64, errors.Error]
+    requires n >= 0 && n <= 16
+{
+    if n == 0 {
         return Result[i64, errors.Error].Ok(0)
     }
-    for br.bitCnt < n {
+    for br.bitCnt < n
+        invariant br.bytePos >= 0 && br.bytePos <= len(br.data)
+        invariant br.bitCnt >= 0 && br.bitCnt <= 56
+    {
         if br.bytePos >= len(br.data) {
             return Result[i64, errors.Error].Err(errors.EOF())
         }
@@ -68,7 +84,7 @@ func (br mut BitReader) read_bits(n i64) Result[i64, errors.Error] {
 }
 
 func (br mut BitReader) align_byte() {
-    var drop i64 = br.bitCnt & 7
+    var drop i64 = br.bitCnt % 8
     if drop > 0 {
         br.bitBuf = br.bitBuf >> u64(drop)
         br.bitCnt = br.bitCnt - drop
@@ -93,18 +109,27 @@ func (br mut BitReader) read_aligned_byte() Result[u8, errors.Error] {
 // --- Canonical Huffman Decoder (RFC 1951 Section 3.2.2) ---
 
 type HuffTable struct {
-    counts  []i64 // count[len] for len 0..15
+    counts []i64 // count[len] for len 0..15
     symbols []i64 // symbols sorted by canonical code order
-}
+} invariant (ht) len(ht.counts) == 16
 
 func build_huff(lengths []i64) Result[HuffTable, errors.Error] {
-    var counts []i64 = make([]i64, 16)
     var n i64 = len(lengths)
+    if n > 1024 {
+        return Result[HuffTable, errors.Error].Err(errors.Invalid("huffman alphabet too large"))
+    }
+    var counts []i64 = make([]i64, 16)
     var i i64 = 0
-    for i < n {
+    for i < n
+        invariant i >= 0 && i <= n
+        invariant len(counts) == 16
+    {
         var l i64 = lengths[i]
         if l < 0 || l > 15 {
             return Result[HuffTable, errors.Error].Err(errors.Invalid("invalid huffman code length"))
+        }
+        if counts[l] >= n {
+            return Result[HuffTable, errors.Error].Err(errors.Invalid("huffman count overflow"))
         }
         counts[l] = counts[l] + 1
         i++
@@ -112,28 +137,50 @@ func build_huff(lengths []i64) Result[HuffTable, errors.Error] {
     // Check oversubscribed tree (ignoring length 0)
     var left i64 = 1
     var bits i64 = 1
-    for bits <= 15 {
-        left = left << 1
-        left = left - counts[bits]
-        if left < 0 {
+    for bits <= 15
+        invariant bits >= 1 && bits <= 16
+        invariant left >= 0 && left <= 65536
+        invariant len(counts) == 16
+    {
+        left = left * 2
+        var cb i64 = counts[bits]
+        if cb < 0 || cb > left {
             return Result[HuffTable, errors.Error].Err(errors.Invalid("oversubscribed huffman tree"))
+        }
+        left = left - cb
+        if left > 32768 {
+            left = 32768
         }
         bits++
     }
     var offs []i64 = make([]i64, 16)
     var acc i64 = 0
     bits = 1
-    for bits <= 15 {
+    for bits <= 15
+        invariant bits >= 1 && bits <= 16
+        invariant acc >= 0 && acc <= (bits - 1) * 1024
+        invariant len(counts) == 16 && len(offs) == 16
+    {
         offs[bits] = acc
-        acc = acc + counts[bits]
+        var cb i64 = counts[bits]
+        if cb < 0 || cb > 1024 {
+            return Result[HuffTable, errors.Error].Err(errors.Invalid("invalid huffman counts"))
+        }
+        acc = acc + cb
         bits++
     }
     var syms []i64 = make([]i64, acc)
     i = 0
-    for i < n {
+    for i < n
+        invariant i >= 0 && i <= n
+        invariant len(offs) == 16 && len(syms) == acc
+    {
         var l i64 = lengths[i]
-        if l > 0 {
+        if l > 0 && l <= 15 {
             var pos i64 = offs[l]
+            if pos < 0 || pos >= acc {
+                return Result[HuffTable, errors.Error].Err(errors.Invalid("huffman symbol table overflow"))
+            }
             syms[pos] = i
             offs[l] = pos + 1
         }
@@ -142,20 +189,47 @@ func build_huff(lengths []i64) Result[HuffTable, errors.Error] {
     return Result[HuffTable, errors.Error].Ok(HuffTable{counts: counts, symbols: syms})
 }
 
-func decode_huff(mut br Ref[BitReader], ht HuffTable) Result[i64, errors.Error] {
+func decode_huff(mut br BitReader, ht HuffTable) Result[i64, errors.Error] {
     var code i64 = 0
     var first i64 = 0
     var index i64 = 0
     var bits i64 = 1
-    for bits <= 15 {
+    for bits <= 15
+        invariant bits >= 1 && bits <= 16
+        invariant code >= 0 && code <= 65536
+        invariant first >= 0 && first <= 65536
+        invariant index >= 0 && index <= 1048576
+        invariant br.bytePos >= 0 && br.bytePos <= len(br.data)
+        invariant br.bitCnt >= 0 && br.bitCnt <= 56
+    {
         bit := br.read_bits(1)?
-        code = (code << 1) | bit
+        if bit < 0 || bit > 1 {
+            return Result[i64, errors.Error].Err(errors.Invalid("invalid huffman bit"))
+        }
+        code = code * 2 + bit
         var cnt i64 = ht.counts[bits]
+        if cnt < 0 || cnt > 65536 {
+            return Result[i64, errors.Error].Err(errors.Invalid("invalid huffman count"))
+        }
         if code - cnt < first {
-            return Result[i64, errors.Error].Ok(ht.symbols[index + (code - first)])
+            var sym_idx i64 = index + (code - first)
+            if sym_idx < 0 || sym_idx >= len(ht.symbols) {
+                return Result[i64, errors.Error].Err(errors.Invalid("huffman symbol out of bounds"))
+            }
+            return Result[i64, errors.Error].Ok(ht.symbols[sym_idx])
+        }
+        if index > 1048576 - cnt {
+            return Result[i64, errors.Error].Err(errors.Invalid("huffman index overflow"))
         }
         index = index + cnt
-        first = (first + cnt) << 1
+        var next_first i64 = first + cnt
+        if next_first > 32768 {
+            return Result[i64, errors.Error].Err(errors.Invalid("invalid huffman code"))
+        }
+        first = next_first * 2
+        if code > 32768 {
+            return Result[i64, errors.Error].Err(errors.Invalid("invalid huffman code"))
+        }
         bits++
     }
     return Result[i64, errors.Error].Err(errors.Invalid("invalid huffman code"))
@@ -163,43 +237,73 @@ func decode_huff(mut br Ref[BitReader], ht HuffTable) Result[i64, errors.Error] 
 
 // --- RFC 1951 Length & Distance Tables ---
 
-func len_base(code i64) i64 {
+func len_base(code i64) i64
+    ensures result >= 3 && result <= 258
+{
     switch code {
-    case 0: return 3
-    case 1: return 4
-    case 2: return 5
-    case 3: return 6
-    case 4: return 7
-    case 5: return 8
-    case 6: return 9
-    case 7: return 10
-    case 8: return 11
-    case 9: return 13
-    case 10: return 15
-    case 11: return 17
-    case 12: return 19
-    case 13: return 23
-    case 14: return 27
-    case 15: return 31
-    case 16: return 35
-    case 17: return 43
-    case 18: return 51
-    case 19: return 59
-    case 20: return 67
-    case 21: return 83
-    case 22: return 99
-    case 23: return 115
-    case 24: return 131
-    case 25: return 163
-    case 26: return 195
-    case 27: return 227
-    default: return 258
+    case 0:
+        return 3
+    case 1:
+        return 4
+    case 2:
+        return 5
+    case 3:
+        return 6
+    case 4:
+        return 7
+    case 5:
+        return 8
+    case 6:
+        return 9
+    case 7:
+        return 10
+    case 8:
+        return 11
+    case 9:
+        return 13
+    case 10:
+        return 15
+    case 11:
+        return 17
+    case 12:
+        return 19
+    case 13:
+        return 23
+    case 14:
+        return 27
+    case 15:
+        return 31
+    case 16:
+        return 35
+    case 17:
+        return 43
+    case 18:
+        return 51
+    case 19:
+        return 59
+    case 20:
+        return 67
+    case 21:
+        return 83
+    case 22:
+        return 99
+    case 23:
+        return 115
+    case 24:
+        return 131
+    case 25:
+        return 163
+    case 26:
+        return 195
+    case 27:
+        return 227
+    default:
+        return 258
     }
 }
 
 func len_extra(code i64) i64
-    ensures result >= 0
-    ensures result <= 5
+    ensures result >= 0 && result <= 5
 {
     if code < 8 || code >= 28 {
         return 0
@@ -214,44 +318,75 @@ func len_extra(code i64) i64
     return e
 }
 
-func dist_base(code i64) i64 {
+func dist_base(code i64) i64
+    ensures result >= 1 && result <= 24577
+{
     switch code {
-    case 0: return 1
-    case 1: return 2
-    case 2: return 3
-    case 3: return 4
-    case 4: return 5
-    case 5: return 7
-    case 6: return 9
-    case 7: return 13
-    case 8: return 17
-    case 9: return 25
-    case 10: return 33
-    case 11: return 49
-    case 12: return 65
-    case 13: return 97
-    case 14: return 129
-    case 15: return 193
-    case 16: return 257
-    case 17: return 385
-    case 18: return 513
-    case 19: return 769
-    case 20: return 1025
-    case 21: return 1537
-    case 22: return 2049
-    case 23: return 3073
-    case 24: return 4097
-    case 25: return 6145
-    case 26: return 8193
-    case 27: return 12289
-    case 28: return 16385
-    default: return 24577
+    case 0:
+        return 1
+    case 1:
+        return 2
+    case 2:
+        return 3
+    case 3:
+        return 4
+    case 4:
+        return 5
+    case 5:
+        return 7
+    case 6:
+        return 9
+    case 7:
+        return 13
+    case 8:
+        return 17
+    case 9:
+        return 25
+    case 10:
+        return 33
+    case 11:
+        return 49
+    case 12:
+        return 65
+    case 13:
+        return 97
+    case 14:
+        return 129
+    case 15:
+        return 193
+    case 16:
+        return 257
+    case 17:
+        return 385
+    case 18:
+        return 513
+    case 19:
+        return 769
+    case 20:
+        return 1025
+    case 21:
+        return 1537
+    case 22:
+        return 2049
+    case 23:
+        return 3073
+    case 24:
+        return 4097
+    case 25:
+        return 6145
+    case 26:
+        return 8193
+    case 27:
+        return 12289
+    case 28:
+        return 16385
+    default:
+        return 24577
     }
 }
 
 func dist_extra(code i64) i64
-    ensures result >= 0
-    ensures result <= 13
+    ensures result >= 0 && result <= 13
 {
     if code < 4 {
         return 0
@@ -266,46 +401,75 @@ func dist_extra(code i64) i64
     return e
 }
 
-func cl_order(i i64) i64 {
+func cl_order(i i64) i64
+    ensures result >= 0 && result <= 18
+{
     switch i {
-    case 0: return 16
-    case 1: return 17
-    case 2: return 18
-    case 3: return 0
-    case 4: return 8
-    case 5: return 7
-    case 6: return 9
-    case 7: return 6
-    case 8: return 10
-    case 9: return 5
-    case 10: return 11
-    case 11: return 4
-    case 12: return 12
-    case 13: return 3
-    case 14: return 13
-    case 15: return 2
-    case 16: return 14
-    case 17: return 1
-    default: return 15
+    case 0:
+        return 16
+    case 1:
+        return 17
+    case 2:
+        return 18
+    case 3:
+        return 0
+    case 4:
+        return 8
+    case 5:
+        return 7
+    case 6:
+        return 9
+    case 7:
+        return 6
+    case 8:
+        return 10
+    case 9:
+        return 5
+    case 10:
+        return 11
+    case 11:
+        return 4
+    case 12:
+        return 12
+    case 13:
+        return 3
+    case 14:
+        return 13
+    case 15:
+        return 2
+    case 16:
+        return 14
+    case 17:
+        return 1
+    default:
+        return 15
     }
 }
 
 func build_fixed_lit_table() Result[HuffTable, errors.Error] {
     var lens []i64 = make([]i64, 288)
     var i i64 = 0
-    for i <= 143 {
+    for i <= 143
+        invariant i >= 0 && i <= 144 && len(lens) == 288
+    {
         lens[i] = 8
         i++
     }
-    for i <= 255 {
+    for i <= 255
+        invariant i >= 144 && i <= 256 && len(lens) == 288
+    {
         lens[i] = 9
         i++
     }
-    for i <= 279 {
+    for i <= 279
+        invariant i >= 256 && i <= 280 && len(lens) == 288
+    {
         lens[i] = 7
         i++
     }
-    for i <= 287 {
+    for i <= 287
+        invariant i >= 280 && i <= 288 && len(lens) == 288
+    {
         lens[i] = 8
         i++
     }
@@ -315,43 +479,57 @@ func build_fixed_lit_table() Result[HuffTable, errors.Error] {
 func build_fixed_dist_table() Result[HuffTable, errors.Error] {
     var lens []i64 = make([]i64, 32)
     var i i64 = 0
-    for i < 32 {
+    for i < 32
+        invariant i >= 0 && i <= 32 && len(lens) == 32
+    {
         lens[i] = 5
         i++
     }
     return build_huff(lens)
 }
 
-func decode_block_huff(mut br Ref[BitReader], litHt HuffTable, distHt HuffTable, mut out []u8) Result[Unit, errors.Error] {
-    for true {
+func decode_block_huff(mut br BitReader, litHt HuffTable, distHt HuffTable, mut out []u8) Result[Unit, errors.Error] {
+    for true
+        invariant br.bytePos >= 0 && br.bytePos <= len(br.data)
+        invariant br.bitCnt >= 0 && br.bitCnt <= 56
+    {
         sym := decode_huff(mut br, litHt)?
-        if sym < 256 {
+        if sym >= 0 && sym < 256 {
             push(mut out, u8(sym))
         } else if sym == 256 {
             return Result[Unit, errors.Error].Ok(Unit{})
-        } else if sym <= 285 {
+        } else if sym > 256 && sym <= 285 {
             var lcode i64 = sym - 257
             var length i64 = len_base(lcode)
             var lex i64 = len_extra(lcode)
             if lex > 0 {
                 eb := br.read_bits(lex)?
+                if eb < 0 || eb > 32 {
+                    return Result[Unit, errors.Error].Err(errors.Invalid("invalid length extra bits"))
+                }
                 length = length + eb
             }
             dsym := decode_huff(mut br, distHt)?
-            if dsym >= 30 {
+            if dsym < 0 || dsym >= 30 {
                 return Result[Unit, errors.Error].Err(errors.Invalid("invalid distance symbol"))
             }
             var dist i64 = dist_base(dsym)
             var dex i64 = dist_extra(dsym)
             if dex > 0 {
                 db := br.read_bits(dex)?
+                if db < 0 || db > 16384 {
+                    return Result[Unit, errors.Error].Err(errors.Invalid("invalid distance extra bits"))
+                }
                 dist = dist + db
             }
             if dist <= 0 || dist > len(out) {
                 return Result[Unit, errors.Error].Err(errors.Invalid("DEFLATE back-reference out of range"))
             }
             var k i64 = 0
-            for k < length {
+            for k < length
+                invariant k >= 0 && k <= length
+                invariant dist > 0 && dist <= len(out)
+            {
                 var idx i64 = len(out) - dist
                 let b u8 = out[idx]
                 push(mut out, b)
@@ -370,14 +548,23 @@ func FlateDecompress(src []u8) Result[[]u8, errors.Error] {
 }
 
 // next_byte_pos returns the index of the first input byte not used so far.
-func next_byte_pos(br Ref[BitReader]) i64 {
-    return br.bytePos - (br.bitCnt / 8)
+func next_byte_pos(br BitReader) i64
+    ensures result >= 0 && result <= len(br.data)
+{
+    var unread i64 = br.bitCnt / 8
+    if unread > br.bytePos {
+        return 0
+    }
+    return br.bytePos - unread
 }
 
-func Inflate(mut br Ref[BitReader]) Result[[]u8, errors.Error] {
+func Inflate(mut br BitReader) Result[[]u8, errors.Error] {
     var out []u8 = make([]u8, 0)
     var bfinal i64 = 0
-    for bfinal == 0 {
+    for bfinal == 0
+        invariant br.bytePos >= 0 && br.bytePos <= len(br.data)
+        invariant br.bitCnt >= 0 && br.bitCnt <= 56
+    {
         bfinal = br.read_bits(1)?
         bt := br.read_bits(2)?
         if !valid_btype(bt) {
@@ -391,28 +578,48 @@ func Inflate(mut br Ref[BitReader]) Result[[]u8, errors.Error] {
             var b2 u8 = u8(0)
             var b3 u8 = u8(0)
             match br.read_aligned_byte() {
-                Ok(v) => { b0 = v }
-                Err(_) => { return Result[[]u8, errors.Error].Err(errors.Invalid("truncated stored block header")) }
+                Ok(v) => {
+                    b0 = v
+                }
+                Err(_) => {
+                    return Result[[]u8, errors.Error].Err(errors.Invalid("truncated stored block header"))
+                }
             }
             match br.read_aligned_byte() {
-                Ok(v) => { b1 = v }
-                Err(_) => { return Result[[]u8, errors.Error].Err(errors.Invalid("truncated stored block header")) }
+                Ok(v) => {
+                    b1 = v
+                }
+                Err(_) => {
+                    return Result[[]u8, errors.Error].Err(errors.Invalid("truncated stored block header"))
+                }
             }
             match br.read_aligned_byte() {
-                Ok(v) => { b2 = v }
-                Err(_) => { return Result[[]u8, errors.Error].Err(errors.Invalid("truncated stored block header")) }
+                Ok(v) => {
+                    b2 = v
+                }
+                Err(_) => {
+                    return Result[[]u8, errors.Error].Err(errors.Invalid("truncated stored block header"))
+                }
             }
             match br.read_aligned_byte() {
-                Ok(v) => { b3 = v }
-                Err(_) => { return Result[[]u8, errors.Error].Err(errors.Invalid("truncated stored block header")) }
+                Ok(v) => {
+                    b3 = v
+                }
+                Err(_) => {
+                    return Result[[]u8, errors.Error].Err(errors.Invalid("truncated stored block header"))
+                }
             }
-            var slen i64 = i64(b0) | (i64(b1) << 8)
-            var nlen i64 = i64(b2) | (i64(b3) << 8)
+            var slen i64 = i64(b0) + i64(b1) * 256
+            var nlen i64 = i64(b2) + i64(b3) * 256
             if (slen ^ nlen) != 0xFFFF {
                 return Result[[]u8, errors.Error].Err(errors.Invalid("stored block LEN/NLEN mismatch"))
             }
             var i i64 = 0
-            for i < slen {
+            for i < slen
+                invariant i >= 0 && i <= slen
+                invariant br.bytePos >= 0 && br.bytePos <= len(br.data)
+                invariant br.bitCnt >= 0 && br.bitCnt <= 56
+            {
                 b := br.read_aligned_byte()?
                 push(mut out, b)
                 i++
@@ -428,16 +635,31 @@ func Inflate(mut br Ref[BitReader]) Result[[]u8, errors.Error] {
             var hdist_raw i64 = 0
             var hclen_raw i64 = 0
             match br.read_bits(5) {
-                Ok(v) => { hlit_raw = v }
-                Err(_) => { return Result[[]u8, errors.Error].Err(errors.Invalid("truncated dynamic huffman header")) }
+                Ok(v) => {
+                    hlit_raw = v
+                }
+                Err(_) => {
+                    return Result[[]u8, errors.Error].Err(errors.Invalid("truncated dynamic huffman header"))
+                }
             }
             match br.read_bits(5) {
-                Ok(v) => { hdist_raw = v }
-                Err(_) => { return Result[[]u8, errors.Error].Err(errors.Invalid("truncated dynamic huffman header")) }
+                Ok(v) => {
+                    hdist_raw = v
+                }
+                Err(_) => {
+                    return Result[[]u8, errors.Error].Err(errors.Invalid("truncated dynamic huffman header"))
+                }
             }
             match br.read_bits(4) {
-                Ok(v) => { hclen_raw = v }
-                Err(_) => { return Result[[]u8, errors.Error].Err(errors.Invalid("truncated dynamic huffman header")) }
+                Ok(v) => {
+                    hclen_raw = v
+                }
+                Err(_) => {
+                    return Result[[]u8, errors.Error].Err(errors.Invalid("truncated dynamic huffman header"))
+                }
+            }
+            if hlit_raw < 0 || hlit_raw > 31 || hdist_raw < 0 || hdist_raw > 31 || hclen_raw < 0 || hclen_raw > 15 {
+                return Result[[]u8, errors.Error].Err(errors.Invalid("dynamic huffman counts out of range"))
             }
             var hlit i64 = hlit_raw + 257
             var hdist i64 = hdist_raw + 1
@@ -447,7 +669,11 @@ func Inflate(mut br Ref[BitReader]) Result[[]u8, errors.Error] {
             }
             var cl_lens []i64 = make([]i64, 19)
             var i i64 = 0
-            for i < hclen {
+            for i < hclen
+                invariant i >= 0 && i <= hclen && len(cl_lens) == 19
+                invariant br.bytePos >= 0 && br.bytePos <= len(br.data)
+                invariant br.bitCnt >= 0 && br.bitCnt <= 56
+            {
                 v := br.read_bits(3)?
                 cl_lens[cl_order(i)] = v
                 i++
@@ -456,9 +682,13 @@ func Inflate(mut br Ref[BitReader]) Result[[]u8, errors.Error] {
             var total i64 = hlit + hdist
             var all_lens []i64 = make([]i64, total)
             var pos i64 = 0
-            for pos < total {
+            for pos < total
+                invariant pos >= 0 && pos <= total && len(all_lens) == total
+                invariant br.bytePos >= 0 && br.bytePos <= len(br.data)
+                invariant br.bitCnt >= 0 && br.bitCnt <= 56
+            {
                 sym := decode_huff(mut br, clHt)?
-                if sym < 16 {
+                if sym >= 0 && sym < 16 {
                     all_lens[pos] = sym
                     pos++
                 } else if sym == 16 {
@@ -466,10 +696,16 @@ func Inflate(mut br Ref[BitReader]) Result[[]u8, errors.Error] {
                         return Result[[]u8, errors.Error].Err(errors.Invalid("code 16 with no previous length"))
                     }
                     rep := br.read_bits(2)?
+                    if rep < 0 || rep > 3 {
+                        return Result[[]u8, errors.Error].Err(errors.Invalid("invalid repeat count"))
+                    }
                     var cnt i64 = rep + 3
                     var prev i64 = all_lens[pos - 1]
                     var k i64 = 0
-                    for k < cnt {
+                    for k < cnt
+                        invariant k >= 0 && k <= cnt
+                        invariant pos >= 0 && pos <= total && len(all_lens) == total
+                    {
                         if pos >= total {
                             return Result[[]u8, errors.Error].Err(errors.Invalid("repeat overflow in code lengths"))
                         }
@@ -479,9 +715,15 @@ func Inflate(mut br Ref[BitReader]) Result[[]u8, errors.Error] {
                     }
                 } else if sym == 17 {
                     rep := br.read_bits(3)?
+                    if rep < 0 || rep > 7 {
+                        return Result[[]u8, errors.Error].Err(errors.Invalid("invalid repeat count"))
+                    }
                     var cnt i64 = rep + 3
                     var k i64 = 0
-                    for k < cnt {
+                    for k < cnt
+                        invariant k >= 0 && k <= cnt
+                        invariant pos >= 0 && pos <= total && len(all_lens) == total
+                    {
                         if pos >= total {
                             return Result[[]u8, errors.Error].Err(errors.Invalid("repeat overflow in code lengths"))
                         }
@@ -491,9 +733,15 @@ func Inflate(mut br Ref[BitReader]) Result[[]u8, errors.Error] {
                     }
                 } else if sym == 18 {
                     rep := br.read_bits(7)?
+                    if rep < 0 || rep > 127 {
+                        return Result[[]u8, errors.Error].Err(errors.Invalid("invalid repeat count"))
+                    }
                     var cnt i64 = rep + 11
                     var k i64 = 0
-                    for k < cnt {
+                    for k < cnt
+                        invariant k >= 0 && k <= cnt
+                        invariant pos >= 0 && pos <= total && len(all_lens) == total
+                    {
                         if pos >= total {
                             return Result[[]u8, errors.Error].Err(errors.Invalid("repeat overflow in code lengths"))
                         }
@@ -507,13 +755,17 @@ func Inflate(mut br Ref[BitReader]) Result[[]u8, errors.Error] {
             }
             var lit_lens []i64 = make([]i64, hlit)
             i = 0
-            for i < hlit {
+            for i < hlit
+                invariant i >= 0 && i <= hlit && len(lit_lens) == hlit && len(all_lens) == total
+            {
                 lit_lens[i] = all_lens[i]
                 i++
             }
             var dist_lens []i64 = make([]i64, hdist)
             i = 0
-            for i < hdist {
+            for i < hdist
+                invariant i >= 0 && i <= hdist && len(dist_lens) == hdist && len(all_lens) == total
+            {
                 dist_lens[i] = all_lens[hlit + i]
                 i++
             }
@@ -528,21 +780,34 @@ func Inflate(mut br Ref[BitReader]) Result[[]u8, errors.Error] {
 // --- Bit Writer & LZ77 + Fixed Huffman DEFLATE Compressor ---
 
 type BitWriter struct {
-    out    []u8
+    out []u8
     bitBuf u64
     bitCnt i64
+} invariant (bw) bw.bitCnt >= 0 && bw.bitCnt <= 32
+
+func new_bit_writer() BitWriter {
+    return BitWriter{out: make([]u8, 0), bitBuf: u64(0), bitCnt: 0}
 }
 
-func new_bit_writer() Ref[BitWriter] {
-    return new(BitWriter{out: make([]u8, 0), bitBuf: u64(0), bitCnt: 0})
-}
-
-func (bw mut BitWriter) write_bits(val i64, n i64) {
+func (bw mut BitWriter) write_bits(val i64, n i64)
+    requires n >= 0 && n <= 16
+{
     if n > 0 {
+        if bw.bitCnt > 16 {
+            for bw.bitCnt >= 8
+                invariant bw.bitCnt >= 0 && bw.bitCnt <= 32
+            {
+                push(mut bw.out, u8(bw.bitBuf & u64(0xFF)))
+                bw.bitBuf = bw.bitBuf >> u64(8)
+                bw.bitCnt = bw.bitCnt - 8
+            }
+        }
         var mask u64 = (u64(1) << u64(n)) - u64(1)
         bw.bitBuf = bw.bitBuf | ((u64(val) & mask) << u64(bw.bitCnt))
         bw.bitCnt = bw.bitCnt + n
-        for bw.bitCnt >= 8 {
+        for bw.bitCnt >= 8
+            invariant bw.bitCnt >= 0 && bw.bitCnt <= 32
+        {
             push(mut bw.out, u8(bw.bitBuf & u64(0xFF)))
             bw.bitBuf = bw.bitBuf >> u64(8)
             bw.bitCnt = bw.bitCnt - 8
@@ -558,7 +823,9 @@ func (bw mut BitWriter) flush() {
     }
 }
 
-func write_fixed_sym(mut bw Ref[BitWriter], sym i64) {
+func write_fixed_sym(mut bw BitWriter, sym i64)
+    requires sym >= 0 && sym <= 287
+{
     if sym <= 143 {
         bw.write_bits(reverse_bits(48 + sym, 8), 8)
     } else if sym <= 255 {
@@ -570,35 +837,85 @@ func write_fixed_sym(mut bw Ref[BitWriter], sym i64) {
     }
 }
 
-func encode_len_code(length i64) (i64, i64, i64) {
-    if length == 258 {
-        return 285, 0, 0
-    }
-    var c i64 = 0
-    for c < 28 {
-        var b i64 = len_base(c)
-        var ex i64 = len_extra(c)
-        var span i64 = 1 << ex
-        if length >= b && length < b + span {
-            return 257 + c, ex, length - b
+func pow2_bounded(e i64) i64
+    requires e >= 0 && e <= 16
+    ensures result >= 1 && result <= 65536
+{
+    var p i64 = 1
+    var i i64 = 0
+    for i < e
+        invariant i >= 0 && i <= e
+        invariant p >= 1 && p <= 65536
+    {
+        if p <= 32768 {
+            p = p * 2
         }
-        c++
+        i++
     }
-    return 285, 0, 0
+    return p
 }
 
-func encode_dist_code(dist i64) (i64, i64, i64) {
+type codeEnc struct {
+    sym i64
+    extra i64
+    val i64
+}
+
+func encode_len_code(length i64) codeEnc
+    requires length >= 3 && length <= 258
+    ensures result.sym >= 257 && result.sym <= 285
+    ensures result.extra >= 0 && result.extra <= 5
+{
+    if length == 258 {
+        return codeEnc{sym: 285, extra: 0, val: 0}
+    }
     var c i64 = 0
-    for c < 30 {
-        var b i64 = dist_base(c)
-        var ex i64 = dist_extra(c)
-        var span i64 = 1 << ex
-        if dist >= b && dist < b + span {
-            return c, ex, dist - b
+    for c < 28
+        invariant c >= 0 && c <= 28
+    {
+        var b i64 = len_base(c)
+        var ex i64 = len_extra(c)
+        var span i64 = pow2_bounded(ex)
+        if length >= b && length < b + span {
+            return codeEnc{sym: 257 + c, extra: ex, val: length - b}
         }
         c++
     }
-    return 29, 13, dist - 24577
+    return codeEnc{sym: 285, extra: 0, val: 0}
+}
+
+func encode_dist_code(dist i64) codeEnc
+    requires dist >= 1 && dist <= 32768
+    ensures result.sym >= 0 && result.sym <= 29
+    ensures result.extra >= 0 && result.extra <= 13
+{
+    var c i64 = 0
+    for c < 30
+        invariant c >= 0 && c <= 30
+    {
+        var b i64 = dist_base(c)
+        var ex i64 = dist_extra(c)
+        var span i64 = pow2_bounded(ex)
+        if dist >= b && dist < b + span {
+            return codeEnc{sym: c, extra: ex, val: dist - b}
+        }
+        c++
+    }
+    return codeEnc{sym: 29, extra: 13, val: dist - 24577}
+}
+
+func lz77_match_len(src []u8, cand i64, pos i64, max_m i64) i64
+    requires cand >= 0 && cand < pos && pos + max_m <= len(src)
+    requires max_m >= 3 && max_m <= 258
+    ensures result >= 3 && result <= max_m && result <= 258 && result <= len(src) - pos
+{
+    var mlen i64 = 3
+    for mlen < max_m && src[cand + mlen] == src[pos + mlen]
+        invariant mlen >= 3 && mlen <= max_m
+    {
+        mlen++
+    }
+    return mlen
 }
 
 func FlateCompress(src []u8) []u8 {
@@ -609,32 +926,42 @@ func FlateCompress(src []u8) []u8 {
 
     var n i64 = len(src)
     var pos i64 = 0
-    for pos < n {
+    for pos < n
+        invariant pos >= 0 && pos <= n
+        invariant bw.bitCnt >= 0 && bw.bitCnt <= 32
+    {
         // Greedy LZ77 match search within recent window (up to 4096 bytes back)
         var best_len i64 = 0
         var best_dist i64 = 0
-        if pos + 3 <= n {
+        if pos <= n - 3 {
             var win_start i64 = pos - 4096
             if win_start < 0 {
                 win_start = 0
             }
             var cand i64 = pos - 1
             var steps i64 = 0
-            for cand >= win_start && steps < 128 {
+            for cand >= win_start && steps < 128
+                invariant pos <= n - 3
+                invariant cand >= win_start - 1 && cand < pos
+                invariant win_start >= 0 && win_start <= pos
+                invariant pos - win_start <= 4096
+                invariant steps >= 0 && steps <= 128
+                invariant best_len >= 0 && best_len <= 258
+                invariant best_dist >= 0 && best_dist <= 4096
+            {
                 if src[cand] == src[pos] && src[cand + 1] == src[pos + 1] && src[cand + 2] == src[pos + 2] {
-                    var mlen i64 = 3
                     var max_m i64 = n - pos
                     if max_m > 258 {
                         max_m = 258
                     }
-                    for mlen < max_m && src[cand + mlen] == src[pos + mlen] {
-                        mlen++
-                    }
-                    if mlen > best_len {
-                        best_len = mlen
-                        best_dist = pos - cand
-                        if best_len == 258 {
-                            break
+                    if max_m >= 3 {
+                        var mlen i64 = lz77_match_len(src, cand, pos, max_m)
+                        if mlen > best_len {
+                            best_len = mlen
+                            best_dist = pos - cand
+                            if best_len == 258 {
+                                break
+                            }
                         }
                     }
                 }
@@ -642,16 +969,16 @@ func FlateCompress(src []u8) []u8 {
                 steps++
             }
         }
-        if best_len >= 3 {
-            lsym, lex, lval := encode_len_code(best_len)
-            write_fixed_sym(mut bw, lsym)
-            if lex > 0 {
-                bw.write_bits(lval, lex)
+        if best_len >= 3 && best_len <= 258 && best_len <= n - pos && best_dist >= 1 && best_dist <= 32768 {
+            le := encode_len_code(best_len)
+            write_fixed_sym(mut bw, le.sym)
+            if le.extra > 0 {
+                bw.write_bits(le.val, le.extra)
             }
-            dsym, dex, dval := encode_dist_code(best_dist)
-            bw.write_bits(reverse_bits(dsym, 5), 5)
-            if dex > 0 {
-                bw.write_bits(dval, dex)
+            de := encode_dist_code(best_dist)
+            bw.write_bits(reverse_bits(de.sym, 5), 5)
+            if de.extra > 0 {
+                bw.write_bits(de.val, de.extra)
             }
             pos = pos + best_len
         } else {
@@ -674,7 +1001,9 @@ func ZlibCompress(src []u8) []u8 {
     push(mut out, u8(0x9C))
     body := FlateCompress(src)
     var i i64 = 0
-    for i < len(body) {
+    for i < len(body)
+        invariant i >= 0 && i <= len(body)
+    {
         push(mut out, body[i])
         i++
     }
@@ -702,8 +1031,7 @@ func ZlibDecompress(src []u8) Result[[]u8, errors.Error] {
     if (flg & 32) != 0 {
         return Result[[]u8, errors.Error].Err(errors.Invalid("preset zlib dictionary not supported"))
     }
-    var br = new_bit_reader(src)
-    br.bytePos = 2
+    var br = new_bit_reader_at(src, 2)
     out := Inflate(mut br)?
     if next_byte_pos(br) != n - 4 {
         return Result[[]u8, errors.Error].Err(errors.Invalid("zlib checksum missing or followed by other bytes"))
@@ -734,7 +1062,9 @@ func GzipCompress(src []u8) []u8 {
 
     body := FlateCompress(src)
     var i i64 = 0
-    for i < len(body) {
+    for i < len(body)
+        invariant i >= 0 && i <= len(body)
+    {
         push(mut out, body[i])
         i++
     }
@@ -753,12 +1083,17 @@ func GzipCompress(src []u8) []u8 {
 }
 
 // le32_at reads four bytes, lowest first.
-func le32_at(src []u8, at i64) u64 {
+func le32_at(src []u8, at i64) u64
+    requires at >= 0 && at <= len(src) - 4
+{
     return u64(src[at]) | (u64(src[at + 1]) << u64(8)) | (u64(src[at + 2]) << u64(16)) | (u64(src[at + 3]) << u64(24))
 }
 
 // gzip_header_end returns the index after the header that starts at `start`, or -1.
-func gzip_header_end(src []u8, start i64) i64 {
+func gzip_header_end(src []u8, start i64) i64
+    requires start >= 0 && start <= len(src)
+    ensures result == -1 || (result >= start && result <= len(src) - 8)
+{
     var n i64 = len(src)
     if n - start < 18 {
         return -1
@@ -769,18 +1104,42 @@ func gzip_header_end(src []u8, start i64) i64 {
     var flg i64 = i64(src[start + 3])
     var pos i64 = start + 10
     if (flg & 4) != 0 {
-        pos = pos + 2 + (i64(src[pos]) | (i64(src[pos + 1]) << 8))
+        if pos > n - 2 {
+            return -1
+        }
+        var xlen i64 = i64(src[pos]) + i64(src[pos + 1]) * 256
+        if xlen > n - pos - 2 {
+            return -1
+        }
+        pos = pos + 2 + xlen
     }
     // File name, then comment: each ends with a zero byte.
-    var texts i64 = ((flg >> 3) & 1) + ((flg >> 4) & 1)
-    for texts > 0 {
-        for pos < n && src[pos] != u8(0) {
+    var texts i64 = 0
+    if (flg & 8) != 0 {
+        texts = texts + 1
+    }
+    if (flg & 16) != 0 {
+        texts = texts + 1
+    }
+    for texts > 0
+        invariant texts >= 0 && texts <= 2
+        invariant pos >= start && pos <= n
+    {
+        for pos < n && src[pos] != u8(0)
+            invariant pos >= start && pos <= n
+        {
             pos++
+        }
+        if pos >= n {
+            return -1
         }
         pos++
         texts = texts - 1
     }
     if (flg & 2) != 0 {
+        if pos > n - 2 {
+            return -1
+        }
         pos = pos + 2
     }
     if pos > n - 8 {
@@ -795,16 +1154,18 @@ func GzipDecompress(src []u8) Result[[]u8, errors.Error] {
     var all []u8 = make([]u8, 0)
     var start i64 = 0
     var members i64 = 0
-    for start < n || members == 0 {
+    for start < n || members == 0
+        invariant start >= 0 && start <= n
+        invariant members >= 0
+    {
         body := gzip_header_end(src, start)
         if body < 0 {
             return Result[[]u8, errors.Error].Err(errors.Invalid("invalid or cut-off gzip header"))
         }
-        var br = new_bit_reader(src)
-        br.bytePos = body
+        var br = new_bit_reader_at(src, body)
         out := Inflate(mut br)?
         tail := next_byte_pos(br)
-        if n - tail < 8 {
+        if tail > n - 8 {
             return Result[[]u8, errors.Error].Err(errors.Invalid("gzip checksum is cut off"))
         }
         if le32_at(src, tail) != u64(hash.Crc32Ieee(out)) {
@@ -817,12 +1178,16 @@ func GzipDecompress(src []u8) Result[[]u8, errors.Error] {
             all = out
         } else {
             var k i64 = 0
-            for k < len(out) {
+            for k < len(out)
+                invariant k >= 0 && k <= len(out)
+            {
                 push(mut all, out[k])
                 k++
             }
         }
-        members++
+        if members < 1000000000 {
+            members++
+        }
         start = tail + 8
     }
     return Result[[]u8, errors.Error].Ok(all)
