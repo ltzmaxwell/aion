@@ -151,4 +151,10 @@ func test_malformed_gzip_headers_and_flate_roundtrip() {
         Ok(out) => { assert(len(out) == 1 && out[0] == u8(42), "single-byte flate roundtrip") }
         Err(_) => { assert(false, "single-byte flate roundtrip") }
     }
+    // Multi-block DEFLATE: empty non-final stored block (bfinal=0,btype=0,len=0) + final stored block "hi"
+    var multi_stored []u8 = []u8{0x00, 0x00, 0x00, 0xff, 0xff, 0x01, 0x02, 0x00, 0xfd, 0xff, 0x68, 0x69}
+    match FlateDecompress(multi_stored) {
+        Ok(out) => { assert(len(out) == 2 && out[0] == u8(0x68) && out[1] == u8(0x69), "multi-block stored deflate") }
+        Err(_) => { assert(false, "multi-block stored deflate failed") }
+    }
 }
