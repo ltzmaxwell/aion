@@ -178,6 +178,10 @@ The same holds for an index: in `xs[i] += f()`, Aion reads `i` before the call, 
 | `pem.DecodeBlock` marker position & text after `-----END X-----` | requires `-----BEGIN`/`-----END` at start of a line and rejects non-whitespace trailing text on END line | matches markers mid-line and preserves trailing text after END marker in `DecodedBlock.Rest` |
 | `pem.EncodeBlock` header key with `:` | `pem.Encode` returns an error | returns `str` without error (check header names before calling) |
 
+### `std/html.UnescapeString` on >32-bit numeric character references
+
+`html.UnescapeString("&#4294967361;")` (`2^32 + 65`): Go wraps the 32-bit `rune` accumulator and returns `"A"`; Aion saturates above `0x10FFFF` and returns `U+FFFD` (matching WHATWG HTML5).
+
 ## Same spelling, but the program stops
 
 The message says why. A stop ends the whole program: no `defer` runs, and there is no `recover` (SPEC §4.4).

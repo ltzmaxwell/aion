@@ -31,6 +31,10 @@ Third-Party Notices and Attributions
    the Unicode Character Database, Copyright Unicode, Inc., Unicode License
    (https://www.unicode.org/license.txt).
 
+   The HTML5 named-entity table in `src/stdlib/html/entities.ao` and the
+   ported tests in `src/stdlib/{cmp,utf16,html}/*_test.ao` are derived from
+   Go 1.26.5, Copyright The Go Authors, BSD 3-Clause (`src/stdlib/GO_TESTS_LICENSE`).
+
 2. TweetNaCl (Public Domain)
    The embedded Ed25519 / SHA-512 C runtime primitives in
    `src/runtime_crypto.go` are adapted from TweetNaCl (Daniel J. Bernstein,

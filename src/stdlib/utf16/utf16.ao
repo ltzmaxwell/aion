@@ -1,0 +1,97 @@
+package utf16
+
+// Certified zero-GC `std/utf16`: UTF-16 encoding and decoding matching Go's `unicode/utf16`.
+// `AppendRune` takes `mut dst []u16` (O(1) amortized, matching `std/utf8.AppendRune`).
+
+const (
+    replacement_char = 0xFFFD
+    max_rune = 0x10FFFF
+    surr1 = 0xD800
+    surr2 = 0xDC00
+    surr3 = 0xE000
+    surr_self = 0x10000
+)
+
+func IsSurrogate(r i64) bool {
+    return surr1 <= r && r < surr3
+}
+
+func DecodeRune(r1 i64, r2 i64) i64
+    ensures result >= 0xFFFD && result <= 0x10FFFF
+{
+    if surr1 <= r1 && r1 < surr2 && surr2 <= r2 && r2 < surr3 {
+        return ((r1 - surr1) * 1024) + (r2 - surr2) + surr_self
+    }
+    return replacement_char
+}
+
+func EncodeRune(r i64) (i64, i64) {
+    if r < surr_self || r > max_rune {
+        return replacement_char, replacement_char
+    }
+    v := r - surr_self
+    return surr1 + (v / 1024), surr2 + (v % 1024)
+}
+
+func RuneLen(r i64) i64
+    ensures result == -1 || result == 1 || result == 2
+{
+    if (0 <= r && r < surr1) || (surr3 <= r && r < surr_self) {
+        return 1
+    }
+    if surr_self <= r && r <= max_rune {
+        return 2
+    }
+    return -1
+}
+
+func Encode(s []i64) []u16 {
+    var out []u16 = make([]u16, 0)
+    var i i64 = 0
+    for i < len(s)
+        invariant i >= 0
+    {
+        _ = AppendRune(mut out, s[i])
+        i++
+    }
+    return out
+}
+
+// AppendRune appends the UTF-16 encoding of r in place and returns the number of u16 words written.
+func AppendRune(mut dst []u16, r i64) i64
+    ensures result == 1 || result == 2
+{
+    n := RuneLen(r)
+    if n == 1 {
+        push(mut dst, u16(r))
+        return 1
+    }
+    if n == 2 {
+        r1, r2 := EncodeRune(r)
+        push(mut dst, u16(r1))
+        push(mut dst, u16(r2))
+        return 2
+    }
+    push(mut dst, u16(replacement_char))
+    return 1
+}
+
+func Decode(s []u16) []i64 {
+    var out []i64 = make([]i64, 0)
+    var i i64 = 0
+    for i < len(s)
+        invariant i >= 0
+    {
+        r := i64(s[i])
+        if r < surr1 || surr3 <= r {
+            push(mut out, r)
+        } else if surr1 <= r && r < surr2 && i + 1 < len(s) && surr2 <= i64(s[i + 1]) && i64(s[i + 1]) < surr3 {
+            push(mut out, DecodeRune(r, i64(s[i + 1])))
+            i++
+        } else {
+            push(mut out, replacement_char)
+        }
+        i++
+    }
+    return out
+}
