@@ -29,9 +29,7 @@ type (
 const ModeMut = ast.ModeMut
 
 func formatTypeRef(t TypeRef) string { return ast.FormatTypeRef(t) }
-func formatExprShort(e Expr) string  { return ast.FormatExprShort(e) }
 func claimOf(e Expr) string          { return names.SourceNames(ast.FormatExprShort(e)) }
-func isVoid(t TypeRef) bool          { return ast.IsVoid(t) }
 
 type docPackage struct {
 	Name       string

@@ -10,8 +10,6 @@ import (
 	"strings"
 )
 
-// ViperSourceLoc records an exact 1:1 link between a generated Viper IVL line
-// and its originating `.ao` file, line, column, obligation category, and AST node.
 // ViperSourceMap links every generated `.vpr` line (and Viper identifier) back
 // to exact Aion `.ao` source locations and original variable names.
 type ViperSourceMap struct {
@@ -42,7 +40,6 @@ type ViperSkippedFn struct {
 	Col    int    `json:"col,omitempty"`
 }
 
-// ViperMappedDiag represents a Silicon/Carbon diagnostic remapped directly to `.ao`.
 type rawViperLocEntry struct {
 	section string // "pre", "decl", "fn"
 	rawLine int    // 1-based line inside section

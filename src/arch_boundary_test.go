@@ -11,9 +11,11 @@ import (
 	"testing"
 )
 
-// TestArchitecturePackageBoundaries enforces the strict acyclic internal package DAG
-// across src/internal/*, src/proofcheck, and src/go2ao so extracted compiler layers
-// never regress into circular or upward dependencies.
+// TestArchitecturePackageBoundaries enforces the strict acyclic package DAG across
+// every non-root Go package under src/ (internal/*, proofcheck, go2ao, etc.).
+// Non-test `.go` files are checked so production dependency layers stay acyclic and
+// stdlib-only outside explicitly allowed in-module edges (`_test.go` files are skipped
+// so white-box/integration tests remain free to inspect sibling layers).
 func TestArchitecturePackageBoundaries(t *testing.T) {
 	// Allowed in-module (aionc/...) imports per package. Anything not listed here is forbidden.
 	allowed := map[string]map[string]bool{
@@ -41,32 +43,74 @@ func TestArchitecturePackageBoundaries(t *testing.T) {
 		"aionc/go2ao":      {},
 	}
 
-	// Discover every Go package under internal/, proofcheck/, and go2ao/ so new
-	// packages must be explicitly registered in the DAG above.
-	discovered := map[string][]string{}
-	roots := []string{"internal", "proofcheck", "go2ao"}
-	for _, root := range roots {
-		err := filepath.WalkDir(root, func(p string, d os.DirEntry, werr error) error {
-			if werr != nil {
-				return werr
-			}
-			if d.IsDir() {
-				if strings.HasPrefix(d.Name(), ".") {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
-				return nil
-			}
-			pkgDir := filepath.ToSlash(filepath.Dir(p))
-			pkgPath := "aionc/" + pkgDir
-			discovered[pkgPath] = append(discovered[pkgPath], p)
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("walk %s: %v", root, err)
+	// Verify the allowed policy DAG itself is strictly acyclic (DFS 3-color cycle check).
+	const (
+		unvisited = 0
+		visiting  = 1
+		visited   = 2
+	)
+	color := map[string]int{}
+	var checkAllowedAcyclic func(u string, stack []string)
+	checkAllowedAcyclic = func(u string, stack []string) {
+		color[u] = visiting
+		var next []string
+		for v := range allowed[u] {
+			next = append(next, v)
 		}
+		sort.Strings(next)
+		for _, v := range next {
+			if _, ok := allowed[v]; !ok {
+				t.Errorf("allowed DAG for %s references unregistered package %s", u, v)
+				continue
+			}
+			if color[v] == visiting {
+				t.Errorf("allowed DAG cycle detected: %v -> %s", stack, v)
+				continue
+			}
+			if color[v] == unvisited {
+				checkAllowedAcyclic(v, append(stack, v))
+			}
+		}
+		color[u] = visited
+	}
+	var regPkgs []string
+	for pkg := range allowed {
+		regPkgs = append(regPkgs, pkg)
+	}
+	sort.Strings(regPkgs)
+	for _, pkg := range regPkgs {
+		if color[pkg] == unvisited {
+			checkAllowedAcyclic(pkg, []string{pkg})
+		}
+	}
+
+	// Walk all of src/ except the root main package, skipping dotdirs, stdlib, and testdata,
+	// so any newly added Go sub-package must be explicitly registered in `allowed`.
+	discovered := map[string][]string{}
+	err := filepath.WalkDir(".", func(p string, d os.DirEntry, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if p != "." && (strings.HasPrefix(name, ".") || name == "testdata" || name == "stdlib") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+			return nil
+		}
+		pkgDir := filepath.ToSlash(filepath.Dir(p))
+		if pkgDir == "." {
+			return nil // root package main
+		}
+		pkgPath := "aionc/" + pkgDir
+		discovered[pkgPath] = append(discovered[pkgPath], p)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk src: %v", err)
 	}
 
 	for pkg := range allowed {
@@ -75,15 +119,13 @@ func TestArchitecturePackageBoundaries(t *testing.T) {
 		}
 	}
 
-	edges := map[string][]string{}
 	fset := token.NewFileSet()
 	for pkg, files := range discovered {
 		allowSet, registered := allowed[pkg]
 		if !registered {
-			t.Errorf("unregistered internal/sub-package %s (add it to TestArchitecturePackageBoundaries DAG)", pkg)
+			t.Errorf("unregistered Go sub-package %s (add it to TestArchitecturePackageBoundaries DAG)", pkg)
 			continue
 		}
-		seenEdge := map[string]bool{}
 		for _, fp := range files {
 			f, err := parser.ParseFile(fset, fp, nil, parser.ImportsOnly)
 			if err != nil {
@@ -98,45 +140,17 @@ func TestArchitecturePackageBoundaries(t *testing.T) {
 					if !allowSet[impPath] {
 						t.Errorf("layering violation: %s (%s) imports forbidden package %s", pkg, fp, impPath)
 					}
-					if !seenEdge[impPath] {
-						seenEdge[impPath] = true
-						edges[pkg] = append(edges[pkg], impPath)
-					}
+					continue
+				}
+				// Reject third-party / non-stdlib imports (first path element contains a dot).
+				firstSeg := impPath
+				if slash := strings.IndexByte(firstSeg, '/'); slash >= 0 {
+					firstSeg = firstSeg[:slash]
+				}
+				if strings.Contains(firstSeg, ".") {
+					t.Errorf("non-stdlib import violation: %s (%s) imports external package %s", pkg, fp, impPath)
 				}
 			}
-		}
-		sort.Strings(edges[pkg])
-	}
-
-	// Verify the allowed graph itself is strictly acyclic (DFS 3-color cycle check).
-	const (
-		unvisited = 0
-		visiting  = 1
-		visited   = 2
-	)
-	color := map[string]int{}
-	var dfs func(u string, stack []string)
-	dfs = func(u string, stack []string) {
-		color[u] = visiting
-		for _, v := range edges[u] {
-			if color[v] == visiting {
-				t.Errorf("package dependency cycle detected: %v -> %s", stack, v)
-				continue
-			}
-			if color[v] == unvisited {
-				dfs(v, append(stack, v))
-			}
-		}
-		color[u] = visited
-	}
-	var pkgs []string
-	for pkg := range discovered {
-		pkgs = append(pkgs, pkg)
-	}
-	sort.Strings(pkgs)
-	for _, pkg := range pkgs {
-		if color[pkg] == unvisited {
-			dfs(pkg, []string{pkg})
 		}
 	}
 }

@@ -1,10 +1,38 @@
 package cert
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestCertHashAndSignPayloadGolden(t *testing.T) {
+	c := BuildFull("sha256:0000", "demo", []Dep{{Package: "std/math", CertHash: "sha256:1111"}}, []Obligation{
+		{Fn: "add", Kind: "ensures", Line: 3, Col: 5, Claim: "result == a + b", Formula: "result == a + b", Status: "proven", Solver: "builtin"},
+	}, &TrustSummary{
+		ProvenFns:         []string{"add"},
+		RuntimeCheckedFns: []string{},
+		UnsafeFns:         []string{},
+	}, &ProverInfo{
+		Builtin:            "aion-lia",
+		Z3Path:             "/host/specific/z3",
+		ObligationsBuiltin: 1,
+	})
+	const wantCanon = `{"prover":"aion-lia-smt-v2","package":"demo","file_hash":"sha256:0000","deps":[{"package":"std/math","cert_hash":"sha256:1111"}],"status":"proven","fully_proven":true,"obligations":[{"fn":"add","kind":"ensures","line":3,"col":5,"claim":"result == a + b","formula":"result == a + b","status":"proven","solver":"builtin"}],"trust_summary":{"proven_fns":["add"],"runtime_checked_fns":[],"unsafe_fns":[]},"prover_info":{"builtin":"aion-lia","z3_available":false,"obligations_builtin":1,"obligations_z3":0,"obligations_unknown":0},"cert_hash":""}`
+	sum := sha256.Sum256([]byte(wantCanon))
+	wantHash := "sha256:" + hex.EncodeToString(sum[:])
+	if c.CertHash != wantHash {
+		t.Fatalf("CertHash = %s, want %s (wire format or field order drifted)", c.CertHash, wantHash)
+	}
+	c.SignerPubKey = strings.Repeat("a", 64)
+	wantPayload := "aion-cert-sig-v2\n" +
+		`{"prover":"aion-lia-smt-v2","package":"demo","file_hash":"sha256:0000","deps":[{"package":"std/math","cert_hash":"sha256:1111"}],"status":"proven","fully_proven":true,"obligations":[{"fn":"add","kind":"ensures","line":3,"col":5,"claim":"result == a + b","formula":"result == a + b","status":"proven","solver":"builtin"}],"trust_summary":{"proven_fns":["add"],"runtime_checked_fns":[],"unsafe_fns":[]},"prover_info":{"builtin":"aion-lia","z3_available":false,"z3_path":"/host/specific/z3","obligations_builtin":1,"obligations_z3":0,"obligations_unknown":0},"cert_hash":"` + wantHash + `","signer_pubkey":"` + strings.Repeat("a", 64) + `"}`
+	if got := string(SignPayload(c)); got != wantPayload {
+		t.Fatalf("SignPayload mismatch:\n got: %s\nwant: %s", got, wantPayload)
+	}
+}
 
 func TestBuildSignVerifyAndExportGnoSight(t *testing.T) {
 	dir := t.TempDir()
