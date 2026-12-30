@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -20,15 +21,16 @@ const (
 // constVal is a compile-time value. typ is its run-time type; "" is an untyped literal,
 // which is i64 (or f32/f64) unless the other operand or the declaration says otherwise.
 type constVal struct {
-	kind  constKind
-	num   *big.Int // exact integer value
-	ival  int64    // low 64 bits of num
-	fval  float64
-	ftext string
-	sval  string
-	bval  bool
-	typ   string
-	stops bool // computing it fails at run time; see constStop
+	kind    constKind
+	num     *big.Int // exact integer value
+	ival    int64    // low 64 bits of num
+	fval    float64
+	ftext   string
+	fsource bool // ftext came directly from a source float literal (or its negation)
+	sval    string
+	bval    bool
+	typ     string
+	stops   bool // computing it fails at run time; see constStop
 }
 
 func (v constVal) toExpr(sp Span) Expr {
@@ -39,6 +41,7 @@ func (v constVal) toExpr(sp Span) Expr {
 		if v.num.IsInt64() {
 			lit.Val = v.num.Int64()
 			lit.UVal = uint64(lit.Val)
+			lit.Typed = v.typ == "i64"
 		} else {
 			lit.UVal = v.num.Uint64()
 			lit.Val = int64(lit.UVal)
@@ -72,6 +75,29 @@ func floatText(v float64) string {
 		txt += ".0"
 	}
 	return txt
+}
+
+func negateFloatText(s string) string {
+	if strings.HasPrefix(s, "-") {
+		return s[1:]
+	}
+	return "-" + s
+}
+
+// computedFloatText spells v as minimal f64 text, or exact decimal when that
+// text rounds differently to f32 (such as an exact f32 midpoint tie).
+func computedFloatText(v float64) string {
+	txt := floatText(v)
+	if f32, err := strconv.ParseFloat(txt, 32); err == nil || errors.Is(err, strconv.ErrRange) {
+		if math.Float32bits(float32(f32)) == math.Float32bits(float32(v)) {
+			return txt
+		}
+	}
+	exact := new(big.Float).SetFloat64(v).Text('g', 200)
+	if !strings.ContainsAny(exact, ".eE") {
+		exact += ".0"
+	}
+	return exact
 }
 
 func intBits(typ string) uint {
@@ -134,7 +160,20 @@ func constFloat(v float64, typ string) (constVal, string) {
 		}
 		return constStop(ckFloat, typ), "constant overflows " + in
 	}
-	return constVal{kind: ckFloat, fval: v, ftext: floatText(v), typ: typ}, ""
+	return constVal{kind: ckFloat, fval: v, ftext: computedFloatText(v), typ: typ}, ""
+}
+
+// parseFloat32Text parses a source float literal directly to f32 (single rounding).
+func parseFloat32Text(text string) (float32, bool) {
+	if text == "" {
+		return 0, false
+	}
+	clean := strings.ReplaceAll(text, "_", "")
+	f32, err := strconv.ParseFloat(clean, 32)
+	if err == nil || errors.Is(err, strconv.ErrRange) {
+		return float32(f32), true
+	}
+	return 0, false
 }
 
 // float is v in the float type typ; a number that typ cannot hold exactly is rounded once.
@@ -143,6 +182,11 @@ func (v constVal) float(typ string) float64 {
 	if v.kind == ckInt {
 		f = intToFloat(v.num, typ)
 	} else if typ == "f32" {
+		if v.typ == "" && v.fsource {
+			if f32, ok := parseFloat32Text(v.ftext); ok {
+				return float64(f32)
+			}
+		}
 		f = float64(float32(f))
 	}
 	return f
@@ -169,7 +213,15 @@ func floatLiteral(e Expr) float64 {
 	switch x := e.(type) {
 	case *FloatLitExpr:
 		return x.Val
+	case *IntLitExpr:
+		if x.Unsigned {
+			return float64(x.UVal)
+		}
+		return float64(x.Val)
 	case *UnaryExpr:
+		if x.Op == "+" {
+			return floatLiteral(x.X)
+		}
 		return -floatLiteral(x.X)
 	case *BinaryExpr:
 		l, r := floatLiteral(x.Left), floatLiteral(x.Right)
@@ -242,7 +294,12 @@ func evalConstUnary(op string, v constVal) (constVal, string) {
 	case op == "-" && v.kind == ckInt:
 		return constInt(new(big.Int).Neg(v.num), v.typ)
 	case op == "-" && v.kind == ckFloat:
-		return constFloat(-v.fval, v.typ)
+		cv, msg := constFloat(-v.fval, v.typ)
+		if msg == "" && v.typ == "" && v.fsource && v.ftext != "" {
+			cv.ftext = negateFloatText(v.ftext)
+			cv.fsource = true
+		}
+		return cv, msg
 	case op == "!" && v.kind == ckBool:
 		return constVal{kind: ckBool, bval: !v.bval}, ""
 	}
@@ -322,14 +379,17 @@ func evalConstBinary(op string, l, r constVal, b *constBudget) (constVal, string
 			typ = "f64"
 		} else if l.typ == "f32" || r.typ == "f32" {
 			typ = "f32"
+		} else if strings.Contains("+-*/", op) && (l.typ != "" || r.typ != "") {
+			typ = "f32"
 		}
 		in := typ
 		if in == "" {
 			in = "f64"
 		}
+		origRZero := (r.kind == ckInt && r.num.Sign() == 0) || (r.kind == ckFloat && r.fval == 0)
 		// A float literal takes the type of the other side.
 		for _, v := range []*constVal{&l, &r} {
-			if v.kind == ckFloat && v.typ == "" && in == "f32" && l.kind == r.kind {
+			if v.kind == ckFloat && v.typ == "" && in == "f32" && (l.kind == r.kind || strings.Contains("+-*/", op)) {
 				if v.fval = v.float(in); math.IsInf(v.fval, 0) {
 					return constVal{}, "constant overflows f32"
 				}
@@ -343,6 +403,25 @@ func evalConstBinary(op string, l, r constVal, b *constBudget) (constVal, string
 			}
 		}
 		a, b := l.float(in), r.float(in)
+		if in == "f32" {
+			a32, b32 := float32(a), float32(b)
+			switch op {
+			case "+":
+				return constFloat(float64(a32+b32), typ)
+			case "-":
+				return constFloat(float64(a32-b32), typ)
+			case "*":
+				return constFloat(float64(a32*b32), typ)
+			case "/":
+				if b32 == 0 {
+					if !origRZero {
+						return constStop(ckFloat, typ), "constant divisor underflows to zero in f32"
+					}
+					return constStop(ckFloat, typ), "division by zero in constant expression"
+				}
+				return constFloat(float64(a32/b32), typ)
+			}
+		}
 		switch op {
 		case "+":
 			return constFloat(a+b, typ)
@@ -374,6 +453,7 @@ func evalConstInts(op string, l, r constVal, compare func(int) (constVal, string
 	if l.typ == "u64" || op == "<<" || op == ">>" {
 		bits = l.typ
 	}
+	resTyp := bits
 	if bits == "" {
 		bits = "i64"
 	}
@@ -410,23 +490,26 @@ func evalConstInts(op string, l, r constVal, compare func(int) (constVal, string
 		a, b := wrapInt(l.num, bits), wrapInt(r.num, bits)
 		switch op {
 		case "&":
-			return constInt(z.And(a, b), bits)
+			return constInt(z.And(a, b), resTyp)
 		case "|":
-			return constInt(z.Or(a, b), bits)
+			return constInt(z.Or(a, b), resTyp)
 		case "^":
-			return constInt(z.Xor(a, b), bits)
+			return constInt(z.Xor(a, b), resTyp)
 		}
 		if r.num.Sign() < 0 || r.num.Cmp(big.NewInt(64)) >= 0 {
-			return constStop(ckInt, bits), fmt.Sprintf("shift count %s is outside 0..63", r.num)
+			return constStop(ckInt, resTyp), fmt.Sprintf("shift count %s is outside 0..63", r.num)
 		}
 		if op == "<<" {
 			z.Lsh(a, uint(r.num.Int64()))
 			if intBits(bits) == 64 {
+				if resTyp == "" && !intFits(z, bits) {
+					resTyp = bits
+				}
 				z = wrapInt(z, bits)
 			}
-			return constInt(z, bits)
+			return constInt(z, resTyp)
 		}
-		return constInt(z.Rsh(a, uint(r.num.Int64())), bits)
+		return constInt(z.Rsh(a, uint(r.num.Int64())), resTyp)
 	}
 	return compare(l.num.Cmp(r.num))
 }
@@ -437,9 +520,12 @@ func evalConst(e Expr, env map[string]constVal, iotaVal int64, b *constBudget) (
 		if ex.Unsigned {
 			return constInt(new(big.Int).SetUint64(ex.UVal), "u64")
 		}
+		if ex.Typed {
+			return constInt(big.NewInt(ex.Val), "i64")
+		}
 		return constInt(big.NewInt(ex.Val), "")
 	case *FloatLitExpr:
-		return constVal{kind: ckFloat, fval: ex.Val, ftext: ex.Text}, ""
+		return constVal{kind: ckFloat, fval: ex.Val, ftext: ex.Text, fsource: true}, ""
 	case *StrLitExpr:
 		return constVal{kind: ckStr, sval: ex.Val}, ""
 	case *BoolLitExpr:
@@ -606,7 +692,7 @@ func resolveConsts(f *File) *Diagnostic {
 	for _, cd := range f.Consts {
 		cd.Init = pkgEnv[cd.Name].toExpr(cd.Span)
 	}
-	in := &constInliner{file: f.Path, budget: budget}
+	in := &constInliner{file: f.Path, budget: budget, tempExprs: map[string]Expr{}}
 	none := map[string]bool{}
 	for _, sd := range f.Structs {
 		if sd.Imported {
@@ -672,6 +758,7 @@ func resolveConsts(f *File) *Diagnostic {
 			in.typeRef(&fn.RetTypes[i], localEnv, shadow)
 		}
 		in.contracts(fn.Contracts, localEnv, shadow)
+		in.tempExprs = map[string]Expr{}
 		fn.Body = in.stmts(fn.Body, localEnv, shadow)
 		if in.err != nil {
 			return in.err
@@ -682,9 +769,10 @@ func resolveConsts(f *File) *Diagnostic {
 
 // constInliner replaces constant names by their values and keeps the first error.
 type constInliner struct {
-	file   string
-	err    *Diagnostic
-	budget *constBudget
+	file      string
+	err       *Diagnostic
+	budget    *constBudget
+	tempExprs map[string]Expr
 }
 
 // subst is the expression for a use of cv; every copy of a string counts against the budget.
@@ -803,6 +891,11 @@ func (in *constInliner) stmts(stmts []Stmt, env map[string]constVal, shadow map[
 				in.typeRef(s.Type, env, shadow)
 			}
 			s.Init = in.expr(s.Init, env, shadow)
+			// Keep one-use parser ordering temps inline when const folding yields a pure literal.
+			if s.OrderTemp && s.OneUse && s.Type == nil && isPureLiteral(s.Init) {
+				in.tempExprs[s.Name] = s.Init
+				continue
+			}
 			if s.Name != "_" {
 				shadow[s.Name] = true
 			}
@@ -902,11 +995,16 @@ func unshadowed(env map[string]constVal, shadow map[string]bool) map[string]cons
 func writtenNumber(ex *BinaryExpr) Expr {
 	l, lok := ex.Left.(*IntLitExpr)
 	r, rok := ex.Right.(*IntLitExpr)
-	if !lok || !rok || l.Unsigned || r.Unsigned || !strings.Contains("+-*/%", ex.Op) {
+	if !lok || !rok || l.Unsigned || r.Unsigned {
+		return ex
+	}
+	switch ex.Op {
+	case "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>":
+	default:
 		return ex
 	}
 	v, msg := evalConst(ex, nil, 0, nil)
-	if msg != "" || !v.num.IsInt64() {
+	if msg != "" || v.stops || !v.num.IsInt64() {
 		return ex
 	}
 	return v.toExpr(ex.Span)
@@ -919,6 +1017,9 @@ func (in *constInliner) expr(e Expr, env map[string]constVal, shadow map[string]
 	switch ex := e.(type) {
 	case *IdentExpr:
 		if !shadow[ex.Name] {
+			if te, ok := in.tempExprs[ex.Name]; ok {
+				return te
+			}
 			if cv, ok := env[ex.Name]; ok {
 				return in.subst(cv, ex.Span)
 			}
@@ -935,7 +1036,10 @@ func (in *constInliner) expr(e Expr, env map[string]constVal, shadow map[string]
 	case *UnaryExpr:
 		ex.X = in.expr(ex.X, env, shadow)
 		if lit, ok := ex.X.(*IntLitExpr); ok && ex.Op == "-" && !lit.Unsigned && lit.Val != math.MinInt64 {
-			return &IntLitExpr{Val: -lit.Val, UVal: uint64(-lit.Val), Span: ex.Span}
+			return &IntLitExpr{Val: -lit.Val, UVal: uint64(-lit.Val), Typed: lit.Typed, Span: ex.Span}
+		}
+		if lit, ok := ex.X.(*FloatLitExpr); ok && ex.Op == "-" {
+			return &FloatLitExpr{Val: -lit.Val, Text: negateFloatText(lit.Text), Span: ex.Span}
 		}
 		return ex
 	case *TryExpr:

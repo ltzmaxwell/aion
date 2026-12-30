@@ -396,9 +396,10 @@ func head(nm string) string {
 }
 
 func (o *orderer) constant(e Expr) bool {
-	switch x := e.(type) {
-	case *IntLitExpr, *FloatLitExpr, *StrLitExpr, *BoolLitExpr, *NilLitExpr:
+	if isPureLiteral(e) {
 		return true
+	}
+	switch x := e.(type) {
 	case *IdentExpr:
 		return !o.mutable(x.Name)
 	case *UnaryExpr:
@@ -937,8 +938,12 @@ func (o *orderer) switchChain(s *SwitchStmt, out *[]Stmt) Stmt {
 	var tag Expr
 	if s.Expr != nil {
 		o.lits(s.Expr)
-		tag = o.lift(s.Expr, out)
-		tag = &IdentExpr{Name: o.temp(tag, false, s.Span, out), Span: s.Span}
+		if isFloatLit(s.Expr) {
+			tag = s.Expr
+		} else {
+			tag = o.lift(s.Expr, out)
+			tag = &IdentExpr{Name: o.temp(tag, false, s.Span, out), Span: s.Span}
+		}
 	}
 	pick := ""
 	if breaks {
@@ -957,8 +962,12 @@ func (o *orderer) switchChain(s *SwitchStmt, out *[]Stmt) Stmt {
 		var cond Expr
 		for _, v := range c.Values {
 			if tag != nil {
-				id := *tag.(*IdentExpr)
-				v = &BinaryExpr{Op: "==", Left: &id, Right: v, Span: v.exprSpan()}
+				left := tag
+				if id, ok := tag.(*IdentExpr); ok {
+					cp := *id
+					left = &cp
+				}
+				v = &BinaryExpr{Op: "==", Left: left, Right: v, Span: v.exprSpan()}
 			}
 			if cond != nil {
 				v = &BinaryExpr{Op: "||", Left: cond, Right: v, Span: v.exprSpan()}

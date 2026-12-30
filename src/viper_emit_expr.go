@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -576,7 +577,7 @@ func (g *vipergen) evalBinaryExpr(buf *bytes.Buffer, ind string, ex *BinaryExpr)
 	// Floating-point ops (SPEC.md §3.4 NaN-safe Flt domain)
 	if isViperFloatType(lty.Name) || isViperFloatType(rty.Name) {
 		g.needFloat = true
-		if res, ty, ok := viperFloatBinary(ex.Op, lv, lty.Name, rv, rty.Name); ok {
+		if res, ty, ok := viperFloatBinaryMode(ex.Op, lv, lty.Name, rv, rty.Name, isFloatLit(ex)); ok {
 			return res, TypeRef{Name: ty}
 		}
 		return g.refuseExpr("float operator " + ex.Op), TypeRef{Name: "bool"}
@@ -738,7 +739,12 @@ func (g *vipergen) evalCallExpr(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 		g.recordClosureArgChecks(buf, ind, callee, ex)
 		if callee.Ghost && callee.Attr == "pure" {
 			g.pureSpecFns[callee.Name] = callee
-			evalArgs, _ := g.evalArgsInOrder(buf, ind, ex.Args)
+			evalArgs, argTys := g.evalArgsInOrder(buf, ind, ex.Args)
+			for i := range evalArgs {
+				if i < len(callee.Params) {
+					evalArgs[i] = g.flowInto(buf, ind, ex.Args[i].Span, ex.Args[i].Expr, evalArgs[i], argTys[i], callee.Params[i].Type)
+				}
+			}
 			return fmt.Sprintf("pfn_%s(%s)", viperSanitizeRaw(callee.Name), strings.Join(evalArgs, ", ")), callee.RetType
 		}
 		vals, tys := g.emitFnCallMulti(buf, ind, callee, ex)
@@ -1032,7 +1038,7 @@ func (g *vipergen) emitFnCallMulti(buf *bytes.Buffer, ind string, callee *FnDecl
 		}
 		g.checkResourceFlow(buf, ind, ex.Span, av, aty, p.Type)
 		// Narrow-int truncation when passing wider/differently-signed int to narrow formal param.
-		if !g.isMutValueParam(p) && !p.Ghost && !callee.Ghost {
+		if !g.isMutValueParam(p) && (!p.Ghost && !callee.Ghost || isViperFloatType(p.Type.Name)) {
 			av = g.coerceNarrowInt(argExpr, av, aty.Name, p.Type.Name)
 		}
 		// Keep the value an earlier argument had before later arguments changed its source.
@@ -1289,7 +1295,7 @@ func (g *vipergen) specExpr(e Expr) string {
 		}
 		if isViperFloatType(lty.Name) || isViperFloatType(rty.Name) {
 			g.needFloat = true
-			if res, _, ok := viperFloatBinary(ex.Op, l, lty.Name, r, rty.Name); ok {
+			if res, _, ok := viperFloatBinaryMode(ex.Op, l, lty.Name, r, rty.Name, isFloatLit(ex)); ok {
 				return res
 			}
 		}
@@ -1900,7 +1906,15 @@ func (g *vipergen) specCallExpr(ex *CallExpr) string {
 		}
 	case "ite":
 		if len(ex.Args) == 3 {
-			return fmt.Sprintf("((%s) ? (%s) : (%s))", g.specExpr(ex.Args[0].Expr), g.specExpr(ex.Args[1].Expr), g.specExpr(ex.Args[2].Expr))
+			tv, fv := g.specExpr(ex.Args[1].Expr), g.specExpr(ex.Args[2].Expr)
+			tt, ft := g.inferSpecExprType(ex.Args[1].Expr), g.inferSpecExprType(ex.Args[2].Expr)
+			if isViperFloatType(tt.Name) || isViperFloatType(ft.Name) {
+				g.needFloat = true
+				ty := viperUnifyFloat(tt.Name, ft.Name)
+				tv = viperToFloat(tv, tt.Name, ty)
+				fv = viperToFloat(fv, ft.Name, ty)
+			}
+			return fmt.Sprintf("((%s) ? (%s) : (%s))", g.specExpr(ex.Args[0].Expr), tv, fv)
 		}
 	case "is_nil":
 		if len(ex.Args) == 1 {
@@ -1983,15 +1997,22 @@ func (g *vipergen) specCallExpr(ex *CallExpr) string {
 		g.pureSpecFns[fn.Name] = fn
 		args := make([]string, 0, len(ex.Args))
 		var outerHops []persistentRefHop
-		for _, a := range ex.Args {
+		for i, a := range ex.Args {
+			var av string
 			if g.inSpec && !g.inRefPredDef {
 				if raw, hops, pok := g.specPersistentRefChain(a.Expr); pok {
 					outerHops = append(outerHops, hops...)
-					args = append(args, raw)
-					continue
+					av = raw
 				}
 			}
-			args = append(args, g.specExpr(a.Expr))
+			if av == "" {
+				av = g.specExpr(a.Expr)
+			}
+			if i < len(fn.Params) && isViperFloatType(fn.Params[i].Type.Name) {
+				g.needFloat = true
+				av = viperToFloat(av, g.inferSpecExprType(a.Expr).Name, fn.Params[i].Type.Name)
+			}
+			args = append(args, av)
 		}
 		callStr := fmt.Sprintf("pfn_%s(%s)", viperSanitizeRaw(fn.Name), strings.Join(args, ", "))
 		if len(outerHops) > 0 {
@@ -2091,6 +2112,9 @@ func (g *vipergen) emitStrLitExpr(raw string) string {
 func (g *vipergen) floatLitExpr(ex *FloatLitExpr) string {
 	g.needFloat = true
 	if ex.Val == 0 {
+		if math.Signbit(ex.Val) {
+			return "fNegZero()"
+		}
 		return "fZero()"
 	}
 	id, ok := g.fltLits[ex.Text]
@@ -2340,8 +2364,21 @@ func (g *vipergen) inferSpecExprType(e Expr) TypeRef {
 			return g.inferSpecExprType(x.X)
 		}
 	case *BinaryExpr:
+		if isFloatLit(x) {
+			return TypeRef{Name: viperFloatLitTy}
+		}
 		if x.Op == "+" || x.Op == "-" || x.Op == "*" || x.Op == "/" {
 			lt, rt := g.inferSpecExprType(x.Left), g.inferSpecExprType(x.Right)
+			if isViperFloatType(lt.Name) || isViperFloatType(rt.Name) {
+				return TypeRef{Name: viperUnifyFloat(lt.Name, rt.Name)}
+			}
+		}
+	case *CallExpr:
+		if x.Callee == "old" && len(x.Args) == 1 {
+			return g.inferSpecExprType(x.Args[0].Expr)
+		}
+		if x.Callee == "ite" && len(x.Args) == 3 {
+			lt, rt := g.inferSpecExprType(x.Args[1].Expr), g.inferSpecExprType(x.Args[2].Expr)
 			if isViperFloatType(lt.Name) || isViperFloatType(rt.Name) {
 				return TypeRef{Name: viperUnifyFloat(lt.Name, rt.Name)}
 			}

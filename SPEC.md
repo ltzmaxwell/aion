@@ -23,6 +23,7 @@ This document is the **single authoritative specification** of the Aion core lan
   - Literals exceeding `2^64 - 1` (or `-x` below `INT64_MIN`) are rejected at parse time with `E001_PARSE_ERROR`.
 - **Floating-point literals:** Decimal with fractional part and/or exponent (`1.0`, `1e-6`, `2.5e3`).
   - A float literal without a declared type is an `f32`.
+  - A negated zero float literal (`-0.0`) yields IEEE-754 negative zero; write `0.0` for positive zero.
 - **String literals:** Double-quoted (`"..."`), single-line, supporting escapes as in Go: `\n`, `\r`, `\t`, `\a`, `\b`, `\f`, `\v`, `\"`, `\\`, one byte as `\xNN` or `\NNN` (octal), and one character as `\uNNNN` or `\UNNNNNNNN`; any other escape is rejected (`E001_PARSE_ERROR`).
 - **Text in back quotes** (`` `...` ``) stands for itself: it has no escapes and may go over several lines. As in Go, a `\r` in it is dropped.
 - **Character / byte literals:** Single-quoted (`'A'`, `'\n'`, `'\''`, `'\0'`, `'\xHH'`, `'\uHHHH'`, or a single UTF-8 rune) evaluate to integer code-point values.
@@ -101,6 +102,7 @@ Canonical syntax uses `func`, `:=` / `var`, `for`, `move`, and `pure func`. Olde
   - **Behavioral Refinement:** Instantiating `[T: I]` with concrete type `C` checks method presence (`E209_MISSING_METHOD`), exact parameter/return signatures (`E200_TYPE_ERROR`), `@pure` (`E106_IMPURE_EFFECT`), `nopanic` (`E314_NOPANIC_UNPROVEN`), and Liskov contract refinement (`requires` contravariance and `ensures` covariance, `E301_CONTRACT_VIOLATION`; also verified by Viper `--viper`). The prover does **not** inject total-order mathematical axioms for user-defined ordering interfaces or IEEE-754 floats (`NaN`).
   - **Monomorphization Termination:** Recursive or nested generic instantiation depth is capped at `64` (`E200_TYPE_ERROR`), rejecting infinite expansion such as `f[T] -> f[Box[T]]`.
   - A method of a generic type names the type's parameters in its receiver, by position and with names of its own, as in Go: `func (p Pair[X, Y]) First() X`; `_` for one it does not use. A type there (`Pair[i64, Y]`), another count, and type parameters of the method itself are refused (`E200_TYPE_ERROR`).
+  - When a generic function call omits type arguments, type parameters are inferred in three passes: typed arguments first, then float-literal expressions (defaulting to `f32`), then untyped integer-literal expressions (defaulting to `i64`); the first binding for each parameter wins.
 - **Safe Generic Zero Value (`zero[T]()`):** Built-in pure, `nopanic` polymorphic zero constructor returning the canonical zero value of concrete or monomorphized type `T` (`0`, `0.0`, `false`, `""`, empty owned `[]T` / `Map[K, V]` / `IdMap`, `nil` `Ref[T]` / `Weak[T]` / `Chan[T]` / `Mutex[T]` / interface / `func`, recursively zero-initialized structs, `[N]T` arrays, and tag-0 enums). `zero[T]()` shares the canonical zero-initializability predicate with `[N]T{}` and **statically rejects**:
   - Any type `T` containing a capability ticket at any nesting depth (`E107_CAPABILITY_FORGE`).
   - Any type `T` whose zero value constructs a struct (directly, nested, inside a non-empty `[N]T`, or in variant 0 of an enum) carrying a struct invariant, an empty enum with no variants, or any type without a zero value (such as an enum whose first variant carries a payload like `Result[T, E]`, or a struct / non-empty `[N]T` holding one) (`E200_TYPE_ERROR`).
@@ -140,7 +142,7 @@ When modular two's-complement arithmetic is desired (e.g., hashing or sequence c
 ### §3.3 Checked Bit Shifts
 - For `<<` and `>>`, the shift count `b` MUST satisfy `0 <= b < 64`; otherwise execution traps with `"shift count out of range"`.
 - Signed right shift `>>` is arithmetic (sign-extending) and free of C undefined behavior.
-- The result has the type of `a`, as in Go: for a `u8` `a` of 200, `a << 1` is 144, because the bits that do not fit are dropped. Write `i64(a) << 1` to keep them. Between constants of a type smaller than 64 bits it is a compile error: `u8(200) << 1`.
+- The result has the type of `a`, as in Go: for a `u8` `a` of 200, `a << 1` is 144, because the bits that do not fit are dropped. Write `i64(a) << 1` to keep them. Between constants of a type smaller than 64 bits it is a compile error: `u8(200) << 1`. When a 64-bit left shift on an untyped constant overflows `i64` (such as `1 << 63`, unlike `-1 << 63` which fits and stays untyped), bits shifted out wrap in `i64` and the result becomes a typed `i64` (`-9223372036854775808`), unlike Go's untyped arbitrary-precision constants.
 - `a & b`, `a | b` and `a ^ b` of two values of one integer type have that type, too. An integer literal takes the type of the other side when it fits. Two different types meet in `i64`, or in `u64` with a `u64` on the left.
 
 ### §3.4 Numeric Conversions (Casts)
@@ -153,9 +155,10 @@ Explicit cast builtins `i8(x)`, `i16(x)`, `i32(x)`, `i64(x)`, `u8(x)`, `u16(x)`,
 **Integers and floats in one expression:**
 - An integer becomes a float without a cast only when its value is surely kept: its type or its known value fits (`f64` holds every integer up to 2^53). `n + f` with an `i64` variable `n` needs `f64(n)`.
 - A comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) never rounds an integer: `9007199254740993 == 9007199254740992.0` is false, for `i64` and `u64` variables too. A GPU kernel that cannot compare exactly is refused.
-- A float literal takes the type of the float beside it, so `g == 0.1` is true for an `f32` holding `0.1`. A literal too large for `f32` is refused where an `f32` is needed; write `f32(1e300)` to get `+Inf`.
+- A float literal takes the type of the float beside it, so `g == 0.1` is true for an `f32` holding `0.1`. A literal too large for `f32` is refused where an `f32` is needed; write `f32(1e300)` to get `+Inf`. A nonzero literal too small for `f32` rounds to `0` (`0.0f` / `-0.0f`) where an `f32` is needed, and dividing by it in a `const` declaration is refused.
+- The built-in math functions `sqrt`, `rsqrt`, `exp`, `log`, `cos`, `sin`, and `pow` compute and return `f64` when an argument is `f64` (either argument for `pow`), and `f32` otherwise; arguments follow the same cast and range rules above.
 
-**Constants** follow the same rules, computed exactly at compile time:
+**Constants** follow the same rules: integer constants are computed with exact arithmetic at compile time, while float-literal arithmetic (untyped float literals, optionally combined with untyped integer literals) is computed in IEEE-754 `f64` (rounding each literal and step; untyped source float literals and their negations round once directly to `f32` when typed as `f32`). A typed integer (variable, typed integer constant, or integer cast) beside an untyped float literal computes in `f32`, both in constants and in function bodies:
 - Two different integer types meet in `i64`, or in `u64` for `&`, `|`, `^` with a `u64` on the left. Both operands and the result must fit: with `u64` `U = 5` and `i64` `N = -3`, `U + N` is `2` and `U & N` is refused.
 - `const F f64 = 9007199254740993` is refused because `f64` cannot hold that number; `f64(9007199254740993)` rounds it.
 - A constant is never `Inf` or `NaN`.

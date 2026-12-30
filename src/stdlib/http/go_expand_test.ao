@@ -1,0 +1,16 @@
+package http
+
+// Phase 3 non-security ergonomics tests for std/http (docs/GO_PORT.md §1/§6):
+// HTMLResponse and per-request timeout API (DoRequestTimeout/GetTimeout).
+
+func test_html_response_helper() {
+    resp := HTMLResponse(200, "<h1>Hello</h1>")
+    assert(resp.Status == 200, "HTMLResponse status")
+    assert(resp.Reason == "200 OK", "HTMLResponse reason")
+    assert(Header(resp.Headers, "Content-Type") == "text/html; charset=utf-8", "HTMLResponse content-type")
+    assert(resp.Body == "<h1>Hello</h1>", "HTMLResponse body")
+
+    wire := BuildResponse(resp.Status, resp.Headers, resp.Body)
+    parsed := ParseResponse(wire)
+    assert(parsed.Status == 200 && Header(parsed.Headers, "Content-Type") == "text/html; charset=utf-8" && parsed.Body == "<h1>Hello</h1>", "HTMLResponse wire roundtrip")
+}

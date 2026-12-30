@@ -31,6 +31,23 @@ Third-Party Notices and Attributions
    the Unicode Character Database, Copyright Unicode, Inc., Unicode License
    (https://www.unicode.org/license.txt).
 
+   The HTML5 named-entity table in `src/stdlib/html/entities.ao` and the
+   ported tests in `src/stdlib/{cmp,utf16,html}/*_test.ao` are derived from
+   Go 1.26.5, Copyright The Go Authors, BSD 3-Clause (`src/stdlib/GO_TESTS_LICENSE`).
+
+   The test vectors in `src/stdlib/*/go_expand_test.ao` and the algorithms in
+   `src/stdlib/math/math.ao` (`Remainder`, adapted from Go `src/math/remainder.go`)
+   and `src/stdlib/strings/strings.ao` (`ToValidUTF8`, adapted from Go
+   `src/strings/strings.go`) are adapted from the Go standard library,
+   Copyright The Go Authors, BSD 3-Clause (`src/stdlib/GO_TESTS_LICENSE`).
+
+   `src/stdlib/math/math.ao` (`Remainder`) also derives via Go `src/math/remainder.go`
+   from FreeBSD `msun/src/e_remainder.c`:
+   Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+   Developed at SunPro, a Sun Microsystems, Inc. business.
+   Permission to use, copy, modify, and distribute this software is freely
+   granted, provided that this notice is preserved.
+
 2. TweetNaCl (Public Domain)
    The embedded Ed25519 / SHA-512 C runtime primitives in
    `src/runtime_crypto.go` are adapted from TweetNaCl (Daniel J. Bernstein,

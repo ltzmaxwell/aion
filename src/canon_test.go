@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"reflect"
 	"slices"
 	"sort"
@@ -192,4 +193,182 @@ func f(n i64) i64 decreases 5 { return h(n) }`, "{ return x }", "{ return f(x) }
 			}
 		})
 	}
+}
+
+// TestSavedProofsTypedConstEdit verifies ProveKey, ViperKey, TestKey, cached `test`,
+// and `--viper --viper-opt --viper-incremental` invalidate on typed vs untyped const edits.
+func TestSavedProofsTypedConstEdit(t *testing.T) {
+	keyFor := func(t *testing.T, src string) (prove, viper, test string) {
+		t.Helper()
+		dir := writeTree(t, map[string]string{"a.ao": src})
+		u, diag, err := loadUnit(dir+"/a.ao", nil)
+		if err != nil || diag != nil {
+			t.Fatalf("loadUnit failed: err=%v diag=%+v", err, diag)
+		}
+		if cdiag := checkAndLower(u.File); cdiag != nil {
+			t.Fatalf("checkAndLower failed: %+v", cdiag)
+		}
+		g := buildDefGraph(u.File)
+		return g.ProveKey("g"), g.ViperKey("g", "salt"), g.TestKey("g", "salt")
+	}
+	typedSrc := "package main\nfunc g(b u8) i64 {\n    const K i64 = 128\n    return i64((b & K) << 1)\n}\n"
+	untypedSrc := "package main\nfunc g(b u8) i64 {\n    const K = 128\n    return i64((b & K) << 1)\n}\n"
+	p1, v1, t1 := keyFor(t, typedSrc)
+	p2, v2, t2 := keyFor(t, untypedSrc)
+	if p1 == p2 || v1 == v2 || t1 == t2 {
+		t.Fatalf("keys collided across typed/untyped local const: prove=%v viper=%v test=%v", p1 == p2, v1 == v2, t1 == t2)
+	}
+	topTyped := "package main\nconst K = i64(200)\nfunc g(b u8) i64 { return i64(b + K) }\n"
+	topUntyped := "package main\nconst K = 200\nfunc g(b u8) i64 { return i64(b + K) }\n"
+	p3, v3, t3 := keyFor(t, topTyped)
+	p4, v4, t4 := keyFor(t, topUntyped)
+	if p3 == p4 || v3 == v4 || t3 == t4 {
+		t.Fatalf("keys collided across top-level i64(200) vs 200: prove=%v viper=%v test=%v", p3 == p4, v3 == v4, t3 == t4)
+	}
+
+	// Program A: cached `aionc test` must fail after editing `const K i64 = 128` -> `const K = 128`
+	// and pass again when edited back.
+	t.Run("program_a_test_cache", func(t *testing.T) {
+		cache := t.TempDir()
+		dir := t.TempDir()
+		t.Setenv("AION_CACHE_DIR", cache)
+		srcA := "package main\nfunc g(b u8) i64 {\n    const K i64 = 128\n    return i64((b & K) << 1)\n}\nfunc test_g() {\n    assert(g(200) == 256)\n}\n"
+		srcB := strings.Replace(srcA, "const K i64 = 128", "const K = 128", 1)
+		p := dir + "/a_test.ao"
+		if err := writeFileText(p, srcA); err != nil {
+			t.Fatal(err)
+		}
+		if out, errOut, code := runAionc(t, dir, "test", dir); code != 0 {
+			t.Fatalf("initial test failed: code=%d out=%s err=%s", code, out, errOut)
+		}
+		if err := writeFileText(p, srcB); err != nil {
+			t.Fatal(err)
+		}
+		if out, errOut, code := runAionc(t, dir, "test", dir); code == 0 {
+			t.Fatalf("edited test falsely passed from cache! out=%s err=%s", out, errOut)
+		}
+		if err := writeFileText(p, srcA); err != nil {
+			t.Fatal(err)
+		}
+		if out, errOut, code := runAionc(t, dir, "test", dir); code != 0 {
+			t.Fatalf("reverted test failed: code=%d out=%s err=%s", code, out, errOut)
+		}
+	})
+
+	// Program B: `--viper --viper-opt --viper-incremental` must not elide the u8 overflow check after edit.
+	t.Run("program_b_viper_incremental_opt", func(t *testing.T) {
+		needLiveSilicon(t)
+		cache := t.TempDir()
+		dir := t.TempDir()
+		t.Setenv("AION_CACHE_DIR", cache)
+		srcA := `package main
+func pick(xs []i64, b u8) i64
+    requires len(xs) == 256
+{
+    const K i64 = 200
+    return xs[i64(b + K) - 200]
+}
+func main() i64 {
+    xs := make([]i64, 256)
+    return pick(xs, 56)
+}
+`
+		srcB := strings.Replace(srcA, "const K i64 = 200", "const K = 200", 1)
+		p := dir + "/main.ao"
+		if err := writeFileText(p, srcA); err != nil {
+			t.Fatal(err)
+		}
+		if out, errOut, code := runAionc(t, dir, "build", "--viper", "--viper-opt", "--viper-incremental", "-o", dir+"/binA", p); code != 0 {
+			t.Fatalf("initial viper build failed: code=%d out=%s err=%s", code, out, errOut)
+		}
+		if err := writeFileText(p, srcB); err != nil {
+			t.Fatal(err)
+		}
+		if out, errOut, code := runAionc(t, dir, "build", "--viper", "--viper-opt", "--viper-incremental", "-o", dir+"/binB", p); code == 0 {
+			t.Fatalf("edited viper build falsely verified from stale ViperKey! out=%s err=%s", out, errOut)
+		}
+	})
+}
+
+func writeFileText(path, body string) error {
+	return os.WriteFile(path, []byte(body), 0o644)
+}
+
+// TestTypedConstPromiseMismatch verifies function-value and interface-method
+// promise comparison distinguishes typed `const K i64 = 128` from untyped `128`.
+func TestTypedConstPromiseMismatch(t *testing.T) {
+	fnValSrc := `package main
+const K i64 = 128
+const J = 128
+func code(b u8) i64
+    ensures result == i64((b & K) << 1)
+{
+    return i64((b & K) << 1)
+}
+func use(h func(b u8) i64 ensures result == i64((b & J) << 1)) i64 {
+    return h(200)
+}
+func main() i64 { return use(code) }
+`
+	ifaceSrc := `package main
+const K i64 = 128
+const J = 128
+type Coder interface {
+    code(b u8) i64 ensures result == i64((b & J) << 1)
+}
+type Impl struct { x i64 }
+func (s Impl) code(b u8) i64
+    ensures result == i64((b & K) << 1)
+{
+    return i64((b & K) << 1)
+}
+func use(c Coder) i64 { return c.code(200) }
+func main() i64 { return use(Impl{x: 0}) }
+`
+	for _, tc := range []struct {
+		name string
+		src  string
+	}{
+		{"fn_value", fnValSrc},
+		{"iface_method", ifaceSrc},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cert, errOut := checkValues(t, tc.src)
+			if errOut != "" {
+				t.Fatalf("checkValues failed: %s", errOut)
+			}
+			var sawEnsures bool
+			for _, h := range cert.Trust.Hidden {
+				if h.Fn == "main" && h.Kind == "ensures" {
+					sawEnsures = true
+				}
+			}
+			if !sawEnsures {
+				t.Fatalf("expected main to have a hidden_promises ensures entry, got %+v", cert.Trust.Hidden)
+			}
+			if slices.Contains(cert.Trust.Proven, "main") {
+				t.Fatalf("main must not be in proven_fns when typed/untyped ensures differ: %+v", cert.Trust.Proven)
+			}
+			var sawTypedClaim bool
+			for _, ob := range cert.Obligations {
+				if strings.Contains(ob.Claim, "i64(128)") {
+					sawTypedClaim = true
+				}
+			}
+			if !sawTypedClaim {
+				t.Fatalf("expected unambiguous i64(128) in claim text, got %+v", cert.Obligations)
+			}
+		})
+	}
+	t.Run("fn_value_viper", func(t *testing.T) {
+		needLiveSilicon(t)
+		_, errOut := checkValues(t, fnValSrc, "--viper")
+		if !strings.Contains(errOut, "E311_VIPER_FAILED") || !strings.Contains(errOut, "__closure_refines_use_1") {
+			t.Fatalf("expected Viper E311_VIPER_FAILED on __closure_refines_use_1, got: %s", errOut)
+		}
+		matchSrc := strings.Replace(fnValSrc, "(b & J)", "(b & K)", 1)
+		if _, errOut2 := checkValues(t, matchSrc, "--viper"); errOut2 != "" {
+			t.Fatalf("expected matching typed-const promise to verify in Viper, got: %s", errOut2)
+		}
+	})
 }

@@ -716,6 +716,73 @@ func g(x i64) i64 { return x + 1 }
 func main() i64 { return g[str](3) }
 > refused E200_TYPE_ERROR "\"g\" is not generic"
 
+== generic-type-infer-order
+: inferred in three passes: typed arguments first
+const K_I64 i64 = 200
+const K_UNTYPED = 200
+const FLAG = 1 << 3
+const MASK = 1 | 2
+const LIM = (1 << 3) - 1
+const TOP = 1 << 7
+const SHIFT_I64 i64 = 3
+func clamp[T](x T, lo T, hi T) T {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}
+func pick[T](c bool, a T, b T) T {
+    if c { return a }
+    return b
+}
+func add[T](a T, b T) T { return a + b }
+func shl[T](a T, b T) T { return a << b }
+func wrapN[const N i64](u u8) i64 { return add(N, u) }
+func f(u u8) bool {
+    const KL_I64 i64 = 200
+    const LFLAG = 1 << 3
+    const LMASK = 1 | 2
+    const LLIM = (1 << 3) - 1
+    var c f64 = clamp(0.5, 0, 1)
+    var p1 f64 = pick(true, 1, 0.5)
+    var y64 f64 = 0.5
+    var p2 f64 = pick(true, 2 * 0.1, y64)
+    var p2r f64 = pick(false, y64, 2 * 0.1)
+    var m64 f64 = 2 * 0.1
+    var p3 f64 = pick(true, 0.1, y64)
+    var sh u8 = add(1 << 3, u)
+    var shS u8 = add(1 << SHIFT_I64, u)
+    var fl u8 = add(FLAG, u)
+    var lfl u8 = add(LFLAG, u)
+    var mk u8 = add(MASK, u)
+    var lmk u8 = add(LMASK, u)
+    var lm u8 = add(LIM, u)
+    var llm u8 = add(LLIM, u)
+    var topSh u8 = shl(TOP, u8(1))
+    var k1 i64 = add(K_I64, u)
+    var k2 i64 = add(KL_I64, u)
+    var kN i64 = wrapN[200](u8(100))
+    var u0 u64 = 0
+    var hi1 u64 = add(18446744073709551615, u0)
+    var hi2 u64 = add(u0, 18446744073709551615)
+    var s u8 = add(K_UNTYPED, u)
+    return c == f64(0.5) && p1 == f64(1.0) && p2 == f64(0.2) && p2r == f64(0.2) && m64 == f64(0.2) && p3 == f64(0.1) && sh == u8(58) && shS == u8(58) && fl == u8(58) && lfl == u8(58) && mk == u8(53) && lmk == u8(53) && lm == u8(57) && llm == u8(57) && topSh == u8(0) && k1 == 250 && k2 == 250 && kN == 300 && hi1 == u64(18446744073709551615) && hi2 == u64(18446744073709551615) && s == u8(250)
+}
+> f(50) = true
+> f(100) stops "integer overflow"
+
+== generic-typed-i64-vs-float-refused
+: inferred in three passes: typed arguments first
+const K i64 = 200
+func pick[T](c bool, a T, b T) T {
+    if c { return a }
+    return b
+}
+func main() i64 {
+    var x i64 = pick(true, K, 0.5)
+    return x
+}
+> refused E200_TYPE_ERROR "drops the fraction"
+
 == type-args-builtin
 func main() i64 { return len[str]("ab") }
 > refused E200_TYPE_ERROR "\"len\" is not generic"

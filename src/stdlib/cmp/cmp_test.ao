@@ -1,0 +1,47 @@
+package cmp
+
+import "std/slices"
+
+// Adapted from Go 1.26.5 src/cmp/cmp_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+// Ported: TestLess, TestCompare, TestSort (3/4). Skipped: TestOr (awaits zero[T]() in Phase 4 ADR 2).
+
+func test_go_cmp_ints_uints_and_strings() {
+    assert(Less[i64](1, 2) && !Less[i64](2, 2) && !Less[i64](2, 1), "Less i64")
+    assert(Compare[i64](1, 2) == -1 && Compare[i64](2, 2) == 0 && Compare[i64](2, 1) == 1, "Compare i64")
+    assert(Compare[u64](u64(0), u64(1)) == -1 && Compare[u64](u64(5), u64(5)) == 0, "Compare u64")
+    // Generic Less[str] and Compare[str] including prefix pairs
+    assert(Less[str]("a", "b") && !Less[str]("b", "a") && !Less[str]("a", "a"), "Less str")
+    assert(Less[str]("a", "aa") && !Less[str]("aa", "a"), "Less str prefix")
+    assert(Compare[str]("a", "b") == -1 && Compare[str]("a", "a") == 0 && Compare[str]("b", "a") == 1, "Compare str")
+    assert(Compare[str]("a", "aa") == -1 && Compare[str]("aa", "a") == 1, "Compare str prefix")
+}
+
+func test_go_cmp_floats_nan_inf_and_negzero() {
+    var nan f64 = f64_nan()
+    var pos_inf f64 = f64_inf(1)
+    var neg_inf f64 = f64_inf(-1)
+    var neg_zero f64 = -0.0
+    var pos_zero f64 = 0.0
+
+    // Ordinary fractions, infinities, NaN, and signed zeros
+    assert(Less[f64](1.0, 1.1) && Compare[f64](1.0, 1.1) == -1 && Compare[f64](1.1, 1.0) == 1, "1.0 vs 1.1")
+    assert(!Less[f64](pos_inf, pos_inf) && Compare[f64](pos_inf, pos_inf) == 0, "+Inf vs +Inf")
+    assert(!Less[f64](neg_inf, neg_inf) && Compare[f64](neg_inf, neg_inf) == 0, "-Inf vs -Inf")
+    assert(Less[f64](neg_inf, pos_inf) && Compare[f64](neg_inf, pos_inf) == -1, "-Inf vs +Inf")
+    assert(Less[f64](neg_zero, 1.0) && Compare[f64](neg_zero, 1.0) == -1, "-0 vs 1")
+    assert(!Less[f64](neg_zero, -1.0) && Compare[f64](neg_zero, -1.0) == 1, "-0 vs -1")
+    assert(!Less[f64](neg_zero, pos_zero) && !Less[f64](pos_zero, neg_zero) && Compare[f64](neg_zero, pos_zero) == 0, "-0 == 0")
+
+    // NaN is less than every non-NaN and equal to NaN
+    assert(!Less[f64](nan, nan) && Compare[f64](nan, nan) == 0, "NaN vs NaN")
+    assert(Less[f64](nan, neg_inf) && Compare[f64](nan, neg_inf) == -1, "NaN vs -Inf")
+    assert(!Less[f64](neg_inf, nan) && Compare[f64](neg_inf, nan) == 1, "-Inf vs NaN")
+    assert(Less[f64](nan, pos_zero) && Compare[f64](nan, pos_zero) == -1, "NaN vs 0")
+}
+
+func test_go_cmp_sort() {
+    var xs []f64 = []f64{1.0, f64_nan(), -1.0, f64_inf(1), f64_inf(-1), 0.0, f64_nan()}
+    slices.SortBy[f64](mut xs, func(a f64, b f64) bool { return Less[f64](a, b) })
+    assert(f64_is_nan(xs[0]) && f64_is_nan(xs[1]), "NaNs sort first")
+    assert(xs[2] == f64_inf(-1) && xs[3] == -1.0 && xs[4] == 0.0 && xs[5] == 1.0 && xs[6] == f64_inf(1), "finite & inf sorted")
+}

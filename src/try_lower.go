@@ -667,16 +667,6 @@ func (h *tryHoister) hoistClosuresInExpr(e Expr) {
 	}, nil)
 }
 
-func (h *tryHoister) isTrivialPure(e Expr) bool {
-	switch x := e.(type) {
-	case *IntLitExpr, *FloatLitExpr, *StrLitExpr, *BoolLitExpr, *NilLitExpr:
-		return true
-	case *UnaryExpr:
-		return (x.Op == "-" || x.Op == "+") && h.isTrivialPure(x.X)
-	}
-	return false
-}
-
 // lends reports whether argument i of callee goes to a `scoped func` parameter.
 func (h *tryHoister) lends(callee string, i int) bool {
 	if fn := h.fns[callee]; fn != nil && fn.Recv == nil {
@@ -694,7 +684,7 @@ func (h *tryHoister) recordExprType(id *IdentExpr, orig Expr) {
 }
 
 func (h *tryHoister) forceTempIfComplex(e Expr, pre *[]Stmt) Expr {
-	if e == nil || h.isTrivialPure(e) {
+	if e == nil || isPureLiteral(e) {
 		return e
 	}
 	nm := h.fresh("aion_seq")
