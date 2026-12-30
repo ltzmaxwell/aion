@@ -23,12 +23,40 @@ func main(os OS) i64 {
     // 1. Open on-disk ACID database inside `d`, create schema, and commit a transaction.
     match sqlite.OpenInDir(d, db_name) {
         Ok(db) => {
-            _ = db.Exec("CREATE TABLE accounts (id INTEGER PRIMARY KEY, owner TEXT, balance INTEGER)", empty_vals())
+            match db.Exec("CREATE TABLE accounts (id INTEGER PRIMARY KEY, owner TEXT, balance INTEGER)", empty_vals()) {
+                Ok(_) => {}
+                Err(e) => {
+                    db.Close()
+                    _ = io.println("ddl error: " + e.Msg)
+                    return 1
+                }
+            }
             match db.Begin() {
                 Ok(_) => {
-                    _ = db.Exec("INSERT INTO accounts VALUES (?, ?, ?)", []sqlite.Val{sqlite.Val.Int(1), sqlite.Val.Text("alice"), sqlite.Val.Int(500)})
-                    _ = db.Exec("INSERT INTO accounts VALUES (?, ?, ?)", []sqlite.Val{sqlite.Val.Int(2), sqlite.Val.Text("bob"), sqlite.Val.Int(300)})
-                    _ = db.Commit()
+                    match db.Exec("INSERT INTO accounts VALUES (?, ?, ?)", []sqlite.Val{sqlite.Val.Int(1), sqlite.Val.Text("alice"), sqlite.Val.Int(500)}) {
+                        Ok(_) => {}
+                        Err(e) => {
+                            db.Close()
+                            _ = io.println("insert 1 error: " + e.Msg)
+                            return 1
+                        }
+                    }
+                    match db.Exec("INSERT INTO accounts VALUES (?, ?, ?)", []sqlite.Val{sqlite.Val.Int(2), sqlite.Val.Text("bob"), sqlite.Val.Int(300)}) {
+                        Ok(_) => {}
+                        Err(e) => {
+                            db.Close()
+                            _ = io.println("insert 2 error: " + e.Msg)
+                            return 1
+                        }
+                    }
+                    match db.Commit() {
+                        Ok(_) => {}
+                        Err(e) => {
+                            db.Close()
+                            _ = io.println("commit error: " + e.Msg)
+                            return 1
+                        }
+                    }
                 }
                 Err(e) => {
                     db.Close()
@@ -45,6 +73,7 @@ func main(os OS) i64 {
     }
 
     // 2. Reopen read-only (`OpenInDirReadOnly` works even under `dir-ro` sandboxes).
+    var ok_result i64 = 0
     match sqlite.OpenInDirReadOnly(d, db_name) {
         Ok(ro) => {
             var total i64 = 0
@@ -62,6 +91,7 @@ func main(os OS) i64 {
                 }
                 Err(e) => {
                     ro.Close()
+                    _ = d.remove(db_name)
                     _ = io.println("query error: " + e.Msg)
                     return 1
                 }
@@ -84,17 +114,29 @@ func main(os OS) i64 {
                         }
                     }
                 }
-                Err(_) => {}
+                Err(e) => {
+                    ro.Close()
+                    _ = d.remove(db_name)
+                    _ = io.println("integrity error: " + e.Msg)
+                    return 1
+                }
             }
             ro.Close()
             _ = io.println("sqlite_dir total=" + strconv.Itoa(total) + " integrity=" + integrity)
+            if total == 800 && integrity == "ok" {
+                ok_result = 1
+            }
         }
         Err(e) => {
+            _ = d.remove(db_name)
             _ = io.println("open_ro error: " + e.Msg)
             return 1
         }
     }
 
     _ = d.remove(db_name)
+    if ok_result != 1 {
+        return 1
+    }
     return 0
 }

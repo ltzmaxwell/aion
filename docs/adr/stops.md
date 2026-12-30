@@ -2,7 +2,7 @@
 
 - **Step 1 baseline commit:** `edac240` (`fix/prep-shared-meaning` on top of `origin/main` `e646a9a`)
 - **Final status (Steps 1–6 complete):** Every core stop in §1 is defined once in `checkKindTable` (`src/meaning.go`) and lowered post-`checkFile` via `checkAndLower` (`src/meaning_lower.go`) into `f.Meaning`. C, the built-in prover/`proof_opt`/`nopanic`, Gno, SMT-LIB2, Lean 4, and Viper all consume `f.Meaning` (and reject unlowered trees). Every previously untested reachable language stop has a row in `eval/rules/*.rules` and `docs/RULE_TABLE.md`, with **0 `differs`** across all 7 tools.
-- **Note on source references:** File paths below track the current split compiler & runtime layout under `src/` (verified automatically by `src/doc_drift_test.go`). Symbol names are cited instead of brittle line numbers so references stay valid across refactors.
+- **Note on source references:** File paths below (and any cited line numbers) are verified against `src/` by `src/doc_drift_test.go`. Symbol names are cited instead of brittle line numbers so references stay valid across refactors.
 - **Tools inventoried:**
   - **C (`run`)**: `codegen_c.go`, `codegen_c_stmt.go`, `codegen_c_expr.go`, `codegen_rules.go`, `codegen_closures.go`, `internal/cruntime/header.go`, `internal/cruntime/sys.go`, `internal/cruntime/threads.go`, `internal/cruntime/simd.go`, `internal/cruntime/caps.go`, `internal/cruntime/sandbox_os.go`, `caps.go`
   - **Constant evaluator (`constant`)**: `consts.go`
@@ -55,11 +55,11 @@ Every stop below is part of the core Aion language semantics (`SPEC.md` §2–§
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `"nil Ref[T] dereference"` (field read/write, `with`, `mut` & by-value methods, interface trampoline) | §2.3 | `internal/cruntime/header.go`, `codegen_c.go`, `codegen_c_stmt.go`, `codegen_c_expr.go` | — | `nopanic.go`, `prover_eval.go`, `proof_opt.go` | `viper_emit_stmt.go`, `viper_emit_expr.go` | `codegen_gno.go`, `codegen_gno_expr.go` (`_aion_ref_*`) | refused | `ref-nil`, `ref-write-nil`, `ref-val-method-nil`, `ref-mut-method-nil` |
 | `"nil interface method call"` | §2.3 | `codegen_c_expr.go` | — | `nopanic.go` (refuses unknown interface dispatch) | **left out** (`viperLeavesOut`, `viper_runner.go`) | `codegen_gno_expr.go` (`_aion_iface_*`) | refused | `nil-interface-call` |
-| `"nil function value call"` | §2.3 | `codegen_c_expr.go` | — | `nopanic.go`, `prover_eval.go` | `viper_emit_expr.go` | refused (`function/closure type is unsupported`) | refused | `nil-func-call` |
-| `"nil Mutex[T] dereference"` | §2.3, §5 | `codegen_c_stmt.go`, `codegen_closures.go` | — | `prover_walk.go` (`nopanic` refuses) | **left out** (`viperLeavesOut`, `meaning.go`) | refused (`concurrency handle type unsupported`) | refused | `mutex-nil` |
+| `"nil function value call"` | §2.3 | `codegen_c_expr.go` | — | `nopanic.go`, `prover_eval.go` | **left out** (`ViperLeftOut` in `meaning.go`, `viperLeavesOut` in `viper_runner.go`) | refused (`function/closure type is unsupported`) | refused | `nil-func-call` |
+| `"nil Mutex[T] dereference"` | §2.3, §5 | `codegen_c_stmt.go`, `codegen_closures.go` | — | `prover_walk.go` (`nopanic` refuses) | **left out** (`ViperLeftOut` in `meaning.go`, `viperLeavesOut` in `viper_runner.go`) | refused (`concurrency handle type unsupported`) | refused | `mutex-nil` |
 | `"map key not found"` (`map_get` miss on `!hasZero(V)`) | §2.2 | `internal/cruntime/sys.go`, `codegen_closures.go` | — | `nopanic.go` (`--viper` discharges `map_has`) | `viper_builtins.go`, `viper_emit.go` | `codegen_gno.go`, `codegen_gno_expr.go` (`_aion_map_get_*`) | refused | `enum-map-get-miss` |
 | `"use of uninitialized enum value"` (`chan_recv*` `!ok` read on `!hasZero(T)`) | §2.2 | `codegen_c_stmt.go`, `codegen_c_expr.go`, `codegen_rules.go` | — | `nopanic` refuses `chan_recv*` | `viper_emit_stmt.go`, `viper_emit_expr.go`, `viper_rules.go` | refused (`concurrency handle type unsupported`) | refused | `enum-chan-recv-uninit` |
-| `"invalid enum tag"` (`extern "C"` boundary & `match`/`?` defense-in-depth) | §2.2 | `enum_zero.go`, `codegen_c_expr.go`, `codegen_closures.go`, `codegen_rules.go` | — | `extern "C" ... nopanic` trusted (`SPEC.md`) | **left out** (`viperLeavesOut`, `meaning.go`) | refused (`extern "C"` unsupported) | refused | `TestEnumZeroSafetyExternCInvalidTag` |
+| `"invalid enum tag"` (`extern "C"` boundary & `match`/`?` defense-in-depth) | §2.2 | `enum_zero.go`, `codegen_c_expr.go`, `codegen_closures.go`, `codegen_rules.go` | — | `extern "C" ... nopanic` trusted (`SPEC.md`) | **left out** (`ViperLeftOut` in `meaning.go`, `viperLeavesOut` in `viper_runner.go`) | refused (`extern "C"` unsupported) | refused | `TestEnumZeroSafetyExternCInvalidTag` |
 
 ### 1.5 Borrow / Exclusivity Locks (`Ref[T]` & `mut`)
 
@@ -68,14 +68,14 @@ Every stop below is part of the core Aion language semantics (`SPEC.md` §2–§
 | `"exclusivity violation: cannot mutate borrowed Ref[T]"` | §5 | `internal/cruntime/header.go` | — | `nopanic.go`, `prover_walk.go` | **left out** (`viperLeavesOut`, `viper_runner.go`) | refused (`with mut projection unsupported`) | refused | `with-ref-lock` |
 | `"exclusivity violation: cannot read Ref[T] while mutably borrowed"` | §5 | `internal/cruntime/header.go`, `codegen_c_expr.go` | — | `nopanic.go`, `prover_walk.go` | **left out** (`viperLeavesOut`, `viper_runner.go`) | refused | refused | `with-ref-read-lock` |
 | `"exclusivity violation: Ref[T] is already borrowed"` | §5 | `internal/cruntime/header.go` | — | `nopanic.go`, `prover_walk.go` | **left out** (`viperLeavesOut`, `viper_runner.go`) | refused | refused | `with-ref-double-lock` |
-| `"exclusivity violation: aliased Ref[T] in call to %s"` | §5 | `codegen_c_expr.go` (`emitAliasedRefCheck`) | — | `nopanic.go` | modeled via `acc(...)` perms | `codegen_gno_expr.go` (pairwise aliased `Ref` guard) | refused | `call-aliased-ref`, `call-aliased-ref-field` |
-| `"exclusivity violation: aliased mut arguments in call to %s"` | §5 | `codegen_c_expr.go` (`emitAliasedMutCheck`) | — | `nopanic.go` | modeled via `acc(...)` perms | refused (`mut scalar/value writeback unsupported`) | refused | *(guarded statically by `E102_MUT_ALIAS` for non-Ref places and by aliased `Ref` check first for `Ref` places)* |
+| `"exclusivity violation: aliased Ref[T] in call to %s"` | §5 | `codegen_c_expr.go` (inline call check) | — | `nopanic.go` | modeled via `acc(...)` perms | `codegen_gno_expr.go` (pairwise aliased `Ref` guard) | refused | `call-aliased-ref`, `call-aliased-ref-field` |
+| `"exclusivity violation: aliased mut arguments in call to %s"` | §5 | `codegen_c_expr.go` (inline call check) | — | `nopanic.go` | modeled via `acc(...)` perms | refused (`mut scalar/value writeback unsupported`) | refused | *(guarded statically by `E102_MUT_ALIAS` for non-Ref places and by aliased `Ref` check first for `Ref` places)* |
 
 ### 1.6 Call Depth & Stack Exhaustion
 
 | Stop / C message | SPEC | C | Constant | Prover / ProofOpt / `nopanic` | Viper | Gno | SMT / Lean | Rule-table row(s) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `"stack overflow: recursion depth limit exceeded"` | §4 | `internal/cruntime/header.go` (depth cap `2048`) | — | `ends.go` (recursion depth not bounded by `nopanic`) | **left out** (`viperLeavesOut`, `viper_runner.go`) | `_aionCallDepth >= 4096` (`codegen_gno.go`) | refused | `recursion-limit` |
+| `"stack overflow: recursion depth limit exceeded"` | §4 | `internal/cruntime/header.go` (depth cap `2048`) | — | `ends.go` (recursion depth not bounded by `nopanic`) | **left out** (`viperLeavesOut`, `viper_runner.go`) | `_aionCallDepth >= 4096` (`codegen_gno_expr.go`) | refused | `recursion-limit` |
 | `"stack overflow: thread stack exhausted"` | §4 | `internal/cruntime/header.go` | — | — | **left out** (`viperLeavesOut`, `viper_runner.go`) | Go stack limit | refused | *(OS stack-size dependent; covered with `recursion-limit` and `TestViperSaysWhatItLeavesOut`)* |
 
 ### 1.7 Contracts, Loop Invariants, Struct Rules & Assertions

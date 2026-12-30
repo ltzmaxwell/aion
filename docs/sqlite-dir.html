@@ -43,12 +43,40 @@
         _ = d.remove(db_name)
     }</pre></td></tr><tr><td class="docs"><p>1. Open on-disk ACID database inside <code>d</code>, create schema, and commit a transaction.</p></td><td class="code"><pre>    <span class="kw">match</span> sqlite.OpenInDir(d, db_name) {
         Ok(db) =&gt; {
-            _ = db.Exec(<span class="st">&quot;CREATE TABLE accounts (id INTEGER PRIMARY KEY, owner TEXT, balance INTEGER)&quot;</span>, empty_vals())
+            <span class="kw">match</span> db.Exec(<span class="st">&quot;CREATE TABLE accounts (id INTEGER PRIMARY KEY, owner TEXT, balance INTEGER)&quot;</span>, empty_vals()) {
+                Ok(_) =&gt; {}
+                Err(e) =&gt; {
+                    db.Close()
+                    _ = io.println(<span class="st">&quot;ddl error: &quot;</span> + e.Msg)
+                    <span class="kw">return</span> <span class="nm">1</span>
+                }
+            }
             <span class="kw">match</span> db.Begin() {
                 Ok(_) =&gt; {
-                    _ = db.Exec(<span class="st">&quot;INSERT INTO accounts VALUES (?, ?, ?)&quot;</span>, []sqlite.Val{sqlite.Val.Int(<span class="nm">1</span>), sqlite.Val.Text(<span class="st">&quot;alice&quot;</span>), sqlite.Val.Int(<span class="nm">500</span>)})
-                    _ = db.Exec(<span class="st">&quot;INSERT INTO accounts VALUES (?, ?, ?)&quot;</span>, []sqlite.Val{sqlite.Val.Int(<span class="nm">2</span>), sqlite.Val.Text(<span class="st">&quot;bob&quot;</span>), sqlite.Val.Int(<span class="nm">300</span>)})
-                    _ = db.Commit()
+                    <span class="kw">match</span> db.Exec(<span class="st">&quot;INSERT INTO accounts VALUES (?, ?, ?)&quot;</span>, []sqlite.Val{sqlite.Val.Int(<span class="nm">1</span>), sqlite.Val.Text(<span class="st">&quot;alice&quot;</span>), sqlite.Val.Int(<span class="nm">500</span>)}) {
+                        Ok(_) =&gt; {}
+                        Err(e) =&gt; {
+                            db.Close()
+                            _ = io.println(<span class="st">&quot;insert 1 error: &quot;</span> + e.Msg)
+                            <span class="kw">return</span> <span class="nm">1</span>
+                        }
+                    }
+                    <span class="kw">match</span> db.Exec(<span class="st">&quot;INSERT INTO accounts VALUES (?, ?, ?)&quot;</span>, []sqlite.Val{sqlite.Val.Int(<span class="nm">2</span>), sqlite.Val.Text(<span class="st">&quot;bob&quot;</span>), sqlite.Val.Int(<span class="nm">300</span>)}) {
+                        Ok(_) =&gt; {}
+                        Err(e) =&gt; {
+                            db.Close()
+                            _ = io.println(<span class="st">&quot;insert 2 error: &quot;</span> + e.Msg)
+                            <span class="kw">return</span> <span class="nm">1</span>
+                        }
+                    }
+                    <span class="kw">match</span> db.Commit() {
+                        Ok(_) =&gt; {}
+                        Err(e) =&gt; {
+                            db.Close()
+                            _ = io.println(<span class="st">&quot;commit error: &quot;</span> + e.Msg)
+                            <span class="kw">return</span> <span class="nm">1</span>
+                        }
+                    }
                 }
                 Err(e) =&gt; {
                     db.Close()
@@ -62,7 +90,8 @@
             _ = io.println(<span class="st">&quot;open error: &quot;</span> + e.Msg)
             <span class="kw">return</span> <span class="nm">1</span>
         }
-    }</pre></td></tr><tr><td class="docs"><p>2. Reopen read-only (<code>OpenInDirReadOnly</code> works even under <code>dir-ro</code> sandboxes).</p></td><td class="code"><pre>    <span class="kw">match</span> sqlite.OpenInDirReadOnly(d, db_name) {
+    }</pre></td></tr><tr><td class="docs"><p>2. Reopen read-only (<code>OpenInDirReadOnly</code> works even under <code>dir-ro</code> sandboxes).</p></td><td class="code"><pre>    <span class="kw">var</span> ok_result <span class="ty">i64</span> = <span class="nm">0</span>
+    <span class="kw">match</span> sqlite.OpenInDirReadOnly(d, db_name) {
         Ok(ro) =&gt; {
             <span class="kw">var</span> total <span class="ty">i64</span> = <span class="nm">0</span>
             <span class="kw">match</span> ro.Query(<span class="st">&quot;SELECT SUM(balance) AS total FROM accounts&quot;</span>, empty_vals()) {
@@ -79,6 +108,7 @@
                 }
                 Err(e) =&gt; {
                     ro.Close()
+                    _ = d.remove(db_name)
                     _ = io.println(<span class="st">&quot;query error: &quot;</span> + e.Msg)
                     <span class="kw">return</span> <span class="nm">1</span>
                 }
@@ -101,18 +131,30 @@
                         }
                     }
                 }
-                Err(_) =&gt; {}
+                Err(e) =&gt; {
+                    ro.Close()
+                    _ = d.remove(db_name)
+                    _ = io.println(<span class="st">&quot;integrity error: &quot;</span> + e.Msg)
+                    <span class="kw">return</span> <span class="nm">1</span>
+                }
             }
             ro.Close()
             _ = io.println(<span class="st">&quot;sqlite_dir total=&quot;</span> + strconv.Itoa(total) + <span class="st">&quot; integrity=&quot;</span> + integrity)
+            <span class="kw">if</span> total == <span class="nm">800</span> &amp;&amp; integrity == <span class="st">&quot;ok&quot;</span> {
+                ok_result = <span class="nm">1</span>
+            }
         }
         Err(e) =&gt; {
+            _ = d.remove(db_name)
             _ = io.println(<span class="st">&quot;open_ro error: &quot;</span> + e.Msg)
             <span class="kw">return</span> <span class="nm">1</span>
         }
     }
 
     _ = d.remove(db_name)
+    <span class="kw">if</span> ok_result != <span class="nm">1</span> {
+        <span class="kw">return</span> <span class="nm">1</span>
+    }
     <span class="kw">return</span> <span class="nm">0</span>
 }</pre></td></tr>
     </tbody>
@@ -132,7 +174,7 @@ sqlite_dir total=800 integrity=ok</pre></div>
   </footer>
 </div>
 <script>
-const RAW_CODE = "// Capability-isolated on-disk SQLite (`std/sqlite`) persists ACID transactions\n// strictly inside an explicit `Dir` capability via Aion's Dir-confined VFS\n// (`aion_dir`) with `openat(O_NOFOLLOW)`, `F_OFD_SETLK` locking, and\n// `PRAGMA synchronous = FULL` rollback-journal durability.\npackage main\n\nimport \"std/sqlite\"\nimport \"std/strconv\"\n\nfunc empty_vals() []sqlite.Val {\n    var p []sqlite.Val = make([]sqlite.Val, 0)\n    return p\n}\n\nfunc main(os OS) i64 {\n    io := os.io()\n    d := os.dir(\".\")\n    db_name := \".aion_example_43_tmp.db\"\n    if d.exists(db_name) != 0 {\n        _ = d.remove(db_name)\n    }\n\n    // 1. Open on-disk ACID database inside `d`, create schema, and commit a transaction.\n    match sqlite.OpenInDir(d, db_name) {\n        Ok(db) => {\n            _ = db.Exec(\"CREATE TABLE accounts (id INTEGER PRIMARY KEY, owner TEXT, balance INTEGER)\", empty_vals())\n            match db.Begin() {\n                Ok(_) => {\n                    _ = db.Exec(\"INSERT INTO accounts VALUES (?, ?, ?)\", []sqlite.Val{sqlite.Val.Int(1), sqlite.Val.Text(\"alice\"), sqlite.Val.Int(500)})\n                    _ = db.Exec(\"INSERT INTO accounts VALUES (?, ?, ?)\", []sqlite.Val{sqlite.Val.Int(2), sqlite.Val.Text(\"bob\"), sqlite.Val.Int(300)})\n                    _ = db.Commit()\n                }\n                Err(e) => {\n                    db.Close()\n                    _ = io.println(\"tx error: \" + e.Msg)\n                    return 1\n                }\n            }\n            db.Close()\n        }\n        Err(e) => {\n            _ = io.println(\"open error: \" + e.Msg)\n            return 1\n        }\n    }\n\n    // 2. Reopen read-only (`OpenInDirReadOnly` works even under `dir-ro` sandboxes).\n    match sqlite.OpenInDirReadOnly(d, db_name) {\n        Ok(ro) => {\n            var total i64 = 0\n            match ro.Query(\"SELECT SUM(balance) AS total FROM accounts\", empty_vals()) {\n                Ok(rows) => {\n                    if len(rows) == 1 {\n                        r0 := rows[0]\n                        match r0.Int(\"total\") {\n                            Some(v) => {\n                                total = v\n                            }\n                            None => {}\n                        }\n                    }\n                }\n                Err(e) => {\n                    ro.Close()\n                    _ = io.println(\"query error: \" + e.Msg)\n                    return 1\n                }\n            }\n            var integrity str = \"unknown\"\n            match ro.Query(\"PRAGMA integrity_check\", empty_vals()) {\n                Ok(rows) => {\n                    if len(rows) == 1 {\n                        r0 := rows[0]\n                        match r0.At(0) {\n                            Some(v) => {\n                                match v.AsText() {\n                                    Some(s) => {\n                                        integrity = s\n                                    }\n                                    None => {}\n                                }\n                            }\n                            None => {}\n                        }\n                    }\n                }\n                Err(_) => {}\n            }\n            ro.Close()\n            _ = io.println(\"sqlite_dir total=\" + strconv.Itoa(total) + \" integrity=\" + integrity)\n        }\n        Err(e) => {\n            _ = io.println(\"open_ro error: \" + e.Msg)\n            return 1\n        }\n    }\n\n    _ = d.remove(db_name)\n    return 0\n}\n";
+const RAW_CODE = "// Capability-isolated on-disk SQLite (`std/sqlite`) persists ACID transactions\n// strictly inside an explicit `Dir` capability via Aion's Dir-confined VFS\n// (`aion_dir`) with `openat(O_NOFOLLOW)`, `F_OFD_SETLK` locking, and\n// `PRAGMA synchronous = FULL` rollback-journal durability.\npackage main\n\nimport \"std/sqlite\"\nimport \"std/strconv\"\n\nfunc empty_vals() []sqlite.Val {\n    var p []sqlite.Val = make([]sqlite.Val, 0)\n    return p\n}\n\nfunc main(os OS) i64 {\n    io := os.io()\n    d := os.dir(\".\")\n    db_name := \".aion_example_43_tmp.db\"\n    if d.exists(db_name) != 0 {\n        _ = d.remove(db_name)\n    }\n\n    // 1. Open on-disk ACID database inside `d`, create schema, and commit a transaction.\n    match sqlite.OpenInDir(d, db_name) {\n        Ok(db) => {\n            match db.Exec(\"CREATE TABLE accounts (id INTEGER PRIMARY KEY, owner TEXT, balance INTEGER)\", empty_vals()) {\n                Ok(_) => {}\n                Err(e) => {\n                    db.Close()\n                    _ = io.println(\"ddl error: \" + e.Msg)\n                    return 1\n                }\n            }\n            match db.Begin() {\n                Ok(_) => {\n                    match db.Exec(\"INSERT INTO accounts VALUES (?, ?, ?)\", []sqlite.Val{sqlite.Val.Int(1), sqlite.Val.Text(\"alice\"), sqlite.Val.Int(500)}) {\n                        Ok(_) => {}\n                        Err(e) => {\n                            db.Close()\n                            _ = io.println(\"insert 1 error: \" + e.Msg)\n                            return 1\n                        }\n                    }\n                    match db.Exec(\"INSERT INTO accounts VALUES (?, ?, ?)\", []sqlite.Val{sqlite.Val.Int(2), sqlite.Val.Text(\"bob\"), sqlite.Val.Int(300)}) {\n                        Ok(_) => {}\n                        Err(e) => {\n                            db.Close()\n                            _ = io.println(\"insert 2 error: \" + e.Msg)\n                            return 1\n                        }\n                    }\n                    match db.Commit() {\n                        Ok(_) => {}\n                        Err(e) => {\n                            db.Close()\n                            _ = io.println(\"commit error: \" + e.Msg)\n                            return 1\n                        }\n                    }\n                }\n                Err(e) => {\n                    db.Close()\n                    _ = io.println(\"tx error: \" + e.Msg)\n                    return 1\n                }\n            }\n            db.Close()\n        }\n        Err(e) => {\n            _ = io.println(\"open error: \" + e.Msg)\n            return 1\n        }\n    }\n\n    // 2. Reopen read-only (`OpenInDirReadOnly` works even under `dir-ro` sandboxes).\n    var ok_result i64 = 0\n    match sqlite.OpenInDirReadOnly(d, db_name) {\n        Ok(ro) => {\n            var total i64 = 0\n            match ro.Query(\"SELECT SUM(balance) AS total FROM accounts\", empty_vals()) {\n                Ok(rows) => {\n                    if len(rows) == 1 {\n                        r0 := rows[0]\n                        match r0.Int(\"total\") {\n                            Some(v) => {\n                                total = v\n                            }\n                            None => {}\n                        }\n                    }\n                }\n                Err(e) => {\n                    ro.Close()\n                    _ = d.remove(db_name)\n                    _ = io.println(\"query error: \" + e.Msg)\n                    return 1\n                }\n            }\n            var integrity str = \"unknown\"\n            match ro.Query(\"PRAGMA integrity_check\", empty_vals()) {\n                Ok(rows) => {\n                    if len(rows) == 1 {\n                        r0 := rows[0]\n                        match r0.At(0) {\n                            Some(v) => {\n                                match v.AsText() {\n                                    Some(s) => {\n                                        integrity = s\n                                    }\n                                    None => {}\n                                }\n                            }\n                            None => {}\n                        }\n                    }\n                }\n                Err(e) => {\n                    ro.Close()\n                    _ = d.remove(db_name)\n                    _ = io.println(\"integrity error: \" + e.Msg)\n                    return 1\n                }\n            }\n            ro.Close()\n            _ = io.println(\"sqlite_dir total=\" + strconv.Itoa(total) + \" integrity=\" + integrity)\n            if total == 800 && integrity == \"ok\" {\n                ok_result = 1\n            }\n        }\n        Err(e) => {\n            _ = d.remove(db_name)\n            _ = io.println(\"open_ro error: \" + e.Msg)\n            return 1\n        }\n    }\n\n    _ = d.remove(db_name)\n    if ok_result != 1 {\n        return 1\n    }\n    return 0\n}\n";
 document.getElementById("copy-btn").addEventListener("click", function() {
   navigator.clipboard.writeText(RAW_CODE);
   this.textContent = "Copied!";

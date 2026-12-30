@@ -1,8 +1,9 @@
 // Export proven Aion functions to C, Go, Python (`ctypes`), or Rust via
 // `export "C" func` and `aionc build --buildmode=c-archive|c-shared`.
-// Every `export "C"` function emits a C header (`<output>.h`) and enforces its
-// `requires` preconditions at the FFI boundary (returning a structured status
-// or aborting only if marked `may_abort`).
+// Building `-o libverified.so` (or `.a`) also emits `libverified.h`.
+// Failed `requires` checks always return a non-zero C status code; `may_abort`
+// only permits traps inside the function body (OOM or stack exhaustion can
+// still terminate the process).
 package main
 
 // Exported fee calculator proven free of overflow for bounded inputs.

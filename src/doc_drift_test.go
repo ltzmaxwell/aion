@@ -130,7 +130,7 @@ func TestDocDriftStdlibAndViperCounts(t *testing.T) {
 	wantReadmeTokens := []string{
 		fmt.Sprintf("all %d stdlib test suites", nTotal),
 		fmt.Sprintf("across %d of %d stdlib packages", nViper, nTotal),
-		fmt.Sprintf("%d stdlib packages", nTotal),
+		fmt.Sprintf("%d stdlib packages (all %d with", nTotal, nTotal),
 		fmt.Sprintf("%d of %d whole-package Viper Silicon verified", nViper, nTotal),
 	}
 	for _, tok := range wantReadmeTokens {
@@ -158,17 +158,26 @@ func TestDocDriftExampleCount(t *testing.T) {
 		t.Fatalf("read build_by_example.py: %v", err)
 	}
 	entryRe := regexp.MustCompile(`\(\s*"([0-9]+_[a-z0-9_]+\.ao)"\s*,`)
-	matches := entryRe.FindAllStringSubmatch(string(scriptBytes), -1)
-	if len(matches) == 0 {
-		t.Fatalf("failed to parse example entries from scripts/build_by_example.py")
-	}
-	for _, m := range matches {
-		exPath := filepath.Join(root, "examples", m[1])
-		if _, err := os.Stat(exPath); err != nil {
-			t.Errorf("scripts/build_by_example.py references missing example %q", m[1])
+	var exampleFiles []string
+	for _, line := range strings.Split(string(scriptBytes), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if m := entryRe.FindStringSubmatch(trimmed); m != nil {
+			exampleFiles = append(exampleFiles, m[1])
 		}
 	}
-	nExamples := len(matches)
+	if len(exampleFiles) == 0 {
+		t.Fatalf("failed to parse example entries from scripts/build_by_example.py")
+	}
+	for _, exFile := range exampleFiles {
+		exPath := filepath.Join(root, "examples", exFile)
+		if _, err := os.Stat(exPath); err != nil {
+			t.Errorf("scripts/build_by_example.py references missing example %q", exFile)
+		}
+	}
+	nExamples := len(exampleFiles)
 
 	readmeBytes, err := os.ReadFile(filepath.Join(root, "README.md"))
 	if err != nil {
@@ -205,9 +214,6 @@ func TestDocDriftStopsAdrReferences(t *testing.T) {
 	for _, m := range matches {
 		rel := m[1]
 		lineSpec := m[2]
-		if strings.Contains(rel, "*") {
-			continue
-		}
 		var diskPath string
 		if strings.HasPrefix(rel, "src/") {
 			diskPath = filepath.Join(root, filepath.FromSlash(rel))
