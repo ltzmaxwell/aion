@@ -1,0 +1,223 @@
+// Formally verified, capability-free ledger domain core.
+//
+// Verification scope:
+// - Pure Aion with ZERO capabilities and ZERO `extern "C"`.
+// - Every arithmetic, bounds, and conservation invariant below is proven
+//   statically by `aionc check --strict-caps --viper core/`.
+// - Exported via `export "C"` so external C / Go / Rust / Python callers can
+//   embed the same proven settlement engine (`--buildmode=c-shared|c-archive`).
+// - Note: Viper proves this `core` package only; SQLite3, OpenSSL 3, and the
+//   HTTP/TLS server shell in `server/` are verified by integration, durability,
+//   and sanitizer tests, not by Viper.
+package core
+
+const (
+    MAX_BALANCE = 1000000000000 // 10^12 atomic units
+    MAX_AMOUNT = 100000000000 // 10^11 atomic units
+    MAX_FEE_BPS = 10000 // 100.00%
+)
+
+// TransferOutcome holds the exact post-transfer balances and fee.
+type TransferOutcome struct {
+    Ok bool
+    Fee i64
+    NewSrc i64
+    NewDst i64
+    NewTreasury i64
+}
+
+// CalcFee computes the floor fee in atomic units for `amount` at `fee_bps` basis points.
+// Proven overflow-free and bounded: `0 <= result <= amount`.
+export "C" func ledger_calc_fee(amount i64, fee_bps i64) i64
+    requires amount >= 0 && amount <= MAX_AMOUNT
+    requires fee_bps >= 0 && fee_bps <= MAX_FEE_BPS
+    ensures result >= 0 && result <= amount
+{
+    return (amount * fee_bps) / 10000
+}
+
+// CalcFee wraps `ledger_calc_fee` with an idiomatic Aion exported name.
+func CalcFee(amount i64, fee_bps i64) i64
+    requires amount >= 0 && amount <= MAX_AMOUNT
+    requires fee_bps >= 0 && fee_bps <= MAX_FEE_BPS
+    ensures result >= 0 && result <= amount
+    nopanic
+{
+    return ledger_calc_fee(amount, fee_bps)
+}
+
+// ValidateInitialBalance checks whether an initial account balance is within
+// the proven ledger bounds `[0, MAX_BALANCE]`.
+export "C" func ledger_validate_balance(bal i64) i64
+    ensures result == 0 || result == 1
+{
+    if bal >= 0 && bal <= MAX_BALANCE {
+        return 1
+    }
+    return 0
+}
+
+// ValidateInitialBalance returns true iff `bal` is in `[0, MAX_BALANCE]`.
+func ValidateInitialBalance(bal i64) bool
+    nopanic
+{
+    return ledger_validate_balance(bal) == 1
+}
+
+// ValidateTransfer checks whether debiting `amount + fee` from `src_bal` and
+// crediting `amount` to `dst_bal` and `fee` to `treasury_bal` preserves all
+// non-negativity and upper-bound invariants without overflow.
+export "C" func ledger_validate_transfer(src_bal i64, dst_bal i64, treasury_bal i64, amount i64, fee_bps i64) i64
+    requires src_bal >= 0 && src_bal <= MAX_BALANCE
+    requires dst_bal >= 0 && dst_bal <= MAX_BALANCE
+    requires treasury_bal >= 0 && treasury_bal <= MAX_BALANCE
+    ensures result == 0 || result == 1
+{
+    if amount <= 0 || amount > MAX_AMOUNT {
+        return 0
+    }
+    if fee_bps < 0 || fee_bps > MAX_FEE_BPS {
+        return 0
+    }
+    fee := ledger_calc_fee(amount, fee_bps)
+    total_debit := amount + fee
+    if src_bal < total_debit {
+        return 0
+    }
+    if dst_bal > MAX_BALANCE - amount {
+        return 0
+    }
+    if treasury_bal > MAX_BALANCE - fee {
+        return 0
+    }
+    return 1
+}
+
+// ApplyTransfer executes a single 3-party ledger transfer (sender -> recipient + treasury)
+// with a statically proven supply-conservation postcondition:
+//   NewSrc + NewDst + NewTreasury == src_bal + dst_bal + treasury_bal
+func ApplyTransfer(src_bal i64, dst_bal i64, treasury_bal i64, amount i64, fee_bps i64) TransferOutcome
+    requires src_bal >= 0 && src_bal <= MAX_BALANCE
+    requires dst_bal >= 0 && dst_bal <= MAX_BALANCE
+    requires treasury_bal >= 0 && treasury_bal <= MAX_BALANCE
+    ensures result.NewSrc >= 0 && result.NewSrc <= src_bal
+    ensures result.NewDst >= dst_bal && result.NewDst <= MAX_BALANCE
+    ensures result.NewTreasury >= treasury_bal && result.NewTreasury <= MAX_BALANCE
+    ensures result.NewSrc + result.NewDst + result.NewTreasury == src_bal + dst_bal + treasury_bal
+    nopanic
+{
+    if amount <= 0 || amount > MAX_AMOUNT || fee_bps < 0 || fee_bps > MAX_FEE_BPS {
+        return TransferOutcome{
+            Ok: false,
+            Fee: 0,
+            NewSrc: src_bal,
+            NewDst: dst_bal,
+            NewTreasury: treasury_bal,
+        }
+    }
+    fee := ledger_calc_fee(amount, fee_bps)
+    total_debit := amount + fee
+    if src_bal < total_debit || dst_bal > MAX_BALANCE - amount || treasury_bal > MAX_BALANCE - fee {
+        return TransferOutcome{
+            Ok: false,
+            Fee: 0,
+            NewSrc: src_bal,
+            NewDst: dst_bal,
+            NewTreasury: treasury_bal,
+        }
+    }
+    return TransferOutcome{
+        Ok: true,
+        Fee: fee,
+        NewSrc: src_bal - total_debit,
+        NewDst: dst_bal + amount,
+        NewTreasury: treasury_bal + fee,
+    }
+}
+
+// C ABI helper: returns post-transfer sender balance (or -1 if invalid).
+export "C" func ledger_apply_src(src_bal i64, dst_bal i64, treasury_bal i64, amount i64, fee_bps i64) i64
+    requires src_bal >= 0 && src_bal <= MAX_BALANCE
+    requires dst_bal >= 0 && dst_bal <= MAX_BALANCE
+    requires treasury_bal >= 0 && treasury_bal <= MAX_BALANCE
+    ensures result == -1 || (result >= 0 && result <= src_bal)
+{
+    out := ApplyTransfer(src_bal, dst_bal, treasury_bal, amount, fee_bps)
+    if !out.Ok {
+        return -1
+    }
+    return out.NewSrc
+}
+
+// C ABI helper: returns post-transfer recipient balance (or -1 if invalid).
+export "C" func ledger_apply_dst(src_bal i64, dst_bal i64, treasury_bal i64, amount i64, fee_bps i64) i64
+    requires src_bal >= 0 && src_bal <= MAX_BALANCE
+    requires dst_bal >= 0 && dst_bal <= MAX_BALANCE
+    requires treasury_bal >= 0 && treasury_bal <= MAX_BALANCE
+    ensures result == -1 || (result >= dst_bal && result <= MAX_BALANCE)
+{
+    out := ApplyTransfer(src_bal, dst_bal, treasury_bal, amount, fee_bps)
+    if !out.Ok {
+        return -1
+    }
+    return out.NewDst
+}
+
+// C ABI helper: returns post-transfer treasury balance (or -1 if invalid).
+export "C" func ledger_apply_treasury(src_bal i64, dst_bal i64, treasury_bal i64, amount i64, fee_bps i64) i64
+    requires src_bal >= 0 && src_bal <= MAX_BALANCE
+    requires dst_bal >= 0 && dst_bal <= MAX_BALANCE
+    requires treasury_bal >= 0 && treasury_bal <= MAX_BALANCE
+    ensures result == -1 || (result >= treasury_bal && result <= MAX_BALANCE)
+{
+    out := ApplyTransfer(src_bal, dst_bal, treasury_bal, amount, fee_bps)
+    if !out.Ok {
+        return -1
+    }
+    return out.NewTreasury
+}
+
+// ValidateIdentifier validates account names and idempotency keys:
+// non-empty, <= 64 bytes, ASCII alphanumeric plus `_` and `-`.
+func ValidateIdentifier(s str) bool {
+    n := len(s)
+    if n <= 0 || n > 64 {
+        return false
+    }
+    var i i64 = 0
+    for i < n
+        invariant 0 <= i && i <= n
+    {
+        b := str_byte(s, i)
+        is_digit := b >= 48 && b <= 57
+        is_upper := b >= 65 && b <= 90
+        is_lower := b >= 97 && b <= 122
+        is_sep := b == 45 || b == 95
+        if !is_digit && !is_upper && !is_lower && !is_sep {
+            return false
+        }
+        i++
+    }
+    return true
+}
+
+// ConstantTimeTokenEq compares two `@secret` byte slices in constant time
+// without early exit on content mismatch.
+func ConstantTimeTokenEq(@secret expected []u8, @secret provided []u8) bool {
+    a := declassify(expected)
+    b := declassify(provided)
+    na := len(a)
+    nb := len(b)
+    if na == 0 || na != nb {
+        return false
+    }
+    var diff i64 = 0
+    var i i64 = 0
+    for i < na
+        invariant 0 <= i && i <= na
+    {
+        diff = diff | (i64(a[i]) ^ i64(b[i]))
+        i++
+    }
+    return diff == 0
+}

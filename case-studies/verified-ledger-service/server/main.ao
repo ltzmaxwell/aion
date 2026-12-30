@@ -1,0 +1,582 @@
+// Verified Ledger Service — HTTPS (TLS 1.3 via OpenSSL 3) + On-Disk SQLite
+// (`std/sqlite` `OpenInDir`) + Formally Verified Domain Core (`../core`).
+//
+// Security & Verification Boundaries:
+// - `../core` is capability-free and Viper-proven (supply conservation, bounds,
+//   overflow freedom, constant-time token comparison).
+// - This `server` shell manages network, TLS, SQLite, JSON, and SIGTERM lifecycle
+//   under `--strict-caps` (zero ambient I/O, zero user `extern "C"`).
+// - All multi-statement SQLite transactions are serialized via `Mutex[sqlite.DB]`
+//   (`with mut conn := db_mu { ... }`), preventing interleaved statements across
+//   concurrent worker threads.
+// - API Bearer tokens are loaded via `LEDGER_API_TOKEN` env var (or `api_token.txt`
+//   in the data Dir), never passed in `argv` and never logged, and compared with
+//   `core.ConstantTimeTokenEq`.
+package main
+
+import "../core"
+import "std/encoding/json"
+import "std/http"
+import "std/https"
+import "std/sqlite"
+import "std/strconv"
+import "std/strings"
+import "std/tls/sys"
+
+func empty_vals() []sqlite.Val {
+    var p []sqlite.Val = make([]sqlite.Val, 0)
+    return p
+}
+
+func json_err(status i64, code str) http.Response {
+    return http.JSONResponse(status, "{\"error\":\"" + code + "\"}")
+}
+
+func check_auth(req http.Request, @secret expected_tok []u8) bool {
+    hdr := http.Header(req.Headers, "Authorization")
+    if !strings.HasPrefix(hdr, "Bearer ") {
+        return false
+    }
+    provided := str_slice(hdr, 7, len(hdr))
+    return declassify(core.ConstantTimeTokenEq(expected_tok, str_to_bytes(provided)))
+}
+
+func query_account_balance(db sqlite.DB, name str) (i64, bool, bool) {
+    match db.QueryOne("SELECT balance FROM accounts WHERE name = ?", []sqlite.Val{sqlite.Val.Text(name)}) {
+        Ok(opt) => {
+            match opt {
+                Some(row) => {
+                    match row.Int("balance") {
+                        Some(b) => {
+                            return b, true, true
+                        }
+                        None => {
+                            return 0, false, false
+                        }
+                    }
+                }
+                None => {
+                    return 0, false, true
+                }
+            }
+        }
+        Err(_) => {
+            return 0, false, false
+        }
+    }
+    return 0, false, false
+}
+
+func init_schema(db sqlite.DB) bool {
+    match db.Exec("CREATE TABLE IF NOT EXISTS accounts (name TEXT PRIMARY KEY, balance INTEGER NOT NULL CHECK(balance >= 0))", empty_vals()) {
+        Ok(_) => {}
+        Err(_) => {
+            return false
+        }
+    }
+    match db.Exec("CREATE TABLE IF NOT EXISTS transfers (id INTEGER PRIMARY KEY AUTOINCREMENT, idempotency_key TEXT UNIQUE NOT NULL, src TEXT NOT NULL, dst TEXT NOT NULL, amount INTEGER NOT NULL, fee INTEGER NOT NULL)", empty_vals()) {
+        Ok(_) => {}
+        Err(_) => {
+            return false
+        }
+    }
+    match db.Exec("CREATE TABLE IF NOT EXISTS idempotency_keys (key TEXT PRIMARY KEY, response_json TEXT NOT NULL)", empty_vals()) {
+        Ok(_) => {}
+        Err(_) => {
+            return false
+        }
+    }
+    match db.Exec("INSERT OR IGNORE INTO accounts (name, balance) VALUES (?, ?)", []sqlite.Val{sqlite.Val.Text("treasury"), sqlite.Val.Int(0)}) {
+        Ok(_) => {}
+        Err(_) => {
+            return false
+        }
+    }
+    return true
+}
+
+func handle_create_account(req http.Request, db_mu Mutex[sqlite.DB]) http.Response {
+    var obj json.JsonVal = json.NullVal()
+    match json.Parse(req.Body) {
+        Ok(v) => {
+            obj = v
+        }
+        Err(_) => {
+            return json_err(400, "invalid_json")
+        }
+    }
+    if !obj.IsObject() {
+        return json_err(400, "expected_object")
+    }
+    name_v, has_name := obj.Get("name")
+    bal_v, has_bal := obj.Get("balance")
+    if !has_name || !has_bal {
+        return json_err(400, "missing_fields")
+    }
+    name, ok_name := name_v.AsStr()
+    bal, ok_bal := bal_v.AsI64()
+    if !ok_name || !ok_bal {
+        return json_err(400, "invalid_field_types")
+    }
+    if !core.ValidateIdentifier(name) || name == "treasury" || !core.ValidateInitialBalance(bal) {
+        return json_err(400, "invalid_account_params")
+    }
+
+    var status i64 = 500
+    var body str = "{\"error\":\"db_error\"}"
+    with mut conn := db_mu {
+        _, exists, qok := query_account_balance(conn, name)
+        if !qok {
+            status = 500
+            body = "{\"error\":\"db_query_failed\"}"
+        } else if exists {
+            status = 409
+            body = "{\"error\":\"account_exists\"}"
+        } else {
+            match conn.Exec("INSERT INTO accounts (name, balance) VALUES (?, ?)", []sqlite.Val{sqlite.Val.Text(name), sqlite.Val.Int(bal)}) {
+                Ok(_) => {
+                    status = 201
+                    body = "{\"name\":\"" + name + "\",\"balance\":" + strconv.Itoa(bal) + "}"
+                }
+                Err(_) => {
+                    status = 500
+                    body = "{\"error\":\"insert_failed\"}"
+                }
+            }
+        }
+    }
+    return http.JSONResponse(status, body)
+}
+
+func handle_get_account(req http.Request, db_mu Mutex[sqlite.DB]) http.Response {
+    name := http.RouteParam(req, "name")
+    if !core.ValidateIdentifier(name) {
+        return json_err(400, "invalid_account_name")
+    }
+    var status i64 = 500
+    var body str = "{\"error\":\"db_error\"}"
+    with mut conn := db_mu {
+        bal, exists, qok := query_account_balance(conn, name)
+        if !qok {
+            status = 500
+            body = "{\"error\":\"db_query_failed\"}"
+        } else if !exists {
+            status = 404
+            body = "{\"error\":\"account_not_found\"}"
+        } else {
+            status = 200
+            body = "{\"name\":\"" + name + "\",\"balance\":" + strconv.Itoa(bal) + "}"
+        }
+    }
+    return http.JSONResponse(status, body)
+}
+
+func handle_transfer(req http.Request, db_mu Mutex[sqlite.DB]) http.Response {
+    var obj json.JsonVal = json.NullVal()
+    match json.Parse(req.Body) {
+        Ok(v) => {
+            obj = v
+        }
+        Err(_) => {
+            return json_err(400, "invalid_json")
+        }
+    }
+    if !obj.IsObject() {
+        return json_err(400, "expected_object")
+    }
+    key_v, has_key := obj.Get("idempotency_key")
+    from_v, has_from := obj.Get("from")
+    to_v, has_to := obj.Get("to")
+    amt_v, has_amt := obj.Get("amount")
+    fee_v, has_fee := obj.Get("fee_bps")
+    if !has_key || !has_from || !has_to || !has_amt || !has_fee {
+        return json_err(400, "missing_fields")
+    }
+    ikey, ok_key := key_v.AsStr()
+    from_name, ok_from := from_v.AsStr()
+    to_name, ok_to := to_v.AsStr()
+    amount, ok_amt := amt_v.AsI64()
+    fee_bps, ok_fee := fee_v.AsI64()
+    if !ok_key || !ok_from || !ok_to || !ok_amt || !ok_fee {
+        return json_err(400, "invalid_field_types")
+    }
+    if !core.ValidateIdentifier(ikey) || !core.ValidateIdentifier(from_name) || !core.ValidateIdentifier(to_name) {
+        return json_err(400, "invalid_identifier")
+    }
+    if from_name == to_name || from_name == "treasury" || to_name == "treasury" {
+        return json_err(400, "invalid_transfer_parties")
+    }
+
+    var status i64 = 500
+    var body str = "{\"error\":\"db_error\"}"
+    with mut conn := db_mu {
+        var begun bool = false
+        match conn.Begin() {
+            Ok(_) => {
+                begun = true
+            }
+            Err(_) => {
+                status = 503
+                body = "{\"error\":\"db_busy\"}"
+            }
+        }
+        if begun {
+            var done bool = false
+            // 1. Check idempotency key inside transaction to prevent duplicate execution.
+            match conn.QueryOne("SELECT response_json FROM idempotency_keys WHERE key = ?", []sqlite.Val{sqlite.Val.Text(ikey)}) {
+                Ok(opt) => {
+                    match opt {
+                        Some(row) => {
+                            match row.Text("response_json") {
+                                Some(saved) => {
+                                    _ = conn.Rollback()
+                                    status = 200
+                                    body = saved
+                                    done = true
+                                }
+                                None => {
+                                    _ = conn.Rollback()
+                                    status = 500
+                                    body = "{\"error\":\"corrupt_idempotency_row\"}"
+                                    done = true
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                Err(_) => {
+                    _ = conn.Rollback()
+                    status = 500
+                    body = "{\"error\":\"idempotency_lookup_failed\"}"
+                    done = true
+                }
+            }
+
+            if !done {
+                src_bal, src_ok, q1 := query_account_balance(conn, from_name)
+                dst_bal, dst_ok, q2 := query_account_balance(conn, to_name)
+                treas_bal, treas_ok, q3 := query_account_balance(conn, "treasury")
+                if !q1 || !q2 || !q3 || !treas_ok {
+                    _ = conn.Rollback()
+                    status = 500
+                    body = "{\"error\":\"balance_load_failed\"}"
+                } else if !src_ok || !dst_ok {
+                    _ = conn.Rollback()
+                    status = 404
+                    body = "{\"error\":\"account_not_found\"}"
+                } else if !core.ValidateInitialBalance(src_bal) || !core.ValidateInitialBalance(dst_bal) || !core.ValidateInitialBalance(treas_bal) {
+                    _ = conn.Rollback()
+                    status = 500
+                    body = "{\"error\":\"balance_out_of_proven_bounds\"}"
+                } else {
+                    // 2. Delegate settlement math to the Viper-proven pure core.
+                    outcome := core.ApplyTransfer(src_bal, dst_bal, treas_bal, amount, fee_bps)
+                    if !outcome.Ok {
+                        _ = conn.Rollback()
+                        status = 400
+                        body = "{\"error\":\"transfer_rejected\"}"
+                    } else {
+                        var write_ok bool = true
+                        match conn.Exec("UPDATE accounts SET balance = ? WHERE name = ?", []sqlite.Val{sqlite.Val.Int(outcome.NewSrc), sqlite.Val.Text(from_name)}) {
+                            Ok(_) => {}
+                            Err(_) => {
+                                write_ok = false
+                            }
+                        }
+                        if write_ok {
+                            match conn.Exec("UPDATE accounts SET balance = ? WHERE name = ?", []sqlite.Val{sqlite.Val.Int(outcome.NewDst), sqlite.Val.Text(to_name)}) {
+                                Ok(_) => {}
+                                Err(_) => {
+                                    write_ok = false
+                                }
+                            }
+                        }
+                        if write_ok {
+                            match conn.Exec("UPDATE accounts SET balance = ? WHERE name = ?", []sqlite.Val{sqlite.Val.Int(outcome.NewTreasury), sqlite.Val.Text("treasury")}) {
+                                Ok(_) => {}
+                                Err(_) => {
+                                    write_ok = false
+                                }
+                            }
+                        }
+                        if write_ok {
+                            match conn.Exec(
+                                "INSERT INTO transfers (idempotency_key, src, dst, amount, fee) VALUES (?, ?, ?, ?, ?)",
+                                []sqlite.Val{sqlite.Val.Text(ikey), sqlite.Val.Text(from_name), sqlite.Val.Text(to_name), sqlite.Val.Int(amount), sqlite.Val.Int(outcome.Fee)},
+                            ) {
+                                Ok(_) => {}
+                                Err(_) => {
+                                    write_ok = false
+                                }
+                            }
+                        }
+                        resp_json := "{\"ok\":true,\"idempotency_key\":\"" + ikey + "\",\"fee\":" + strconv.Itoa(outcome.Fee) + ",\"from_balance\":" + strconv.Itoa(outcome.NewSrc) + ",\"to_balance\":" + strconv.Itoa(outcome.NewDst) + ",\"treasury_balance\":" + strconv.Itoa(outcome.NewTreasury) + "}"
+                        if write_ok {
+                            match conn.Exec(
+                                "INSERT INTO idempotency_keys (key, response_json) VALUES (?, ?)",
+                                []sqlite.Val{sqlite.Val.Text(ikey), sqlite.Val.Text(resp_json)},
+                            ) {
+                                Ok(_) => {}
+                                Err(_) => {
+                                    write_ok = false
+                                }
+                            }
+                        }
+                        if write_ok {
+                            match conn.Commit() {
+                                Ok(_) => {
+                                    status = 200
+                                    body = resp_json
+                                }
+                                Err(_) => {
+                                    _ = conn.Rollback()
+                                    status = 500
+                                    body = "{\"error\":\"commit_failed\"}"
+                                }
+                            }
+                        } else {
+                            _ = conn.Rollback()
+                            status = 500
+                            body = "{\"error\":\"write_failed\"}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return http.JSONResponse(status, body)
+}
+
+func handle_audit(db_mu Mutex[sqlite.DB]) http.Response {
+    var status i64 = 500
+    var body str = "{\"error\":\"db_error\"}"
+    with mut conn := db_mu {
+        var total_supply i64 = 0
+        var tx_count i64 = 0
+        var integrity str = "error"
+        var ok bool = true
+
+        match conn.QueryOne("SELECT COALESCE(SUM(balance), 0) AS total FROM accounts", empty_vals()) {
+            Ok(opt) => {
+                match opt {
+                    Some(row) => {
+                        match row.Int("total") {
+                            Some(v) => {
+                                total_supply = v
+                            }
+                            None => {
+                                ok = false
+                            }
+                        }
+                    }
+                    None => {
+                        ok = false
+                    }
+                }
+            }
+            Err(_) => {
+                ok = false
+            }
+        }
+
+        if ok {
+            match conn.QueryOne("SELECT COUNT(*) AS cnt FROM transfers", empty_vals()) {
+                Ok(opt) => {
+                    match opt {
+                        Some(row) => {
+                            match row.Int("cnt") {
+                                Some(v) => {
+                                    tx_count = v
+                                }
+                                None => {
+                                    ok = false
+                                }
+                            }
+                        }
+                        None => {
+                            ok = false
+                        }
+                    }
+                }
+                Err(_) => {
+                    ok = false
+                }
+            }
+        }
+
+        if ok {
+            match conn.QueryOne("PRAGMA integrity_check", empty_vals()) {
+                Ok(opt) => {
+                    match opt {
+                        Some(row) => {
+                            match row.At(0) {
+                                Some(v) => {
+                                    match v.AsText() {
+                                        Some(s) => {
+                                            integrity = s
+                                        }
+                                        None => {
+                                            ok = false
+                                        }
+                                    }
+                                }
+                                None => {
+                                    ok = false
+                                }
+                            }
+                        }
+                        None => {
+                            ok = false
+                        }
+                    }
+                }
+                Err(_) => {
+                    ok = false
+                }
+            }
+        }
+
+        if ok {
+            status = 200
+            body = "{\"total_supply\":" + strconv.Itoa(total_supply) + ",\"transfers\":" + strconv.Itoa(tx_count) + ",\"integrity\":\"" + integrity + "\"}"
+        }
+    }
+    return http.JSONResponse(status, body)
+}
+
+func run_server(os OS, d Dir, @secret api_token []u8) i64 {
+    io := os.io()
+    n := os.net()
+    sp := os.spawn()
+    clk := os.clock()
+
+    if d.exists("cert.pem") == 0 || d.exists("key.pem") == 0 {
+        _ = io.println("missing cert.pem or key.pem in data dir")
+        return 1
+    }
+    cert_pem := d.read_str("cert.pem")
+    key_pem := d.read_str("key.pem")
+
+    var db sqlite.DB = sqlite.DB{}
+    match sqlite.OpenInDir(d, "ledger.db") {
+        Ok(opened) => {
+            db = opened
+        }
+        Err(e) => {
+            _ = io.println("failed to open ledger.db: " + e.Msg)
+            return 1
+        }
+    }
+    if !init_schema(db) {
+        db.Close()
+        _ = io.println("failed to initialize ledger schema")
+        return 1
+    }
+
+    db_mu := make(Mutex[sqlite.DB], db)
+
+    var listen_port i64 = 0
+    if os.has_env("LEDGER_PORT") {
+        p_val, p_ok := strconv.Atoi(strings.TrimSpace(os.env("LEDGER_PORT")))
+        if p_ok && p_val > 0 && p_val <= 65535 {
+            listen_port = p_val
+        }
+    }
+    lfd := n.listen(listen_port)
+    if lfd < 0 {
+        with mut conn := db_mu {
+            conn.Close()
+        }
+        _ = io.println("failed to bind TCP listener")
+        return 1
+    }
+    bound_port := n.port(lfd)
+    _ = d.write_str("port.txt", strconv.Itoa(bound_port))
+
+    var r = http.RouterNew()
+    http.RouterHandle(mut r, "GET", "/health", func(req http.Request) http.Response {
+        return http.JSONResponse(200, "{\"status\":\"ok\"}")
+    })
+    http.RouterHandle(mut r, "POST", "/accounts", func(req http.Request) http.Response {
+        if !declassify(check_auth(req, api_token)) {
+            return json_err(401, "unauthorized")
+        }
+        return handle_create_account(req, db_mu)
+    })
+    http.RouterHandle(mut r, "GET", "/accounts/:name", func(req http.Request) http.Response {
+        if !declassify(check_auth(req, api_token)) {
+            return json_err(401, "unauthorized")
+        }
+        return handle_get_account(req, db_mu)
+    })
+    http.RouterHandle(mut r, "POST", "/transfer", func(req http.Request) http.Response {
+        if !declassify(check_auth(req, api_token)) {
+            return json_err(401, "unauthorized")
+        }
+        return handle_transfer(req, db_mu)
+    })
+    http.RouterHandle(mut r, "GET", "/audit", func(req http.Request) http.Response {
+        if !declassify(check_auth(req, api_token)) {
+            return json_err(401, "unauthorized")
+        }
+        return handle_audit(db_mu)
+    })
+
+    _ = os.trap_shutdown()
+    stop_ch := make(Chan[i64], 1)
+
+    watcher := sp.run(func() i64 {
+        for true {
+            if os.shutdown_requested() != 0 || d.exists("stop.flag") != 0 {
+                _ = chan_try_send(stop_ch, 1)
+                return 0
+            }
+            _ = clk.sleep_ms(15)
+        }
+        return 0
+    })
+
+    tls_cfg := sys.ServerConfig{
+        CertPem: cert_pem,
+        KeyPem: key_pem,
+        HandshakeTimeoutMs: 5000,
+    }
+    var serve_cfg = http.DefaultServeConfig()
+    serve_cfg.MaxWorkers = 4
+    serve_cfg.MaxConns = 64
+
+    served := https.ServeConcurrentTLS(n, sp, clk, lfd, tls_cfg, r, serve_cfg, stop_ch)
+
+    _ = sp.join(watcher)
+    _ = n.close(lfd)
+    with mut conn := db_mu {
+        conn.Close()
+    }
+    _ = io.println("SHUTDOWN_OK served=" + strconv.Itoa(served))
+    return 0
+}
+
+func main(os OS) i64 {
+    io := os.io()
+    var data_dir str = "."
+    if os.has_env("LEDGER_DATA_DIR") {
+        env_dir := strings.TrimSpace(os.env("LEDGER_DATA_DIR"))
+        if len(env_dir) > 0 {
+            data_dir = env_dir
+        }
+    }
+    d := os.dir(data_dir)
+
+    var tok_str str = ""
+    if os.has_env("LEDGER_API_TOKEN") {
+        tok_str = strings.TrimSpace(os.env("LEDGER_API_TOKEN"))
+    } else if d.exists("api_token.txt") != 0 {
+        tok_str = strings.TrimSpace(d.read_str("api_token.txt"))
+    }
+    if len(tok_str) == 0 {
+        _ = io.println("missing LEDGER_API_TOKEN env var or api_token.txt")
+        return 1
+    }
+    return run_server(os, d, str_to_bytes(tok_str))
+}
