@@ -2443,10 +2443,10 @@ func isNarrowOrUnsignedInt(ty string) bool {
 }
 
 func unifyBinIntType(lt, rt string, left, right Expr) string {
-	if lit, ok := right.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(lt) && intLitFitsType(lit.Val, lt) {
+	if lit, ok := right.(*IntLitExpr); ok && !lit.Unsigned && !lit.Typed && isNarrowOrUnsignedInt(lt) && intLitFitsType(lit.Val, lt) {
 		return lt
 	}
-	if lit, ok := left.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(rt) && intLitFitsType(lit.Val, rt) {
+	if lit, ok := left.(*IntLitExpr); ok && !lit.Unsigned && !lit.Typed && isNarrowOrUnsignedInt(rt) && intLitFitsType(lit.Val, rt) {
 		return rt
 	}
 	return unifyIntType(lt, rt)

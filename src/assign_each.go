@@ -83,7 +83,7 @@ func (p *Parser) assignEach(targets, vals []Expr) (Stmt, *Diagnostic) {
 	inside := slices.ContainsFunc(targets, func(t Expr) bool { _, name := t.(*IdentExpr); return !name })
 	// first moves e into a helper variable when one of the calls or assignments could change it.
 	first := func(e *Expr, hoist func(Expr) Expr) {
-		moves := calls && !isConstant(*e) || inside && exprReadsInside(*e)
+		moves := calls && !isPureLiteral(*e) || inside && exprReadsInside(*e)
 		for _, w := range ways {
 			moves = moves || exprMentions(*e, w[0])
 		}
@@ -122,15 +122,4 @@ func (p *Parser) assignEach(targets, vals []Expr) (Stmt, *Diagnostic) {
 		}
 	}
 	return st, nil
-}
-
-// isConstant reports whether e is a literal, which no other part of a statement can change.
-func isConstant(e Expr) bool {
-	switch x := e.(type) {
-	case *IntLitExpr, *FloatLitExpr, *StrLitExpr, *BoolLitExpr, *NilLitExpr:
-		return true
-	case *UnaryExpr:
-		return isConstant(x.X)
-	}
-	return false
 }

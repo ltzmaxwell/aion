@@ -1,0 +1,147 @@
+package sort
+
+// Selected cases adapted from Go 1.26.5 src/sort/{sort,search}_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+// Covers: Float64s (incl. large random, median_killer heapsort fallback, and direct heapsort_f64s ranges), Float64sAreSorted, Search, SearchStrings, SearchFloat64s (live Go parity incl. large lists in src/stdlib_go_test.go).
+// Skipped: TestSlice/TestStableInts/TestStability/TestFind/TestFindExhaustive/TestBreakPatterns/TestReverseRange/TestReverseSortIntSlice/TestNonDeterministicComparison/TestAdversary (sort.Interface, Stable, Slice, Find omitted per GO_PORT.md), TestSortBM/TestHeapsortBM/TestStableBM/TestCountStableOps/TestCountSortOps/TestSearchWrappersDontAlloc/TestSearchEfficiency (Go internal comparison/alloc counters, SPEC §4.2), TestSearchExhaustive (O(n^2) exhaustive search matrix omitted; randomized Search parity checked in TestStdlibAsGo).
+
+func test_go_sort_float64s_and_search() {
+    var fs []f64 = []f64{74.3, 59.0, f64_inf(1), 238.2, -784.0, 2.3, f64_nan(), f64_nan(), f64_inf(-1), 9845.768, -959.7485, 905.0, 7.8, 7.8}
+    assert(!Float64sAreSorted(fs), "unsorted f64s")
+    _ = Float64s(mut fs)
+    assert(Float64sAreSorted(fs), "sorted f64s")
+    assert(f64_is_nan(fs[0]) && f64_is_nan(fs[1]), "NaNs first")
+    assert(fs[2] == f64_inf(-1) && fs[len(fs) - 1] == f64_inf(1), "infs at ends")
+
+    // Search, SearchStrings, SearchFloat64s
+    data := []i64{-10, -5, 0, 1, 2, 3, 5, 7, 11, 100, 100, 100, 1000, 10000}
+    assert(Search(len(data), func(i i64) bool { return data[i] >= 100 }) == 9, "Search first 100")
+    assert(Search(len(data), func(i i64) bool { return data[i] >= 10001 }) == 14, "Search past end")
+    assert(Search(0, func(i i64) bool { return true }) == 0, "Search empty")
+
+    ss := []str{"", "Hello", "bar", "f00", "foo", "foo"}
+    assert(SearchStrings(ss, "foo") == 4, "SearchStrings first dup")
+    assert(SearchStrings(ss, "baz") == 3, "SearchStrings insertion")
+    assert(SearchStrings(ss, "zzz") == 6, "SearchStrings end")
+
+    // Matches Go sort.SearchFloat64s (uses a[i] >= x, so searching for NaN returns len(sfs))
+    sfs := []f64{f64_nan(), -2.0, -1.0, 0.0, 1.0, 1.0, 3.0}
+    assert(SearchFloat64s(sfs, f64_nan()) == 7, "SearchFloat64s NaN returns len")
+    assert(SearchFloat64s(sfs, 1.0) == 4, "SearchFloat64s first 1.0")
+    assert(SearchFloat64s(sfs, 2.0) == 6, "SearchFloat64s insertion")
+}
+
+func test_go_sort_float64s_large_and_heapsort() {
+    // Large pseudo-random slice (1000 elems) mixing NaNs, +/-Inf, +/-0, duplicates, and finite values
+    var big []f64 = make([]f64, 0)
+    var seed i64 = 1234567
+    var want_nan i64 = 0
+    var want_ninf i64 = 0
+    var want_pinf i64 = 0
+    var i i64 = 0
+    for i < 1000 {
+        seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+        tag := seed % 25
+        if tag == 0 {
+            push(mut big, f64_nan())
+            want_nan++
+        } else if tag == 1 {
+            push(mut big, f64_inf(-1))
+            want_ninf++
+        } else if tag == 2 {
+            push(mut big, f64_inf(1))
+            want_pinf++
+        } else if tag == 3 {
+            push(mut big, -0.0)
+        } else if tag == 4 {
+            push(mut big, 0.0)
+        } else {
+            push(mut big, f64((seed % 40) - 20) * 0.5)
+        }
+        i++
+    }
+    _ = Float64s(mut big)
+    assert(len(big) == 1000 && Float64sAreSorted(big), "large random Float64s sorted")
+    var got_nan i64 = 0
+    var got_ninf i64 = 0
+    var got_pinf i64 = 0
+    i = 0
+    for i < len(big) {
+        if f64_is_nan(big[i]) {
+            got_nan++
+        } else if big[i] == f64_inf(-1) {
+            got_ninf++
+        } else if big[i] == f64_inf(1) {
+            got_pinf++
+        }
+        i++
+    }
+    assert(got_nan == want_nan && got_ninf == want_ninf && got_pinf == want_pinf, "special counts preserved")
+
+    // Adversarial median-of-three killer forces qsort_f64s -> heapsort_f64s fallback
+    bad := median_killer(4000)
+    var fbad []f64 = make([]f64, 0)
+    i = 0
+    for i < len(bad) {
+        push(mut fbad, f64(bad[i]))
+        i++
+    }
+    _ = Float64s(mut fbad)
+    assert(Float64sAreSorted(fbad), "median_killer f64 sorted")
+    i = 0
+    for i < 4000 {
+        assert(fbad[i] == f64(i), "median_killer f64 exact order")
+        i++
+    }
+
+    // Direct heapsort_f64s sub-range tests (mirrors test_heapsort_ranges / test_split_limit_and_heapsort_ranges)
+    var n i64 = 0
+    for n < 40 {
+        var xs []f64 = make([]f64, n + 2)
+        i = 0
+        for i < n + 2 {
+            if i > 0 && i <= n && i % 9 == 0 {
+                xs[i] = f64_nan()
+            } else if i > 0 && i <= n && i % 11 == 0 {
+                xs[i] = f64_inf(-1)
+            } else {
+                xs[i] = f64((i * 17) % 23)
+            }
+            i++
+        }
+        xs[0] = 999.0
+        tail_before := xs[n + 1]
+        _ = heapsort_f64s(mut xs, 1, n)
+        assert(xs[0] == 999.0 && xs[n + 1] == tail_before, "heapsort_f64s outside range untouched")
+        i = 2
+        for i <= n {
+            assert(!f64_less(xs[i], xs[i - 1]), "heapsort_f64s inside range sorted")
+            i++
+        }
+        n++
+    }
+
+    var lo i64 = 0
+    for lo < 6 {
+        var hi i64 = lo - 1
+        for hi < 9 {
+            var xs []f64 = []f64{3.0, f64_nan(), 1.0, f64_inf(1), -2.0, f64_inf(-1), 1.0, 0.0, 5.0}
+            before := xs
+            _ = heapsort_f64s(mut xs, lo, hi)
+            i = 0
+            for i < 9 {
+                if i < lo || i > hi {
+                    if f64_is_nan(before[i]) {
+                        assert(f64_is_nan(xs[i]), "outside NaN untouched")
+                    } else {
+                        assert(xs[i] == before[i], "outside value untouched")
+                    }
+                } else {
+                    assert(i == lo || !f64_less(xs[i], xs[i - 1]), "inside range sorted")
+                }
+                i++
+            }
+            hi++
+        }
+        lo++
+    }
+}

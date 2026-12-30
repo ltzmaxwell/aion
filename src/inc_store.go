@@ -1728,9 +1728,27 @@ func writeCanonStmts(buf *bytes.Buffer, stmts []Stmt) {
 }
 
 func writeCanonExpr(buf *bytes.Buffer, e Expr) {
+	writeCanonExprParams(buf, e, nil)
+}
+
+func writeCanonExprParams(buf *bytes.Buffer, e Expr, params map[string]string) {
 	if e == nil {
 		buf.WriteString("<nil>")
 		return
+	}
+	mapName := func(name string) string {
+		if len(params) == 0 {
+			return name
+		}
+		if p, ok := params[name]; ok {
+			return p
+		}
+		if dot := strings.IndexByte(name, '.'); dot > 0 {
+			if p, ok := params[name[:dot]]; ok {
+				return p + name[dot:]
+			}
+		}
+		return name
 	}
 	switch x := e.(type) {
 	case *IntLitExpr:
@@ -1740,6 +1758,9 @@ func writeCanonExpr(buf *bytes.Buffer, e Expr) {
 		} else {
 			buf.WriteString("i:")
 			buf.WriteString(strconv.FormatInt(x.Val, 10))
+			if x.Typed {
+				buf.WriteString(":t")
+			}
 		}
 	case *FloatLitExpr:
 		buf.WriteString("f:")
@@ -1757,59 +1778,59 @@ func writeCanonExpr(buf *bytes.Buffer, e Expr) {
 		buf.WriteString("nil")
 	case *IdentExpr:
 		buf.WriteString("id:")
-		buf.WriteString(x.Name)
+		buf.WriteString(mapName(x.Name))
 		writeCanonTypeArgs(buf, x.TypeArgs)
 	case *BinaryExpr:
 		buf.WriteByte('(')
-		writeCanonExpr(buf, x.Left)
+		writeCanonExprParams(buf, x.Left, params)
 		buf.WriteString(x.Op)
 		if x.RightFirst {
 			buf.WriteByte('<')
 		}
-		writeCanonExpr(buf, x.Right)
+		writeCanonExprParams(buf, x.Right, params)
 		buf.WriteByte(')')
 	case *UnaryExpr:
 		buf.WriteString("(")
 		buf.WriteString(x.Op)
-		writeCanonExpr(buf, x.X)
+		writeCanonExprParams(buf, x.X, params)
 		buf.WriteByte(')')
 	case *TryExpr:
 		buf.WriteString("try(")
-		writeCanonExpr(buf, x.X)
+		writeCanonExprParams(buf, x.X, params)
 		buf.WriteByte(')')
 	case *CoalesceExpr:
 		buf.WriteString("coalesce(")
-		writeCanonExpr(buf, x.Left)
+		writeCanonExprParams(buf, x.Left, params)
 		buf.WriteByte(',')
-		writeCanonExpr(buf, x.Right)
+		writeCanonExprParams(buf, x.Right, params)
 		buf.WriteByte(')')
 	case *IndexExpr:
 		buf.WriteString("idx(")
 		if x.BaseExpr != nil {
-			writeCanonExpr(buf, x.BaseExpr)
+			writeCanonExprParams(buf, x.BaseExpr, params)
 		} else {
-			buf.WriteString(x.Base)
+			buf.WriteString(mapName(x.Base))
 		}
 		buf.WriteByte('[')
-		writeCanonExpr(buf, x.Index)
+		writeCanonExprParams(buf, x.Index, params)
 		for _, r := range x.Rest {
 			buf.WriteByte(',')
-			writeCanonExpr(buf, r)
+			writeCanonExprParams(buf, r, params)
 		}
 		buf.WriteString("])")
 	case *FieldExpr:
 		buf.WriteByte('(')
-		writeCanonExpr(buf, x.X)
+		writeCanonExprParams(buf, x.X, params)
 		buf.WriteByte('.')
 		buf.WriteString(x.Field)
 		buf.WriteByte(')')
 	case *SliceExpr:
 		buf.WriteString("slice(")
-		buf.WriteString(x.Base)
+		buf.WriteString(mapName(x.Base))
 		buf.WriteByte('[')
-		writeCanonExpr(buf, x.Lo)
+		writeCanonExprParams(buf, x.Lo, params)
 		buf.WriteByte(':')
-		writeCanonExpr(buf, x.Hi)
+		writeCanonExprParams(buf, x.Hi, params)
 		buf.WriteString("])")
 	case *StructLitExpr:
 		buf.WriteString("slit:")
@@ -1819,13 +1840,13 @@ func writeCanonExpr(buf *bytes.Buffer, e Expr) {
 		for _, f := range x.Fields {
 			buf.WriteString(f.Name)
 			buf.WriteByte(':')
-			writeCanonExpr(buf, f.Value)
+			writeCanonExprParams(buf, f.Value, params)
 			buf.WriteByte(',')
 		}
 		buf.WriteByte('}')
 	case *CallExpr:
 		buf.WriteString("call:")
-		buf.WriteString(x.Callee)
+		buf.WriteString(mapName(x.Callee))
 		writeCanonTypeArgs(buf, x.TypeArgs)
 		if x.MakeType != nil {
 			buf.WriteString("<make:")
@@ -1836,7 +1857,7 @@ func writeCanonExpr(buf *bytes.Buffer, e Expr) {
 		for _, a := range x.Args {
 			buf.WriteString(string(a.Mode))
 			buf.WriteByte(':')
-			writeCanonExpr(buf, a.Expr)
+			writeCanonExprParams(buf, a.Expr, params)
 			buf.WriteByte(',')
 		}
 		buf.WriteByte(')')
@@ -1866,11 +1887,20 @@ func writeCanonExpr(buf *bytes.Buffer, e Expr) {
 			writeCanonType(buf, *x.VarType)
 		}
 		buf.WriteString(" in ")
-		writeCanonExpr(buf, x.Collection)
+		writeCanonExprParams(buf, x.Collection, params)
+		inner := params
+		if len(params) > 0 && (params[x.KeyVar] != "" || params[x.ValVar] != "") {
+			inner = make(map[string]string, len(params))
+			for k, v := range params {
+				if k != x.KeyVar && k != x.ValVar {
+					inner[k] = v
+				}
+			}
+		}
 		buf.WriteString(" where ")
-		writeCanonExpr(buf, x.Where)
+		writeCanonExprParams(buf, x.Where, inner)
 		buf.WriteString(": ")
-		writeCanonExpr(buf, x.Body)
+		writeCanonExprParams(buf, x.Body, inner)
 		buf.WriteByte(')')
 	}
 }

@@ -247,6 +247,200 @@ func PowF64(x f64, y f64) f64 {
     return pow(x, y)
 }
 
+// --- Go-spelled f64 aliases & additional IEEE-754 functions ---
+
+// NaN returns an IEEE 754 quiet NaN matching Go's canonical bit pattern (0x7FF8000000000001).
+func NaN() f64 {
+    return Float64FromBits(u64(0x7FF8000000000001))
+}
+
+func IsNaN(x f64) bool {
+    return f64_is_nan(x)
+}
+
+func Sqrt(x f64) f64 {
+    return sqrt(x)
+}
+
+func Exp(x f64) f64 {
+    return exp(x)
+}
+
+func Log(x f64) f64 {
+    return log(x)
+}
+
+func Cos(x f64) f64 {
+    return cos(x)
+}
+
+func Sin(x f64) f64 {
+    return sin(x)
+}
+
+func Pow(x f64, y f64) f64 {
+    return pow(x, y)
+}
+
+// RoundToEven rounds half to even (matching Go `math.RoundToEven`).
+func RoundToEven(x f64) f64 {
+    if IsNaN(x) || IsInf(x, 0) || x == 0.0 {
+        return x
+    }
+    if Abs(x) >= 4503599627370496.0 {
+        return x
+    }
+    var t f64 = Trunc(x)
+    var d f64 = Abs(x - t)
+    if d > 0.5 {
+        if Signbit(x) {
+            return t - 1.0
+        }
+        return t + 1.0
+    }
+    if d == 0.5 {
+        if Trunc(t * 0.5) * 2.0 != t {
+            if Signbit(x) {
+                return t - 1.0
+            }
+            return t + 1.0
+        }
+    }
+    return t
+}
+
+// Modf returns integer and fractional parts of x, both with the sign of x.
+func Modf(x f64) (f64, f64) {
+    if IsNaN(x) {
+        return NaN(), NaN()
+    }
+    if IsInf(x, 0) {
+        return x, NaN()
+    }
+    var int_part f64 = Trunc(x)
+    var frac_part f64 = x - int_part
+    if frac_part == 0.0 {
+        frac_part = Copysign(0.0, x)
+    }
+    return int_part, frac_part
+}
+
+// Expm1 returns e**x - 1 accurately for small x.
+func Expm1(x f64) f64 {
+    if IsNaN(x) || IsInf(x, 1) || x == 0.0 {
+        return x
+    }
+    if IsInf(x, -1) {
+        return -1.0
+    }
+    if Abs(x) > 0.5 {
+        if x < -40.0 {
+            return -1.0
+        }
+        return exp(x) - 1.0
+    }
+    var u f64 = exp(x)
+    if u == 1.0 {
+        return x
+    }
+    return (u - 1.0) * x / log(u)
+}
+
+// Log1p returns log(1 + x) accurately for small x.
+func Log1p(x f64) f64 {
+    if IsNaN(x) || x < -1.0 {
+        return NaN()
+    }
+    if x == -1.0 {
+        return Inf(-1)
+    }
+    if IsInf(x, 1) || x == 0.0 {
+        return x
+    }
+    if Abs(x) > 0.5 {
+        return log(1.0 + x)
+    }
+    var u f64 = 1.0 + x
+    if u == 1.0 {
+        return x
+    }
+    return log(u) * (x / (u - 1.0))
+}
+
+// Nextafter returns the next representable f64 value after x towards y.
+func Nextafter(x f64, y f64) f64 {
+    if IsNaN(x) || IsNaN(y) {
+        return NaN()
+    }
+    if x == y {
+        return x
+    }
+    if x == 0.0 {
+        return Copysign(Float64FromBits(u64(1)), y)
+    }
+    var b u64 = Float64Bits(x)
+    if (y > x) == (x > 0.0) {
+        if b < u64(0xFFFFFFFFFFFFFFFF) {
+            return Float64FromBits(b + u64(1))
+        }
+        return x
+    }
+    if b > u64(0) {
+        return Float64FromBits(b - u64(1))
+    }
+    return x
+}
+
+// Remainder returns the IEEE-754 floating-point remainder of x/y.
+// Adapted from Go src/math/remainder.go (BSD-3-Clause; original algorithm
+// Copyright (C) 1993 by Sun Microsystems, Inc., see NOTICE).
+func Remainder(x f64, y f64) f64 {
+    if IsNaN(x) || IsNaN(y) || IsInf(x, 0) || y == 0.0 {
+        return NaN()
+    }
+    if IsInf(y, 0) {
+        return x
+    }
+    var sign bool = false
+    var ax f64 = x
+    if ax < 0.0 {
+        ax = -ax
+        sign = true
+    }
+    var ay f64 = Abs(y)
+    if ax == ay {
+        if sign {
+            return Copysign(0.0, -1.0)
+        }
+        return 0.0
+    }
+    var half_max f64 = Float64FromBits(u64(0x7FDFFFFFFFFFFFFF))
+    var tiny f64 = Float64FromBits(u64(0x0020000000000000))
+    if ay <= half_max {
+        ax = Mod(ax, ay + ay)
+    }
+    if ay < tiny {
+        if ax + ax > ay {
+            ax = ax - ay
+            if ax + ax >= ay {
+                ax = ax - ay
+            }
+        }
+    } else {
+        var y_half f64 = 0.5 * ay
+        if ax > y_half {
+            ax = ax - ay
+            if ax >= y_half {
+                ax = ax - ay
+            }
+        }
+    }
+    if sign {
+        ax = -ax
+    }
+    return ax
+}
+
 // --- Proven integer math utilities ---
 
 func AbsI64(x i64) i64

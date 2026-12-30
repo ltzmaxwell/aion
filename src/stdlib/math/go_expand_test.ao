@@ -1,0 +1,81 @@
+package math
+
+// Selected cases adapted from Go 1.26.5 src/math/all_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+// Covers: Go-spelled aliases (NaN, IsNaN, Sqrt, Exp, Log, Sin, Cos, Pow) plus RoundToEven, Modf, Expm1, Log1p, Nextafter, Remainder (live Go parity checked in src/stdlib_go_test.go).
+// Skipped: Bessel/Gamma/Erf/FMA/inverse-hyperbolic/Sincos/Pow10/Nextafter32/Logb/Ilogb functions (deferred to later Phase 3 batches).
+
+func test_go_math_aliases_and_round_modf() {
+    assert(IsNaN(NaN()) && Float64Bits(NaN()) == u64(0x7FF8000000000001), "NaN Go canonical bits")
+    assert(!IsNaN(0.0), "not NaN")
+    assert(Sqrt(9.0) == 3.0 && IsNaN(Sqrt(-1.0)), "Sqrt")
+    assert(Abs(Exp(0.0) - 1.0) < 1e-15 && Abs(Log(1.0)) < 1e-15, "Exp/Log")
+    assert(Abs(Sin(0.0)) < 1e-15 && Abs(Cos(0.0) - 1.0) < 1e-15, "Sin/Cos")
+    assert(Pow(2.0, 10.0) == 1024.0, "Pow")
+
+    // RoundToEven (half to even + signed zero + special values)
+    assert(RoundToEven(0.5) == 0.0 && !Signbit(RoundToEven(0.5)), "RoundToEven +0.5 -> +0")
+    assert(RoundToEven(-0.5) == 0.0 && Signbit(RoundToEven(-0.5)), "RoundToEven -0.5 -> -0")
+    assert(RoundToEven(1.5) == 2.0 && RoundToEven(2.5) == 2.0, "RoundToEven 1.5/2.5")
+    assert(RoundToEven(-1.5) == -2.0 && RoundToEven(-2.5) == -2.0, "RoundToEven -1.5/-2.5")
+    assert(RoundToEven(3.5) == 4.0 && RoundToEven(0.4) == 0.0, "RoundToEven 3.5/0.4")
+    assert(IsNaN(RoundToEven(NaN())) && IsInf(RoundToEven(Inf(1)), 1), "RoundToEven special")
+
+    // Modf
+    i1, f1 := Modf(3.75)
+    assert(i1 == 3.0 && f1 == 0.75, "Modf 3.75")
+    i2, f2 := Modf(-3.75)
+    assert(i2 == -3.0 && f2 == -0.75, "Modf -3.75")
+    i3, f3 := Modf(-0.0)
+    assert(i3 == 0.0 && Signbit(i3) && f3 == 0.0 && Signbit(f3), "Modf -0")
+    i4, f4 := Modf(Inf(1))
+    assert(IsInf(i4, 1) && IsNaN(f4), "Modf +Inf")
+    i5, f5 := Modf(NaN())
+    assert(IsNaN(i5) && IsNaN(f5), "Modf NaN")
+}
+
+func test_go_math_expm1_log1p_nextafter_remainder() {
+    // Expm1: small, negative, both sides of 0.5 switch, x < -40, large finite, and special values
+    assert(Expm1(0.0) == 0.0 && !Signbit(Expm1(0.0)), "Expm1 +0")
+    assert(Expm1(Copysign(0.0, -1.0)) == 0.0 && Signbit(Expm1(Copysign(0.0, -1.0))), "Expm1 -0")
+    assert(IsInf(Expm1(Inf(1)), 1) && Expm1(Inf(-1)) == -1.0 && IsNaN(Expm1(NaN())), "Expm1 special")
+    assert(Abs(Expm1(1e-12) - 1e-12) < 1e-24, "Expm1 small +x")
+    assert(Abs(Expm1(-1e-12) + 1e-12) < 1e-24, "Expm1 small -x")
+    assert(Abs(Expm1(0.4) - 0.4918246976412703) < 1e-14, "Expm1 0.4")
+    assert(Abs(Expm1(-0.4) - (-0.3296799539643607)) < 1e-14, "Expm1 -0.4")
+    assert(Abs(Expm1(0.6) - 0.8221188003905089) < 1e-14, "Expm1 0.6")
+    assert(Abs(Expm1(-0.6) - (-0.4511883639059736)) < 1e-14, "Expm1 -0.6")
+    assert(Expm1(-50.0) == -1.0 && Expm1(-1000.0) == -1.0, "Expm1 x < -40")
+    assert(Abs(Expm1(1.0) - (E - 1.0)) < 1e-14 && IsInf(Expm1(1000.0), 1), "Expm1 1.0 & overflow")
+
+    // Log1p: small, negative, both sides of 0.5 switch, large finite, and special values
+    assert(Log1p(0.0) == 0.0 && !Signbit(Log1p(0.0)), "Log1p +0")
+    assert(Log1p(Copysign(0.0, -1.0)) == 0.0 && Signbit(Log1p(Copysign(0.0, -1.0))), "Log1p -0")
+    assert(IsInf(Log1p(-1.0), -1) && IsNaN(Log1p(-2.0)) && IsInf(Log1p(Inf(1)), 1) && IsNaN(Log1p(NaN())), "Log1p special")
+    assert(Abs(Log1p(1e-12) - 1e-12) < 1e-24, "Log1p small +x")
+    assert(Abs(Log1p(-1e-12) + 1e-12) < 1e-24, "Log1p small -x")
+    assert(Abs(Log1p(0.4) - 0.3364722366212129) < 1e-14, "Log1p 0.4")
+    assert(Abs(Log1p(-0.4) - (-0.5108256237659907)) < 1e-14, "Log1p -0.4")
+    assert(Abs(Log1p(0.6) - 0.4700036292457356) < 1e-14, "Log1p 0.6")
+    assert(Abs(Log1p(-0.6) - (-0.916290731874155)) < 1e-14, "Log1p -0.6")
+    assert(Abs(Log1p(1.0) - LN2) < 1e-14 && Abs(Log1p(1e10) - 23.025850930040456) < 1e-12, "Log1p 1.0 & large")
+
+    // Nextafter
+    assert(Nextafter(1.0, 2.0) == Float64FromBits(Float64Bits(1.0) + u64(1)), "Nextafter 1->2")
+    assert(Nextafter(1.0, 0.0) == Float64FromBits(Float64Bits(1.0) - u64(1)), "Nextafter 1->0")
+    assert(Nextafter(0.0, 1.0) == Float64FromBits(u64(1)), "Nextafter 0->1")
+    assert(Nextafter(0.0, -1.0) == Copysign(Float64FromBits(u64(1)), -1.0), "Nextafter 0->-1")
+    assert(Nextafter(1.0, 1.0) == 1.0, "Nextafter equal")
+    assert(Nextafter(Inf(1), 0.0) == Float64FromBits(u64(0x7FEFFFFFFFFFFFFF)), "Nextafter +Inf->0")
+    assert(Nextafter(Inf(-1), 0.0) == Float64FromBits(u64(0xFFEFFFFFFFFFFFFF)), "Nextafter -Inf->0")
+    assert(IsNaN(Nextafter(NaN(), 1.0)) && IsNaN(Nextafter(1.0, NaN())), "Nextafter NaN")
+
+    // Remainder
+    assert(Remainder(5.0, 2.0) == 1.0, "Remainder 5,2")
+    assert(Remainder(3.0, 2.0) == -1.0, "Remainder 3,2 (ties to even)")
+    assert(Remainder(2.5, 1.0) == 0.5, "Remainder 2.5,1 (ties to even)")
+    assert(Remainder(3.5, 1.0) == -0.5, "Remainder 3.5,1 (ties to even)")
+    assert(Remainder(-3.0, 2.0) == 1.0, "Remainder -3,2")
+    assert(Remainder(-2.0, 2.0) == 0.0 && Signbit(Remainder(-2.0, 2.0)), "Remainder -2,2 -> -0")
+    assert(Remainder(3.0, Inf(1)) == 3.0, "Remainder x,+Inf")
+    assert(IsNaN(Remainder(3.0, 0.0)) && IsNaN(Remainder(Inf(1), 2.0)) && IsNaN(Remainder(NaN(), 2.0)), "Remainder NaN")
+}

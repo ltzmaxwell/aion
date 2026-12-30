@@ -290,6 +290,230 @@ func f(n i64) bool {
 }
 > f(0) = true
 
+== float-lit-switch
+: A float literal takes the type of the float beside it
+const K = 0.1
+const MODE = 0.1
+const PI_LIT = 3.14159265358979323846
+func f(a i64) bool {
+    var prod32 f32 = -K * 0.1
+    sum32 := 0.1 + 0.2
+    var sw_ok bool = false
+    switch prod32 {
+    case -K * 0.1:
+        sw_ok = true
+    }
+    var sw_c bool = false
+    switch MODE {
+    case 0.1:
+        sw_c = true
+    }
+    var sw_32 bool = false
+    var m32 f32 = 0.1
+    switch MODE {
+    case m32:
+        sw_32 = true
+    }
+    var sw_64 bool = false
+    var m64 f64 = 0.1
+    switch MODE {
+    case m64:
+        sw_64 = true
+    }
+    var sw_big bool = false
+    var b64 f64 = 1e300
+    switch 1e300 {
+    case b64:
+        sw_big = true
+    }
+    var sw_not03 bool = true
+    switch 0.1 + 0.2 {
+    case 0.3:
+        sw_not03 = false
+    }
+    var sw_sum bool = false
+    switch 0.1 + 0.2 {
+    case sum32:
+        sw_sum = true
+    }
+    var sw_pi bool = false
+    switch PI_LIT {
+    case 3.141592653589793:
+        sw_pi = true
+    }
+    var sw_two_false bool = true
+    switch 0.1 {
+    case 0.2:
+        sw_two_false = false
+    case 0.3:
+        sw_two_false = false
+    }
+    return (f64(sum32) != f64(0.1) + f64(0.2)) && sw_ok && sw_c && sw_32 && sw_64 && sw_big && sw_not03 && sw_sum && sw_pi && (PI_LIT == 3.141592653589793) && sw_two_false && (a == 0)
+}
+> f(0) = true
+> f(1) = false
+
+== float-lit-order
+: A float literal takes the type of the float beside it
+const K = 0.1
+func inc_cnt(mut c []i64) i64 {
+    c[0] = c[0] + 1
+    return c[0]
+}
+func pick_f64(x i64, y i64) f64 {
+    if x < y { return f64(0.1) + f64(0.2) }
+    return f64(0.0)
+}
+func next_f64(mut c []i64) f64 {
+    c[0] = c[0] + 1
+    return f64(0.1)
+}
+func opt_sum() Option[f64] {
+    return Option[f64].Some(f64(0.1) + f64(0.2))
+}
+func direct_try() Option[bool] {
+    v := opt_sum()?
+    return Option[bool].Some(0.1 + 0.2 == v)
+}
+func inline_try() Option[bool] {
+    return Option[bool].Some(0.1 + 0.2 == opt_sum()?)
+}
+func two_f64() f64 {
+    return f64(2.0)
+}
+func f(a i64) bool {
+    var calls []i64 = []i64{0}
+    var sw_eff bool = false
+    switch 0.1 {
+    case next_f64(mut calls):
+        sw_eff = true
+    }
+    var sw_eff_sum bool = false
+    switch 0.1 + 0.2 {
+    case pick_f64(calls[0], inc_cnt(mut calls)):
+        sw_eff_sum = true
+    }
+    eq_eff_sum := (0.1 + 0.2) == pick_f64(calls[0], inc_cnt(mut calls))
+    d_ok := direct_try() ?? false
+    i_ok := inline_try() ?? false
+    try_ok := d_ok && i_ok
+    coal_ok := (0.1 + 0.2) == (opt_sum() ?? f64(0.0))
+    var x f64 = 0.0
+    var y f64 = 0.0
+    x, y = K, two_f64()
+    var x2 f64 = 0.0
+    var y2 f64 = 0.0
+    x2, y2 = 0.1 + 0.2, two_f64()
+    return sw_eff && sw_eff_sum && eq_eff_sum && calls[0] == 3 && try_ok && coal_ok && x == f64(0.1) && y == f64(2.0) && x2 == f64(0.1) + f64(0.2) && y2 == f64(2.0) && (a == 0)
+}
+> f(0) = true
+> f(1) = false
+
+== float-const-rounding
+: A float literal takes the type of the float beside it
+const KMID = 1.00000005960464477539062500001
+const K_DN = 1.00000005960464477539062499999
+const NK_DN = -K_DN
+const K_F32 f32 = 1.00000005960464477539062500001
+const P_TIE = 1.0 + 5.9604644775390625e-8
+const Q_TIE f32 = P_TIE
+const C_TIE = f32(P_TIE)
+const K_MAX32 f32 = 3.402823567797336616e38
+const C_U64F f64 = 9223372036854775808 * 0.1
+const K3_I64 i64 = 3
+const C_K3 f64 = K3_I64 * 0.1
+const K8_NEG i8 = -3
+const C_K8 f64 = K8_NEG * 0.1
+const C_K8_CAST f64 = i64(K8_NEG) * 0.1
+const C_K8_ADD f64 = (K8_NEG + 1) * 0.1
+const C_U8_WRAP f64 = u8(300) * 0.1
+const C_UNTYPED f64 = 2 * 0.1
+const C_UFOLD f64 = (1 + 2) * 0.1
+const TOP_SH = 1 << 63
+const C_TOP f64 = TOP_SH * 0.1
+const B_U64 = 9223372036854775808
+const C_BU64 f64 = B_U64 * 0.1
+func f(a i64) bool {
+    var sw_mid bool = false
+    ymid := 1.00000005960464477539062500001
+    switch 1.00000005960464477539062500001 {
+    case ymid:
+        sw_mid = true
+    }
+    var sw_neg_mid bool = false
+    var yneg f32 = -1.00000005960464477539062500001
+    switch -KMID {
+    case yneg:
+        sw_neg_mid = true
+    }
+    var a32 f32 = -K_DN
+    var b32 f32 = NK_DN
+    var y32 f32 = 1.00000005960464477539062500001
+    var y64 f64 = 1.00000005960464477539062500001
+    var a_tie f32 = P_TIE
+    var b_tie f32 = 1.0 + 5.9604644775390625e-8
+    var p64 f64 = P_TIE
+    var x_max32 f32 = 3.402823567797336616e38
+    var sub_neg f32 = -7.006492321624085354618647916449580656401309709382578858785341419448955413429303007433190941810607910156250001e-46
+    var x_u64f f64 = 9223372036854775808 * 0.1
+    var x_k3 f64 = K3_I64 * 0.1
+    var x_k8 f64 = K8_NEG * 0.1
+    var x_lit8 f64 = i8(-3) * 0.1
+    var x_k8_cast f64 = i64(K8_NEG) * 0.1
+    var x_k8_add f64 = (K8_NEG + 1) * 0.1
+    var x_u8_wrap f64 = u8(300) * 0.1
+    var x_untyped f64 = 2 * 0.1
+    var x_ufold f64 = (1 + 2) * 0.1
+    var x_top f64 = TOP_SH * 0.1
+    var x_bu64 f64 = B_U64 * 0.1
+    return sw_mid && sw_neg_mid && a32 == b32 && y32 == K_F32 && y32 != f32(y64) && Q_TIE == b_tie && a_tie == b_tie && C_TIE == f32(p64) && x_max32 == K_MAX32 && sub_neg != f32(0.0) && x_u64f == C_U64F && x_k3 == C_K3 && x_k3 == f64(f32(3) * f32(0.1)) && x_k8 == C_K8 && x_lit8 == C_K8 && x_k8_cast == C_K8_CAST && x_k8_add == C_K8_ADD && x_u8_wrap == C_U8_WRAP && x_untyped == C_UNTYPED && x_untyped == 0.2 && x_ufold == C_UFOLD && x_top == C_TOP && x_bu64 == C_BU64 && (a == 0)
+}
+> f(0) = true
+> f(1) = false
+
+== math-builtin-width
+: compute and return `f64` when an argument is `f64`
+func f(n i16) bool {
+    var s f32 = sqrt(n)
+    var r f32 = rsqrt(n)
+    var e f32 = exp(1)
+    var l f32 = log(2)
+    var c f32 = cos(0)
+    var si f32 = sin(0)
+    var p32 f32 = pow(2, 0.5)
+    var p64 f64 = pow(f32(2.0), f64(0.5))
+    var s64 f64 = sqrt(f64(2.0))
+    return s > 3 && s < 4 && r > 0 && e > 2 && l > 0 && c == 1 && si == 0 && p32 > 1 && p32 < 2 && p64 == s64 && f64(p32) != p64 && n == 12
+}
+> f(12) = true
+> f(13) = false
+
+== math-builtin-i64-refused
+: arguments follow the same cast and range rules above
+func root(n i64) f64 {
+    return sqrt(n)
+}
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "may lose digits of i64"
+
+== math-builtin-f32-overflow-refused
+: arguments follow the same cast and range rules above
+func main() i64 {
+    var y f64 = sqrt(1e300)
+    if y > 0 { return 1 }
+    return 0
+}
+> refused E200_TYPE_ERROR "too large for f32"
+
+== math-builtin-int-inexact-refused
+: arguments follow the same cast and range rules above
+func main() i64 {
+    var y f64 = sqrt(16777217)
+    if y > 0 { return 1 }
+    return 0
+}
+> refused E200_TYPE_ERROR "exactly"
+
 == constant-types
 : Two different integer types meet in `i64`, or in
 const U u64 = 5
@@ -306,6 +530,78 @@ func f(b i32) i64 {
 }
 > f(5) = 6
 > f(2147483647) stops "integer overflow"
+
+== bit-literal-takes-type
+: and arithmetic on literals is one literal
+func f(b u8) i64 {
+    x := (b & (1 << 7)) << 1
+    return i64(x) + i64(b + (1 << 3))
+}
+> f(200) = 208
+> f(250) stops "integer overflow"
+
+== typed-i64-const-meets-i64
+: Two different integer types meet in `i64`
+const K i64 = 128
+const C = (u8(200) & K) << 1
+func addN[const N i64](u u8) i64 { return N + u }
+func f(b u8) i64 {
+    return ((b & K) << 1) - C + addN[200](b)
+}
+> f(200) = 400
+
+== typed-i64-const-u64-add-refused
+: Two different integer types meet in `i64`
+const K i64 = 1
+func f(u u64) i64 {
+    return u + K
+}
+func main() i64 { return f(0) }
+> refused E200_TYPE_ERROR "u64 may not fit in i64"
+
+== typed-int-const-f32-inexact
+: A typed integer (variable, typed integer constant, or integer cast) beside an untyped float literal computes in `f32`
+const K i64 = 16777217
+const C f64 = K * 0.5
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "f32 cannot hold 16777217 exactly"
+
+== typed-int-const-f32-overflow
+: A typed integer (variable, typed integer constant, or integer cast) beside an untyped float literal computes in `f32`
+const K i64 = 3
+const C f64 = K * 1e300
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "constant overflows f32"
+
+== typed-int-const-f32-underflow-div
+: A nonzero literal too small for `f32` rounds to `0`
+const K i64 = 3
+const C f64 = K / 1e-50
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "constant divisor underflows to zero in f32"
+
+== shift-64-const-wraps
+: bits shifted out wrap in `i64`
+const TOP = 1 << 63
+func f(a i64) bool {
+    return TOP == -9223372036854775808 && (1 << 63) == -9223372036854775808 && a == 0
+}
+> f(0) = true
+
+== shift-64-const-refused-generic
+: bits shifted out wrap in `i64`
+const TOP = 1 << 63
+func pick[T](c bool, a T, b T) T {
+    if c { return a }
+    return b
+}
+func main() i64 {
+    var f f64 = 1.0
+    var x f64 = pick(true, TOP, f)
+    if x > 0 { return 1 }
+    return 0
+}
+> refused E200_TYPE_ERROR "drops the fraction"
 
 == constant-bits-refused
 const U u64 = 5

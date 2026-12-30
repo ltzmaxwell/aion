@@ -167,8 +167,15 @@ func builtinRetType(ce *CallExpr, arg func(int) TypeRef) TypeRef {
 		return TypeRef{Name: "bool"}
 	case "f64_from_bits", "str_to_f64", "f64_nan", "f64_inf":
 		return TypeRef{Name: "f64"}
-	case "append", "sqrt", "exp", "log", "cos", "sin", "pow", "rsqrt", "old", "declassify":
+	case "append", "old", "declassify":
 		return arg(0)
+	case "sqrt", "rsqrt", "exp", "log", "cos", "sin", "pow":
+		argNames := make([]string, len(ce.Args))
+		for i := range ce.Args {
+			argNames[i] = arg(i).Name
+		}
+		rt, _ := mathBuiltinResultType(n, argNames...)
+		return TypeRef{Name: rt}
 	case "new":
 		if t := arg(0); t.Name != "" {
 			return TypeRef{Name: "Ref", DType: t.Name}

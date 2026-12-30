@@ -836,24 +836,26 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		}
 	case "rsqrt", "sqrt", "exp", "log", "cos", "sin", "pow":
 		g.needFloat = true
-		evalArgs := make([]string, 0, len(ex.Args))
-		params := make([]viperTypedParam, 0, len(ex.Args))
-		// The runtime computes all of these in f32 (sqrtf, powf, ...), whatever the argument type.
-		retTy := TypeRef{Name: "f32"}
 		avs, atys := g.evalArgsInOrder(buf, ind, ex.Args)
+		argNames := make([]string, len(atys))
+		for i, aty := range atys {
+			argNames[i] = aty.Name
+		}
+		width, _ := mathBuiltinResultType(name, argNames...)
+		evalArgs := make([]string, 0, len(avs))
+		params := make([]viperTypedParam, 0, len(avs))
 		for i, av := range avs {
-			aty := atys[i]
-			evalArgs = append(evalArgs, viperToFloat(av, aty.Name, "f32"))
+			evalArgs = append(evalArgs, viperToFloat(av, atys[i].Name, width))
 			params = append(params, viperTypedParam{name: fmt.Sprintf("_a%d", i), vtype: "Flt"})
 		}
-		sname := "__aion_math_" + name
+		sname := "__aion_math_" + name + "_" + width
 		g.ensureStub(viperStubDecl{
 			name:     sname,
 			isPureFn: true,
 			params:   params,
 			returns:  []viperTypedParam{{name: "_r", vtype: "Flt"}},
 		})
-		return fmt.Sprintf("%s(%s)", sname, strings.Join(evalArgs, ", ")), retTy, true
+		return fmt.Sprintf("%s(%s)", sname, strings.Join(evalArgs, ", ")), TypeRef{Name: width}, true
 	case "sha256_hex":
 		if len(ex.Args) == 1 {
 			g.needStr = true
@@ -1109,6 +1111,13 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		avs, ats := g.evalArgsInOrder(buf, ind, ex.Args)
 		cv, tv, fv := avs[0], avs[1], avs[2]
 		tty := ats[1]
+		if isViperFloatType(ats[1].Name) || isViperFloatType(ats[2].Name) {
+			g.needFloat = true
+			ty := viperUnifyFloat(ats[1].Name, ats[2].Name)
+			tv = viperToFloat(tv, ats[1].Name, ty)
+			fv = viperToFloat(fv, ats[2].Name, ty)
+			tty = TypeRef{Name: ty}
+		}
 		return fmt.Sprintf("((%s) ? (%s) : (%s))", cv, tv, fv), tty, true
 	}
 
