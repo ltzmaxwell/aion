@@ -492,7 +492,7 @@ func (p *prover) exitRules() {
 		n := len(p.obs)
 		p.checkRule(ruleKey{node: p.fn, name: prm.Name}, p.readPlace(v.key, prm.Type), p.exitSpan, fmt.Sprintf("for %q when %s returns", prm.Name, p.fn.Name), ruleProven)
 		for i := n; i < len(p.obs); i++ {
-			p.obs[i].atExit = true
+			p.obs[i].SetAtExit(true)
 		}
 		p.flush()
 	}

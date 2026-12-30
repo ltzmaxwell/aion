@@ -39,68 +39,6 @@ type GnoproveConfig struct {
 }
 
 // GnoproveMutantOutcome records one single-site mutant mapped back to its `.ao` location.
-type GnoproveMutantOutcome struct {
-	ID      string `json:"id"`
-	Func    string `json:"func"`
-	File    string `json:"file,omitempty"`
-	Line    int    `json:"line"`
-	Col     int    `json:"col,omitempty"`
-	GnoLine int    `json:"gno_line,omitempty"`
-	Kind    string `json:"kind"`
-	Before  string `json:"before"`
-	After   string `json:"after"`
-	Status  string `json:"status"`
-	Reason  string `json:"reason,omitempty"`
-}
-
-// GnoproveMutateInfo summarizes a gnoprove -mutate spec-strength test run.
-type GnoproveMutateInfo struct {
-	Total     int                     `json:"total"`
-	Evaluated int                     `json:"evaluated"`
-	Killed    int                     `json:"killed"`
-	Survived  int                     `json:"survived"`
-	Refused   int                     `json:"refused,omitempty"`
-	TimedOut  int                     `json:"timed_out,omitempty"`
-	KillRate  float64                 `json:"kill_rate"`
-	Outcomes  []GnoproveMutantOutcome `json:"outcomes,omitempty"`
-}
-
-// GnoproveMappedDiag is a gnoprove diagnostic remapped to exact `.ao` coordinates.
-type GnoproveMappedDiag struct {
-	Kind      string   `json:"kind"`
-	Category  string   `json:"category,omitempty"`
-	Rule      string   `json:"rule,omitempty"`
-	File      string   `json:"file"`
-	Line      int      `json:"line"`
-	Col       int      `json:"col"`
-	EndCol    int      `json:"end_col,omitempty"`
-	Func      string   `json:"func,omitempty"`
-	Message   string   `json:"message"`
-	Where     string   `json:"where,omitempty"`
-	Hint      string   `json:"hint,omitempty"`
-	Trace     []string `json:"trace,omitempty"`
-}
-
-// GnoproveInfo records exact Tier-2 verification metadata inside Aion certificates.
-type GnoproveInfo struct {
-	Available     bool                 `json:"available"`
-	BinPath       string               `json:"bin_path,omitempty"`
-	Version       string               `json:"version,omitempty"`
-	Backend       string               `json:"backend,omitempty"`
-	Verdict       string               `json:"verdict,omitempty"`
-	CheckOverflow bool                 `json:"check_overflow,omitempty"`
-	Vacuity       bool                 `json:"vacuity,omitempty"`
-	StrictAI      bool                 `json:"strict_ai,omitempty"`
-	AutoFold      bool                 `json:"auto_fold,omitempty"`
-	AutoFrame     bool                 `json:"auto_frame,omitempty"`
-	Covered       int                  `json:"covered,omitempty"`
-	Dropped       int                  `json:"dropped,omitempty"`
-	VprLines      int                  `json:"vpr_lines,omitempty"`
-	VerifiedFns   []string             `json:"verified_fns,omitempty"`
-	Diagnostics   []GnoproveMappedDiag `json:"diagnostics,omitempty"`
-	Mutation      *GnoproveMutateInfo  `json:"mutation,omitempty"`
-}
-
 type gnoproveJSONDiag struct {
 	Kind      string   `json:"kind"`
 	Category  string   `json:"category,omitempty"`

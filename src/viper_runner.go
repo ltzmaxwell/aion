@@ -95,78 +95,6 @@ func (c ViperConfig) runCtx() context.Context {
 	return c.Ctx
 }
 
-// ViperMethodTiming records per-method verification duration for `--viper-profile`.
-type ViperMethodTiming struct {
-	Func       string `json:"func"`
-	DurationMs int64  `json:"duration_ms"`
-	Cached     bool   `json:"cached,omitempty"`
-	Status     string `json:"status"`
-}
-
-// ViperMutantOutcome records one single-site Aion AST mutant tested under `--viper-mutate`.
-type ViperMutantOutcome struct {
-	ID     string `json:"id"`
-	Func   string `json:"func"`
-	File   string `json:"file,omitempty"`
-	Line   int    `json:"line"`
-	Col    int    `json:"col,omitempty"`
-	Kind   string `json:"kind"`
-	Before string `json:"before"`
-	After  string `json:"after"`
-	Status string `json:"status"` // "killed", "survived", "timed_out", "invalid"
-	Reason string `json:"reason,omitempty"`
-}
-
-// ViperMutateInfo summarizes a `--viper-mutate` spec-strength test run.
-type ViperMutateInfo struct {
-	Total     int                  `json:"total"`
-	Evaluated int                  `json:"evaluated"` // killed + survived; the kill rate is over these
-	Killed    int                  `json:"killed"`
-	Survived  int                  `json:"survived"`
-	TimedOut  int                  `json:"timed_out,omitempty"`
-	Invalid   int                  `json:"invalid,omitempty"` // the changed program could not be checked at all
-	KillRate  float64              `json:"kill_rate"`
-	Outcomes  []ViperMutantOutcome `json:"outcomes,omitempty"`
-}
-
-// ViperLeanInfo records the Lean 4 premise manifest (`--lean-manifest`).
-type ViperLeanInfo struct {
-	ManifestPath string   `json:"manifest_path"`
-	PremiseCount int      `json:"premise_count"`
-	Premises     []string `json:"premises,omitempty"`
-	// CheckedByLean is true only when Lean accepted the premises during the run that made this cert.
-	CheckedByLean bool `json:"checked_by_lean"`
-
-	manifest *leanManifest // set when `--export-lean` wrote the file
-}
-
-// ViperInfo records exact native Tier-2 Viper verification metadata inside Aion `.cert.json`.
-type ViperInfo struct {
-	Available     bool                `json:"available"`
-	Backend       string              `json:"backend,omitempty"`
-	ImageOrJar    string              `json:"image_or_jar,omitempty"`
-	Z3Path        string              `json:"z3_path,omitempty"`
-	Verdict       string              `json:"verdict,omitempty"`
-	CheckOverflow bool                `json:"check_overflow,omitempty"`
-	Vacuity       bool                `json:"vacuity,omitempty"`
-	StrictAI      bool                `json:"strict_ai,omitempty"`
-	AutoFold      bool                `json:"auto_fold,omitempty"`
-	Incremental   bool                `json:"incremental,omitempty"`
-	Isolated      bool                `json:"isolated,omitempty"`
-	Covered       int                 `json:"covered,omitempty"`
-	Dropped       int                 `json:"dropped,omitempty"`
-	VprLines      int                 `json:"vpr_lines,omitempty"`
-	VerifiedFns   []string            `json:"verified_fns,omitempty"`
-	NotChecked    []string            `json:"not_checked_fns,omitempty"` // own functions Viper left out
-	CachedFns     []string            `json:"cached_fns,omitempty"`
-	Timings       []ViperMethodTiming `json:"timings,omitempty"`
-	Diagnostics   []ViperMappedDiag   `json:"diagnostics,omitempty"`
-	Mutation      *ViperMutateInfo    `json:"mutation,omitempty"`
-	Lean          *ViperLeanInfo      `json:"lean,omitempty"`
-
-	looked map[string][]ViperSourceLoc // in each verified function, the places Viper asserted
-}
-
 // viperLeavesOut lists stops from checkKindTable that no Viper check models (SPEC §7.2).
 var viperLeavesOut = checkKindMsgsFor(func(k CheckKindInfo) bool { return k.ViperLeftOut })
 
@@ -556,10 +484,10 @@ func buildViperVacuityProbe(vprSrc string) (probeSrc string, probeToFn map[strin
 // Without Lean installed, or for a manifest from another tool, it stays false.
 func leanPremisesFor(path string, f *File) (*ViperLeanInfo, error) {
 	info, err := loadLeanPremiseManifest(path)
-	if err != nil || info.manifest == nil {
+	if err != nil || info.Manifest() == nil {
 		return info, err
 	}
-	text, err := info.manifest.checkedByLean(f)
+	text, err := info.Manifest().(*leanManifest).checkedByLean(f)
 	if err != nil {
 		return nil, fmt.Errorf("Lean manifest %s: %w", path, err)
 	}
@@ -616,7 +544,7 @@ func loadLeanPremiseManifest(path string) (*ViperLeanInfo, error) {
 	sort.Strings(names)
 	info := &ViperLeanInfo{ManifestPath: path, PremiseCount: len(names), Premises: names}
 	if ours {
-		info.manifest = &doc
+		info.SetManifest(&doc)
 	}
 	return info, nil
 }
@@ -1161,7 +1089,7 @@ func runViperFns(f *File, cfg ViperConfig) ([]Obligation, *ViperInfo, *ViperEmit
 			allObs = append(allObs, subObs...)
 			if subInfo != nil {
 				aggInfo.VprLines += subInfo.VprLines
-				aggInfo.addLooked(subInfo)
+				addLooked(aggInfo, subInfo)
 				allFns = append(allFns, subInfo.VerifiedFns...)
 				allCached = append(allCached, subInfo.CachedFns...)
 			}
@@ -1266,7 +1194,7 @@ func runViperIsolated(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obli
 		info.Timings = append(info.Timings, ViperMethodTiming{Func: fnName, DurationMs: elapsed, Cached: isCached, Status: "verified"})
 		if subInfo != nil {
 			info.VprLines += subInfo.VprLines
-			info.addLooked(subInfo)
+			addLooked(info, subInfo)
 			for _, c := range subInfo.CachedFns {
 				cachedSet[c] = true
 			}
@@ -1393,7 +1321,7 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 				info.VerifiedFns = cached.VerifiedFns
 				info.CachedFns = cached.VerifiedFns
 				info.Covered = len(cached.VerifiedFns)
-				info.noteLooked(emitted)
+				noteLooked(info, emitted)
 				if cfg.SarifOut != "" {
 					_ = os.WriteFile(cfg.SarifOut, BuildViperSARIF(nil, f.Path), 0o644)
 				}
@@ -1435,7 +1363,7 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 				info.VerifiedFns = allTargets
 				info.CachedFns = allTargets
 				info.Covered = len(allTargets)
-				info.noteLooked(emitted)
+				noteLooked(info, emitted)
 				if cfg.SarifOut != "" {
 					_ = os.WriteFile(cfg.SarifOut, BuildViperSARIF(nil, f.Path), 0o644)
 				}
@@ -1647,7 +1575,7 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 		info.CachedFns = uniqueSorted(viperCachedFns)
 	}
 	info.Covered = len(verifiedFns)
-	info.noteLooked(emitted)
+	noteLooked(info, emitted)
 
 	if cfg.SarifOut != "" {
 		_ = os.WriteFile(cfg.SarifOut, BuildViperSARIF(nil, f.Path), 0o644)

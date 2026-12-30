@@ -10,24 +10,6 @@ import (
 	"strings"
 )
 
-// ViperSourceLoc records an exact 1:1 link between a generated Viper IVL line
-// and its originating `.ao` file, line, column, obligation category, and AST node.
-type ViperSourceLoc struct {
-	File      string `json:"file"`
-	Line      int    `json:"line"`
-	Col       int    `json:"col"`
-	EndCol    int    `json:"end_col,omitempty"`
-	Kind      string `json:"kind"` // "fn", "requires", "ensures", "preserves", "decreases", "invariant", "struct_inv", "proof_assert", "overflow", "unary_neg", "bounds", "div0", "shift", "nil_ref", "callee_pre", "exit_rule", "stmt"
-	Func      string `json:"func,omitempty"`
-	VprLine   int    `json:"vpr_line"`
-	VprText   string `json:"vpr_text,omitempty"`
-	IntType   string `json:"int_type,omitempty"` // for overflow/div0/unary_neg elision typing
-	InvIdx    int    `json:"inv_idx,omitempty"`  // loop invariant index for ProofElisions
-	ASTNode   any    `json:"-"`                  // exact AST node pointer for safe ProofElisions merging
-
-	assumed bool // a declaration: Viper uses it, and checks nothing here
-}
-
 // ViperSourceMap links every generated `.vpr` line (and Viper identifier) back
 // to exact Aion `.ao` source locations and original variable names.
 type ViperSourceMap struct {
@@ -56,23 +38,6 @@ type ViperSkippedFn struct {
 	File   string `json:"file,omitempty"`
 	Line   int    `json:"line,omitempty"`
 	Col    int    `json:"col,omitempty"`
-}
-
-// ViperMappedDiag represents a Silicon/Carbon diagnostic remapped directly to `.ao`.
-type ViperMappedDiag struct {
-	Kind           string         `json:"kind"`
-	Category       string         `json:"category,omitempty"`
-	Rule           string         `json:"rule,omitempty"`
-	File           string         `json:"file"`
-	Line           int            `json:"line"`
-	Col            int            `json:"col"`
-	EndCol         int            `json:"end_col,omitempty"`
-	Func           string         `json:"func,omitempty"`
-	VprLine        int            `json:"vpr_line,omitempty"`
-	Message        string         `json:"message"`
-	Counterexample map[string]any `json:"counterexample,omitempty"`
-	Hint           string         `json:"hint,omitempty"`
-	Disputed       bool           `json:"disputed,omitempty"` // the built-in prover proved what fails here
 }
 
 type rawViperLocEntry struct {
@@ -109,7 +74,7 @@ func buildViperSourceMap(preSrc, declSrc, fnSrc string, rawEntries []rawViperLoc
 			line = preLines + declLines + e.rawLine
 		}
 		loc := e.loc
-		loc.assumed = e.section != "fn"
+		loc.SetAssumed(e.section != "fn")
 		loc.VprLine = line
 		if line >= 1 && line <= len(allLines) {
 			loc.VprText = strings.TrimSpace(allLines[line-1])
