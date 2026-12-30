@@ -406,7 +406,7 @@ func runAudit(target string, opts AuditOpts) (*AuditReport, int, string) {
 	capSummary := collectAuditCapabilities(f)
 	var trustedRuntimes []string
 	if fileUsesSqlite(f) {
-		trustedRuntimes = append(trustedRuntimes, "sqlite3 (std/sqlite): trusted native C engine (not formally proven); capability-isolated via in-memory/Dir snapshots and sqlite3_set_authorizer")
+		trustedRuntimes = append(trustedRuntimes, "sqlite3 (std/sqlite): trusted native C engine (not formally proven); capability-isolated via in-memory/Dir snapshots or Dir-confined VFS and sqlite3_set_authorizer")
 	}
 
 	// Compute deterministic combined source_hash over unit hash + sorted dep hashes.
