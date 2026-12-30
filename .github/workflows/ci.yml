@@ -182,6 +182,7 @@ jobs:
           done
           ./bin/aionc check --export-lean /tmp/viper-ci/BftSafety.lean --verify-lean case-studies/protocol-core/v2_proven_core/bft
           ./bin/aionc check --export-lean /tmp/viper-ci/DexCore.lean --verify-lean case-studies/protocol-core/v2_proven_core/dex
+          ./bin/aionc audit --viper --strict-caps case-studies/verified-ledger-service/core
           bash scripts/showcase_custody.sh --out-dir /tmp/viper-ci/showcase-gnosight
 
       - name: Ask every tool about every rule of SPEC.md

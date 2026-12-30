@@ -217,6 +217,13 @@ func TestVerifiedLedgerServiceEndToEnd(t *testing.T) {
 		_ = cmd.Process.Kill()
 		t.Fatalf("idempotent retry mismatch: st=%d err=%v first=%s retry=%s", st, err, string(raw1), string(rawRetry))
 	}
+	// Reusing idempotency_key "tx-1" with DIFFERENT transfer parameters MUST return 409 Conflict!
+	st, rawConflict, err := ledgerDoJSON(tlsClient, "POST", base+"/transfer", apiToken,
+		`{"idempotency_key":"tx-1","from":"alice","to":"bob","amount":999,"fee_bps":100}`)
+	if err != nil || st != 409 || !strings.Contains(string(rawConflict), "idempotency_key_conflict") {
+		_ = cmd.Process.Kill()
+		t.Fatalf("expected 409 idempotency_key_conflict on mismatched retry, got st=%d err=%v body=%s", st, err, string(rawConflict))
+	}
 
 	// Verify /audit: total_supply=12000, transfers=1, integrity=ok
 	st, rawAudit, err := ledgerDoJSON(tlsClient, "GET", base+"/audit", apiToken, "")
@@ -238,14 +245,12 @@ func TestVerifiedLedgerServiceEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected audit state: %+v", audit)
 	}
 
-	// Never leak API token into stdout/stderr
-	if strings.Contains(outBuf.String(), apiToken) {
-		_ = cmd.Process.Kill()
-		t.Fatalf("secret API token leaked in server output")
-	}
-
 	// Graceful SIGTERM shutdown -> exit 0, 0 Perceus RC leaks!
 	stopLedgerServerSIGTERM(t, cmd, outBuf)
+	// Verify secret API token never leaked into stdout/stderr (checked after process exit).
+	if strings.Contains(outBuf.String(), apiToken) {
+		t.Fatalf("secret API token leaked in phase 1 server output")
+	}
 
 	// --- Phase 2: SIGKILL mid-flight durability + restart recovery ---
 	cmd2, port2, outBuf2 := startLedgerServer(t, serverBin, dataDir, apiToken)
@@ -285,6 +290,9 @@ func TestVerifiedLedgerServiceEndToEnd(t *testing.T) {
 	}
 	wg.Wait()
 	_ = cmd2.Wait()
+	if strings.Contains(outBuf2.String(), apiToken) {
+		t.Fatalf("secret API token leaked in phase 2 server output")
+	}
 	if committedCount.Load() < 12 {
 		t.Fatalf("expected >= 12 commits before SIGKILL, got %d; out:\n%s", committedCount.Load(), outBuf2.String())
 	}
@@ -370,6 +378,9 @@ func TestVerifiedLedgerServiceEndToEnd(t *testing.T) {
 		t.Fatalf("post-soak audit failed: st=%d audit=%+v", st, audit)
 	}
 	stopLedgerServerSIGTERM(t, cmd3, outBuf3)
+	if strings.Contains(outBuf3.String(), apiToken) {
+		t.Fatalf("secret API token leaked in phase 3 server output")
+	}
 }
 
 func TestVerifiedLedgerServiceSanitizersASanAndTSan(t *testing.T) {

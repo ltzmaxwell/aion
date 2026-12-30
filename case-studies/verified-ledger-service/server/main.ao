@@ -3,7 +3,8 @@
 //
 // Security & Verification Boundaries:
 // - `../core` is capability-free and Viper-proven (supply conservation, bounds,
-//   overflow freedom, constant-time token comparison).
+//   and overflow freedom; Bearer token comparison avoids content-dependent early
+//   exit, though timing is not formally proven and length may leak).
 // - This `server` shell manages network, TLS, SQLite, JSON, and SIGTERM lifecycle
 //   under `--strict-caps` (zero ambient I/O, zero user `extern "C"`).
 // - All multi-statement SQLite transactions are serialized via `Mutex[sqlite.DB]`
@@ -80,7 +81,7 @@ func init_schema(db sqlite.DB) bool {
             return false
         }
     }
-    match db.Exec("CREATE TABLE IF NOT EXISTS idempotency_keys (key TEXT PRIMARY KEY, response_json TEXT NOT NULL)", empty_vals()) {
+    match db.Exec("CREATE TABLE IF NOT EXISTS idempotency_keys (key TEXT PRIMARY KEY, req_fingerprint TEXT NOT NULL, response_json TEXT NOT NULL)", empty_vals()) {
         Ok(_) => {}
         Err(_) => {
             return false
@@ -207,6 +208,8 @@ func handle_transfer(req http.Request, db_mu Mutex[sqlite.DB]) http.Response {
         return json_err(400, "invalid_transfer_parties")
     }
 
+    req_fp := from_name + "|" + to_name + "|" + strconv.Itoa(amount) + "|" + strconv.Itoa(fee_bps)
+
     var status i64 = 500
     var body str = "{\"error\":\"db_error\"}"
     with mut conn := db_mu {
@@ -222,16 +225,31 @@ func handle_transfer(req http.Request, db_mu Mutex[sqlite.DB]) http.Response {
         }
         if begun {
             var done bool = false
-            // 1. Check idempotency key inside transaction to prevent duplicate execution.
-            match conn.QueryOne("SELECT response_json FROM idempotency_keys WHERE key = ?", []sqlite.Val{sqlite.Val.Text(ikey)}) {
+            // 1. Check idempotency key inside transaction: replay only on exact parameter match;
+            //    reject key reuse with mismatched transfer parameters with 409 Conflict.
+            match conn.QueryOne("SELECT req_fingerprint, response_json FROM idempotency_keys WHERE key = ?", []sqlite.Val{sqlite.Val.Text(ikey)}) {
                 Ok(opt) => {
                     match opt {
                         Some(row) => {
+                            var saved_fp str = ""
+                            var has_fp bool = false
+                            match row.Text("req_fingerprint") {
+                                Some(fp) => {
+                                    saved_fp = fp
+                                    has_fp = true
+                                }
+                                None => {}
+                            }
                             match row.Text("response_json") {
                                 Some(saved) => {
                                     _ = conn.Rollback()
-                                    status = 200
-                                    body = saved
+                                    if has_fp && saved_fp == req_fp {
+                                        status = 200
+                                        body = saved
+                                    } else {
+                                        status = 409
+                                        body = "{\"error\":\"idempotency_key_conflict\"}"
+                                    }
                                     done = true
                                 }
                                 None => {
@@ -314,8 +332,8 @@ func handle_transfer(req http.Request, db_mu Mutex[sqlite.DB]) http.Response {
                         resp_json := "{\"ok\":true,\"idempotency_key\":\"" + ikey + "\",\"fee\":" + strconv.Itoa(outcome.Fee) + ",\"from_balance\":" + strconv.Itoa(outcome.NewSrc) + ",\"to_balance\":" + strconv.Itoa(outcome.NewDst) + ",\"treasury_balance\":" + strconv.Itoa(outcome.NewTreasury) + "}"
                         if write_ok {
                             match conn.Exec(
-                                "INSERT INTO idempotency_keys (key, response_json) VALUES (?, ?)",
-                                []sqlite.Val{sqlite.Val.Text(ikey), sqlite.Val.Text(resp_json)},
+                                "INSERT INTO idempotency_keys (key, req_fingerprint, response_json) VALUES (?, ?, ?)",
+                                []sqlite.Val{sqlite.Val.Text(ikey), sqlite.Val.Text(req_fp), sqlite.Val.Text(resp_json)},
                             ) {
                                 Ok(_) => {}
                                 Err(_) => {
@@ -491,6 +509,8 @@ func run_server(os OS, d Dir, @secret api_token []u8) i64 {
         _ = io.println("failed to bind TCP listener")
         return 1
     }
+    // Install SIGINT/SIGTERM handler BEFORE advertising readiness via port.txt.
+    _ = os.trap_shutdown()
     bound_port := n.port(lfd)
     _ = d.write_str("port.txt", strconv.Itoa(bound_port))
 
@@ -523,11 +543,20 @@ func run_server(os OS, d Dir, @secret api_token []u8) i64 {
         return handle_audit(db_mu)
     })
 
-    _ = os.trap_shutdown()
     stop_ch := make(Chan[i64], 1)
+    watcher_done := make(Mutex[bool], false)
 
     watcher := sp.run(func() i64 {
         for true {
+            var stop_watching bool = false
+            with done_flag := watcher_done {
+                if done_flag {
+                    stop_watching = true
+                }
+            }
+            if stop_watching {
+                return 0
+            }
             if os.shutdown_requested() != 0 || d.exists("stop.flag") != 0 {
                 _ = chan_try_send(stop_ch, 1)
                 return 0
@@ -548,6 +577,9 @@ func run_server(os OS, d Dir, @secret api_token []u8) i64 {
 
     served := https.ServeConcurrentTLS(n, sp, clk, lfd, tls_cfg, r, serve_cfg, stop_ch)
 
+    with mut done_flag := watcher_done {
+        done_flag = true
+    }
     _ = sp.join(watcher)
     _ = n.close(lfd)
     with mut conn := db_mu {

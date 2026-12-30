@@ -201,8 +201,9 @@ func ValidateIdentifier(s str) bool {
     return true
 }
 
-// ConstantTimeTokenEq compares two `@secret` byte slices in constant time
-// without early exit on content mismatch.
+// ConstantTimeTokenEq compares two `@secret` byte slices without content-dependent
+// early exit (bounds and overflow are proven by Viper; hardware timing/side-channel
+// resistance is not formally proven and length mismatch returns early).
 func ConstantTimeTokenEq(@secret expected []u8, @secret provided []u8) bool {
     a := declassify(expected)
     b := declassify(provided)
