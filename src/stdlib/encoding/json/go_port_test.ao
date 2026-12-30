@@ -1,0 +1,102 @@
+package json
+
+// Adapted from Go 1.26.5 src/encoding/json/{scanner,decode}_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+
+type valid_case struct {
+    raw str
+    ok bool
+}
+
+func test_go_json_valid_and_invalid() {
+    cases := []valid_case{
+        valid_case{raw: "foo", ok: false},
+        valid_case{raw: "}{", ok: false},
+        valid_case{raw: "{]", ok: false},
+        valid_case{raw: "", ok: false},
+        valid_case{raw: "   ", ok: false},
+        valid_case{raw: "{}", ok: true},
+        valid_case{raw: "[]", ok: true},
+        valid_case{raw: `{"foo":"bar"}`, ok: true},
+        valid_case{raw: `{"foo":"bar","bar":{"baz":["qux"]}}`, ok: true},
+        valid_case{raw: `[true,false,null,"x",1,1.5,0,-5e+2]`, ok: true},
+        valid_case{raw: "null \n\r\t", ok: true},
+        valid_case{raw: "01", ok: false},
+        valid_case{raw: "-01", ok: false},
+        valid_case{raw: ".5", ok: false},
+        valid_case{raw: "1.", ok: false},
+        valid_case{raw: "+1", ok: false},
+        valid_case{raw: "[1,]", ok: false},
+        valid_case{raw: `{"a":1,}`, ok: false},
+        valid_case{raw: `{"a" 1}`, ok: false},
+        valid_case{raw: "1 2", ok: false},
+        valid_case{raw: "\"unterminated", ok: false},
+        valid_case{raw: "\"bad\nctrl\"", ok: false},
+        valid_case{raw: "\"bad\x00ctrl\"", ok: false},
+        valid_case{raw: `"\u123"`, ok: false},
+        valid_case{raw: `"\q"`, ok: false},
+        valid_case{raw: `"\uD83D\uDE00"`, ok: true},
+    }
+    for _, tc := range cases {
+        assert(Valid(tc.raw) == tc.ok, "Valid mismatch")
+    }
+}
+
+func test_go_json_parse_stringify_and_escapes() {
+    // Surrogate pair U+D83D U+DE00 => U+1F600 (😀)
+    match Parse(`"\uD83D\uDE00"`) {
+        Ok(v) => {
+            s, ok := v.AsStr()
+            assert(ok && s == "\U0001F600", "surrogate pair decode")
+        }
+        Err(_) => { assert(false, "surrogate pair parse err") }
+    }
+
+    // Exact 64-bit integer precision preserved past 2^53
+    match Parse(`9007199254740993`) {
+        Ok(v) => {
+            n, ok := v.AsI64()
+            assert(ok && n == 9007199254740993, "exact i64 > 2^53")
+            assert(Stringify(v) == "9007199254740993", "stringify exact i64")
+        }
+        Err(_) => { assert(false, "parse big i64 err") }
+    }
+
+    // Sorted-key canonical Stringify & StringifyIndent round-trip
+    match Parse(`{"z":1,"a":[true,false,null,"x\n\t\"\\"]}`) {
+        Ok(v) => {
+            compact := Stringify(v)
+            assert(compact == `{"a":[true,false,null,"x\n\t\"\\"],"z":1}`, "canonical sorted stringify")
+            pretty := StringifyIndent(v, "\t")
+            match Parse(pretty) {
+                Ok(v2) => {
+                    assert(Stringify(v2) == compact, "pretty round-trip")
+                }
+                Err(_) => { assert(false, "pretty re-parse err") }
+            }
+        }
+        Err(_) => { assert(false, "parse object err") }
+    }
+
+    // EscapeString control characters
+    assert(EscapeString("\x00\x1f\b\f\n\r\t\"\\") == `"\u0000\u001f\b\f\n\r\t\"\\"`, "EscapeString controls")
+
+    // Aion differs from Go: max nesting depth is 128 (vs Go 10000) and invalid UTF-8 bytes are preserved (docs/DIFFERENCES_FROM_GO.md)
+    var ok_open str = ""
+    var ok_close str = ""
+    var d i64 = 0
+    for d < 128 {
+        ok_open = ok_open + "["
+        ok_close = ok_close + "]"
+        d++
+    }
+    assert(Valid(ok_open + ok_close), "depth 128 valid")
+    assert(!Valid("[" + ok_open + ok_close + "]"), "depth 129 rejected by Aion")
+    bad_utf8 := bytes_to_str([]u8{u8('"'), u8(0xFF), u8('"')})
+    match Parse(bad_utf8) {
+        Ok(v) => {
+            s, ok := v.AsStr()
+            assert(ok && len(s) == 1 && str_byte(s, 0) == 255, "Aion preserves invalid UTF-8 byte in JSON string")
+        }
+        Err(_) => { assert(false, "invalid UTF-8 JSON string parse") }
+    }
+}

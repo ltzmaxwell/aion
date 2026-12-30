@@ -1,0 +1,63 @@
+package hex
+
+// Adapted from Go 1.26.5 src/encoding/hex/hex_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+
+type hex_pair struct {
+    enc str
+    dec []u8
+}
+
+func bytes_eq(a []u8, b []u8) bool {
+    if len(a) != len(b) {
+        return false
+    }
+    var i i64 = 0
+    for i < len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+        i++
+    }
+    return true
+}
+
+func test_go_hex_encode_decode() {
+    pairs := []hex_pair{
+        hex_pair{enc: "", dec: []u8{}},
+        hex_pair{enc: "0001020304050607", dec: []u8{u8(0), u8(1), u8(2), u8(3), u8(4), u8(5), u8(6), u8(7)}},
+        hex_pair{enc: "08090a0b0c0d0e0f", dec: []u8{u8(8), u8(9), u8(10), u8(11), u8(12), u8(13), u8(14), u8(15)}},
+        hex_pair{enc: "f0f1f2f3f4f5f6f7", dec: []u8{u8(0xf0), u8(0xf1), u8(0xf2), u8(0xf3), u8(0xf4), u8(0xf5), u8(0xf6), u8(0xf7)}},
+        hex_pair{enc: "f8f9fafbfcfdfeff", dec: []u8{u8(0xf8), u8(0xf9), u8(0xfa), u8(0xfb), u8(0xfc), u8(0xfd), u8(0xfe), u8(0xff)}},
+        hex_pair{enc: "67", dec: []u8{u8('g')}},
+        hex_pair{enc: "e3a1", dec: []u8{u8(0xe3), u8(0xa1)}},
+    }
+    for _, tc := range pairs {
+        assert(EncodedLen(len(tc.dec)) == len(tc.enc), "EncodedLen")
+        assert(DecodedLen(len(tc.enc)) == len(tc.dec), "DecodedLen")
+        assert(Encode(tc.dec) == tc.enc, "Encode mismatch")
+        got, ok := Decode(tc.enc)
+        assert(ok && bytes_eq(got, tc.dec), "Decode mismatch")
+    }
+    // Uppercase hex decoding
+    up, ok := Decode("F8F9FAFBFCFDFEFF")
+    assert(ok && bytes_eq(up, []u8{u8(0xf8), u8(0xf9), u8(0xfa), u8(0xfb), u8(0xfc), u8(0xfd), u8(0xfe), u8(0xff)}), "Decode uppercase")
+}
+
+func test_go_hex_decode_errors() {
+    bads := []str{
+        "0",
+        "zd4aa",
+        "d4aaz",
+        "30313",
+        "0g",
+        "00gg",
+        "0\x01",
+        "ffeed",
+    }
+    for _, s := range bads {
+        _, ok := Decode(s)
+        assert(!ok, "Decode should reject invalid hex")
+    }
+    empty, ok := Decode("")
+    assert(ok && len(empty) == 0, "Decode empty")
+}

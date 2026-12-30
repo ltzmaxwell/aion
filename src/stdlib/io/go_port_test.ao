@@ -1,0 +1,259 @@
+package io
+
+import "std/errors"
+
+// Adapted from Go 1.26.5 src/io/{io,multi}_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+
+type recording_writer struct {
+    buf []u8
+}
+
+func new_rec_writer() Ref[recording_writer] {
+    return new(recording_writer{buf: make([]u8, 0)})
+}
+
+func (w mut recording_writer) Write(data []u8) WriteResult {
+    var i i64 = 0
+    for i < len(data) {
+        push(mut w.buf, data[i])
+        i++
+    }
+    return WriteResult{N: len(data), Err: errors.OK()}
+}
+
+func (w recording_writer) Str() str {
+    return bytes_to_str(w.buf)
+}
+
+type wanted_and_err_reader struct {
+    calls i64
+}
+
+func (r mut wanted_and_err_reader) Read(max_bytes i64) ReadResult {
+    r.calls = r.calls + 1
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < max_bytes {
+        push(mut out, u8('x'))
+        i++
+    }
+    return ReadResult{Data: out, Err: errors.Timeout("late")}
+}
+
+func test_go_io_copy_and_copyn() {
+    src := NewStringReader("hello, world.")
+    dst := new_rec_writer()
+    match Copy(dst, src) {
+        Ok(n) => {
+            assert(n == 13 && dst.Str() == "hello, world.", "Copy basic")
+        }
+        Err(_) => { assert(false, "Copy err") }
+    }
+
+    // CopyN exact, short, zero, negative
+    src2 := NewStringReader("hello, world.")
+    dst2 := new_rec_writer()
+    match CopyN(dst2, src2, 5) {
+        Ok(n) => {
+            assert(n == 5 && dst2.Str() == "hello" && src2.Remaining() == 8, "CopyN 5")
+        }
+        Err(_) => { assert(false, "CopyN 5 err") }
+    }
+    dst3 := new_rec_writer()
+    match CopyN(dst3, src2, 0) {
+        Ok(n) => { assert(n == 0 && dst3.Str() == "", "CopyN 0") }
+        Err(_) => { assert(false, "CopyN 0 err") }
+    }
+    match CopyN(dst3, src2, -5) {
+        Ok(n) => { assert(n == 0 && dst3.Str() == "", "CopyN neg") }
+        Err(_) => { assert(false, "CopyN neg err") }
+    }
+    // Go TestCopyNEOF: short source returns EOF error (Aion omits partial count; docs/DIFFERENCES_FROM_GO.md)
+    dst_short := new_rec_writer()
+    match CopyN(dst_short, NewStringReader("abc"), 10) {
+        Ok(_) => { assert(false, "CopyN short should return EOF") }
+        Err(e) => { assert(errors.IsEOF(e) && dst_short.Str() == "abc", "CopyN short EOF") }
+    }
+    // Go TestCopyNEOF wantedAndErrReader: n bytes written + reader error succeeds with Ok(n)
+    dst_full := new_rec_writer()
+    match CopyN(dst_full, new(wanted_and_err_reader{calls: 0}), 5) {
+        Ok(n) => { assert(n == 5 && dst_full.Str() == "xxxxx", "CopyN wantedAndErrReader") }
+        Err(_) => { assert(false, "CopyN wantedAndErrReader should succeed") }
+    }
+}
+
+func test_go_io_readall_limit_tee_multi_discard() {
+    // ReadAll empty & non-empty & larger than DEFAULT_CHUNK_SIZE
+    var big str = ""
+    var i i64 = 0
+    for i < 500 {
+        big = big + "0123456789"
+        i++
+    }
+    match ReadAll(NewStringReader(big)) {
+        Ok(bs) => { assert(len(bs) == 5000 && bytes_to_str(bs) == big, "ReadAll 5000B") }
+        Err(_) => { assert(false, "ReadAll big err") }
+    }
+    match ReadAll(NewStringReader("")) {
+        Ok(bs) => { assert(len(bs) == 0, "ReadAll empty") }
+        Err(_) => { assert(false, "ReadAll empty err") }
+    }
+
+    // LimitReader
+    lim := NewLimitReader(NewStringReader("abcdef"), 3)
+    match ReadAll(lim) {
+        Ok(bs) => { assert(bytes_to_str(bs) == "abc", "LimitReader 3") }
+        Err(_) => { assert(false, "LimitReader err") }
+    }
+    lim0 := NewLimitReader(NewStringReader("abcdef"), -10)
+    match ReadAll(lim0) {
+        Ok(bs) => { assert(len(bs) == 0, "LimitReader neg") }
+        Err(_) => { assert(false, "LimitReader neg err") }
+    }
+
+    // TeeReader
+    tee_dst := new_rec_writer()
+    tee := NewTeeReader(NewStringReader("tee-data"), tee_dst)
+    match ReadAll(tee) {
+        Ok(bs) => {
+            assert(bytes_to_str(bs) == "tee-data" && tee_dst.Str() == "tee-data", "TeeReader")
+        }
+        Err(_) => { assert(false, "TeeReader err") }
+    }
+
+    // MultiWriter + DiscardWriter + WriteString
+    w1 := new_rec_writer()
+    w2 := new_rec_writer()
+    disc := NewDiscard()
+    mw := NewMultiWriter([]Writer{w1, w2, disc})
+    match WriteString(mw, "broadcast!") {
+        Ok(n) => {
+            assert(n == 10 && w1.Str() == "broadcast!" && w2.Str() == "broadcast!" && disc.Total == 10, "MultiWriter")
+        }
+        Err(_) => { assert(false, "MultiWriter err") }
+    }
+}
+
+
+type chunky_reader struct {
+    calls i64
+}
+
+func (c mut chunky_reader) Read(max_bytes i64) ReadResult {
+    c.calls = c.calls + 1
+    return ReadResult{Data: str_to_bytes("hello"), Err: errors.OK()}
+}
+
+func test_go_io_limit_reader_truncates_oversized_and_direct_rw() {
+    // LimitReader clamps oversized Read results so CopyN never reports false EOF
+    disc := NewDiscard()
+    match CopyN(disc, new(chunky_reader{calls: 0}), 3) {
+        Ok(n) => { assert(n == 3 && disc.Total == 3, "CopyN clamps chunky reader") }
+        Err(_) => { assert(false, "CopyN chunky reader should succeed with 3") }
+    }
+    // Direct Reader.Read / Writer.Write calls
+    var sr = NewStringReader("abcd")
+    rr := sr.Read(2)
+    assert(!errors.IsErr(rr.Err) && bytes_to_str(rr.Data) == "ab", "direct Read")
+    var dw = NewDiscard()
+    wr := dw.Write(rr.Data)
+    assert(!errors.IsErr(wr.Err) && wr.N == 2 && dw.Total == 2, "direct Write")
+}
+
+
+type pausing_reader struct {
+    step i64
+}
+
+func (p mut pausing_reader) Read(max_bytes i64) ReadResult {
+    p.step = p.step + 1
+    if p.step == 1 { return ReadResult{Data: str_to_bytes("ab"), Err: errors.OK()} }
+    if p.step == 2 { return ReadResult{Data: make([]u8, 0), Err: errors.OK()} }
+    if p.step == 3 { return ReadResult{Data: str_to_bytes("cd"), Err: errors.OK()} }
+    return ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+}
+
+type empty_forever_reader struct {
+    calls i64
+}
+
+func (e mut empty_forever_reader) Read(max_bytes i64) ReadResult {
+    e.calls = e.calls + 1
+    return ReadResult{Data: make([]u8, 0), Err: errors.OK()}
+}
+
+type broken_writer struct {
+    n i64
+    err errors.Error
+}
+
+func (w mut broken_writer) Write(data []u8) WriteResult {
+    return WriteResult{N: w.n, Err: w.err}
+}
+
+func test_go_io_empty_reads_tee_err_multi_err_and_bad_writer() {
+    // Pausing reader (0, OK) continues until EOF (matches Go)
+    match ReadAll(new(pausing_reader{step: 0})) {
+        Ok(b) => { assert(bytes_to_str(b) == "abcd", "ReadAll pausing reader") }
+        Err(_) => { assert(false, "ReadAll pausing reader err") }
+    }
+    dst_p := new_rec_writer()
+    match CopyN(dst_p, new(pausing_reader{step: 0}), 4) {
+        Ok(n) => { assert(n == 4 && dst_p.Str() == "abcd", "CopyN pausing reader") }
+        Err(_) => { assert(false, "CopyN pausing reader err") }
+    }
+    // 100 consecutive empty reads returns ERR_INVALID in ReadAll, Copy, and CopyN
+    match ReadAll(new(empty_forever_reader{calls: 0})) {
+        Ok(_) => { assert(false, "ReadAll empty forever should error") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "ReadAll empty forever ERR_INVALID") }
+    }
+    match Copy(NewDiscard(), new(empty_forever_reader{calls: 0})) {
+        Ok(_) => { assert(false, "Copy empty forever should error") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "Copy empty forever ERR_INVALID") }
+    }
+    match CopyN(NewDiscard(), new(empty_forever_reader{calls: 0}), 5) {
+        Ok(_) => { assert(false, "CopyN empty forever should error") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "CopyN empty forever ERR_INVALID") }
+    }
+
+    // TeeReader failing writer returns only wr.N bytes (0 on broken writer)
+    var tee = NewTeeReader(NewStringReader("secret"), new(broken_writer{n: 0, err: errors.Invalid("closed")}))
+    tr := tee.Read(6)
+    assert(len(tr.Data) == 0 && errors.IsErr(tr.Err), "TeeReader broken writer returns 0 bytes")
+
+    // MultiWriter error, short write, and Copy into MultiWriter (TestMultiWriterCopy)
+    w_copy1 := new_rec_writer()
+    w_copy2 := new_rec_writer()
+    match Copy(NewMultiWriter([]Writer{w_copy1, w_copy2}), NewStringReader("fanout")) {
+        Ok(n) => { assert(n == 6 && bytes_to_str(w_copy1.buf) == "fanout" && bytes_to_str(w_copy2.buf) == "fanout", "MultiWriterCopy") }
+        Err(_) => { assert(false, "MultiWriterCopy err") }
+    }
+    var mw_err = NewMultiWriter([]Writer{new_rec_writer(), new(broken_writer{n: 0, err: errors.Invalid("boom")})})
+    wr_e := mw_err.Write(str_to_bytes("hello"))
+    assert(errors.IsErr(wr_e.Err), "MultiWriter propagates write error")
+    var mw_short = NewMultiWriter([]Writer{new(broken_writer{n: 2, err: errors.OK()})})
+    wr_s := mw_short.Write(str_to_bytes("hello"))
+    assert(errors.IsErr(wr_s.Err), "MultiWriter detects short write")
+
+    // Faulty writer claiming N > len(data) fails both Copy (TestCopyLargeWriter) and CopyN
+    match Copy(new(broken_writer{n: 10, err: errors.OK()}), NewStringReader("abc")) {
+        Ok(_) => { assert(false, "Copy must reject writer returning N > len(data)") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "CopyLargeWriter ERR_INVALID") }
+    }
+    match CopyN(new(broken_writer{n: 10, err: errors.OK()}), NewStringReader("abc"), 10) {
+        Ok(_) => { assert(false, "CopyN must reject writer returning N > len(data)") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "CopyN large writer ERR_INVALID") }
+    }
+
+    // Copy with read error and write error returns write error first
+    match Copy(new(broken_writer{n: 0, err: errors.Invalid("werr")}), new(wanted_and_err_reader{calls: 0})) {
+        Ok(_) => { assert(false, "CopyReadErrWriteErr should fail") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "CopyReadErrWriteErr prefers write err") }
+    }
+
+    // Writer returning out-of-range N together with wr.Err preserves wr.Err (matching Go io.Copy)
+    match Copy(new(broken_writer{n: -1, err: errors.Closed()}), NewStringReader("abc")) {
+        Ok(_) => { assert(false, "Copy should fail with writer err") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_CLOSED), "Copy preserves wr.Err over invalid N") }
+    }
+}

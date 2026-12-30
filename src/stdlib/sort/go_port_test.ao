@@ -1,0 +1,87 @@
+package sort
+
+// Adapted from Go 1.26.5 src/sort/{sort,search}_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+
+func test_go_sort_ints_and_strings() {
+    var xs []i64 = []i64{74, 59, 238, -784, 9845, 959, 905, 0, 0, 42, 7586, -5467984, 7586}
+    assert(!IntsAreSorted(xs), "unsorted ints")
+    _ = Ints(mut xs)
+    want_xs := []i64{-5467984, -784, 0, 0, 42, 59, 74, 238, 905, 959, 7586, 7586, 9845}
+    assert(IntsAreSorted(xs) && len(xs) == len(want_xs), "sorted ints")
+    var idx i64 = 0
+    for idx < len(want_xs) {
+        assert(xs[idx] == want_xs[idx], "sorted ints exact")
+        idx++
+    }
+
+    // Empty, single, and 200-element input with exact permutation verification
+    var empty []i64 = []i64{}
+    _ = Ints(mut empty)
+    assert(IntsAreSorted(empty), "empty sorted")
+    var one []i64 = []i64{42}
+    _ = Ints(mut one)
+    assert(IntsAreSorted(one) && one[0] == 42, "one sorted")
+
+    var orig []i64 = make([]i64, 0)
+    var big []i64 = make([]i64, 0)
+    var i i64 = 0
+    for i < 200 {
+        v := (i * 37 + 13) % 29 - 14
+        push(mut orig, v)
+        push(mut big, v)
+        i++
+    }
+    _ = Ints(mut big)
+    assert(IntsAreSorted(big) && len(big) == 200, "200 pseudo-random ints sorted")
+    var val i64 = -14
+    for val <= 14 {
+        var c1 i64 = 0
+        var c2 i64 = 0
+        for _, x := range orig {
+            if x == val { c1++ }
+        }
+        for _, x := range big {
+            if x == val { c2++ }
+        }
+        assert(c1 == c2, "200 ints permutation")
+        val++
+    }
+
+    // Strings with exact value verification
+    var ss []str = []str{"", "Hello", "foo", "bar", "foo", "f00", "%*&^*&^&", "***"}
+    assert(!StringsAreSorted(ss), "unsorted strings")
+    _ = Strings(mut ss)
+    want_ss := []str{"", "%*&^*&^&", "***", "Hello", "bar", "f00", "foo", "foo"}
+    assert(StringsAreSorted(ss) && len(ss) == len(want_ss), "sorted strings")
+    var j i64 = 0
+    for j < len(want_ss) {
+        assert(ss[j] == want_ss[j], "sorted strings exact")
+        j++
+    }
+
+    var big_s []str = make([]str, 0)
+    var k i64 = 50
+    for k > 0 {
+        push(mut big_s, i64_to_str(k % 17))
+        k = k - 1
+    }
+    _ = Strings(mut big_s)
+    assert(StringsAreSorted(big_s) && len(big_s) == 50, "50 strings sorted")
+}
+
+func test_go_search_ints() {
+    data := []i64{-10, -5, 0, 1, 2, 3, 5, 7, 11, 100, 100, 100, 1000, 10000}
+    assert(SearchInts(data, -20) == 0, "search -20")
+    assert(SearchInts(data, -10) == 0, "search -10")
+    assert(SearchInts(data, -9) == 1, "search -9")
+    assert(SearchInts(data, -6) == 1, "search -6")
+    assert(SearchInts(data, -5) == 1, "search -5")
+    assert(SearchInts(data, 3) == 5, "search 3")
+    assert(SearchInts(data, 11) == 8, "search 11")
+    assert(SearchInts(data, 99) == 9, "search 99")
+    assert(SearchInts(data, 100) == 9, "search 100 first dup")
+    assert(SearchInts(data, 101) == 12, "search 101")
+    assert(SearchInts(data, 10000) == 13, "search 10000")
+    assert(SearchInts(data, 10001) == 14, "search 10001")
+    assert(SearchInts([]i64{}, 5) == 0, "search empty")
+}

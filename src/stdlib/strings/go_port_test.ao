@@ -1,0 +1,498 @@
+package strings
+
+// Adapted from Go 1.26.5 src/strings/strings_test.go and compare_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+
+type idx_case struct {
+    s str
+    sep str
+    out i64
+}
+
+type str_case struct {
+    inp str
+    out str
+}
+
+type eq_slice_case struct {
+    s str
+    sep str
+    want []str
+}
+
+type fields_case struct {
+    s str
+    want []str
+}
+
+type replace_case struct {
+    inp str
+    old str
+    rep str
+    out str
+}
+
+type contains_case struct {
+    s str
+    sub str
+    want bool
+}
+
+type fold_case struct {
+    a str
+    b str
+    want bool
+}
+
+type cut_case struct {
+    s str
+    sep str
+    before str
+    after str
+    found bool
+}
+
+type cut_affix_case struct {
+    s str
+    affix str
+    rest str
+    found bool
+}
+
+func str_slices_eq(a []str, b []str) bool {
+    if len(a) != len(b) {
+        return false
+    }
+    var i i64 = 0
+    for i < len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+        i++
+    }
+    return true
+}
+
+func go_index_cases() []idx_case {
+    return []idx_case{
+        idx_case{s: "", sep: "", out: 0},
+        idx_case{s: "", sep: "a", out: -1},
+        idx_case{s: "", sep: "foo", out: -1},
+        idx_case{s: "fo", sep: "foo", out: -1},
+        idx_case{s: "foo", sep: "foo", out: 0},
+        idx_case{s: "oofofoofooo", sep: "f", out: 2},
+        idx_case{s: "oofofoofooo", sep: "foo", out: 4},
+        idx_case{s: "barfoobarfoo", sep: "foo", out: 3},
+        idx_case{s: "foo", sep: "", out: 0},
+        idx_case{s: "foo", sep: "o", out: 1},
+        idx_case{s: "abcABCabc", sep: "A", out: 3},
+        idx_case{s: "jrzm6jjhorimglljrea4w3rlgosts0w2gia17hno2td4qd1jz", sep: "jz", out: 47},
+        idx_case{s: "ekkuk5oft4eq0ocpacknhwouic1uua46unx12l37nioq9wbpnocqks6", sep: "ks6", out: 52},
+        idx_case{s: "999f2xmimunbuyew5vrkla9cpwhmxan8o98ec", sep: "98ec", out: 33},
+        idx_case{s: "9lpt9r98i04k8bz6c6dsrthb96bhi", sep: "96bhi", out: 24},
+        idx_case{s: "55u558eqfaod2r2gu42xxsu631xf0zobs5840vl", sep: "5840vl", out: 33},
+        idx_case{s: "x", sep: "a", out: -1},
+        idx_case{s: "x", sep: "x", out: 0},
+        idx_case{s: "abc", sep: "a", out: 0},
+        idx_case{s: "abc", sep: "b", out: 1},
+        idx_case{s: "abc", sep: "c", out: 2},
+        idx_case{s: "abc", sep: "x", out: -1},
+        idx_case{s: "", sep: "ab", out: -1},
+        idx_case{s: "bc", sep: "ab", out: -1},
+        idx_case{s: "ab", sep: "ab", out: 0},
+        idx_case{s: "xab", sep: "ab", out: 1},
+        idx_case{s: str_slice("xab", 0, 2), sep: "ab", out: -1},
+        idx_case{s: "", sep: "abc", out: -1},
+        idx_case{s: "xbc", sep: "abc", out: -1},
+        idx_case{s: "abc", sep: "abc", out: 0},
+        idx_case{s: "xabc", sep: "abc", out: 1},
+        idx_case{s: str_slice("xabc", 0, 3), sep: "abc", out: -1},
+        idx_case{s: "xabxc", sep: "abc", out: -1},
+        idx_case{s: "01234567", sep: "01234567", out: 0},
+        idx_case{s: "x01234567", sep: "01234567", out: 1},
+        idx_case{s: "x0123456x01234567", sep: "01234567", out: 9},
+        idx_case{s: str_slice("xx01234567", 0, 9), sep: "01234567", out: -1},
+        idx_case{s: "x012345678901234x0123456789012345", sep: "0123456789012345", out: 17},
+        idx_case{s: "x0123456789012345678901234567890x01234567890123456789012345678901", sep: "01234567890123456789012345678901", out: 33},
+        idx_case{s: "oxoxoxoxoxoxoxoxoxoxoxoy", sep: "oy", out: 22},
+        idx_case{s: "oxoxoxoxoxoxoxoxoxoxoxox", sep: "oy", out: -1},
+        idx_case{s: "oxoxoxoxoxoxoxoxoxoxox☺", sep: "☺", out: 22},
+        idx_case{s: "xx0123456789012345678901234567890123456789012345678901234567890120123456789012345678901234567890123456xxx\xed\x9f\xc0", sep: "\xed\x9f\xc0", out: 105},
+    }
+}
+
+func test_go_index_and_index_byte() {
+    cases := go_index_cases()
+    for _, tc := range cases {
+        assert(Index(tc.s, tc.sep) == tc.out, "Index mismatch")
+        if len(tc.sep) == 1 {
+            assert(IndexByte(tc.s, u8(str_byte(tc.sep, 0))) == tc.out, "IndexByte mismatch")
+        }
+    }
+}
+
+func test_go_last_index() {
+    cases := []idx_case{
+        idx_case{s: "", sep: "", out: 0},
+        idx_case{s: "", sep: "a", out: -1},
+        idx_case{s: "", sep: "foo", out: -1},
+        idx_case{s: "fo", sep: "foo", out: -1},
+        idx_case{s: "foo", sep: "foo", out: 0},
+        idx_case{s: "foo", sep: "f", out: 0},
+        idx_case{s: "oofofoofooo", sep: "f", out: 7},
+        idx_case{s: "oofofoofooo", sep: "foo", out: 7},
+        idx_case{s: "barfoobarfoo", sep: "foo", out: 9},
+        idx_case{s: "foo", sep: "", out: 3},
+        idx_case{s: "foo", sep: "o", out: 2},
+        idx_case{s: "abcABCabc", sep: "A", out: 3},
+        idx_case{s: "abcABCabc", sep: "a", out: 6},
+    }
+    for _, tc := range cases {
+        assert(LastIndex(tc.s, tc.sep) == tc.out, "LastIndex mismatch")
+    }
+}
+
+func test_go_last_index_byte() {
+    cases := []idx_case{
+        idx_case{s: "", sep: "q", out: -1},
+        idx_case{s: "abcdef", sep: "q", out: -1},
+        idx_case{s: "abcdefabcdef", sep: "a", out: len("abcdef")},
+        idx_case{s: "abcdefabcdef", sep: "f", out: len("abcdefabcde")},
+        idx_case{s: "zabcdefabcdef", sep: "z", out: 0},
+        idx_case{s: "a☺b☻c☹d", sep: "b", out: len("a☺")},
+    }
+    for _, tc := range cases {
+        assert(LastIndexByte(tc.s, u8(str_byte(tc.sep, 0))) == tc.out, "LastIndexByte mismatch")
+    }
+}
+
+func test_go_index_any() {
+    dots := "1....2....3....4"
+    cases := []idx_case{
+        idx_case{s: "", sep: "", out: -1},
+        idx_case{s: "", sep: "a", out: -1},
+        idx_case{s: "", sep: "abc", out: -1},
+        idx_case{s: "a", sep: "", out: -1},
+        idx_case{s: "a", sep: "a", out: 0},
+        idx_case{s: "\x80", sep: "\xffb", out: 0},
+        idx_case{s: "aaa", sep: "a", out: 0},
+        idx_case{s: "abc", sep: "xyz", out: -1},
+        idx_case{s: "abc", sep: "xcz", out: 2},
+        idx_case{s: "ab☺c", sep: "x☺yz", out: 2},
+        idx_case{s: "a☺b☻c☹d", sep: "cx", out: len("a☺b☻")},
+        idx_case{s: "a☺b☻c☹d", sep: "uvw☻xyz", out: len("a☺b")},
+        idx_case{s: "aRegExp*", sep: ".(|)*+?^$[]", out: 7},
+        idx_case{s: dots + dots + dots, sep: " ", out: -1},
+        idx_case{s: "012abcba210", sep: "\xffb", out: 4},
+        idx_case{s: "012\x80bcb\x80210", sep: "\xffb", out: 3},
+        idx_case{s: "0123456\xcf\x80abc", sep: "\xcfb\x80", out: 10},
+    }
+    for _, tc := range cases {
+        assert(IndexAny(tc.s, tc.sep) == tc.out, "IndexAny mismatch")
+    }
+}
+
+func test_go_split_and_join() {
+    abcd := "abcd"
+    faces := "☺☻☹"
+    commas := "1,2,3,4"
+    dots := "1....2....3....4"
+    cases := []eq_slice_case{
+        eq_slice_case{s: "", sep: "", want: []str{}},
+        eq_slice_case{s: abcd, sep: "", want: []str{"a", "b", "c", "d"}},
+        eq_slice_case{s: faces, sep: "", want: []str{"☺", "☻", "☹"}},
+        eq_slice_case{s: "☺\uFFFD☹", sep: "", want: []str{"☺", "\uFFFD", "☹"}},
+        eq_slice_case{s: abcd, sep: "a", want: []str{"", "bcd"}},
+        eq_slice_case{s: abcd, sep: "z", want: []str{"abcd"}},
+        eq_slice_case{s: commas, sep: ",", want: []str{"1", "2", "3", "4"}},
+        eq_slice_case{s: dots, sep: "...", want: []str{"1", ".2", ".3", ".4"}},
+        eq_slice_case{s: faces, sep: "☹", want: []str{"☺☻", ""}},
+        eq_slice_case{s: faces, sep: "~", want: []str{faces}},
+        eq_slice_case{s: "\xff-\xff", sep: "", want: []str{"\xff", "-", "\xff"}},
+        eq_slice_case{s: "\xff-\xff", sep: "-", want: []str{"\xff", "\xff"}},
+    }
+    for _, tc := range cases {
+        got := Split(tc.s, tc.sep)
+        assert(str_slices_eq(got, tc.want), "Split mismatch")
+        assert(Join(got, tc.sep) == tc.s, "Join(Split) round-trip mismatch")
+    }
+}
+
+func test_go_fields() {
+    faces := "☺☻☹"
+    cases := []fields_case{
+        fields_case{s: "", want: []str{}},
+        fields_case{s: " ", want: []str{}},
+        fields_case{s: " \t ", want: []str{}},
+        fields_case{s: "\u2000", want: []str{}},
+        fields_case{s: "  abc  ", want: []str{"abc"}},
+        fields_case{s: "1 2 3 4", want: []str{"1", "2", "3", "4"}},
+        fields_case{s: "1  2  3  4", want: []str{"1", "2", "3", "4"}},
+        fields_case{s: "1\t\t2\t\t3\t4", want: []str{"1", "2", "3", "4"}},
+        fields_case{s: "1\u20002\u20013\u20024", want: []str{"1", "2", "3", "4"}},
+        fields_case{s: "\u2000\u2001\u2002", want: []str{}},
+        fields_case{s: "\n™\t™\n", want: []str{"™", "™"}},
+        fields_case{s: "\n\u20001™2\u2000 \u2001 ™", want: []str{"1™2", "™"}},
+        fields_case{s: "\n1\uFFFD \uFFFD2\u20003\uFFFD4", want: []str{"1\uFFFD", "\uFFFD2", "3\uFFFD4"}},
+        fields_case{s: "1\xFF\u2000\xFF2\xFF \xFF", want: []str{"1\xFF", "\xFF2\xFF", "\xFF"}},
+        fields_case{s: faces, want: []str{faces}},
+    }
+    for _, tc := range cases {
+        got := Fields(tc.s)
+        assert(str_slices_eq(got, tc.want), "Fields mismatch")
+    }
+}
+
+func test_go_upper_and_lower() {
+    upper_cases := []str_case{
+        str_case{inp: "", out: ""},
+        str_case{inp: "ONLYUPPER", out: "ONLYUPPER"},
+        str_case{inp: "abc", out: "ABC"},
+        str_case{inp: "AbC123", out: "ABC123"},
+        str_case{inp: "azAZ09_", out: "AZAZ09_"},
+        str_case{inp: "longStrinGwitHmixofsmaLLandcAps", out: "LONGSTRINGWITHMIXOFSMALLANDCAPS"},
+        str_case{inp: "RENAN BASTOS 93 AOSDAJDJAIDJAIDAJIaidsjjaidijadsjiadjiOOKKO", out: "RENAN BASTOS 93 AOSDAJDJAIDJAIDAJIAIDSJJAIDIJADSJIADJIOOKKO"},
+        str_case{inp: "long\u0250string\u0250with\u0250nonascii\u2C6Fchars", out: "LONG\u2C6FSTRING\u2C6FWITH\u2C6FNONASCII\u2C6FCHARS"},
+        str_case{inp: "\u0250\u0250\u0250\u0250\u0250", out: "\u2C6F\u2C6F\u2C6F\u2C6F\u2C6F"},
+        str_case{inp: "a\u0080\U0010FFFF", out: "A\u0080\U0010FFFF"},
+    }
+    for _, tc := range upper_cases {
+        assert(ToUpper(tc.inp) == tc.out, "ToUpper mismatch")
+    }
+
+    lower_cases := []str_case{
+        str_case{inp: "", out: ""},
+        str_case{inp: "abc", out: "abc"},
+        str_case{inp: "AbC123", out: "abc123"},
+        str_case{inp: "azAZ09_", out: "azaz09_"},
+        str_case{inp: "longStrinGwitHmixofsmaLLandcAps", out: "longstringwithmixofsmallandcaps"},
+        str_case{inp: "renan bastos 93 AOSDAJDJAIDJAIDAJIaidsjjaidijadsjiadjiOOKKO", out: "renan bastos 93 aosdajdjaidjaidajiaidsjjaidijadsjiadjiookko"},
+        str_case{inp: "LONG\u2C6FSTRING\u2C6FWITH\u2C6FNONASCII\u2C6FCHARS", out: "long\u0250string\u0250with\u0250nonascii\u0250chars"},
+        str_case{inp: "\u2C6D\u2C6D\u2C6D\u2C6D\u2C6D", out: "\u0251\u0251\u0251\u0251\u0251"},
+        str_case{inp: "A\u0080\U0010FFFF", out: "a\u0080\U0010FFFF"},
+    }
+    for _, tc := range lower_cases {
+        assert(ToLower(tc.inp) == tc.out, "ToLower mismatch")
+    }
+}
+
+func test_go_trim_space_and_affix() {
+    space := "\t\v\r\f\n\u0085\u00a0\u2000\u3000"
+    cases := []str_case{
+        str_case{inp: "", out: ""},
+        str_case{inp: "abc", out: "abc"},
+        str_case{inp: space + "abc" + space, out: "abc"},
+        str_case{inp: " ", out: ""},
+        str_case{inp: " \t\r\n \t\t\r\r\n\n ", out: ""},
+        str_case{inp: " \t\r\n x\t\t\r\r\n\n ", out: "x"},
+        str_case{inp: " \u2000\t\r\n x\t\t\r\r\ny\n \u3000", out: "x\t\t\r\r\ny"},
+        str_case{inp: "1 \t\r\n2", out: "1 \t\r\n2"},
+        str_case{inp: " x\x80", out: "x\x80"},
+        str_case{inp: " x\xc0", out: "x\xc0"},
+        str_case{inp: "x \xc0\xc0 ", out: "x \xc0\xc0"},
+        str_case{inp: "x \xc0", out: "x \xc0"},
+        str_case{inp: "x \xc0 ", out: "x \xc0"},
+        str_case{inp: "x ☺\xc0\xc0 ", out: "x ☺\xc0\xc0"},
+        str_case{inp: "x ☺ ", out: "x ☺"},
+    }
+    for _, tc := range cases {
+        assert(TrimSpace(tc.inp) == tc.out, "TrimSpace mismatch")
+    }
+    assert(TrimLeftSpace(space + "hello " + space) == "hello " + space, "TrimLeftSpace")
+    assert(TrimRightSpace(space + " hello" + space) == space + " hello", "TrimRightSpace")
+
+    assert(TrimPrefix("aabb", "a") == "abb", "TrimPrefix a")
+    assert(TrimPrefix("aabb", "b") == "aabb", "TrimPrefix b")
+    assert(TrimPrefix("aabb", "") == "aabb", "TrimPrefix empty")
+    assert(TrimPrefix("", "a") == "", "TrimPrefix on empty")
+    assert(TrimSuffix("aabb", "a") == "aabb", "TrimSuffix a")
+    assert(TrimSuffix("aabb", "b") == "aab", "TrimSuffix b")
+    assert(TrimSuffix("aabb", "") == "aabb", "TrimSuffix empty")
+    assert(TrimSuffix("", "b") == "", "TrimSuffix on empty")
+}
+
+func test_go_repeat() {
+    assert(Repeat("", 0) == "", "repeat empty 0")
+    assert(Repeat("", 1) == "", "repeat empty 1")
+    assert(Repeat("", 2) == "", "repeat empty 2")
+    assert(Repeat("-", 0) == "", "repeat - 0")
+    assert(Repeat("-", 1) == "-", "repeat - 1")
+    assert(Repeat("-", 10) == "----------", "repeat - 10")
+    assert(Repeat("abc ", 3) == "abc abc abc ", "repeat abc 3")
+    assert(Repeat(" ", 1) == " ", "repeat space 1")
+    assert(Repeat("--", 2) == "----", "repeat -- 2")
+    assert(Repeat("===", 2) == "======", "repeat === 2")
+    assert(Repeat("000", 3) == "000000000", "repeat 000 3")
+    assert(Repeat("\t\t\t\t", 4) == "\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t", "repeat tabs")
+    sp200 := Repeat(" ", 200)
+    assert(len(sp200) == 200, "repeat 200 spaces len")
+    nuls := Repeat("\x00", 65536)
+    assert(len(nuls) == 65536 && str_byte(nuls, 0) == 0 && str_byte(nuls, 65535) == 0, "repeat NUL")
+    // Aion Decision #3: Repeat with negative count returns "" (proven total).
+    assert(Repeat("-", -1) == "", "repeat neg -1")
+    assert(Repeat("--", -102) == "", "repeat neg -102")
+    assert(Repeat("", 9223372036854775807) == "", "repeat empty maxint")
+}
+
+func test_go_replace_all() {
+    cases := []replace_case{
+        replace_case{inp: "hello", old: "l", rep: "L", out: "heLLo"},
+        replace_case{inp: "hello", old: "x", rep: "X", out: "hello"},
+        replace_case{inp: "", old: "x", rep: "X", out: ""},
+        replace_case{inp: "radar", old: "r", rep: "<r>", out: "<r>ada<r>"},
+        replace_case{inp: "", old: "", rep: "<>", out: "<>"},
+        replace_case{inp: "banana", old: "a", rep: "<>", out: "b<>n<>n<>"},
+        replace_case{inp: "banana", old: "an", rep: "<>", out: "b<><>a"},
+        replace_case{inp: "banana", old: "ana", rep: "<>", out: "b<>na"},
+        replace_case{inp: "banana", old: "", rep: "<>", out: "<>b<>a<>n<>a<>n<>a<>"},
+        replace_case{inp: "banana", old: "a", rep: "a", out: "banana"},
+        replace_case{inp: "☺☻☹", old: "", rep: "<>", out: "<>☺<>☻<>☹<>"},
+    }
+    for _, tc := range cases {
+        assert(ReplaceAll(tc.inp, tc.old, tc.rep) == tc.out, "ReplaceAll mismatch")
+    }
+}
+
+func test_go_contains() {
+    cases := []contains_case{
+        contains_case{s: "abc", sub: "bc", want: true},
+        contains_case{s: "abc", sub: "bcd", want: false},
+        contains_case{s: "abc", sub: "", want: true},
+        contains_case{s: "", sub: "a", want: false},
+        contains_case{s: "", sub: "", want: true},
+        contains_case{s: "xxxxxx", sub: "01", want: false},
+        contains_case{s: "01xxxx", sub: "01", want: true},
+        contains_case{s: "xx01xx", sub: "01", want: true},
+        contains_case{s: "xxxx01", sub: "01", want: true},
+        contains_case{s: str_slice("01xxxxx", 1, 7), sub: "01", want: false},
+        contains_case{s: str_slice("xxxxx01", 0, 6), sub: "01", want: false},
+        contains_case{s: "xx0123456789ABCDEFxx", sub: "0123456789ABCDEF", want: true},
+        contains_case{s: str_slice("xxxxx0123456789ABCDEF", 0, 20), sub: "0123456789ABCDEF", want: false},
+        contains_case{s: "xx0123456789ABCDEFGxx", sub: "0123456789ABCDEFG", want: true},
+        contains_case{s: "xx0123456789ABCDEFx", sub: "0123456789ABCDEFG", want: false},
+    }
+    for _, tc := range cases {
+        assert(Contains(tc.s, tc.sub) == tc.want, "Contains mismatch")
+    }
+}
+
+func test_go_equal_fold() {
+    cases := []fold_case{
+        fold_case{a: "abc", b: "abc", want: true},
+        fold_case{a: "ABcd", b: "ABcd", want: true},
+        fold_case{a: "123abc", b: "123ABC", want: true},
+        fold_case{a: "αβδ", b: "ΑΒΔ", want: true},
+        fold_case{a: "abc", b: "xyz", want: false},
+        fold_case{a: "abc", b: "XYZ", want: false},
+        fold_case{a: "abcdefghijk", b: "abcdefghijX", want: false},
+        fold_case{a: "abcdefghijk", b: "abcdefghij\u212A", want: true},
+        fold_case{a: "abcdefghijK", b: "abcdefghij\u212A", want: true},
+        fold_case{a: "abcdefghijkz", b: "abcdefghij\u212Ay", want: false},
+        fold_case{a: "abcdefghijKz", b: "abcdefghij\u212Ay", want: false},
+        fold_case{a: "1", b: "2", want: false},
+        fold_case{a: "utf-8", b: "US-ASCII", want: false},
+        // SimpleFold equivalence classes from unicode/letter_test.go
+        fold_case{a: "s", b: "ſ", want: true},
+        fold_case{a: "S", b: "ſ", want: true},
+        fold_case{a: "ρ", b: "ϱ", want: true},
+        fold_case{a: "Ρ", b: "ϱ", want: true},
+        fold_case{a: "İ", b: "i", want: false},
+        fold_case{a: "ı", b: "I", want: false},
+    }
+    for _, tc := range cases {
+        assert(EqualFold(tc.a, tc.b) == tc.want, "EqualFold(a, b) mismatch")
+        assert(EqualFold(tc.b, tc.a) == tc.want, "EqualFold(b, a) mismatch")
+    }
+}
+
+func test_go_count() {
+    cases := []idx_case{
+        idx_case{s: "", sep: "", out: 1},
+        idx_case{s: "", sep: "notempty", out: 0},
+        idx_case{s: "notempty", sep: "", out: 9},
+        idx_case{s: "smaller", sep: "not smaller", out: 0},
+        idx_case{s: "12345678987654321", sep: "6", out: 2},
+        idx_case{s: "611161116", sep: "6", out: 3},
+        idx_case{s: "notequal", sep: "NotEqual", out: 0},
+        idx_case{s: "equal", sep: "equal", out: 1},
+        idx_case{s: "abc1231231123q", sep: "123", out: 3},
+        idx_case{s: "11111", sep: "11", out: 2},
+    }
+    for _, tc := range cases {
+        assert(Count(tc.s, tc.sep) == tc.out, "Count mismatch")
+    }
+}
+
+func test_go_cut_prefix_suffix() {
+    cuts := []cut_case{
+        cut_case{s: "abc", sep: "b", before: "a", after: "c", found: true},
+        cut_case{s: "abc", sep: "a", before: "", after: "bc", found: true},
+        cut_case{s: "abc", sep: "c", before: "ab", after: "", found: true},
+        cut_case{s: "abc", sep: "abc", before: "", after: "", found: true},
+        cut_case{s: "abc", sep: "", before: "", after: "abc", found: true},
+        cut_case{s: "abc", sep: "d", before: "abc", after: "", found: false},
+        cut_case{s: "", sep: "d", before: "", after: "", found: false},
+        cut_case{s: "", sep: "", before: "", after: "", found: true},
+    }
+    for _, tc := range cuts {
+        bef, aft, ok := Cut(tc.s, tc.sep)
+        assert(bef == tc.before && aft == tc.after && ok == tc.found, "Cut mismatch")
+    }
+
+    prefixes := []cut_affix_case{
+        cut_affix_case{s: "abc", affix: "a", rest: "bc", found: true},
+        cut_affix_case{s: "abc", affix: "abc", rest: "", found: true},
+        cut_affix_case{s: "abc", affix: "", rest: "abc", found: true},
+        cut_affix_case{s: "abc", affix: "d", rest: "abc", found: false},
+        cut_affix_case{s: "", affix: "d", rest: "", found: false},
+        cut_affix_case{s: "", affix: "", rest: "", found: true},
+    }
+    for _, tc := range prefixes {
+        after, ok := CutPrefix(tc.s, tc.affix)
+        assert(after == tc.rest && ok == tc.found, "CutPrefix mismatch")
+        assert(HasPrefix(tc.s, tc.affix) == tc.found, "HasPrefix mismatch")
+    }
+
+    suffixes := []cut_affix_case{
+        cut_affix_case{s: "abc", affix: "bc", rest: "a", found: true},
+        cut_affix_case{s: "abc", affix: "abc", rest: "", found: true},
+        cut_affix_case{s: "abc", affix: "", rest: "abc", found: true},
+        cut_affix_case{s: "abc", affix: "d", rest: "abc", found: false},
+        cut_affix_case{s: "", affix: "d", rest: "", found: false},
+        cut_affix_case{s: "", affix: "", rest: "", found: true},
+    }
+    for _, tc := range suffixes {
+        before, ok := CutSuffix(tc.s, tc.affix)
+        assert(before == tc.rest && ok == tc.found, "CutSuffix mismatch")
+        assert(HasSuffix(tc.s, tc.affix) == tc.found, "HasSuffix mismatch")
+    }
+}
+
+func test_go_compare() {
+    cases := []idx_case{
+        idx_case{s: "", sep: "", out: 0},
+        idx_case{s: "a", sep: "", out: 1},
+        idx_case{s: "", sep: "a", out: -1},
+        idx_case{s: "abc", sep: "abc", out: 0},
+        idx_case{s: "ab", sep: "abc", out: -1},
+        idx_case{s: "abc", sep: "ab", out: 1},
+        idx_case{s: "x", sep: "ab", out: 1},
+        idx_case{s: "ab", sep: "x", out: -1},
+        idx_case{s: "x", sep: "a", out: 1},
+        idx_case{s: "b", sep: "x", out: -1},
+        idx_case{s: "abcdefgh", sep: "abcdefgh", out: 0},
+        idx_case{s: "abcdefghi", sep: "abcdefghi", out: 0},
+        idx_case{s: "abcdefghi", sep: "abcdefghj", out: -1},
+    }
+    for _, tc := range cases {
+        var offset i64 = 0
+        for offset <= 16 {
+            prefixed := Repeat("*", offset) + tc.sep
+            shifted := str_slice(prefixed, offset, len(prefixed))
+            assert(Compare(tc.s, shifted) == tc.out, "Compare shifted mismatch")
+            offset++
+        }
+    }
+    s := "Hello Gophers!"
+    assert(Compare(s, s) == 0, "Compare identical")
+    assert(Compare(s, str_slice(s, 0, 1)) == 1, "Compare prefix")
+}

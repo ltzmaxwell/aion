@@ -1,0 +1,639 @@
+package bufio
+
+import "std/bytes"
+import "std/errors"
+import "std/io"
+
+// Adapted from Go 1.26.5 src/bufio/{bufio,scan}_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+
+func test_go_bufio_reader_peek_readbytes_readstring() {
+    var rd = NewReaderSize(io.NewStringReader("alpha\nbeta\r\ngamma"), 16)
+    match rd.Peek(5) {
+        Ok(p) => { assert(bytes_to_str(p) == "alpha", "Peek 5") }
+        Err(_) => { assert(false, "Peek 5 err") }
+    }
+    match rd.Peek(0) {
+        Ok(p) => { assert(len(p) == 0, "Peek 0") }
+        Err(_) => { assert(false, "Peek 0 err") }
+    }
+    // Peek does not advance
+    match rd.ReadString(u8('\n')) {
+        Ok(s) => { assert(s == "alpha\n", "ReadString 1") }
+        Err(_) => { assert(false, "ReadString 1 err") }
+    }
+    match rd.ReadString(u8('\n')) {
+        Ok(s) => { assert(s == "beta\r\n", "ReadString 2") }
+        Err(_) => { assert(false, "ReadString 2 err") }
+    }
+    // Aion differs from Go: final line without delim returns Ok then EOF on next call (docs/DIFFERENCES_FROM_GO.md)
+    match rd.ReadString(u8('\n')) {
+        Ok(s) => { assert(s == "gamma", "ReadString trailing") }
+        Err(_) => { assert(false, "ReadString trailing err") }
+    }
+    match rd.ReadString(u8('\n')) {
+        Ok(_) => { assert(false, "ReadString should EOF") }
+        Err(e) => { assert(errors.IsEOF(e), "ReadString EOF code") }
+    }
+
+    // Aion differs from Go: Peek past EOF returns Err(EOF) without partial bytes (docs/DIFFERENCES_FROM_GO.md)
+    var rd2 = NewReader(io.NewStringReader("hi"))
+    match rd2.Peek(10) {
+        Ok(_) => { assert(false, "Peek past EOF should fail") }
+        Err(e) => { assert(errors.IsEOF(e), "Peek past EOF error") }
+    }
+}
+
+func test_go_bufio_writer_buffering_and_flush() {
+    dst := bytes.NewBufferString("")
+    var bw = NewWriterSize(dst, 16)
+    _ = bw.WriteString("hello")
+    assert(bw.Buffered() == 5 && dst.ToStr() == "", "buffered before flush")
+    _ = bw.WriteByte(u8(' '))
+    _ = bw.WriteString("0123456789abcdef") // triggers auto-flush at >= 16 bytes
+    match bw.Flush() {
+        Ok(_) => {}
+        Err(_) => { assert(false, "Flush err") }
+    }
+    assert(bw.Buffered() == 0 && dst.ToStr() == "hello 0123456789abcdef", "flushed content")
+}
+
+func test_go_bufio_scanner_lines_words_bytes() {
+    // ScanLines with \n, \r\n, empty line, and final line without newline
+    var sc = NewScanner(io.NewStringReader("one\ntwo\r\n\nthree"))
+    var lines []str = make([]str, 0)
+    for sc.Scan() {
+        push(mut lines, sc.Text())
+    }
+    match sc.ScanErr() {
+        Ok(_) => {}
+        Err(_) => { assert(false, "ScanLines err") }
+    }
+    assert(len(lines) == 4 && lines[0] == "one" && lines[1] == "two" && lines[2] == "" && lines[3] == "three", "ScanLines tokens")
+
+    // ScanLines empty input
+    var sc_empty = NewScanner(io.NewStringReader(""))
+    assert(!sc_empty.Scan(), "ScanLines empty")
+
+    // Go TestScanLineReturnButNoNewline & TestScanLineEmptyFinalLineCR
+    var sc_cr = NewScanner(io.NewStringReader("one\r"))
+    assert(sc_cr.Scan() && sc_cr.Text() == "one" && !sc_cr.Scan(), "ScanLines trailing lone CR")
+    var sc_ecr = NewScanner(io.NewStringReader("a\n\r"))
+    assert(sc_ecr.Scan() && sc_ecr.Text() == "a", "ScanLines empty final CR line 1")
+    assert(sc_ecr.Scan() && sc_ecr.Text() == "" && !sc_ecr.Scan(), "ScanLines empty final CR line 2")
+
+    // ScanWords including Unicode whitespace (Go wordScanTests)
+    var scw = NewScanner(io.NewStringReader(" abc\tdef\nghi\rjkl\fmno\vpqr\u0085stu\u00a0\n"))
+    scw.SetMode(SCAN_WORDS)
+    var words []str = make([]str, 0)
+    for scw.Scan() {
+        push(mut words, scw.Text())
+    }
+    want_w := []str{"abc", "def", "ghi", "jkl", "mno", "pqr", "stu"}
+    assert(len(words) == len(want_w), "ScanWords count")
+    var wi i64 = 0
+    for wi < len(want_w) {
+        assert(words[wi] == want_w[wi], "ScanWords Unicode token")
+        wi++
+    }
+
+    // ScanBytes
+    var scb = NewScanner(io.NewStringReader("abc"))
+    scb.SetMode(SCAN_BYTES)
+    var bs str = ""
+    for scb.Scan() {
+        bs = bs + scb.Text()
+    }
+    assert(bs == "abc", "ScanBytes tokens")
+}
+
+
+func test_go_bufio_remaining_exports_and_differences() {
+    // Direct ReadByte, ReadBytes, Read, NewWriter, Write, TokenBytes coverage
+    var rd = NewReader(io.NewStringReader("hi\nthere!"))
+    match rd.ReadByte() {
+        Ok(b) => { assert(b == u8('h'), "ReadByte h") }
+        Err(_) => { assert(false, "ReadByte err") }
+    }
+    match rd.ReadBytes(u8('\n')) {
+        Ok(bs) => { assert(bytes_to_str(bs) == "i\n", "ReadBytes") }
+        Err(_) => { assert(false, "ReadBytes err") }
+    }
+    rr := rd.Read(3)
+    assert(!errors.IsErr(rr.Err) && bytes_to_str(rr.Data) == "the", "Reader.Read")
+
+    dst := bytes.NewBufferString("")
+    var bw = NewWriter(dst)
+    wr := bw.Write(str_to_bytes("ok"))
+    assert(!errors.IsErr(wr.Err) && wr.N == 2, "Writer.Write")
+    match bw.Flush() {
+        Ok(_) => { assert(dst.ToStr() == "ok", "NewWriter Flush") }
+        Err(_) => { assert(false, "NewWriter Flush err") }
+    }
+
+    var sc = NewScanner(io.NewStringReader("tok"))
+    assert(sc.Scan() && bytes_to_str(sc.TokenBytes()) == "tok", "Scanner.TokenBytes")
+
+    // Aion differs from Go: Peek(-1) => Ok([]), Peek(n)>buf grows, WriterSize<16=>4096, flush at exact fill, Scanner >64KB (docs/DIFFERENCES_FROM_GO.md)
+    var rd_p = NewReaderSize(io.NewStringReader("0123456789abcdefghij"), 16)
+    match rd_p.Peek(-1) {
+        Ok(p) => { assert(len(p) == 0, "Peek(-1) returns empty Ok") }
+        Err(_) => { assert(false, "Peek(-1) err") }
+    }
+    match rd_p.Peek(20) {
+        Ok(p) => { assert(bytes_to_str(p) == "0123456789abcdefghij", "Peek > buf grows") }
+        Err(_) => { assert(false, "Peek > buf err") }
+    }
+    dst_s := bytes.NewBufferString("")
+    var bw_s = NewWriterSize(dst_s, 8)
+    _ = bw_s.WriteString("0123456789")
+    assert(bw_s.Buffered() == 10 && dst_s.ToStr() == "", "WriterSize < 16 becomes 4096")
+    dst_f := bytes.NewBufferString("")
+    var bw_f = NewWriterSize(dst_f, 16)
+    _ = bw_f.WriteString("0123456789abcdef")
+    assert(bw_f.Buffered() == 0 && dst_f.ToStr() == "0123456789abcdef", "Writer flushes at exact fill")
+
+    // Scanner handles > 64KB line without ErrTooLong
+    var chunk str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    var long_line str = ""
+    var k i64 = 0
+    for k < 1100 {
+        long_line = long_line + chunk
+        k++
+    }
+    var sc_big = NewScanner(io.NewStringReader(long_line))
+    assert(sc_big.Scan() && len(sc_big.Text()) == 70400, "Scanner > 64KB")
+}
+
+
+type flaky_reader struct {
+    step i64
+}
+
+func (f mut flaky_reader) Read(max_bytes i64) io.ReadResult {
+    f.step = f.step + 1
+    if f.step == 1 { return io.ReadResult{Data: make([]u8, 0), Err: errors.Timeout("slow")} }
+    if f.step == 2 { return io.ReadResult{Data: str_to_bytes("line\n"), Err: errors.OK()} }
+    return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+}
+
+type pausing_bufio_reader struct {
+    step i64
+}
+
+func (p mut pausing_bufio_reader) Read(max_bytes i64) io.ReadResult {
+    p.step = p.step + 1
+    if p.step == 1 { return io.ReadResult{Data: make([]u8, 0), Err: errors.OK()} }
+    if p.step == 2 { return io.ReadResult{Data: str_to_bytes("ok\n"), Err: errors.OK()} }
+    return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+}
+
+type failing_writer struct {
+    calls i64
+}
+
+func (w mut failing_writer) Write(data []u8) io.WriteResult {
+    w.calls = w.calls + 1
+    return io.WriteResult{N: 0, Err: errors.Invalid("disk full")}
+}
+
+func test_go_bufio_transient_err_empty_reads_and_writer_err() {
+    // Transient timeout error is cleared after delivery so next ReadString succeeds (Go readErr)
+    var br = NewReader(new(flaky_reader{step: 0}))
+    match br.ReadString(u8('\n')) {
+        Ok(_) => { assert(false, "expected initial timeout") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_TIMEOUT), "first call timeout") }
+    }
+    match br.ReadString(u8('\n')) {
+        Ok(s) => { assert(s == "line\n", "second call recovers after transient error") }
+        Err(_) => { assert(false, "second call should recover") }
+    }
+    match br.ReadString(u8('\n')) {
+        Ok(_) => { assert(false, "third call should EOF") }
+        Err(e) => { assert(errors.IsEOF(e), "third call EOF") }
+    }
+
+    // Empty OK read does not prematurely end input
+    var br_p = NewReader(new(pausing_bufio_reader{step: 0}))
+    match br_p.ReadString(u8('\n')) {
+        Ok(s) => { assert(s == "ok\n", "pausing reader delivers line") }
+        Err(_) => { assert(false, "pausing reader err") }
+    }
+
+    // Writer error propagates on Flush
+    var bw_err = NewWriterSize(new(failing_writer{calls: 0}), 16)
+    _ = bw_err.WriteString("hi")
+    match bw_err.Flush() {
+        Ok(_) => { assert(false, "Flush should propagate writer error") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "Flush writer error") }
+    }
+
+    // Aion differs from Go: NewReaderSize(r, 8) normalizes buffer size to 4096 (docs/DIFFERENCES_FROM_GO.md)
+    var rd_small = NewReaderSize(io.NewStringReader("0123456789abcdefghij"), 8)
+    _ = rd_small.ReadByte()
+    assert(rd_small.Buffered() == 19, "NewReaderSize(8) normalized to 4096 and read all 20 bytes")
+}
+
+type data_and_err_reader struct {
+    step i64
+    payload str
+}
+
+func (r mut data_and_err_reader) Read(max_bytes i64) io.ReadResult {
+    r.step = r.step + 1
+    if r.step == 1 {
+        return io.ReadResult{Data: str_to_bytes(r.payload), Err: errors.Invalid("disk full")}
+    }
+    return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+}
+
+type full_disk_writer struct {
+    n i64
+}
+
+func (w mut full_disk_writer) Write(data []u8) io.WriteResult {
+    return io.WriteResult{N: 2, Err: errors.Invalid("disk full")}
+}
+
+type split_utf8_err_reader struct {
+    step i64
+}
+
+func (r mut split_utf8_err_reader) Read(max_bytes i64) io.ReadResult {
+    r.step = r.step + 1
+    if r.step == 1 { return io.ReadResult{Data: []u8{u8('a'), u8(0xC2)}, Err: errors.OK()} }
+    if r.step == 2 { return io.ReadResult{Data: make([]u8, 0), Err: errors.Timeout("mid-rune")} }
+    if r.step == 3 { return io.ReadResult{Data: []u8{u8(0x85), u8('b')}, Err: errors.OK()} }
+    return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+}
+
+func test_go_bufio_data_with_err_and_mid_rune_err() {
+    // 1. Read: delivers data, then reports non-EOF error (never silently lost as EOF)
+    var br1 = NewReader(new(data_and_err_reader{step: 0, payload: "ab"}))
+    r1 := br1.Read(1)
+    assert(bytes_to_str(r1.Data) == "a" && !errors.IsErr(r1.Err), "Read 1st byte")
+    r2 := br1.Read(1)
+    assert(bytes_to_str(r2.Data) == "b" && !errors.IsErr(r2.Err), "Read 2nd byte")
+    r3 := br1.Read(1)
+    assert(len(r3.Data) == 0 && errors.IsCode(r3.Err, errors.ERR_INVALID), "Read delivers stored err")
+
+    // 2. ReadByte: delivers bytes, then reports error
+    var br2 = NewReader(new(data_and_err_reader{step: 0, payload: "x"}))
+    match br2.ReadByte() {
+        Ok(b) => { assert(b == u8('x'), "ReadByte x") }
+        Err(_) => { assert(false, "ReadByte x err") }
+    }
+    match br2.ReadByte() {
+        Ok(_) => { assert(false, "ReadByte should report stored err") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "ReadByte stored err") }
+    }
+
+    // 3. Peek beyond available bytes reports error
+    var br3 = NewReader(new(data_and_err_reader{step: 0, payload: "xy"}))
+    match br3.Peek(5) {
+        Ok(_) => { assert(false, "Peek(5) should fail with stored err") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "Peek(5) stored err") }
+    }
+
+    // 4. ReadString with TeeReader (data + non-EOF error in same Read)
+    tee := io.NewTeeReader(io.NewStringReader("a\nb\n"), new(full_disk_writer{n: 0}))
+    var br4 = NewReader(tee)
+    match br4.ReadString(u8('\n')) {
+        Ok(s) => { assert(s == "a\n", "TeeReader line 1") }
+        Err(_) => { assert(false, "TeeReader line 1 err") }
+    }
+    match br4.ReadString(u8('\n')) {
+        Ok(_) => { assert(false, "TeeReader line 2 must report disk full") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "TeeReader line 2 disk full") }
+    }
+
+    // 5. ReadString with LimitReader at limit boundary (data + error, next read would be EOF)
+    lim := io.NewLimitReader(new(data_and_err_reader{step: 0, payload: "a\n"}), 2)
+    var br5 = NewReader(lim)
+    match br5.ReadString(u8('\n')) {
+        Ok(s) => { assert(s == "a\n", "LimitReader line 1") }
+        Err(_) => { assert(false, "LimitReader line 1 err") }
+    }
+    match br5.ReadString(u8('\n')) {
+        Ok(_) => { assert(false, "LimitReader must report error after limit") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "LimitReader stored err") }
+    }
+
+    // 6. Scanner in all three modes reports error arriving with data
+    var sc_l = NewScanner(new(data_and_err_reader{step: 0, payload: "hi\n"}))
+    assert(sc_l.Scan() && sc_l.Text() == "hi", "SCAN_LINES token")
+    assert(!sc_l.Scan(), "SCAN_LINES stops on err")
+    match sc_l.ScanErr() {
+        Ok(_) => { assert(false, "SCAN_LINES must report err") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "SCAN_LINES err") }
+    }
+
+    var sc_w = NewScanner(new(data_and_err_reader{step: 0, payload: "hi"}))
+    sc_w.SetMode(SCAN_WORDS)
+    assert(sc_w.Scan() && sc_w.Text() == "hi", "SCAN_WORDS token")
+    assert(!sc_w.Scan(), "SCAN_WORDS stops on err")
+    match sc_w.ScanErr() {
+        Ok(_) => { assert(false, "SCAN_WORDS must report err") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "SCAN_WORDS err") }
+    }
+
+    var sc_b = NewScanner(new(data_and_err_reader{step: 0, payload: "z"}))
+    sc_b.SetMode(SCAN_BYTES)
+    assert(sc_b.Scan() && sc_b.Text() == "z", "SCAN_BYTES token")
+    assert(!sc_b.Scan(), "SCAN_BYTES stops on err")
+    match sc_b.ScanErr() {
+        Ok(_) => { assert(false, "SCAN_BYTES must report err") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "SCAN_BYTES err") }
+    }
+
+    // 7. SCAN_WORDS error falling inside a multi-byte UTF-8 sequence is never dropped
+    var sc_mid = NewScanner(new(split_utf8_err_reader{step: 0}))
+    sc_mid.SetMode(SCAN_WORDS)
+    assert(sc_mid.Scan(), "mid-rune first token")
+    got_b := sc_mid.TokenBytes()
+    assert(len(got_b) == 2 && got_b[0] == u8('a') && got_b[1] == u8(0xC2), "mid-rune token bytes")
+    assert(!sc_mid.Scan(), "mid-rune scan ends on timeout")
+    match sc_mid.ScanErr() {
+        Ok(_) => { assert(false, "mid-rune must report timeout") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_TIMEOUT), "mid-rune timeout err") }
+    }
+}
+
+type endless_empty_reader struct {
+    calls i64
+}
+
+func (r mut endless_empty_reader) Read(max_bytes i64) io.ReadResult {
+    r.calls = r.calls + 1
+    return io.ReadResult{Data: make([]u8, 0), Err: errors.OK()}
+}
+
+type data_and_eof_reader struct {
+    done bool
+}
+
+func (r mut data_and_eof_reader) Read(max_bytes i64) io.ReadResult {
+    if !r.done {
+        r.done = true
+        return io.ReadResult{Data: str_to_bytes("hello"), Err: errors.EOF()}
+    }
+    return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+}
+
+type partial_err_writer struct {
+    n i64
+}
+
+func (w mut partial_err_writer) Write(data []u8) io.WriteResult {
+    return io.WriteResult{N: w.n, Err: errors.Invalid("partial fail")}
+}
+
+type chunked_stream_reader struct {
+    chunks_left i64
+}
+
+func (r mut chunked_stream_reader) Read(max_bytes i64) io.ReadResult {
+    if r.chunks_left <= 0 {
+        return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+    }
+    r.chunks_left = r.chunks_left - 1
+    var chunk []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < 4096 {
+        push(mut chunk, u8('x'))
+        i++
+    }
+    return io.ReadResult{Data: chunk, Err: errors.OK()}
+}
+
+func test_go_bufio_eof_recovery_compaction_and_edge_cases() {
+    // F1: BufReader clears EOF on delivery so a growing bytes.Buffer delivers later writes
+    var buf = bytes.NewBufferString("a\n")
+    var br_grow = NewReader(buf)
+    match br_grow.ReadString(u8('\n')) {
+        Ok(s) => { assert(s == "a\n", "grow 1st line") }
+        Err(_) => { assert(false, "grow 1st line err") }
+    }
+    match br_grow.ReadString(u8('\n')) {
+        Ok(_) => { assert(false, "grow 2nd should EOF") }
+        Err(e) => { assert(errors.IsEOF(e), "grow 2nd EOF") }
+    }
+    _ = buf.WriteString("b\n")
+    match br_grow.ReadString(u8('\n')) {
+        Ok(s) => { assert(s == "b\n", "grow reads newly written data after EOF") }
+        Err(_) => { assert(false, "grow should read new data after EOF") }
+    }
+
+    // F2: Peek(2) + ReadByte() over 12*4096 = 49152 bytes compacts buffer instead of growing unboundedly
+    var br_stream = NewReader(new(chunked_stream_reader{chunks_left: 12}))
+    var max_buf i64 = 0
+    var count i64 = 0
+    for true {
+        match br_stream.Peek(2) {
+            Ok(_) => {}
+            Err(_) => { break }
+        }
+        if len(br_stream.buf) > max_buf {
+            max_buf = len(br_stream.buf)
+        }
+        match br_stream.ReadByte() {
+            Ok(_) => { count = count + 1 }
+            Err(_) => { break }
+        }
+    }
+    assert(count == 49151, "Peek(2)+ReadByte read all 49151 bytes")
+    assert(max_buf <= 8192, "BufReader compacted buffer (bounded <= 2*buf_size)")
+
+    // F3: TestZeroReader & TestBadReader (endless empty reads hit max_empty_reads -> ERR_INVALID)
+    var br_zero = NewReader(new(endless_empty_reader{calls: 0}))
+    rz := br_zero.Read(16)
+    assert(len(rz.Data) == 0 && errors.IsCode(rz.Err, errors.ERR_INVALID), "TestZeroReader ERR_INVALID")
+    var sc_bad = NewScanner(new(endless_empty_reader{calls: 0}))
+    assert(!sc_bad.Scan(), "TestBadReader stops")
+    match sc_bad.ScanErr() {
+        Ok(_) => { assert(false, "TestBadReader must error") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "TestBadReader ERR_INVALID") }
+    }
+
+    // F3: TestPartialReadEOF (data + EOF returned in the same Read call)
+    var br_peof = NewReader(new(data_and_eof_reader{done: false}))
+    rp1 := br_peof.Read(16)
+    assert(bytes_to_str(rp1.Data) == "hello" && !errors.IsErr(rp1.Err), "TestPartialReadEOF data")
+    rp2 := br_peof.Read(16)
+    assert(len(rp2.Data) == 0 && errors.IsEOF(rp2.Err), "TestPartialReadEOF then EOF")
+
+    // F3: TestScanLineEmptyFinalLine ("\n\n" -> two empty tokens)
+    var sc_ef = NewScanner(io.NewStringReader("\n\n"))
+    assert(sc_ef.Scan() && sc_ef.Text() == "", "empty final line tok 1")
+    assert(sc_ef.Scan() && sc_ef.Text() == "", "empty final line tok 2")
+    assert(!sc_ef.Scan(), "empty final line done")
+
+    // F7: BufWriter.Flush drops partial res.N bytes on write error so Buffered() stays accurate
+    var bw_part = NewWriterSize(new(partial_err_writer{n: 2}), 16)
+    _ = bw_part.WriteString("hello")
+    match bw_part.Flush() {
+        Ok(_) => { assert(false, "partial Flush should err") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_INVALID), "partial Flush err") }
+    }
+    assert(bw_part.Buffered() == 3, "partial Flush drops written 2 bytes leaving 3 buffered")
+}
+
+type split_utf8_eof_reader struct {
+    step i64
+}
+
+func (r mut split_utf8_eof_reader) Read(max_bytes i64) io.ReadResult {
+    r.step = r.step + 1
+    if r.step == 1 { return io.ReadResult{Data: []u8{u8('a'), u8(0xC2)}, Err: errors.OK()} }
+    if r.step == 2 { return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()} }
+    if r.step == 3 { return io.ReadResult{Data: str_to_bytes("b c"), Err: errors.OK()} }
+    return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+}
+
+type oversized_chunk_reader struct {
+    done bool
+}
+
+func (r mut oversized_chunk_reader) Read(max_bytes i64) io.ReadResult {
+    if !r.done {
+        r.done = true
+        var big []u8 = make([]u8, 0)
+        var i i64 = 0
+        for i < 5000 {
+            push(mut big, u8('z'))
+            i++
+        }
+        return io.ReadResult{Data: big, Err: errors.OK()}
+    }
+    return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+}
+
+func test_go_bufio_eof_preservation_and_excessive_space() {
+    // R7 F1: Scanner in SCAN_LINES mode stops after EOF on a final line without '\n' even if source grows
+    var buf1 = bytes.NewBufferString("a")
+    var sc1 = NewScanner(buf1)
+    assert(sc1.Scan() && sc1.Text() == "a", "scanner final line without newline")
+    _ = buf1.WriteString("b\n")
+    assert(!sc1.Scan(), "scanner must stay ended after EOF even if source grows")
+
+    // R7 F2: ReadString on partial line at EOF delivers Ok("ab"), then Err(EOF), then recovers on growing stream
+    var buf2 = bytes.NewBufferString("ab")
+    var br2 = NewReader(buf2)
+    match br2.ReadString(u8('\n')) {
+        Ok(s) => { assert(s == "ab", "ReadString partial line at EOF") }
+        Err(_) => { assert(false, "ReadString partial line unexpected err") }
+    }
+    _ = buf2.WriteString("c\n")
+    match br2.ReadString(u8('\n')) {
+        Ok(_) => { assert(false, "ReadString must deliver stored EOF before reading new data") }
+        Err(e) => { assert(errors.IsEOF(e), "ReadString promised EOF") }
+    }
+    match br2.ReadString(u8('\n')) {
+        Ok(s) => { assert(s == "c\n", "ReadString recovers after EOF cleared") }
+        Err(_) => { assert(false, "ReadString third call should read c\\n") }
+    }
+
+    // R7 F3: SCAN_WORDS preserves EOF occurring mid-UTF-8-rune even if underlying reader later yields data
+    var sc_meof = NewScanner(new(split_utf8_eof_reader{step: 0}))
+    sc_meof.SetMode(SCAN_WORDS)
+    assert(sc_meof.Scan(), "mid-rune EOF first word")
+    mb := sc_meof.TokenBytes()
+    assert(len(mb) == 2 && mb[0] == u8('a') && mb[1] == u8(0xC2), "mid-rune EOF bytes")
+    assert(!sc_meof.Scan(), "mid-rune EOF stops scanner")
+
+    // R7 F4 / R9 F6: Aion differs from Go bufio.Scanner (ErrBadReadCount) & Reader.ReadString (panic): accepts oversized chunks
+    var sc_big = NewScanner(new(oversized_chunk_reader{done: false}))
+    assert(sc_big.Scan() && len(sc_big.Text()) == 5000, "Scanner accepts oversized inner Read chunk")
+    var br_big = NewReader(new(oversized_chunk_reader{done: false}))
+    match br_big.ReadString(u8('\n')) {
+        Ok(s) => { assert(len(s) == 5000, "BufReader.ReadString accepts oversized inner Read chunk") }
+        Err(_) => { assert(false, "BufReader.ReadString oversized chunk err") }
+    }
+
+    // R8 F1: Aion differs from Go: NewReader/NewWriter always wraps in a new buffer (no interface type assertion)
+    var br_inner = NewReader(io.NewStringReader("ab"))
+    var br_outer = NewReader(br_inner)
+    match br_outer.ReadByte() {
+        Ok(c) => { assert(c == u8('a'), "outer reads a") }
+        Err(_) => { assert(false, "outer ReadByte err") }
+    }
+    match br_inner.ReadByte() {
+        Ok(_) => { assert(false, "inner was drained by outer NewReader wrapper") }
+        Err(e) => { assert(errors.IsEOF(e), "inner EOF after outer drained it") }
+    }
+    var dst_w = bytes.NewBufferString("")
+    var w1 = NewWriter(dst_w)
+    var w2 = NewWriter(w1)
+    _ = w2.WriteString("hi")
+    _ = w2.Flush()
+    assert(dst_w.ToStr() == "" && w1.Buffered() == 2, "w2.Flush writes into w1 buffer, not dst directly")
+
+    // R8 F2: Aion differs from Go: large Write into empty BufWriter chunks by buf_size and buffers remainder
+    var dst_big = bytes.NewBufferString("")
+    var bw_big = NewWriter(dst_big)
+    var ten_k []u8 = make([]u8, 0)
+    var j i64 = 0
+    for j < 10000 {
+        push(mut ten_k, u8('a'))
+        j++
+    }
+    _ = bw_big.Write(ten_k)
+    assert(len(dst_big.ToStr()) == 8192 && bw_big.Buffered() == 1808, "large Write flushes 2x4096 and buffers 1808")
+
+    // R7 F5: TestScanWordsExcessiveWhiteSpace (5000 leading spaces then word)
+    var sp []u8 = make([]u8, 0)
+    var k i64 = 0
+    for k < 5000 {
+        push(mut sp, u8(' '))
+        k++
+    }
+    var sc_sp = NewScanner(io.NewStringReader(bytes_to_str(sp) + "word"))
+    sc_sp.SetMode(SCAN_WORDS)
+    assert(sc_sp.Scan() && sc_sp.Text() == "word", "TestScanWordsExcessiveWhiteSpace")
+    assert(!sc_sp.Scan() && sc_sp.Text() == "" && len(sc_sp.TokenBytes()) == 0, "TestScanWordsExcessiveWhiteSpace done & cleared")
+
+    // R9 F4: failed large Write returns N=4096 + error with Buffered()==4096
+    var bw_fail = NewWriter(new(failing_writer{calls: 0}))
+    wf := bw_fail.Write(ten_k)
+    assert(wf.N == 4096 && errors.IsCode(wf.Err, errors.ERR_INVALID) && bw_fail.Buffered() == 4096, "failed large Write N=4096")
+
+    // R9 F5: large BufReader.Read(10000) returns buf_size (4096) bytes per call
+    var br_lg = NewReader(io.NewStringReader(bytes_to_str(ten_k)))
+    rlg := br_lg.Read(10000)
+    assert(len(rlg.Data) == 4096 && !errors.IsErr(rlg.Err), "large Read returns buf_size")
+
+    // R9 F1: after Scan() returns false, Text() is "" and TokenBytes() is empty (SCAN_WORDS & SCAN_LINES error)
+    var sc_w_end = NewScanner(io.NewStringReader("7"))
+    sc_w_end.SetMode(SCAN_WORDS)
+    assert(sc_w_end.Scan() && sc_w_end.Text() == "7", "word 7")
+    assert(!sc_w_end.Scan() && sc_w_end.Text() == "" && len(sc_w_end.TokenBytes()) == 0, "SCAN_WORDS clears tok on false")
+    var sc_l_err = NewScanner(new(data_and_err_reader{step: 0, payload: "part"}))
+    assert(sc_l_err.Scan() && sc_l_err.Text() == "part", "SCAN_LINES partial line before err")
+    assert(!sc_l_err.Scan() && sc_l_err.Text() == "" && len(sc_l_err.TokenBytes()) == 0, "SCAN_LINES err clears tok on false")
+    var sc_l_eof = NewScanner(new(data_and_err_reader{step: 0, payload: "line\n"}))
+    assert(sc_l_eof.Scan() && sc_l_eof.Text() == "line", "SCAN_LINES line before err")
+    assert(!sc_l_eof.Scan() && sc_l_eof.Text() == "" && len(sc_l_eof.TokenBytes()) == 0, "SCAN_LINES err clears prior tok")
+
+    // R9 F2: TestScanLongLines (one-byte-at-a-time reader across growing/shrinking lines)
+    var one_byte_in str = "a\nab\nabcdefghij\n" + bytes_to_str(sp) + "\nxy\n"
+    var sc_1b = NewScanner(new(one_byte_reader{src: str_to_bytes(one_byte_in), pos: 0}))
+    assert(sc_1b.Scan() && sc_1b.Text() == "a", "1-byte line 1")
+    assert(sc_1b.Scan() && sc_1b.Text() == "ab", "1-byte line 2")
+    assert(sc_1b.Scan() && sc_1b.Text() == "abcdefghij", "1-byte line 3")
+    assert(sc_1b.Scan() && len(sc_1b.Text()) == 5000, "1-byte 5000-byte line 4")
+    assert(sc_1b.Scan() && sc_1b.Text() == "xy", "1-byte line 5")
+    assert(!sc_1b.Scan() && sc_1b.Text() == "", "1-byte done")
+}
+
+type one_byte_reader struct {
+    src []u8
+    pos i64
+}
+
+func (r mut one_byte_reader) Read(max_bytes i64) io.ReadResult {
+    if r.pos >= len(r.src) {
+        return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+    }
+    var out []u8 = []u8{r.src[r.pos]}
+    r.pos = r.pos + 1
+    return io.ReadResult{Data: out, Err: errors.OK()}
+}

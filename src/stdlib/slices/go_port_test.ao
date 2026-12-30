@@ -1,0 +1,120 @@
+package slices
+
+// Adapted from Go 1.26.5 src/slices/{slices,sort}_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+
+func cmp_i64(a i64, b i64) bool {
+    return a < b
+}
+
+func eq_i64(a i64, b i64) bool {
+    return a == b
+}
+
+func eq_str(a str, b str) bool {
+    return a == b
+}
+
+func cmp_str_lt(a str, b str) bool {
+    return str_cmp(a, b) < 0
+}
+
+func assert_same_hist(a []i64, b []i64, lo i64, hi i64, label str) {
+    assert(len(a) == len(b), label + " len")
+    var v i64 = lo
+    for v <= hi {
+        var ca i64 = 0
+        var cb i64 = 0
+        for _, x := range a {
+            if x == v { ca++ }
+        }
+        for _, x := range b {
+            if x == v { cb++ }
+        }
+        assert(ca == cb, label + " permutation")
+        v++
+    }
+}
+
+func test_go_sort_by_and_is_sorted_by() {
+    var ints []i64 = []i64{74, 59, 238, -784, 9845, 959, 905, 0, 0, 42, 7586, -5467984, 7586}
+    SortBy[i64](mut ints, cmp_i64)
+    want_ints := []i64{-5467984, -784, 0, 0, 42, 59, 74, 238, 905, 959, 7586, 7586, 9845}
+    assert(EqualBy[i64](ints, want_ints, eq_i64), "SortBy ints exact")
+
+    var strs []str = []str{"", "Hello", "foo", "bar", "foo", "f00", "%*&^*&^&", "***"}
+    SortBy[str](mut strs, cmp_str_lt)
+    want_strs := []str{"", "%*&^*&^&", "***", "Hello", "bar", "f00", "foo", "foo"}
+    assert(EqualBy[str](strs, want_strs, eq_str), "SortBy strs exact")
+
+    // Large input + direct heapsort_by coverage with full permutation check
+    var orig []i64 = make([]i64, 0)
+    var i i64 = 0
+    for i < 200 {
+        push(mut orig, (i * 73) % 41 - 20)
+        i++
+    }
+    var big []i64 = Clone[i64](orig)
+    SortBy[i64](mut big, cmp_i64)
+    assert(IsSortedBy[i64](big, cmp_i64), "SortBy 200 ints sorted")
+    assert_same_hist(orig, big, -20, 20, "SortBy 200")
+
+    var heap_xs []i64 = Clone[i64](orig)
+    heapsort_by[i64](mut heap_xs, 0, len(heap_xs) - 1, cmp_i64)
+    assert(EqualBy[i64](heap_xs, big, eq_i64), "heapsort_by matches SortBy")
+}
+
+func test_go_binary_search_by_duplicates() {
+    // Go slices.BinarySearchFunc guarantees returning the FIRST matching index on duplicates.
+    str_repeats := []str{"ba", "ca", "da", "da", "da", "ka", "ma", "ma", "ta"}
+    pos1, ok1 := BinarySearchBy[str](str_repeats, func(x str) i64 { return str_cmp(x, "da") })
+    assert(ok1 && pos1 == 2, "BinarySearchBy first 'da' at 2")
+    pos2, ok2 := BinarySearchBy[str](str_repeats, func(x str) i64 { return str_cmp(x, "db") })
+    assert(!ok2 && pos2 == 5, "BinarySearchBy missing 'db' at 5")
+    pos3, ok3 := BinarySearchBy[str](str_repeats, func(x str) i64 { return str_cmp(x, "ma") })
+    assert(ok3 && pos3 == 6, "BinarySearchBy first 'ma' at 6")
+    pos4, ok4 := BinarySearchBy[str](str_repeats, func(x str) i64 { return str_cmp(x, "mb") })
+    assert(!ok4 && pos4 == 8, "BinarySearchBy missing 'mb' at 8")
+
+    str_same := []str{"xx", "xx", "xx"}
+    pos5, ok5 := BinarySearchBy[str](str_same, func(x str) i64 { return str_cmp(x, "xx") })
+    assert(ok5 && pos5 == 0, "BinarySearchBy all-equal first at 0")
+    pos6, ok6 := BinarySearchBy[str](str_same, func(x str) i64 { return str_cmp(x, "ab") })
+    assert(!ok6 && pos6 == 0, "BinarySearchBy before all")
+    pos7, ok7 := BinarySearchBy[str](str_same, func(x str) i64 { return str_cmp(x, "zz") })
+    assert(!ok7 && pos7 == 3, "BinarySearchBy after all")
+
+    pos8, ok8 := BinarySearchBy[str]([]str{}, func(x str) i64 { return str_cmp(x, "foo") })
+    assert(!ok8 && pos8 == 0, "BinarySearchBy empty")
+}
+
+func test_go_clone_reverse_concat_equal_index() {
+    orig := []i64{1, 2, 3, 4, 5}
+    var cl []i64 = Clone[i64](orig)
+    assert(EqualBy[i64](orig, cl, eq_i64), "Clone equal")
+    cl[0] = 99
+    assert(orig[0] == 1 && !EqualBy[i64](orig, cl, eq_i64), "Clone independence")
+
+    var r []i64 = Clone[i64](orig)
+    Reverse[i64](mut r)
+    assert(EqualBy[i64](r, []i64{5, 4, 3, 2, 1}, eq_i64), "Reverse odd")
+    var r2 []i64 = []i64{1, 2, 3, 4}
+    Reverse[i64](mut r2)
+    assert(EqualBy[i64](r2, []i64{4, 3, 2, 1}, eq_i64), "Reverse even")
+    var empty []i64 = []i64{}
+    Reverse[i64](mut empty)
+    assert(len(empty) == 0, "Reverse empty")
+
+    c := Concat[i64]([]i64{1, 2}, []i64{3, 4})
+    assert(EqualBy[i64](c, []i64{1, 2, 3, 4}, eq_i64), "Concat")
+    assert(IndexFunc[i64](orig, func(x i64) bool { return x == 3 }) == 2, "IndexFunc hit")
+    assert(IndexFunc[i64](orig, func(x i64) bool { return x == 9 }) == -1, "IndexFunc miss")
+    assert(ContainsFunc[i64](orig, func(x i64) bool { return x == 5 }), "ContainsFunc hit")
+    assert(!ContainsFunc[i64](orig, func(x i64) bool { return x == 0 }), "ContainsFunc miss")
+
+    evens := Filter[i64](orig, func(x i64) bool { return x % 2 == 0 })
+    assert(EqualBy[i64](evens, []i64{2, 4}, eq_i64), "Filter")
+    doubled := MapTo[i64, i64](evens, func(x i64) i64 { return x * 2 })
+    assert(EqualBy[i64](doubled, []i64{4, 8}, eq_i64), "MapTo")
+    sum := Fold[i64, i64](orig, 0, func(acc i64, x i64) i64 { return acc + x })
+    assert(sum == 15, "Fold")
+}

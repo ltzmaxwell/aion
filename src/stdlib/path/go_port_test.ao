@@ -1,0 +1,240 @@
+package path
+
+// Adapted from Go 1.26.5 src/path/path_test.go and match_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+
+type path_case struct {
+    inp str
+    out str
+}
+
+type split_case struct {
+    inp str
+    dir str
+    file str
+}
+
+type join_case struct {
+    elems []str
+    out str
+}
+
+type abs_case struct {
+    inp str
+    abs bool
+}
+
+type match_case struct {
+    pat str
+    s str
+    want bool
+    bad bool
+}
+
+func test_go_clean() {
+    cases := []path_case{
+        path_case{inp: "", out: "."},
+        path_case{inp: "abc", out: "abc"},
+        path_case{inp: "abc/def", out: "abc/def"},
+        path_case{inp: "a/b/c", out: "a/b/c"},
+        path_case{inp: ".", out: "."},
+        path_case{inp: "..", out: ".."},
+        path_case{inp: "../..", out: "../.."},
+        path_case{inp: "../../abc", out: "../../abc"},
+        path_case{inp: "/abc", out: "/abc"},
+        path_case{inp: "/", out: "/"},
+        path_case{inp: "abc/", out: "abc"},
+        path_case{inp: "abc/def/", out: "abc/def"},
+        path_case{inp: "a/b/c/", out: "a/b/c"},
+        path_case{inp: "./", out: "."},
+        path_case{inp: "../", out: ".."},
+        path_case{inp: "../../", out: "../.."},
+        path_case{inp: "/abc/", out: "/abc"},
+        path_case{inp: "abc//def//ghi", out: "abc/def/ghi"},
+        path_case{inp: "//abc", out: "/abc"},
+        path_case{inp: "///abc", out: "/abc"},
+        path_case{inp: "//abc//", out: "/abc"},
+        path_case{inp: "abc//", out: "abc"},
+        path_case{inp: "abc/./def", out: "abc/def"},
+        path_case{inp: "/./abc/def", out: "/abc/def"},
+        path_case{inp: "abc/.", out: "abc"},
+        path_case{inp: "abc/def/ghi/../jkl", out: "abc/def/jkl"},
+        path_case{inp: "abc/def/../ghi/../jkl", out: "abc/jkl"},
+        path_case{inp: "abc/def/..", out: "abc"},
+        path_case{inp: "abc/def/../..", out: "."},
+        path_case{inp: "/abc/def/../..", out: "/"},
+        path_case{inp: "abc/def/../../..", out: ".."},
+        path_case{inp: "/abc/def/../../..", out: "/"},
+        path_case{inp: "abc/def/../../../ghi/jkl/../../../mno", out: "../../mno"},
+        path_case{inp: "abc/./../def", out: "def"},
+        path_case{inp: "abc//./../def", out: "def"},
+        path_case{inp: "abc/../../././../def", out: "../../def"},
+    }
+    for _, tc := range cases {
+        assert(Clean(tc.inp) == tc.out, "Clean mismatch")
+        assert(Clean(tc.out) == tc.out, "Clean idempotent mismatch")
+    }
+}
+
+func test_go_split_join_ext_base_dir_isabs() {
+    splits := []split_case{
+        split_case{inp: "a/b", dir: "a/", file: "b"},
+        split_case{inp: "a/b/", dir: "a/b/", file: ""},
+        split_case{inp: "a/", dir: "a/", file: ""},
+        split_case{inp: "a", dir: "", file: "a"},
+        split_case{inp: "/", dir: "/", file: ""},
+    }
+    for _, tc := range splits {
+        d, f := Split(tc.inp)
+        assert(d == tc.dir && f == tc.file, "Split mismatch")
+    }
+
+    joins := []join_case{
+        join_case{elems: []str{}, out: ""},
+        join_case{elems: []str{""}, out: ""},
+        join_case{elems: []str{"a"}, out: "a"},
+        join_case{elems: []str{"a", "b"}, out: "a/b"},
+        join_case{elems: []str{"a", ""}, out: "a"},
+        join_case{elems: []str{"", "b"}, out: "b"},
+        join_case{elems: []str{"/", "a"}, out: "/a"},
+        join_case{elems: []str{"/", ""}, out: "/"},
+        join_case{elems: []str{"a/", "b"}, out: "a/b"},
+        join_case{elems: []str{"a/", ""}, out: "a"},
+        join_case{elems: []str{"", ""}, out: ""},
+    }
+    for _, tc := range joins {
+        assert(Join(tc.elems) == tc.out, "Join mismatch")
+    }
+
+    exts := []path_case{
+        path_case{inp: "path.go", out: ".go"},
+        path_case{inp: "path.pb.go", out: ".go"},
+        path_case{inp: "a.dir/b", out: ""},
+        path_case{inp: "a.dir/b.go", out: ".go"},
+        path_case{inp: "a.dir/", out: ""},
+    }
+    for _, tc := range exts {
+        assert(Ext(tc.inp) == tc.out, "Ext mismatch")
+    }
+
+    bases := []path_case{
+        path_case{inp: "", out: "."},
+        path_case{inp: ".", out: "."},
+        path_case{inp: "/.", out: "."},
+        path_case{inp: "/", out: "/"},
+        path_case{inp: "////", out: "/"},
+        path_case{inp: "x/", out: "x"},
+        path_case{inp: "abc", out: "abc"},
+        path_case{inp: "abc/def", out: "def"},
+        path_case{inp: "a/b/.x", out: ".x"},
+        path_case{inp: "a/b/c.", out: "c."},
+        path_case{inp: "a/b/c.x", out: "c.x"},
+    }
+    for _, tc := range bases {
+        assert(Base(tc.inp) == tc.out, "Base mismatch")
+    }
+
+    dirs := []path_case{
+        path_case{inp: "", out: "."},
+        path_case{inp: ".", out: "."},
+        path_case{inp: "/.", out: "/"},
+        path_case{inp: "/", out: "/"},
+        path_case{inp: "////", out: "/"},
+        path_case{inp: "/foo", out: "/"},
+        path_case{inp: "x/", out: "x"},
+        path_case{inp: "abc", out: "."},
+        path_case{inp: "abc/def", out: "abc"},
+        path_case{inp: "abc////def", out: "abc"},
+        path_case{inp: "a/b/.x", out: "a/b"},
+        path_case{inp: "a/b/c.", out: "a/b"},
+        path_case{inp: "a/b/c.x", out: "a/b"},
+    }
+    for _, tc := range dirs {
+        assert(Dir(tc.inp) == tc.out, "Dir mismatch")
+    }
+
+    abs_cases := []abs_case{
+        abs_case{inp: "", abs: false},
+        abs_case{inp: "/", abs: true},
+        abs_case{inp: "/usr/bin/gcc", abs: true},
+        abs_case{inp: "..", abs: false},
+        abs_case{inp: "/a/../bb", abs: true},
+        abs_case{inp: ".", abs: false},
+        abs_case{inp: "./", abs: false},
+        abs_case{inp: "lala", abs: false},
+    }
+    for _, tc := range abs_cases {
+        assert(IsAbs(tc.inp) == tc.abs, "IsAbs mismatch")
+    }
+}
+
+func test_go_match() {
+    cases := []match_case{
+        match_case{pat: "abc", s: "abc", want: true, bad: false},
+        match_case{pat: "*", s: "abc", want: true, bad: false},
+        match_case{pat: "*c", s: "abc", want: true, bad: false},
+        match_case{pat: "a*", s: "a", want: true, bad: false},
+        match_case{pat: "a*", s: "abc", want: true, bad: false},
+        match_case{pat: "a*", s: "ab/c", want: false, bad: false},
+        match_case{pat: "a*/b", s: "abc/b", want: true, bad: false},
+        match_case{pat: "a*/b", s: "a/c/b", want: false, bad: false},
+        match_case{pat: "a*b*c*d*e*/f", s: "axbxcxdxe/f", want: true, bad: false},
+        match_case{pat: "a*b*c*d*e*/f", s: "axbxcxdxexxx/f", want: true, bad: false},
+        match_case{pat: "a*b*c*d*e*/f", s: "axbxcxdxe/xxx/f", want: false, bad: false},
+        match_case{pat: "a*b*c*d*e*/f", s: "axbxcxdxexxx/fff", want: false, bad: false},
+        match_case{pat: "a*b?c*x", s: "abxbbxdbxebxczzx", want: true, bad: false},
+        match_case{pat: "a*b?c*x", s: "abxbbxdbxebxczzy", want: false, bad: false},
+        match_case{pat: "ab[c]", s: "abc", want: true, bad: false},
+        match_case{pat: "ab[b-d]", s: "abc", want: true, bad: false},
+        match_case{pat: "ab[e-g]", s: "abc", want: false, bad: false},
+        match_case{pat: "ab[^c]", s: "abc", want: false, bad: false},
+        match_case{pat: "ab[^b-d]", s: "abc", want: false, bad: false},
+        match_case{pat: "ab[^e-g]", s: "abc", want: true, bad: false},
+        match_case{pat: `a\*b`, s: "a*b", want: true, bad: false},
+        match_case{pat: `a\*b`, s: "ab", want: false, bad: false},
+        match_case{pat: "a?b", s: "a☺b", want: true, bad: false},
+        match_case{pat: "a[^a]b", s: "a☺b", want: true, bad: false},
+        match_case{pat: "a???b", s: "a☺b", want: false, bad: false},
+        match_case{pat: "a[^a][^a][^a]b", s: "a☺b", want: false, bad: false},
+        match_case{pat: "[a-ζ]*", s: "α", want: true, bad: false},
+        match_case{pat: "*[a-ζ]", s: "A", want: false, bad: false},
+        match_case{pat: "a?b", s: "a/b", want: false, bad: false},
+        match_case{pat: "a*b", s: "a/b", want: false, bad: false},
+        match_case{pat: `[\]a]`, s: "]", want: true, bad: false},
+        match_case{pat: `[\-]`, s: "-", want: true, bad: false},
+        match_case{pat: `[x\-]`, s: "x", want: true, bad: false},
+        match_case{pat: `[x\-]`, s: "-", want: true, bad: false},
+        match_case{pat: `[x\-]`, s: "z", want: false, bad: false},
+        match_case{pat: `[\-x]`, s: "x", want: true, bad: false},
+        match_case{pat: `[\-x]`, s: "-", want: true, bad: false},
+        match_case{pat: `[\-x]`, s: "a", want: false, bad: false},
+        match_case{pat: "[]a]", s: "]", want: false, bad: true},
+        match_case{pat: "[-]", s: "-", want: false, bad: true},
+        match_case{pat: "[x-]", s: "x", want: false, bad: true},
+        match_case{pat: "[x-]", s: "-", want: false, bad: true},
+        match_case{pat: "[x-]", s: "z", want: false, bad: true},
+        match_case{pat: "[-x]", s: "x", want: false, bad: true},
+        match_case{pat: "[-x]", s: "-", want: false, bad: true},
+        match_case{pat: "[-x]", s: "a", want: false, bad: true},
+        match_case{pat: `\`, s: "a", want: false, bad: true},
+        match_case{pat: "[a-b-c]", s: "a", want: false, bad: true},
+        match_case{pat: "[", s: "a", want: false, bad: true},
+        match_case{pat: "[^", s: "a", want: false, bad: true},
+        match_case{pat: "[^bc", s: "a", want: false, bad: true},
+        match_case{pat: "a[", s: "a", want: false, bad: true},
+        match_case{pat: "a[", s: "ab", want: false, bad: true},
+        match_case{pat: "a[", s: "x", want: false, bad: true},
+        match_case{pat: "a/b[", s: "x", want: false, bad: true},
+        match_case{pat: "*x", s: "xxx", want: true, bad: false},
+    }
+    for _, tc := range cases {
+        res := Match(tc.pat, tc.s)
+        match res {
+            Ok(matched) => {
+                assert(!tc.bad && matched == tc.want, "Match ok mismatch")
+            }
+            Err(_) => {
+                assert(tc.bad, "Match unexpected error")
+            }
+        }
+    }
+}

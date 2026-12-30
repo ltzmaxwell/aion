@@ -1,0 +1,412 @@
+package strconv
+
+// Adapted from Go 1.26.5 src/internal/strconv/{atob,atoi,itoa,atof}_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+// and src/strconv/quote_test.go.
+
+type atob_case struct {
+    inp str
+    out bool
+    ok bool
+}
+
+type parse_i64_case struct {
+    inp str
+    base i64
+    out i64
+    ok bool
+}
+
+type fmt_i64_case struct {
+    inp i64
+    base i64
+    out str
+}
+
+type fmt_u64_case struct {
+    inp u64
+    base i64
+    out str
+}
+
+type str_pair struct {
+    inp str
+    out str
+}
+
+type parse_f64_case struct {
+    inp str
+    want f64
+    ok bool
+}
+
+func test_go_parse_and_format_bool() {
+    cases := []atob_case{
+        atob_case{inp: "", out: false, ok: false},
+        atob_case{inp: "asdf", out: false, ok: false},
+        atob_case{inp: "0", out: false, ok: true},
+        atob_case{inp: "f", out: false, ok: true},
+        atob_case{inp: "F", out: false, ok: true},
+        atob_case{inp: "FALSE", out: false, ok: true},
+        atob_case{inp: "false", out: false, ok: true},
+        atob_case{inp: "False", out: false, ok: true},
+        atob_case{inp: "1", out: true, ok: true},
+        atob_case{inp: "t", out: true, ok: true},
+        atob_case{inp: "T", out: true, ok: true},
+        atob_case{inp: "TRUE", out: true, ok: true},
+        atob_case{inp: "true", out: true, ok: true},
+        atob_case{inp: "True", out: true, ok: true},
+    }
+    for _, tc := range cases {
+        b, ok := ParseBool(tc.inp)
+        assert(b == tc.out && ok == tc.ok, "ParseBool mismatch")
+    }
+    assert(FormatBool(true) == "true", "FormatBool true")
+    assert(FormatBool(false) == "false", "FormatBool false")
+}
+
+func test_go_atoi_and_parse_int() {
+    min_i64 := -9223372036854775807 - 1
+    max_i64 := 9223372036854775807
+
+    dec_cases := []parse_i64_case{
+        parse_i64_case{inp: "", base: 10, out: 0, ok: false},
+        parse_i64_case{inp: "0", base: 10, out: 0, ok: true},
+        parse_i64_case{inp: "-0", base: 10, out: 0, ok: true},
+        parse_i64_case{inp: "+0", base: 10, out: 0, ok: true},
+        parse_i64_case{inp: "1", base: 10, out: 1, ok: true},
+        parse_i64_case{inp: "-1", base: 10, out: -1, ok: true},
+        parse_i64_case{inp: "+1", base: 10, out: 1, ok: true},
+        parse_i64_case{inp: "12345", base: 10, out: 12345, ok: true},
+        parse_i64_case{inp: "-12345", base: 10, out: -12345, ok: true},
+        parse_i64_case{inp: "012345", base: 10, out: 12345, ok: true},
+        parse_i64_case{inp: "-012345", base: 10, out: -12345, ok: true},
+        parse_i64_case{inp: "98765432100", base: 10, out: 98765432100, ok: true},
+        parse_i64_case{inp: "-98765432100", base: 10, out: -98765432100, ok: true},
+        parse_i64_case{inp: "9223372036854775807", base: 10, out: max_i64, ok: true},
+        parse_i64_case{inp: "-9223372036854775807", base: 10, out: -max_i64, ok: true},
+        parse_i64_case{inp: "9223372036854775808", base: 10, out: 0, ok: false},
+        parse_i64_case{inp: "-9223372036854775808", base: 10, out: min_i64, ok: true},
+        parse_i64_case{inp: "9223372036854775809", base: 10, out: 0, ok: false},
+        parse_i64_case{inp: "-9223372036854775809", base: 10, out: 0, ok: false},
+        parse_i64_case{inp: "-1_2_3_4_5", base: 10, out: 0, ok: false},
+        parse_i64_case{inp: "-_12345", base: 10, out: 0, ok: false},
+        parse_i64_case{inp: "_12345", base: 10, out: 0, ok: false},
+        parse_i64_case{inp: "1__2345", base: 10, out: 0, ok: false},
+        parse_i64_case{inp: "12345_", base: 10, out: 0, ok: false},
+        parse_i64_case{inp: "123%45", base: 10, out: 0, ok: false},
+    }
+    for _, tc := range dec_cases {
+        // Aion differs from Go: overflow returns (0, false) instead of (MaxInt64/MinInt64, ErrRange) (docs/DIFFERENCES_FROM_GO.md)
+        v, ok := Atoi(tc.inp)
+        assert(ok == tc.ok && v == tc.out, "Atoi mismatch")
+        v2, ok2 := ParseInt(tc.inp, 10)
+        assert(ok2 == tc.ok && v2 == tc.out, "ParseInt(10) mismatch")
+    }
+
+    base_cases := []parse_i64_case{
+        parse_i64_case{inp: "", base: 0, out: 0, ok: false},
+        parse_i64_case{inp: "0", base: 0, out: 0, ok: true},
+        parse_i64_case{inp: "-0", base: 0, out: 0, ok: true},
+        parse_i64_case{inp: "1", base: 0, out: 1, ok: true},
+        parse_i64_case{inp: "-1", base: 0, out: -1, ok: true},
+        parse_i64_case{inp: "012345", base: 0, out: 5349, ok: true},
+        parse_i64_case{inp: "-012345", base: 0, out: -5349, ok: true},
+        parse_i64_case{inp: "0x12345", base: 0, out: 0x12345, ok: true},
+        parse_i64_case{inp: "-0X12345", base: 0, out: -0x12345, ok: true},
+        parse_i64_case{inp: "0b101", base: 0, out: 5, ok: true},
+        parse_i64_case{inp: "0B101", base: 0, out: 5, ok: true},
+        parse_i64_case{inp: "0o377", base: 0, out: 255, ok: true},
+        parse_i64_case{inp: "0O377", base: 0, out: 255, ok: true},
+        parse_i64_case{inp: "0x", base: 0, out: 0, ok: false},
+        parse_i64_case{inp: "0b", base: 0, out: 0, ok: false},
+        parse_i64_case{inp: "0o", base: 0, out: 0, ok: false},
+        parse_i64_case{inp: "12345x", base: 0, out: 0, ok: false},
+        parse_i64_case{inp: "9223372036854775807", base: 0, out: max_i64, ok: true},
+        parse_i64_case{inp: "-9223372036854775808", base: 0, out: min_i64, ok: true},
+        parse_i64_case{inp: "9223372036854775808", base: 0, out: 0, ok: false},
+        parse_i64_case{inp: "-9223372036854775809", base: 0, out: 0, ok: false},
+        parse_i64_case{inp: "g", base: 17, out: 16, ok: true},
+        parse_i64_case{inp: "10", base: 25, out: 25, ok: true},
+        parse_i64_case{inp: "holycow", base: 35, out: (((((17 * 35 + 24) * 35 + 21) * 35 + 34) * 35 + 12) * 35 + 24) * 35 + 32, ok: true},
+        parse_i64_case{inp: "holycow", base: 36, out: (((((17 * 36 + 24) * 36 + 21) * 36 + 34) * 36 + 12) * 36 + 24) * 36 + 32, ok: true},
+        parse_i64_case{inp: "111111111111111111111111111111111111111111111111111111111111111", base: 2, out: max_i64, ok: true},
+        parse_i64_case{inp: "1000000000000000000000000000000000000000000000000000000000000000", base: 2, out: 0, ok: false},
+        parse_i64_case{inp: "-1000000000000000000000000000000000000000000000000000000000000000", base: 2, out: min_i64, ok: true},
+        parse_i64_case{inp: "-1000000000000000000000000000000000000000000000000000000000000001", base: 2, out: 0, ok: false},
+        parse_i64_case{inp: "-10", base: 8, out: -8, ok: true},
+        parse_i64_case{inp: "57635436545", base: 8, out: 6416645477, ok: true},
+        parse_i64_case{inp: "-123456789abcdef", base: 16, out: -0x123456789abcdef, ok: true},
+        parse_i64_case{inp: "7fffffffffffffff", base: 16, out: max_i64, ok: true},
+        parse_i64_case{inp: "-0x_1_2_3_4_5", base: 0, out: -0x12345, ok: true},
+        parse_i64_case{inp: "0x_1_2_3_4_5", base: 0, out: 0x12345, ok: true},
+        parse_i64_case{inp: "-_0x12345", base: 0, out: 0, ok: false},
+        parse_i64_case{inp: "_-0x12345", base: 0, out: 0, ok: false},
+        parse_i64_case{inp: "_0x12345", base: 0, out: 0, ok: false},
+        parse_i64_case{inp: "0x__12345", base: 0, out: 0, ok: false},
+        parse_i64_case{inp: "0x1__2345", base: 0, out: 0, ok: false},
+        parse_i64_case{inp: "0x12345_", base: 0, out: 0, ok: false},
+        parse_i64_case{inp: "-0_1_2_3_4_5", base: 0, out: -5349, ok: true},
+        parse_i64_case{inp: "0_1_2_3_4_5", base: 0, out: 5349, ok: true},
+        parse_i64_case{inp: "0o_1_2_3_4_5", base: 0, out: 5349, ok: true},
+        parse_i64_case{inp: "0b_1_0_1", base: 0, out: 5, ok: true},
+        parse_i64_case{inp: "0__12345", base: 0, out: 0, ok: false},
+        parse_i64_case{inp: "+0xf", base: 0, out: 15, ok: true},
+        parse_i64_case{inp: "-0xf", base: 0, out: -15, ok: true},
+        parse_i64_case{inp: "0x+f", base: 0, out: 0, ok: false},
+        parse_i64_case{inp: "0x-f", base: 0, out: 0, ok: false},
+    }
+    for _, tc := range base_cases {
+        v, ok := ParseInt(tc.inp, tc.base)
+        assert(ok == tc.ok, "ParseInt base ok mismatch")
+        if tc.ok {
+            assert(v == tc.out, "ParseInt base value mismatch")
+        }
+    }
+}
+
+func test_go_format_int_and_uint() {
+    min_i64 := -9223372036854775807 - 1
+    max_i64 := 9223372036854775807
+
+    cases := []fmt_i64_case{
+        fmt_i64_case{inp: 0, base: 10, out: "0"},
+        fmt_i64_case{inp: 1, base: 10, out: "1"},
+        fmt_i64_case{inp: -1, base: 10, out: "-1"},
+        fmt_i64_case{inp: 12345678, base: 10, out: "12345678"},
+        fmt_i64_case{inp: -987654321, base: 10, out: "-987654321"},
+        fmt_i64_case{inp: 2147483647, base: 10, out: "2147483647"},
+        fmt_i64_case{inp: -2147483648, base: 10, out: "-2147483648"},
+        fmt_i64_case{inp: max_i64, base: 10, out: "9223372036854775807"},
+        fmt_i64_case{inp: min_i64, base: 10, out: "-9223372036854775808"},
+        fmt_i64_case{inp: 0, base: 2, out: "0"},
+        fmt_i64_case{inp: 10, base: 2, out: "1010"},
+        fmt_i64_case{inp: -1, base: 2, out: "-1"},
+        fmt_i64_case{inp: -8, base: 8, out: "-10"},
+        fmt_i64_case{inp: 6416645477, base: 8, out: "57635436545"},
+        fmt_i64_case{inp: 16, base: 16, out: "10"},
+        fmt_i64_case{inp: -0x123456789abcdef, base: 16, out: "-123456789abcdef"},
+        fmt_i64_case{inp: max_i64, base: 16, out: "7fffffffffffffff"},
+        fmt_i64_case{inp: max_i64, base: 2, out: "111111111111111111111111111111111111111111111111111111111111111"},
+        fmt_i64_case{inp: min_i64, base: 2, out: "-1000000000000000000000000000000000000000000000000000000000000000"},
+        fmt_i64_case{inp: 16, base: 17, out: "g"},
+        fmt_i64_case{inp: 25, base: 25, out: "10"},
+        fmt_i64_case{inp: (((((17 * 35 + 24) * 35 + 21) * 35 + 34) * 35 + 12) * 35 + 24) * 35 + 32, base: 35, out: "holycow"},
+        fmt_i64_case{inp: (((((17 * 36 + 24) * 36 + 21) * 36 + 34) * 36 + 12) * 36 + 24) * 36 + 32, base: 36, out: "holycow"},
+    }
+    for _, tc := range cases {
+        assert(FormatInt(tc.inp, tc.base) == tc.out, "FormatInt mismatch")
+        if tc.inp >= 0 {
+            assert(FormatUint(u64(tc.inp), tc.base) == tc.out, "FormatUint mismatch")
+        }
+        if tc.base == 10 {
+            assert(Itoa(tc.inp) == tc.out, "Itoa mismatch")
+        }
+    }
+
+    u_cases := []fmt_u64_case{
+        fmt_u64_case{inp: u64(9223372036854775807), base: 10, out: "9223372036854775807"},
+        fmt_u64_case{inp: u64(9223372036854775808), base: 10, out: "9223372036854775808"},
+        fmt_u64_case{inp: u64(18446744073709551614), base: 10, out: "18446744073709551614"},
+        fmt_u64_case{inp: u64(18446744073709551615), base: 10, out: "18446744073709551615"},
+        fmt_u64_case{inp: u64(18446744073709551615), base: 2, out: "1111111111111111111111111111111111111111111111111111111111111111"},
+    }
+    for _, tc := range u_cases {
+        assert(FormatUint(tc.inp, tc.base) == tc.out, "FormatUint large mismatch")
+    }
+}
+
+func test_go_parse_float() {
+    cases := []parse_f64_case{
+        parse_f64_case{inp: "", want: 0.0, ok: false},
+        parse_f64_case{inp: "1", want: 1.0, ok: true},
+        parse_f64_case{inp: "+1", want: 1.0, ok: true},
+        parse_f64_case{inp: "-1", want: -1.0, ok: true},
+        parse_f64_case{inp: "1x", want: 0.0, ok: false},
+        parse_f64_case{inp: "1.1.", want: 0.0, ok: false},
+        parse_f64_case{inp: "1e23", want: 1e23, ok: true},
+        parse_f64_case{inp: "1E23", want: 1e23, ok: true},
+        parse_f64_case{inp: "1e-100", want: 1e-100, ok: true},
+        parse_f64_case{inp: "625e-3", want: 0.625, ok: true},
+        parse_f64_case{inp: "0x1p0", want: 1.0, ok: true},
+        parse_f64_case{inp: "0x1p1", want: 2.0, ok: true},
+        parse_f64_case{inp: "0x1p-1", want: 0.5, ok: true},
+        parse_f64_case{inp: "0x1ep-1", want: 15.0, ok: true},
+        parse_f64_case{inp: "-0x1ep-1", want: -15.0, ok: true},
+        parse_f64_case{inp: "-0x1_ep-1", want: -15.0, ok: true},
+        parse_f64_case{inp: "0x1fFe2.p0", want: 131042.0, ok: true},
+        parse_f64_case{inp: "0x1fFe2.P0", want: 131042.0, ok: true},
+        parse_f64_case{inp: "-0x2p3", want: -16.0, ok: true},
+        parse_f64_case{inp: "0x0.fp4", want: 15.0, ok: true},
+        parse_f64_case{inp: "0x0.fp0", want: 0.9375, ok: true},
+        parse_f64_case{inp: "0x1e2", want: 0.0, ok: false},
+        parse_f64_case{inp: "1p2", want: 0.0, ok: false},
+        parse_f64_case{inp: "0", want: 0.0, ok: true},
+        parse_f64_case{inp: "0e0", want: 0.0, ok: true},
+        parse_f64_case{inp: "0e348", want: 0.0, ok: true},
+        parse_f64_case{inp: "1.7976931348623157e308", want: 1.7976931348623157e308, ok: true},
+        parse_f64_case{inp: "1.7976931348623159e308", want: 0.0, ok: false},
+        parse_f64_case{inp: "0x1p1024", want: 0.0, ok: false},
+        parse_f64_case{inp: "1e310", want: 0.0, ok: false},
+        parse_f64_case{inp: "1e-350", want: 0.0, ok: true},
+        parse_f64_case{inp: "1e", want: 0.0, ok: false},
+        parse_f64_case{inp: "1e-", want: 0.0, ok: false},
+        parse_f64_case{inp: ".e-1", want: 0.0, ok: false},
+        parse_f64_case{inp: "1\x00.2", want: 0.0, ok: false},
+        parse_f64_case{inp: "0x", want: 0.0, ok: false},
+        parse_f64_case{inp: "0x.", want: 0.0, ok: false},
+        parse_f64_case{inp: "0x1", want: 0.0, ok: false},
+        parse_f64_case{inp: "0x1p", want: 0.0, ok: false},
+        parse_f64_case{inp: "0x1p+", want: 0.0, ok: false},
+        parse_f64_case{inp: "0x1p+2", want: 4.0, ok: true},
+        parse_f64_case{inp: "0x.1p+2", want: 0.25, ok: true},
+        parse_f64_case{inp: "0x1p-2", want: 0.25, ok: true},
+        parse_f64_case{inp: "0x.1p-2", want: 0.015625, ok: true},
+        // Underscores, signed NaN rejection, huge exponents, and halfway rounding
+        parse_f64_case{inp: "+NaN", want: 0.0, ok: false},
+        parse_f64_case{inp: "-NaN", want: 0.0, ok: false},
+        parse_f64_case{inp: "1_2.3_4", want: 12.34, ok: true},
+        parse_f64_case{inp: "1._2", want: 0.0, ok: false},
+        parse_f64_case{inp: "1_.2", want: 0.0, ok: false},
+        parse_f64_case{inp: "1e_2", want: 0.0, ok: false},
+        parse_f64_case{inp: "1e+1_0", want: 1e10, ok: true},
+        parse_f64_case{inp: "0x1.p0", want: 1.0, ok: true},
+        parse_f64_case{inp: "0x_1p0", want: 1.0, ok: true},
+        parse_f64_case{inp: "0x1p-4294967296", want: 0.0, ok: true},
+        parse_f64_case{inp: "0x1p+4294967296", want: 0.0, ok: false},
+        parse_f64_case{inp: "1e-18446744073709551616", want: 0.0, ok: true},
+        parse_f64_case{inp: "1e+18446744073709551616", want: 0.0, ok: false},
+        parse_f64_case{inp: "1.00000000000000011102230246251565404236316680908203125", want: 1.0, ok: true},
+        parse_f64_case{inp: "1.00000000000000011102230246251565404236316680908203126", want: 1.0000000000000002, ok: true},
+        parse_f64_case{inp: "2.2250738585072012e-308", want: 2.2250738585072014e-308, ok: true},
+        parse_f64_case{inp: "2.2250738585072011e-308", want: 2.225073858507201e-308, ok: true},
+    }
+    for _, tc := range cases {
+        // Aion differs from Go: overflow returns (0.0, false) instead of (+Inf, ErrRange) (docs/DIFFERENCES_FROM_GO.md)
+        v, ok := ParseFloat(tc.inp)
+        assert(ok == tc.ok && v == tc.want, "ParseFloat mismatch")
+    }
+    // NaN and Inf
+    n1, okn1 := ParseFloat("nan")
+    assert(okn1 && f64_is_nan(n1), "ParseFloat nan")
+    n2, okn2 := ParseFloat("NaN")
+    assert(okn2 && f64_is_nan(n2), "ParseFloat NaN")
+    n3, okn3 := ParseFloat("NAN")
+    assert(okn3 && f64_is_nan(n3), "ParseFloat NAN")
+    i1, oki1 := ParseFloat("inf")
+    assert(oki1 && f64_is_inf(i1) && i1 > 0.0, "ParseFloat inf")
+    i2, oki2 := ParseFloat("-Inf")
+    assert(oki2 && f64_is_inf(i2) && i2 < 0.0, "ParseFloat -Inf")
+    i3, oki3 := ParseFloat("+INFINITY")
+    assert(oki3 && f64_is_inf(i3) && i3 > 0.0, "ParseFloat +INFINITY")
+    i4, oki4 := ParseFloat("-Infinity")
+    assert(oki4 && f64_is_inf(i4) && i4 < 0.0, "ParseFloat -Infinity")
+    // Negative zero preserves sign bit
+    mz, okmz := ParseFloat("-0")
+    assert(okmz && mz == 0.0 && f64_to_bits(mz) < 0, "ParseFloat -0 sign bit")
+}
+
+func test_go_quote_and_unquote() {
+    q_cases := []str_pair{
+        str_pair{inp: "\a\b\f\r\n\t\v", out: `"\a\b\f\r\n\t\v"`},
+        str_pair{inp: "\\", out: `"\\"`},
+        str_pair{inp: "abc\xffdef", out: `"abc\xffdef"`},
+        str_pair{inp: "\u263a", out: `"☺"`},
+        str_pair{inp: "\U0010ffff", out: `"\U0010ffff"`},
+        str_pair{inp: "\x04", out: `"\x04"`},
+        str_pair{inp: "!\u00a0!\u2000!\u3000!", out: `"!\u00a0!\u2000!\u3000!"`},
+        str_pair{inp: "\x7f", out: `"\x7f"`},
+    }
+    for _, tc := range q_cases {
+        assert(Quote(tc.inp) == tc.out, "Quote mismatch")
+        u, ok := Unquote(tc.out)
+        assert(ok && u == tc.inp, "Unquote(Quote) round-trip mismatch")
+    }
+
+    uq_cases := []str_pair{
+        str_pair{inp: `""`, out: ""},
+        str_pair{inp: `"a"`, out: "a"},
+        str_pair{inp: `"abc"`, out: "abc"},
+        str_pair{inp: `"☺"`, out: "☺"},
+        str_pair{inp: `"hello world"`, out: "hello world"},
+        str_pair{inp: `"\xFF"`, out: "\xFF"},
+        str_pair{inp: `"\377"`, out: "\377"},
+        str_pair{inp: `"\u1234"`, out: "\u1234"},
+        str_pair{inp: `"\U00010111"`, out: "\U00010111"},
+        str_pair{inp: `"\U0001011111"`, out: "\U0001011111"},
+        str_pair{inp: `"\a\b\f\n\r\t\v\\\""`, out: "\a\b\f\n\r\t\v\\\""},
+        str_pair{inp: `"'"`, out: "'"},
+        str_pair{inp: `'a'`, out: "a"},
+        str_pair{inp: `'☹'`, out: "☹"},
+        str_pair{inp: `'\a'`, out: "\a"},
+        str_pair{inp: `'\x10'`, out: "\x10"},
+        str_pair{inp: `'\377'`, out: "\377"},
+        str_pair{inp: `'\u1234'`, out: "\u1234"},
+        str_pair{inp: `'\U00010111'`, out: "\U00010111"},
+        str_pair{inp: `'\t'`, out: "\t"},
+        str_pair{inp: `' '`, out: " "},
+        str_pair{inp: `'\''`, out: "'"},
+        str_pair{inp: `'"'`, out: "\""},
+        str_pair{inp: "``", out: ""},
+        str_pair{inp: "`a`", out: "a"},
+        str_pair{inp: "`abc`", out: "abc"},
+        str_pair{inp: "`☺`", out: "☺"},
+        str_pair{inp: "`\\xFF`", out: "\\xFF"},
+        str_pair{inp: "`\\377`", out: "\\377"},
+        str_pair{inp: "`\\`", out: "\\"},
+        str_pair{inp: "`\n`", out: "\n"},
+        str_pair{inp: "`a\rb`", out: "ab"},
+        // Invalid UTF-8 inside quotes (Go issue 23685)
+        str_pair{inp: `"` + "\xc0" + `"`, out: "\xef\xbf\xbd"},
+        str_pair{inp: `"a` + "\xc0" + `"`, out: "a\xef\xbf\xbd"},
+        str_pair{inp: `"\t` + "\xc0" + `"`, out: "\t\xef\xbf\xbd"},
+    }
+    for _, tc := range uq_cases {
+        u, ok := Unquote(tc.inp)
+        assert(ok && u == tc.out, "Unquote valid mismatch")
+    }
+
+    misquoted := []str{
+        "",
+        `"`,
+        `"a`,
+        `"'`,
+        `b"`,
+        `"\"`,
+        `"\9"`,
+        `"\19"`,
+        `"\129"`,
+        `'\'`,
+        `'\9'`,
+        `'\19'`,
+        `'\129'`,
+        `'ab'`,
+        `"\x1!"`,
+        `"\U12345678"`,
+        `"\z"`,
+        "`",
+        "`xxx",
+        "``x\r",
+        "`\"",
+        `"\'"`,
+        `'\"'`,
+        "\"\n\"",
+        "\"\\n\n\"",
+        "'\n'",
+        `"\udead"`,
+        `"\ud83d\ude4f"`,
+    }
+    for _, s := range misquoted {
+        _, ok := Unquote(s)
+        assert(!ok, "Unquote should reject misquoted")
+    }
+}
+
+
+func test_go_format_float() {
+    assert(FormatFloat(0.0) == "0", "FormatFloat 0")
+    assert(FormatFloat(3.14159) == "3.14159", "FormatFloat 3.14159")
+    assert(FormatFloat(-2.5) == "-2.5", "FormatFloat -2.5")
+    assert(FormatFloat(f64_nan()) == "NaN", "FormatFloat NaN")
+    assert(FormatFloat(f64_inf(1)) == "+Inf", "FormatFloat +Inf")
+    assert(FormatFloat(f64_inf(-1)) == "-Inf", "FormatFloat -Inf")
+}

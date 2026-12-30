@@ -181,7 +181,7 @@ var stdCalls = []stdCall{
 	{"sort.Ints", "s", `sort_ints(a)`, func(a, b, c string) string { x := []byte(a); slices.Sort(x); return string(x) }},
 	{"sort.Strings", "s", `sort_strings(a)`, func(a, b, c string) string { x := strings.Fields(a); slices.Sort(x); return listText(x) }},
 	{"url.QueryEscape", "x", `url.QueryEscape(a)`, func(a, b, c string) string { return url.QueryEscape(a) }},
-	{"url.PathEscape", "p", `strings.ReplaceAll(url.PathEscape(a), "/", "%2F")`, func(a, b, c string) string { return url.PathEscape(a) }},
+	{"url.PathEscape", "p", `url.PathEscape(a)`, func(a, b, c string) string { return url.PathEscape(a) }},
 	{"url.QueryUnescape", "u", `result_text(url.QueryUnescape(a))`, func(a, b, c string) string { return textOrBad(url.QueryUnescape(a)) }},
 	{"url.PathUnescape", "u", `result_text(url.PathUnescape(a))`, func(a, b, c string) string { return textOrBad(url.PathUnescape(a)) }},
 	{"url.Parse", "U", `url_parts(a)`, func(a, b, c string) string {

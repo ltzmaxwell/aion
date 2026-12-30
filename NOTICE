@@ -22,6 +22,10 @@ Third-Party Notices and Attributions
    The programs in `eval/gocorpus/` are translated from Go's `test/` folder,
    Copyright The Go Authors, BSD 3-Clause (`eval/gocorpus/LICENSE`).
 
+   The ported standard-library test suites (`src/stdlib/**/go_port_test.ao`)
+   are adapted from the Go 1.26.5 standard library tests, Copyright The Go
+   Authors, BSD 3-Clause (`src/stdlib/GO_TESTS_LICENSE`).
+
    The tables in `src/stdlib/unicode/tables.ao` are made from Go's package
    `unicode`, Copyright The Go Authors, BSD 3-Clause (same text), which holds
    the Unicode Character Database, Copyright Unicode, Inc., Unicode License

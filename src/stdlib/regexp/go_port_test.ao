@@ -1,0 +1,153 @@
+package regexp
+
+// Adapted from Go 1.26.5 src/regexp/find_test.go and all_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+// (non-conflicting cases per Decision #1: bytes, leftmost-longest, literal ReplaceAll).
+
+type find_case struct {
+    pat str
+    text str
+    want []i64
+}
+
+func i64_eq(a []i64, b []i64) bool {
+    if len(a) != len(b) {
+        return false
+    }
+    var i i64 = 0
+    for i < len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+        i++
+    }
+    return true
+}
+
+func str_slice_eq(a []str, b []str) bool {
+    if len(a) != len(b) {
+        return false
+    }
+    var i i64 = 0
+    for i < len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+        i++
+    }
+    return true
+}
+
+func test_go_regexp_find_all_index() {
+    cases := []find_case{
+        find_case{pat: "", text: "", want: []i64{0, 0}},
+        find_case{pat: "^abcdefg", text: "abcdefg", want: []i64{0, 7}},
+        find_case{pat: "a+", text: "baaab", want: []i64{1, 4}},
+        find_case{pat: "abcd..", text: "abcdef", want: []i64{0, 6}},
+        find_case{pat: "a", text: "a", want: []i64{0, 1}},
+        find_case{pat: "x", text: "y", want: []i64{}},
+        find_case{pat: "b", text: "abc", want: []i64{1, 2}},
+        find_case{pat: ".", text: "a", want: []i64{0, 1}},
+        find_case{pat: ".*", text: "abcdef", want: []i64{0, 6}},
+        find_case{pat: "^", text: "abcde", want: []i64{0, 0}},
+        find_case{pat: "$", text: "abcde", want: []i64{5, 5}},
+        find_case{pat: "^abcd$", text: "abcd", want: []i64{0, 4}},
+        find_case{pat: "^abcd$", text: "abcde", want: []i64{}},
+        find_case{pat: "a*", text: "baaab", want: []i64{0, 0, 1, 4, 5, 5}},
+        find_case{pat: "[a-z]+", text: "abcd", want: []i64{0, 4}},
+        find_case{pat: "[^a-z]+", text: "ab1234cd", want: []i64{2, 6}},
+        find_case{pat: `[a\-\]z]+`, text: "az]-bcz", want: []i64{0, 4, 6, 7}},
+        find_case{pat: `[^\n]+`, text: "abcd\n", want: []i64{0, 4}},
+        find_case{pat: "()", text: "", want: []i64{0, 0}},
+        find_case{pat: "(a)", text: "a", want: []i64{0, 1}},
+        find_case{pat: `(([^xyz]*)(d))`, text: "abcd", want: []i64{0, 4}},
+        find_case{pat: `(((a|b|c)*)(d))`, text: "abcd", want: []i64{0, 4}},
+        find_case{pat: `\a\f\n\r\t\v`, text: "\a\f\n\r\t\v", want: []i64{0, 6}},
+        find_case{pat: `[\a\f\n\r\t\v]+`, text: "\a\f\n\r\t\v", want: []i64{0, 6}},
+        find_case{pat: "[.]", text: ".", want: []i64{0, 1}},
+        find_case{pat: "/$", text: "/abc/", want: []i64{4, 5}},
+        find_case{pat: "/$", text: "/abc", want: []i64{}},
+        find_case{pat: ".", text: "abc", want: []i64{0, 1, 1, 2, 2, 3}},
+        find_case{pat: "ab*", text: "abbaab", want: []i64{0, 3, 3, 4, 4, 6}},
+        find_case{pat: "ab$", text: "cab", want: []i64{1, 3}},
+        find_case{pat: "axxb$", text: "axxcb", want: []i64{}},
+        find_case{pat: "zx+", text: "zzx", want: []i64{1, 3}},
+        find_case{pat: "(aa)*$", text: "a", want: []i64{1, 1}},
+        find_case{pat: `(?:A(?:A|a))`, text: "Aa", want: []i64{0, 2}},
+        find_case{pat: `(?:A|(?:A|a))`, text: "a", want: []i64{0, 1}},
+        find_case{pat: `(a){0}`, text: "", want: []i64{0, 0}},
+        find_case{pat: `\b`, text: "x y", want: []i64{0, 0, 1, 1, 2, 2, 3, 3}},
+        find_case{pat: `\B`, text: "xx yy", want: []i64{1, 1, 4, 4}},
+        find_case{pat: `0A|0[aA]`, text: "0a", want: []i64{0, 2}},
+        find_case{pat: `[^\S\s]`, text: "abcd", want: []i64{}},
+        find_case{pat: `[^\S[:space:]]`, text: "abcd", want: []i64{}},
+        find_case{pat: `[^\D\d]`, text: "abcd", want: []i64{}},
+        find_case{pat: `[^\D[:digit:]]`, text: "abcd", want: []i64{}},
+        find_case{pat: `\!\"\#\$\%\&\'\(\)\*\+\,\-\.\/\:\;\<\=\>\?\@\[\\\]\^\_\{\|\}\~`, text: `!"#$%&'()*+,-./:;<=>?@[\]^_{|}~`, want: []i64{0, 31}},
+    }
+    for _, tc := range cases {
+        match Compile(tc.pat) {
+            Ok(re) => {
+                got := re.FindAllIndex(tc.text)
+                assert(i64_eq(got, tc.want), "FindAllIndex mismatch")
+                assert(re.Match(tc.text) == (len(tc.want) > 0), "Match mismatch")
+            }
+            Err(_) => {
+                assert(false, "Compile unexpectedly failed")
+            }
+        }
+    }
+}
+
+func test_go_regexp_replace_split_and_errors() {
+    match Compile("a+") {
+        Ok(re) => {
+            assert(re.ReplaceAll("baaabac", "X") == "bXbXc", "ReplaceAll a+")
+            assert(str_slice_eq(re.Split("baaabac"), []str{"b", "b", "c"}), "Split a+")
+            assert(str_slice_eq(re.FindAllStr("baaabac"), []str{"aaa", "a"}), "FindAllStr a+")
+        }
+        Err(_) => { assert(false, "Compile a+") }
+    }
+    match Compile(",") {
+        Ok(re) => {
+            assert(str_slice_eq(re.Split("a,b,c"), []str{"a", "b", "c"}), "Split comma")
+            assert(str_slice_eq(re.Split(""), []str{""}), "Split empty")
+        }
+        Err(_) => { assert(false, "Compile ,") }
+    }
+    // Unsupported or malformed patterns must fail to compile (never silently miscompile)
+    bads := []str{
+        "(",
+        "[",
+        "[z-a]",
+        "*",
+        "+",
+        "?",
+        "a*?",
+        "(?i)abc",
+        `\p{L}`,
+        "\\",
+        "[日]",
+    }
+    for _, p := range bads {
+        match Compile(p) {
+            Ok(_) => { assert(false, "Compile should reject bad/unsupported pattern") }
+            Err(_) => {}
+        }
+    }
+}
+
+
+func test_go_regexp_top_level_helpers() {
+    match MatchStr("[0-9]+", "abc123def") {
+        Ok(ok) => { assert(ok, "MatchStr hit") }
+        Err(_) => { assert(false, "MatchStr err") }
+    }
+    match Compile("[0-9]+") {
+        Ok(re) => {
+            assert(re.FindStr("abc123def") == "123", "FindStr hit")
+            s, e := re.FindIndex("abc123def")
+            assert(s == 3 && e == 6, "FindIndex hit")
+        }
+        Err(_) => { assert(false, "Compile err") }
+    }
+}

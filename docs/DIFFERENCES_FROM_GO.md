@@ -1,7 +1,7 @@
 # Differences from Go
 
 Aion looks like Go on purpose. Where it is spelled the same it should mean the same, or else be refused.
-This page lists the exceptions. `TestDifferencesFromGo` runs every example below on Go and on Aion.
+This page lists the exceptions. `TestDifferencesFromGo` runs every code example below on Go and on Aion.
 
 ## Same spelling, other result, no message
 
@@ -147,6 +147,31 @@ The same holds for an index: in `xs[i] += f()`, Aion reads `i` before the call, 
 | `a\|ab` finds in `"abc"` | `"a"`: the first choice that fits | `"ab"`: the longest |
 | `^.$` on `"é"` | matches: `.` is one character | no match: `.` is one byte, and `é` has two |
 | `ReplaceAll("ab", "$2$1")` with `(a)(b)` | `"ba"`: `$1` is the text of the first group | `"$2$1"`: `$` means nothing, groups only group |
+
+### Standard library differences
+
+| Package and call | Go | Aion |
+| :--- | :--- | :--- |
+| `strings.Repeat("ab", -1)`, `bytes.Repeat(b, -1)` | panics (and huge counts panic immediately on overflow) | clamps negative count to `0` and returns `""` / empty `[]u8` (huge counts loop without pre-check) |
+| `url.Parse("http://[::1]:8080/a")` `Host` / `Port` | `u.Host == "[::1]:8080"` (includes port and IPv6 brackets) | `u.Host == "::1"` and `u.Port == "8080"` (split, no brackets; use `u.HostPort()`) |
+| `url.Parse("http://a%40b@h/")` `User` | `u.User.Username() == "a@b"` (percent-decoded) | `u.User == "a%40b"` (kept percent-encoded) |
+| `url.Parse("mailto:x@y")` | `u.Opaque == "x@y"`, `u.Path == ""` | `u.Path == "x@y"` (no `Opaque` field) |
+| `url.Parse("http://host:99999/")` | accepts any all-digit port (`u.Port() == "99999"`) | rejects ports above `65535` |
+| `url.Parse("http://[fe80::1%25eth0]:80/")` | `u.Hostname() == "fe80::1%eth0"` (`u.Host == "[fe80::1%eth0]:80"`) | `u.Host == "fe80::1%25eth0"` (keeps `%25`) |
+| `url.Parse("///evil.com/")` formatted back | `u.String() == "///evil.com/"` | `u.ToStr() == "/%2F/evil.com/"` (escapes second `/` so a path cannot become a host) |
+| `url.Parse("file:///home/adg/rabbits")` and `url.Parse("http://www.google.com/?")` formatted back | preserves empty host (`file:///...`) and bare `?` (`.../?`) | omits empty host (`file:/home/adg/rabbits`) and bare `?` (`http://www.google.com/`) |
+| `url.ParseQuery("a=1&a=2")` and `"a=1&b=2;c=3"` | keeps all values (`Get("a") == "1"`); on error returns partial good pairs (`a=1`) plus error | returns `Map[str, str]` with last value (`"2"`); on bad pair returns only `Err` without partial pairs |
+| `strconv.Atoi` / `ParseInt` / `ParseFloat` overflow | returns clamped `MaxInt64`/`MinInt64`/`+Inf` with `ErrRange` | returns `(0, false)` / `(0.0, false)` |
+| `encoding/json` nesting limit and invalid UTF-8 | max depth `10000`; invalid UTF-8 replaced by U+FFFD | max depth `128`; invalid UTF-8 bytes preserved in strings |
+| `io.ReadAll`, `io.Copy`, `io.CopyN`, `io.WriteString` on error (e.g. `CopyN(dst, src, 10)` on 3-byte `src`) | returns partial bytes/count together with the error (`(3, io.EOF)`) | returns `Err(...)` without partial bytes or partial byte count |
+| `io.ReadAll` / `io.Copy` / `io.CopyN` on repeated `(0, OK)` reads | retries indefinitely with no count limit | returns `Err(ERR_INVALID)` after 100 consecutive empty reads without data or error |
+| `bufio.Reader.ReadString` / `ReadBytes` at EOF or non-EOF error | returns `(partial, err)` together (both at EOF and on non-EOF error) | at EOF returns `Ok(partial)` then `Err(EOF)`; on non-EOF error restores partial bytes to buffer and returns only `Err(err)` |
+| `bufio.Reader.Read` on a single `(0, OK)` read or large read (`max_bytes >= buf_size`) | returns `(0, nil)` on a single empty read; large `Read(10000)` bypasses buffer and returns 10000 bytes | retries empty reads inside `fill()` (up to 100); large `Read(10000)` fills buffer and returns `buf_size` (4096) bytes per call |
+| `bufio.Scanner` / `bufio.Reader.ReadString` on an oversized inner `Read` (`len(Data) > len(p)`) | `Scanner` stops with `bufio.ErrBadReadCount`; `Reader.ReadString` panics on slice bounds | both accept oversized chunks from inner `Reader.Read` |
+| `bufio.NewReader(br)` / `bufio.NewWriter(bw)` on an already-buffered value | returns `br`/`bw` unchanged if its buffer is large enough | always allocates a new wrapper buffer (no interface type assertion in Aion) |
+| `bufio.Reader.Peek` edge cases | on EOF or non-EOF error: `(partial, err)`; `Peek(-1)`: `ErrNegativeCount`; `n > buf`: `ErrBufferFull` | on EOF or non-EOF error: `Err(err)` without partial bytes; `Peek(-1)`: `Ok([])`; `n > buf`: grows buffer |
+| `bufio.NewReaderSize` / `NewWriterSize` small buffer, exact fill & large `Write` | reader size `< 16` becomes `16`; writer keeps `8`; 16-byte write into 16-byte writer stays buffered (error deferred to `Flush`); 10000-byte write into empty 4096 writer writes directly (`Buffered() == 0`, returns `(0, err)` on failure) | both normalize size `< 16` to `4096`; writer flushes at exact fill (reporting error immediately, `Buffered() == 0`) and chunks a 10000-byte write into 4096-byte flushes (leaving `Buffered() == 1808`, or returning `N == 4096` + error with `Buffered() == 4096` on failure) |
+| `bufio.Scanner` very long lines (> 64 KB) | stops with `bufio.ErrTooLong` at 64 KB by default | no 64 KB token cap |
 
 ## Same spelling, but the program stops
 

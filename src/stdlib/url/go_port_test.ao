@@ -1,0 +1,214 @@
+package url
+
+// Adapted from Go 1.26.5 src/net/url/url_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+
+type escape_case struct {
+    inp str
+    out str
+}
+
+func test_go_query_and_path_escape() {
+    q_cases := []escape_case{
+        escape_case{inp: "", out: ""},
+        escape_case{inp: "abc", out: "abc"},
+        escape_case{inp: "one two", out: "one+two"},
+        escape_case{inp: "10%", out: "10%25"},
+        escape_case{inp: " ?&=#+%!<>#\"{}|\\^[]`☺\t:/@$'()*,;", out: "+%3F%26%3D%23%2B%25%21%3C%3E%23%22%7B%7D%7C%5C%5E%5B%5D%60%E2%98%BA%09%3A%2F%40%24%27%28%29%2A%2C%3B"},
+    }
+    for _, tc := range q_cases {
+        assert(QueryEscape(tc.inp) == tc.out, "QueryEscape mismatch")
+        match QueryUnescape(tc.out) {
+            Ok(back) => {
+                assert(back == tc.inp, "QueryUnescape round-trip")
+            }
+            Err(_) => {
+                assert(false, "QueryUnescape unexpected err")
+            }
+        }
+    }
+
+    // Go pathEscapeTests (RFC 3986 path segment escaping)
+    p_cases := []escape_case{
+        escape_case{inp: "", out: ""},
+        escape_case{inp: "abc", out: "abc"},
+        escape_case{inp: "abc+def", out: "abc+def"},
+        escape_case{inp: "a/b", out: "a%2Fb"},
+        escape_case{inp: "one two", out: "one%20two"},
+        escape_case{inp: "10%", out: "10%25"},
+        escape_case{inp: " ?&=#+%!<>#\"{}|\\^[]`☺\t:/@$'()*,;", out: "%20%3F&=%23+%25%21%3C%3E%23%22%7B%7D%7C%5C%5E%5B%5D%60%E2%98%BA%09:%2F@$%27%28%29%2A%2C%3B"},
+    }
+    for _, tc := range p_cases {
+        assert(PathEscape(tc.inp) == tc.out, "PathEscape mismatch")
+        match PathUnescape(tc.out) {
+            Ok(back) => {
+                assert(back == tc.inp, "PathUnescape round-trip")
+            }
+            Err(_) => {
+                assert(false, "PathUnescape unexpected err")
+            }
+        }
+    }
+
+    // Invalid percent escapes must fail
+    bad_esc := []str{"%", "%a", "%1", "123%45%6", "%zzzzz", "foo%2g"}
+    for _, s := range bad_esc {
+        match QueryUnescape(s) {
+            Ok(_) => {
+                assert(false, "QueryUnescape should reject bad escape")
+            }
+            Err(_) => {}
+        }
+        match PathUnescape(s) {
+            Ok(_) => {
+                assert(false, "PathUnescape should reject bad escape")
+            }
+            Err(_) => {}
+        }
+    }
+
+    // PathUnescape keeps '+' literal (unlike QueryUnescape)
+    match PathUnescape("a+b%20c") {
+        Ok(v) => {
+            assert(v == "a+b c", "PathUnescape literal +")
+        }
+        Err(_) => {
+            assert(false, "PathUnescape err")
+        }
+    }
+}
+
+func test_go_parse_and_roundtrip() {
+    match Parse("http://www.google.com") {
+        Ok(u) => {
+            assert(u.Scheme == "http" && u.Host == "www.google.com" && u.Path == "", "parse simple")
+            assert(u.ToStr() == "http://www.google.com", "tostr simple")
+        }
+        Err(_) => { assert(false, "parse simple err") }
+    }
+    match Parse("http://www.google.com/file%20one%26two") {
+        Ok(u) => {
+            assert(u.Path == "/file one&two" && u.RawPath == "/file%20one%26two", "parse rawpath")
+            assert(u.ToStr() == "http://www.google.com/file%20one%26two", "tostr rawpath")
+        }
+        Err(_) => { assert(false, "parse rawpath err") }
+    }
+    match Parse("http://www.google.com/#file%20one%26two") {
+        Ok(u) => {
+            assert(u.Fragment == "file one&two" && u.RawFragment == "file%20one%26two", "parse fragment")
+            assert(u.ToStr() == "http://www.google.com/#file%20one%26two", "tostr fragment")
+        }
+        Err(_) => { assert(false, "parse fragment err") }
+    }
+    match Parse("http://www.google.com/?foo=bar?") {
+        Ok(u) => {
+            assert(u.RawQuery == "foo=bar?" && u.Path == "/", "parse trailing ?")
+            assert(u.ToStr() == "http://www.google.com/?foo=bar?", "tostr trailing ?")
+        }
+        Err(_) => { assert(false, "parse trailing ? err") }
+    }
+    match Parse("/foo?query=http://bad") {
+        Ok(u) => {
+            assert(u.Scheme == "" && u.Path == "/foo" && u.RawQuery == "query=http://bad", "parse colon in query")
+        }
+        Err(_) => { assert(false, "parse colon in query err") }
+    }
+    match Parse("//user@foo/path?a=b") {
+        Ok(u) => {
+            assert(u.Scheme == "" && u.User == "user" && u.Host == "foo" && u.Path == "/path" && u.RawQuery == "a=b", "parse scheme-rel")
+            assert(u.ToStr() == "//user@foo/path?a=b", "tostr scheme-rel")
+        }
+        Err(_) => { assert(false, "parse scheme-rel err") }
+    }
+    match Parse("///threeslashes") {
+        Ok(u) => {
+            assert(u.Host == "" && u.Path == "///threeslashes", "parse three slashes")
+        }
+        Err(_) => { assert(false, "parse three slashes err") }
+    }
+    match Parse("http://j@ne:password@google.com") {
+        Ok(u) => {
+            assert(u.User == "j@ne:password" && u.Host == "google.com", "parse last @")
+        }
+        Err(_) => { assert(false, "parse last @ err") }
+    }
+    // Invalid URLs rejected by both Go and Aion
+    bad_urls := []str{
+        "http://host:badport/",
+        "http://[::1",
+        "http://example.com/\x7f",
+        "http://example.com/\n",
+        "1foo:bar",
+        "a b:c",
+        ":foo",
+        "http://%31%32%33/",
+    }
+    for _, bad := range bad_urls {
+        match Parse(bad) {
+            Ok(_) => {
+                assert(false, "Parse should reject invalid URL")
+            }
+            Err(_) => {}
+        }
+    }
+
+    // Aion differs from Go: port > 65535 is rejected, and IPv6 zone keeps %25 (docs/DIFFERENCES_FROM_GO.md)
+    match Parse("http://host:99999/") {
+        Ok(_) => { assert(false, "Aion rejects port > 65535") }
+        Err(_) => {}
+    }
+    match Parse("http://[fe80::1%25eth0]:8080/a") {
+        Ok(u) => {
+            assert(u.Host == "fe80::1%25eth0" && u.Port == "8080" && u.Path == "/a", "parse ipv6 zone")
+        }
+        Err(_) => { assert(false, "parse ipv6 zone err") }
+    }
+}
+
+func test_go_parse_and_encode_query() {
+    match ParseQuery("a=1&b=hello+world&c=&d") {
+        Ok(m) => {
+            assert(len(m) == 4 && map_get(m, "a") == "1" && map_get(m, "b") == "hello world" && map_get(m, "c") == "" && map_get(m, "d") == "", "ParseQuery basic")
+            assert(EncodeQuery(m) == "a=1&b=hello+world&c=&d=", "EncodeQuery sorted")
+        }
+        Err(_) => { assert(false, "ParseQuery err") }
+    }
+    match ParseQuery("a=%zz") {
+        Ok(_) => { assert(false, "ParseQuery should reject bad percent") }
+        Err(_) => {}
+    }
+    // Go rejects raw ';' separator in ParseQuery
+    match ParseQuery("a=1;b=2") {
+        Ok(_) => { assert(false, "ParseQuery should reject semicolon") }
+        Err(_) => {}
+    }
+    // Aion differs from Go: Map[str, str] keeps last value for repeated key (docs/DIFFERENCES_FROM_GO.md)
+    match ParseQuery("a=1&a=2") {
+        Ok(m) => { assert(map_get(m, "a") == "2", "ParseQuery repeated key last wins") }
+        Err(_) => { assert(false, "ParseQuery repeated key err") }
+    }
+}
+
+
+func test_go_url_aion_documented_differences() {
+    // Aion differs from Go: empty host in file:///, bare trailing ?, raw User, opaque->Path, /// ToStr (docs/DIFFERENCES_FROM_GO.md)
+    match Parse("file:///home/adg/rabbits") {
+        Ok(u) => { assert(u.Scheme == "file" && u.Host == "" && u.Path == "/home/adg/rabbits" && u.ToStr() == "file:/home/adg/rabbits", "file:/// ToStr") }
+        Err(_) => { assert(false, "file:/// parse err") }
+    }
+    match Parse("http://www.google.com/?") {
+        Ok(u) => { assert(u.RawQuery == "" && u.ToStr() == "http://www.google.com/", "bare ? ToStr") }
+        Err(_) => { assert(false, "bare ? parse err") }
+    }
+    match Parse("http://a%40b@h/") {
+        Ok(u) => { assert(u.User == "a%40b", "User stays percent-encoded") }
+        Err(_) => { assert(false, "User parse err") }
+    }
+    match Parse("mailto:x@y") {
+        Ok(u) => { assert(u.Scheme == "mailto" && u.Path == "x@y", "opaque in Path") }
+        Err(_) => { assert(false, "mailto parse err") }
+    }
+    match Parse("///evil.com/") {
+        Ok(u) => { assert(u.ToStr() == "/%2F/evil.com/", "/// ToStr escapes second slash") }
+        Err(_) => { assert(false, "/// parse err") }
+    }
+}

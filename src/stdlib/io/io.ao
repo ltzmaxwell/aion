@@ -111,6 +111,11 @@ func (l mut LimitReader) Read(max_bytes i64) ReadResult {
     inner := l.inner
     res := inner.Read(take)
     var got i64 = len(res.Data)
+    var data []u8 = res.Data
+    if got > take {
+        data = data[0:take]
+        got = take
+    }
     if got > 0 {
         if got <= l.remaining {
             l.remaining = remaining_after(l.remaining, got)
@@ -118,7 +123,7 @@ func (l mut LimitReader) Read(max_bytes i64) ReadResult {
             l.remaining = 0
         }
     }
-    return res
+    return ReadResult{Data: data, Err: res.Err}
 }
 
 // DiscardWriter succeeds on all writes without retaining bytes.
@@ -183,22 +188,35 @@ func (t mut TeeReader) Read(max_bytes i64) ReadResult {
         dst := t.w
         wr := dst.Write(res.Data)
         if errors.IsErr(wr.Err) {
-            return ReadResult{Data: res.Data, Err: wr.Err}
+            var n i64 = wr.N
+            if n < 0 {
+                n = 0
+            }
+            if n > len(res.Data) {
+                n = len(res.Data)
+            }
+            return ReadResult{Data: res.Data[0:n], Err: wr.Err}
         }
     }
     return res
 }
 
+const max_empty_reads = 100
+
 // ReadAll reads from r until EOF and returns the accumulated bytes.
 func ReadAll(r Reader) Result[[]u8, errors.Error] {
     var out []u8 = make([]u8, 0)
+    var empty_reads i64 = 0
     for true {
         res := r.Read(DEFAULT_CHUNK_SIZE)
-        if len(res.Data) <= 9223372036854775807 {
-            var i i64 = 0
-            for i < len(res.Data) {
-                push(mut out, res.Data[i])
-                i++
+        if len(res.Data) > 0 {
+            empty_reads = 0
+            if len(res.Data) <= 9223372036854775807 {
+                var i i64 = 0
+                for i < len(res.Data) {
+                    push(mut out, res.Data[i])
+                    i++
+                }
             }
         }
         if errors.IsEOF(res.Err) {
@@ -208,51 +226,80 @@ func ReadAll(r Reader) Result[[]u8, errors.Error] {
             return Result[[]u8, errors.Error].Err(res.Err)
         }
         if len(res.Data) == 0 {
-            return Result[[]u8, errors.Error].Ok(out)
+            if empty_reads >= max_empty_reads - 1 {
+                return Result[[]u8, errors.Error].Err(errors.Invalid("multiple Read calls return no data or error"))
+            }
+            empty_reads++
         }
     }
     return Result[[]u8, errors.Error].Ok(out)
 }
 
-// Copy copies from src to dst until EOF and returns total bytes written.
-func Copy(dst Writer, src Reader) Result[i64, errors.Error] {
+func copy_counted(dst Writer, src Reader) (i64, errors.Error) {
     var written i64 = 0
+    var empty_reads i64 = 0
     for true {
         res := src.Read(DEFAULT_CHUNK_SIZE)
         if len(res.Data) > 0 {
+            empty_reads = 0
             wr := dst.Write(res.Data)
-            if wr.N > 0 && written <= 9223372036854775807 - wr.N {
-                written = written + wr.N
-            } else if wr.N > 0 {
-                written = 9223372036854775807
+            var valid_n bool = wr.N >= 0 && wr.N <= len(res.Data)
+            if valid_n && wr.N > 0 {
+                if written <= 9223372036854775807 - wr.N {
+                    written = written + wr.N
+                } else {
+                    written = 9223372036854775807
+                }
             }
             if errors.IsErr(wr.Err) {
-                return Result[i64, errors.Error].Err(wr.Err)
+                return written, wr.Err
+            }
+            if !valid_n {
+                return written, errors.Invalid("invalid write result")
             }
             if wr.N != len(res.Data) {
-                return Result[i64, errors.Error].Err(errors.ShortWrite())
+                return written, errors.ShortWrite()
             }
         }
         if errors.IsEOF(res.Err) {
-            return Result[i64, errors.Error].Ok(written)
+            return written, errors.OK()
         }
         if errors.IsErr(res.Err) {
-            return Result[i64, errors.Error].Err(res.Err)
+            return written, res.Err
         }
         if len(res.Data) == 0 {
-            return Result[i64, errors.Error].Ok(written)
+            if empty_reads >= max_empty_reads - 1 {
+                return written, errors.Invalid("multiple Read calls return no data or error")
+            }
+            empty_reads++
         }
+    }
+    return written, errors.OK()
+}
+
+// Copy copies from src to dst until EOF and returns total bytes written.
+func Copy(dst Writer, src Reader) Result[i64, errors.Error] {
+    written, err := copy_counted(dst, src)
+    if errors.IsErr(err) {
+        return Result[i64, errors.Error].Err(err)
     }
     return Result[i64, errors.Error].Ok(written)
 }
 
-// CopyN copies at most n bytes from src to dst.
+// CopyN copies n bytes from src to dst; returns EOF if src has fewer than n bytes.
 func CopyN(dst Writer, src Reader, n i64) Result[i64, errors.Error] {
     if n <= 0 {
         return Result[i64, errors.Error].Ok(0)
     }
     lim := NewLimitReader(src, n)
-    return Copy(dst, lim)
+    written, err := copy_counted(dst, lim)
+    if written == n {
+        return Result[i64, errors.Error].Ok(written)
+    }
+    if errors.IsErr(err) {
+        return Result[i64, errors.Error].Err(err)
+    }
+    return Result[i64, errors.Error].Err(errors.EOF())
 }
 
 // WriteString writes the bytes of s to w.
