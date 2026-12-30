@@ -463,7 +463,160 @@ func handle_audit(db_mu Mutex[sqlite.DB]) http.Response {
     return http.JSONResponse(status, body)
 }
 
-func run_server(os OS, d Dir, @secret api_token []u8) i64 {
+func handle_checkpoint(db_mu Mutex[sqlite.DB]) http.Response {
+    var status i64 = 500
+    var body str = "{\"error\":\"checkpoint_failed\"}"
+    with mut conn := db_mu {
+        match conn.Checkpoint(sqlite.CHECKPOINT_TRUNCATE) {
+            Ok(ci) => {
+                status = 200
+                body = "{\"ok\":true,\"log_frames\":" + strconv.Itoa(ci.LogFrames) + ",\"checkpointed_frames\":" + strconv.Itoa(ci.CheckpointedFrames) + "}"
+            }
+            Err(_) => {
+                status = 500
+                body = "{\"error\":\"checkpoint_failed\"}"
+            }
+        }
+    }
+    return http.JSONResponse(status, body)
+}
+
+func handle_transfer_batch(req http.Request, db_mu Mutex[sqlite.DB]) http.Response {
+    var obj json.JsonVal = json.NullVal()
+    match json.Parse(req.Body) {
+        Ok(v) => {
+            obj = v
+        }
+        Err(_) => {
+            return json_err(400, "invalid_json")
+        }
+    }
+    if !obj.IsObject() {
+        return json_err(400, "expected_object")
+    }
+    bid_v, has_bid := obj.Get("batch_id")
+    from_v, has_from := obj.Get("from")
+    to_v, has_to := obj.Get("to")
+    amt_v, has_amt := obj.Get("amount")
+    fee_v, has_fee := obj.Get("fee_bps")
+    cnt_v, has_cnt := obj.Get("count")
+    if !has_bid || !has_from || !has_to || !has_amt || !has_fee || !has_cnt {
+        return json_err(400, "missing_fields")
+    }
+    batch_id, ok_bid := bid_v.AsStr()
+    from_name, ok_from := from_v.AsStr()
+    to_name, ok_to := to_v.AsStr()
+    amount, ok_amt := amt_v.AsI64()
+    fee_bps, ok_fee := fee_v.AsI64()
+    count, ok_cnt := cnt_v.AsI64()
+    if !ok_bid || !ok_from || !ok_to || !ok_amt || !ok_fee || !ok_cnt {
+        return json_err(400, "invalid_field_types")
+    }
+    if !core.ValidateIdentifier(batch_id) || !core.ValidateIdentifier(from_name) || !core.ValidateIdentifier(to_name) || from_name == to_name || from_name == "treasury" || to_name == "treasury" || count <= 0 || count > 1000 {
+        return json_err(400, "invalid_batch_params")
+    }
+
+    var status i64 = 500
+    var body str = "{\"error\":\"db_error\"}"
+    with mut conn := db_mu {
+        match conn.Begin() {
+            Ok(_) => {}
+            Err(_) => {
+                status = 500
+                body = "{\"error\":\"begin_failed\"}"
+            }
+        }
+        if body != "{\"error\":\"begin_failed\"}" {
+            src_bal, src_ok, q1 := query_account_balance(conn, from_name)
+            dst_bal, dst_ok, q2 := query_account_balance(conn, to_name)
+            tr_bal, tr_ok, q3 := query_account_balance(conn, "treasury")
+            if !q1 || !q2 || !q3 {
+                _ = conn.Rollback()
+                status = 500
+                body = "{\"error\":\"db_query_failed\"}"
+            } else if !src_ok || !dst_ok || !tr_ok {
+                _ = conn.Rollback()
+                status = 404
+                body = "{\"error\":\"account_not_found\"}"
+            } else {
+                var cur_src i64 = src_bal
+                var cur_dst i64 = dst_bal
+                var cur_tr i64 = tr_bal
+                var write_ok bool = true
+                var i i64 = 0
+                for i < count && write_ok {
+                    if !core.ValidateInitialBalance(cur_src) || !core.ValidateInitialBalance(cur_dst) || !core.ValidateInitialBalance(cur_tr) {
+                        write_ok = false
+                        break
+                    }
+                    outcome := core.ApplyTransfer(cur_src, cur_dst, cur_tr, amount, fee_bps)
+                    if !outcome.Ok {
+                        write_ok = false
+                        break
+                    }
+                    cur_src = outcome.NewSrc
+                    cur_dst = outcome.NewDst
+                    cur_tr = outcome.NewTreasury
+                    ikey := batch_id + "-" + strconv.Itoa(i)
+                    match conn.Exec(
+                        "INSERT INTO transfers (idempotency_key, src, dst, amount, fee) VALUES (?, ?, ?, ?, ?)",
+                        []sqlite.Val{sqlite.Val.Text(ikey), sqlite.Val.Text(from_name), sqlite.Val.Text(to_name), sqlite.Val.Int(amount), sqlite.Val.Int(outcome.Fee)},
+                    ) {
+                        Ok(_) => {}
+                        Err(_) => {
+                            write_ok = false
+                        }
+                    }
+                    i++
+                }
+                if write_ok {
+                    match conn.Exec("UPDATE accounts SET balance = ? WHERE name = ?", []sqlite.Val{sqlite.Val.Int(cur_src), sqlite.Val.Text(from_name)}) {
+                        Ok(_) => {}
+                        Err(_) => {
+                            write_ok = false
+                        }
+                    }
+                }
+                if write_ok {
+                    match conn.Exec("UPDATE accounts SET balance = ? WHERE name = ?", []sqlite.Val{sqlite.Val.Int(cur_dst), sqlite.Val.Text(to_name)}) {
+                        Ok(_) => {}
+                        Err(_) => {
+                            write_ok = false
+                        }
+                    }
+                }
+                if write_ok {
+                    match conn.Exec("UPDATE accounts SET balance = ? WHERE name = ?", []sqlite.Val{sqlite.Val.Int(cur_tr), sqlite.Val.Text("treasury")}) {
+                        Ok(_) => {}
+                        Err(_) => {
+                            write_ok = false
+                        }
+                    }
+                }
+                if write_ok {
+                    match conn.Commit() {
+                        Ok(_) => {
+                            status = 200
+                            body = "{\"ok\":true,\"count\":" + strconv.Itoa(count) + "}"
+                        }
+                        Err(_) => {
+                            _ = conn.Rollback()
+                            status = 500
+                            body = "{\"error\":\"commit_failed\"}"
+                        }
+                    }
+                } else {
+                    _ = conn.Rollback()
+                    status = 500
+                    body = "{\"error\":\"batch_write_failed\"}"
+                }
+            }
+        }
+    }
+    return http.JSONResponse(status, body)
+}
+
+func run_server(os OS, d Dir, @secret api_token []u8, sqlite_mode str) i64 {
     io := os.io()
     n := os.net()
     sp := os.spawn()
@@ -477,14 +630,45 @@ func run_server(os OS, d Dir, @secret api_token []u8) i64 {
     key_pem := d.read_str("key.pem")
 
     var db sqlite.DB = sqlite.DB{}
-    match sqlite.OpenInDir(d, "ledger.db") {
-        Ok(opened) => {
-            db = opened
+    if sqlite_mode == "delete-full" {
+        match sqlite.OpenInDir(d, "ledger.db") {
+            Ok(opened) => {
+                db = opened
+            }
+            Err(e) => {
+                _ = io.println("failed to open ledger.db: " + e.Msg)
+                return 1
+            }
         }
-        Err(e) => {
-            _ = io.println("failed to open ledger.db: " + e.Msg)
-            return 1
+    } else if sqlite_mode == "wal-full" {
+        match sqlite.OpenInDirWithOptions(d, "ledger.db", sqlite.OpenOptions{JournalMode: sqlite.JOURNAL_WAL, SyncMode: sqlite.SYNC_FULL}) {
+            Ok(opened) => {
+                db = opened
+            }
+            Err(e) => {
+                _ = io.println("failed to open ledger.db (wal-full): " + e.Msg)
+                return 1
+            }
         }
+    } else if sqlite_mode == "wal-normal" {
+        match sqlite.OpenInDirWithOptions(d, "ledger.db", sqlite.OpenOptions{JournalMode: sqlite.JOURNAL_WAL, SyncMode: sqlite.SYNC_NORMAL}) {
+            Ok(opened) => {
+                db = opened
+            }
+            Err(e) => {
+                _ = io.println("failed to open ledger.db (wal-normal): " + e.Msg)
+                return 1
+            }
+        }
+    } else {
+        _ = io.println("unknown --sqlite-mode: " + sqlite_mode)
+        return 2
+    }
+    match db.PragmaSummary() {
+        Ok(ps) => {
+            _ = io.println("SQLITE_PRAGMAS " + ps)
+        }
+        Err(_) => {}
     }
     if !init_schema(db) {
         db.Close()
@@ -541,6 +725,18 @@ func run_server(os OS, d Dir, @secret api_token []u8) i64 {
             return json_err(401, "unauthorized")
         }
         return handle_audit(db_mu)
+    })
+    http.RouterHandle(mut r, "POST", "/checkpoint", func(req http.Request) http.Response {
+        if !declassify(check_auth(req, api_token)) {
+            return json_err(401, "unauthorized")
+        }
+        return handle_checkpoint(db_mu)
+    })
+    http.RouterHandle(mut r, "POST", "/transfers/batch", func(req http.Request) http.Response {
+        if !declassify(check_auth(req, api_token)) {
+            return json_err(401, "unauthorized")
+        }
+        return handle_transfer_batch(req, db_mu)
     })
 
     stop_ch := make(Chan[i64], 1)
@@ -611,5 +807,26 @@ func main(os OS) i64 {
         _ = io.println("missing LEDGER_API_TOKEN env var or api_token.txt")
         return 1
     }
-    return run_server(os, d, str_to_bytes(tok_str))
+    var sqlite_mode str = "delete-full"
+    if os.has_env("LEDGER_SQLITE_MODE") {
+        env_mode := strings.TrimSpace(os.env("LEDGER_SQLITE_MODE"))
+        if len(env_mode) > 0 {
+            sqlite_mode = env_mode
+        }
+    }
+    argc := io.args_len()
+    var ai i64 = 1
+    for ai < argc {
+        arg := io.args_get(ai)
+        if arg == "--sqlite-mode" && ai + 1 < argc {
+            sqlite_mode = io.args_get(ai + 1)
+            ai = ai + 2
+        } else if strings.HasPrefix(arg, "--sqlite-mode=") {
+            sqlite_mode = str_slice(arg, 14, len(arg))
+            ai++
+        } else {
+            ai++
+        }
+    }
+    return run_server(os, d, str_to_bytes(tok_str), sqlite_mode)
 }

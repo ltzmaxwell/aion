@@ -112,11 +112,14 @@ python3 scripts/bench_compare.py --smoke           # Fast CI parity check (~15s)
 *Honest note on wall time (`55.28 ms` vs `14.79–37.83 ms`): Aion's `@derive(Json)` prioritizes zero-boilerplate RFC 8259 safety (duplicate/unknown/missing key rejection, overflow-checked integers, runtime `invariant` validation before struct construction) and allocates owned Perceus-managed `str` fields & `[]u8` encode buffers per round-trip, whereas the hand-written Go/Rust/C11 baselines borrow slices directly from the input buffer. Reducing per-field owned-string copies in `@derive(Json)` decoding is a straightforward future optimization.*
 
 ### 2.8 `08_live_https_sqlite` — Live HTTPS (TLS 1.3) + On-Disk SQLite3 Server (`Aion` vs `Go`)
-*Live network + storage benchmark in [`benchmarks/08_live_https_sqlite/`](benchmarks/08_live_https_sqlite/README.md): median (and min–max spread) of **5 alternating runs** (`10,000` reads + `200` ACID writes per run, `4` concurrent TLS 1.3 keep-alive workers, parallel connection warmup, kernel `os.wait4` Peak RSS, isolated build caches, `apfs`). Both servers dynamically link `/usr/lib/libsqlite3.dylib` (`3.51.0`) with a single `Mutex`-serialized connection; Aion dynamically links Homebrew `openssl@3` (`OpenSSL 3.6.3`) while Go bundles `crypto/tls`. Exact conservation (`total_supply == 11000000`), `PRAGMA integrity_check == ok`, and 0 errors verified on every run.*
+*Live network + storage benchmark in [`benchmarks/08_live_https_sqlite/`](benchmarks/08_live_https_sqlite/README.md) comparing Aion (`std/https` OpenSSL + `std/sqlite`) against a parity Go server (`net/http` `crypto/tls` + cgo `libsqlite3`, `fullfsync=ON` and `psow=0` via `SQLITE_OPEN_URI`). Both servers print their live SQLite PRAGMAs on startup and the harness verifies exact parity on every run. Exact conservation (`total_supply == 11000000`), `PRAGMA integrity_check == ok`, and 0 errors verified on every run.*
+
+#### Default Rollback Journal (`delete-full`: `journal_mode=delete`, `synchronous=FULL`)
+*Median (min–max) of 5 alternating runs (`10,000` reads + `200` ACID writes, `4` TLS 1.3 keep-alive workers, `apfs`; baseline run taken before `--sqlite-mode` unified Go from `synchronous=EXTRA` to `synchronous=FULL` — see `benchmarks/08_live_https_sqlite/README.md`):*
 
 | Metric | Aion (`std/https` + `std/sqlite` `OpenInDir`) | Go (`net/http` + cgo `libsqlite3`) | Notes |
 | :--- | ---: | ---: | :--- |
-| Read-heavy QPS (median, min–max) | **6,167.2** (4,598–6,718) req/s | 6,087.7 (4,726–7,544) req/s | ~Tied (1.01×; overlapping spread after setting `MaxKeepaliveReq=100000`) |
+| Read-heavy QPS (median, min–max) | **6,167.2** (4,598–6,718) req/s | 6,087.7 (4,726–7,544) req/s | ~Tied (1.01×; overlapping spread) |
 | Read latency p50 / p95 / p99 | 0.33 / **2.19** / 5.17 ms | **0.25** / 2.74 / **5.05** ms | Go 1.3× lower p50; similar p95/p99 |
 | Write-heavy QPS (median, min–max) | 61.4 (60.9–61.9) req/s | **323.3** (280.4–388.8) req/s | **Go is 5.27× faster** (Aion calls macOS `F_FULLFSYNC` on every file & dir sync) |
 | Write latency p50 / p95 / p99 | 64.04 / 71.01 / 72.70 ms | **11.78 / 19.05 / 23.73** ms | **Go is 5.4× lower p50** |
@@ -124,7 +127,20 @@ python3 scripts/bench_compare.py --smoke           # Fast CI parity check (~15s)
 | Binary size (excl. shared libs) | **482.9 KB** | 8,905.4 KB | **Aion binary is 18.4× smaller** (dynamically links OpenSSL + `libsqlite3`) |
 | Build: cold / warm / 1-line edit | **10.86** / 4.90 / 5.12 s (`--dev`) | 12.89 / **0.28** / **2.49** s (`go build`) | **Go is 17.8× faster unchanged & 2.06× faster on 1-line edit** (Aion release cold: 13.92 s) |
 
-*Reproduce:* `python3 benchmarks/08_live_https_sqlite/run_bench.py --runs 5 --reads 10000 --writes 200 --concurrency 4` (or `--smoke`).
+#### Exclusive WAL Modes (`wal-normal` & `wal-full`, `OpenInDirWithOptions`, zero `-shm`)
+*Median (min–max) of 3 alternating runs on Apple Silicon (`apfs`), verified identical PRAGMAs (`journal_mode=wal locking_mode=exclusive wal_autocheckpoint=1000`, plus `fullfsync=1` & `psow=0` verified via `sqlite3_file_control` on Go) on every run, crossing multiple auto-checkpoints + timed final `TRUNCATE` checkpoint + separate batched transaction (`50` transfers/tx). Durability note: `wal-normal` (`synchronous=NORMAL`) is atomic and survives process crashes (`SIGKILL`), but unlike `delete-full` and `wal-full` (`synchronous=FULL`) it can lose the most recent commits on sudden OS crash or power loss.*
+
+| Mode & Metric | Aion (`std/https` + `std/sqlite`) | Go (`net/http` + cgo `libsqlite3`) | Notes |
+| :--- | ---: | ---: | :--- |
+| **`wal-normal`** (`synchronous=1`, 5,000 writes) Write QPS | **4,766.5** (4,223–4,947) req/s | **6,464.9** (5,195–6,750) req/s | **Aion 77.6× faster than `delete-full`** (trading per-commit power-loss durability for process-crash-safe WAL); Go 1.36× faster overall due to checkpoint flush latency |
+| **`wal-normal`** Write p50 / p95 / p99 | **0.49 / 0.97** / 12.98 ms | 0.52 / 0.98 / **2.83** ms | ~Tied on p50/p95; Aion p99 reflects `F_FULLFSYNC` every 1,000-frame auto-checkpoint |
+| **`wal-normal`** Final `TRUNCATE` checkpoint | 8.06 ms | **1.94 ms** | Aion runs explicit `F_FULLFSYNC`; Apple system `libsqlite3` `unix` VFS likely uses lighter flush barriers (not syscall-traced) |
+| **`wal-normal`** Batched writes (`100×50` = 5,000 transfers) | 131,593.5 transfers/s (p50 1.35 ms) | 128,979.7 transfers/s (p50 1.53 ms) | **~Tied** (1.02× over ~38 ms of work) at **2.13× lower Peak RSS** (`10.72` vs `22.84 MiB`) |
+| **`wal-full`** (`synchronous=2`, 1,000 writes) Write QPS | **248.1** (246.0–248.5) req/s | **1,004.5** (943.3–1,027.0) req/s | **Aion 4.0× faster than `delete-full`** (same `synchronous=FULL` power-loss durability); Go 4.05× faster (likely lighter macOS disk-flush barriers in system `libsqlite3`, not syscall-traced) |
+| **`wal-full`** Write p50 / p95 / p99 | 15.99 / 19.06 / 28.12 ms | **3.49 / 8.29 / 10.81** ms | 1 `F_FULLFSYNC`/commit on Aion vs 4–5 in `delete-full` |
+| **`wal-full`** Batched writes (`40×50` = 2,000 transfers) | 12,087.0 transfers/s (p50 15.97 ms) | **64,220.8 transfers/s** (p50 **3.02 ms**) | **Go is 5.31× faster**; Aion is **197× higher transfer throughput than unbatched `delete-full`** at **2.29× lower Peak RSS** (`9.30` vs `21.27 MiB`) |
+
+*Reproduce:* `python3 benchmarks/08_live_https_sqlite/run_bench.py --sqlite-mode wal-normal --runs 3 --reads 5000 --writes 5000 --concurrency 4 --batches 100 --batch-size 50` (or `--sqlite-mode delete-full|wal-full`).
 
 ---
 
@@ -144,7 +160,7 @@ python3 scripts/bench_compare.py --smoke           # Fast CI parity check (~15s)
 1. **Branchy integer-overflow-checked clearing loops (`01_clearing_p99`):** Rust (`9.81 ms`, release wrapping arithmetic) and C11 (`10.40 ms`) are **~2.5× faster** than Aion (`25.40 ms`, ~tied with Go `24.42 ms`). Aion keeps trapping overflow checks on unproven account balances (`a_src.balance - debit`, `a_dst.balance + amt`) and `total_fees`, plus per-write CoW uniqueness checks; proving struct-field balance invariants across slice elements is a Track 2 prover goal.
 2. **Per-node recursive `Ref[T]` RC & exclusivity checks (`02_tree_arena`):** Growing escape-safe `region` slabs cut Aion from `60.68 ms` to `36.55 ms`, but Go (`22.46 ms`, trading 5.1× higher Peak RSS) and Rust/C11 (`25.66–25.69 ms`) remain **~1.4–1.6× faster** because `Ref[T]` performs runtime borrow-exclusivity checks (`aion_ref_rd`) and RC updates on every tree traversal/drop step.
 3. **Owned-string allocation in `@derive(Json)` decoding (`07_json_derive_try`) & sorted-map micro-workloads (`05_json_map`):** Hand-written borrowed-slice parsers in Go (`14.79 ms`), Rust (`21.39 ms`), and C11 (`37.83 ms`) beat Aion's zero-boilerplate derived decoder (`55.28 ms`) by 1.5–3.7× due to per-field owned `str`/`[]u8` allocation; on `05_json_map`, Rust (`2.84 ms`) and C11 (`3.31 ms`) remain ~1.3–1.5× faster than Aion (`4.20 ms`) and Go (`4.07 ms`).
-4. **macOS ACID SQLite write throughput & warm incremental builds (`08_live_https_sqlite`):** On macOS APFS, Go (`323.3 req/s`, p50 `11.78 ms`) is **5.27× faster** than Aion (`61.4 req/s`, p50 `64.04 ms`) because Aion's `aion_dir` VFS calls `fcntl(fd, F_FULLFSYNC)` on every file and parent-directory sync. On warm multi-package builds of the HTTPS+SQLite server, `go build` (`275 ms` unchanged / `2.49 s` 1-line edit) beats `aionc --dev` (`4.90 s` / `5.12 s`) by **17.8×** and **2.06×** respectively.
+4. **macOS `F_FULLFSYNC` per-commit sync & warm incremental builds (`08_live_https_sqlite`):** Opting into Exclusive WAL (`OpenInDirWithOptions`) boosts Aion write throughput **4.0×** in `wal-full` (`248.1 req/s`) and **77.6×** in `wal-normal` (`4,766.5 req/s`, p50 `0.49 ms` vs Go `0.52 ms`, and `~131,594` vs `128,980 transfers/s` ~tied on 50-transfer batches), while keeping explicit macOS `F_FULLFSYNC` on checkpoints (making Aion's `wal-full` and `wal-normal` p99 slower than Go's system `libsqlite3`, likely due to lighter disk-flush barriers in Apple's default `unix` VFS, not syscall-traced). On warm multi-package builds of the HTTPS+SQLite server, `go build` (`153–275 ms` unchanged / `2.0–2.5 s` 1-line edit) remains faster than `aionc --dev` (`3.8–4.9 s` / `4.1–5.1 s`).
 
 ---
 

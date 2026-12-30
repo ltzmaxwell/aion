@@ -37,9 +37,12 @@ type workloadStats struct {
 }
 
 type benchOutput struct {
-	Read  workloadStats `json:"read"`
-	Write workloadStats `json:"write"`
-	Audit struct {
+	Read         workloadStats  `json:"read"`
+	Write        workloadStats  `json:"write"`
+	CheckpointMs float64        `json:"checkpoint_ms,omitempty"`
+	Batch        *workloadStats `json:"batch,omitempty"`
+	BatchSize    int            `json:"batch_size,omitempty"`
+	Audit        struct {
 		TotalSupply int64  `json:"total_supply"`
 		Transfers   int64  `json:"transfers"`
 		Integrity   string `json:"integrity"`
@@ -197,6 +200,9 @@ func main() {
 	readReqs := flag.Int("reads", 1000, "read-heavy request count")
 	writeReqs := flag.Int("writes", 200, "write-heavy request count")
 	conc := flag.Int("concurrency", 4, "concurrent keep-alive workers")
+	doCheckpoint := flag.Bool("checkpoint", false, "run timed POST /checkpoint (TRUNCATE) after writes")
+	batches := flag.Int("batches", 0, "optional batched-transaction request count")
+	batchSize := flag.Int("batch-size", 50, "transfers per batched transaction")
 	flag.Parse()
 
 	if *genDir != "" {
@@ -271,7 +277,7 @@ func main() {
 		return nil
 	})
 
-	// 2. Write-heavy workload: POST /transfer (durable ACID PRAGMA synchronous=FULL)
+	// 2. Write-heavy workload: POST /transfer
 	writeStats := runWorkload(client, *conc, *writeReqs, func(wid, seq int) error {
 		body := fmt.Sprintf(`{"idempotency_key":"bench-w%d-s%d","from":"alice","to":"bob","amount":100,"fee_bps":100}`, wid, seq)
 		st, _, err := doReq(client, "POST", base+"/transfer", *token, body)
@@ -280,6 +286,41 @@ func main() {
 		}
 		return nil
 	})
+
+	// 2b. Optional timed final TRUNCATE checkpoint (WAL modes)
+	var ckptMs float64
+	if *doCheckpoint {
+		t0 := time.Now()
+		st, rawCk, err := doReq(client, "POST", base+"/checkpoint", *token, "")
+		ckptMs = float64(time.Since(t0).Microseconds()) / 1000.0
+		if err != nil || st != 200 {
+			fmt.Fprintf(os.Stderr, "checkpoint failed: st=%d err=%v body=%s\n", st, err, string(rawCk))
+			os.Exit(1)
+		}
+	}
+
+	// 2c. Optional batched-transaction workload: POST /transfers/batch
+	var batchStats *workloadStats
+	var expectedBatchRows int64
+	if *batches > 0 && *batchSize > 0 {
+		bs := runWorkload(client, *conc, *batches, func(wid, seq int) error {
+			body := fmt.Sprintf(`{"batch_id":"batch-w%d-s%d","from":"alice","to":"bob","amount":10,"fee_bps":100,"count":%d}`, wid, seq, *batchSize)
+			st, _, err := doReq(client, "POST", base+"/transfers/batch", *token, body)
+			if err != nil || st != 200 {
+				return fmt.Errorf("batch st=%d err=%v", st, err)
+			}
+			return nil
+		})
+		batchStats = &bs
+		expectedBatchRows = int64(bs.Requests) * int64(*batchSize)
+		if *doCheckpoint {
+			st, rawCk, err := doReq(client, "POST", base+"/checkpoint", *token, "")
+			if err != nil || st != 200 {
+				fmt.Fprintf(os.Stderr, "post-batch checkpoint failed: st=%d err=%v body=%s\n", st, err, string(rawCk))
+				os.Exit(1)
+			}
+		}
+	}
 
 	// 3. Audit conservation & integrity
 	st, rawAudit, err := doReq(client, "GET", base+"/audit", *token, "")
@@ -290,12 +331,18 @@ func main() {
 	var out benchOutput
 	out.Read = readStats
 	out.Write = writeStats
+	out.CheckpointMs = ckptMs
+	out.Batch = batchStats
+	if batchStats != nil {
+		out.BatchSize = *batchSize
+	}
 	if err := json.Unmarshal(rawAudit, &out.Audit); err != nil {
 		fmt.Fprintf(os.Stderr, "unmarshal audit: %v\n", err)
 		os.Exit(1)
 	}
-	if out.Audit.TotalSupply != 11000000 || out.Audit.Integrity != "ok" || out.Audit.Transfers != int64(writeStats.Requests) {
-		fmt.Fprintf(os.Stderr, "conservation/integrity failed: %+v\n", out.Audit)
+	expectedTransfers := int64(writeStats.Requests) + expectedBatchRows
+	if out.Audit.TotalSupply != 11000000 || out.Audit.Integrity != "ok" || out.Audit.Transfers != expectedTransfers {
+		fmt.Fprintf(os.Stderr, "conservation/integrity failed: got=%+v want_transfers=%d\n", out.Audit, expectedTransfers)
 		os.Exit(1)
 	}
 	enc := json.NewEncoder(os.Stdout)
