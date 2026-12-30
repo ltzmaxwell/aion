@@ -74,8 +74,10 @@ class MockType:
 
 class MockProc:
     def __init__(self, mem): self._mem = mem
-    def ReadMemory(self, addr, n):
+    def ReadMemory(self, addr, n, err=None):
         if addr not in self._mem:
+            if err is not None and hasattr(err, "SetErrorString"):
+                err.SetErrorString("unreadable")
             return None
         return self._mem[addr][:n]
 
