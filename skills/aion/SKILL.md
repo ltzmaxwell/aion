@@ -175,3 +175,21 @@ func main(os OS) i64 {
 - `aionc mod get example.com/lib@v0.1.0 --url <https-git-url>` / `aionc mod tidy` / `aionc mod verify [--viper] <target>` — reproducible `aion.lock` dependency and certificate verification.
 - Keep experimental/unaudited packages (`std/tls`, `std/crypto`, `packages/llm`, `packages/nn`, `aionc sim`, GPU emitters) clearly separated from production/core trust boundaries.
 - For contract authoring, Z3/Viper counterexample repair, `ghost`/`lemma` proofs, `.cert.json` signing, and `--viper-mutate`, load **`skills/aion-verify/SKILL.md`**.
+
+---
+
+## 6. Production Services, Storage, C ABI & Tooling
+
+- **Production HTTPS (`std/https` + `std/tls/sys`)**: Built on OpenSSL 3 (`ServeConcurrentTLS`, `Get`, `Post`, `Client`). Requires explicit `Net` (and `Dir` for cert/key PEM loading). Note that `std/tls` is the experimental pure-Aion TLS implementation; use `std/https` / `std/tls/sys` for real TLS 1.3 services.
+- **Capability-Isolated SQLite (`std/sqlite`)**:
+  - In-memory & snapshots: `sqlite.OpenMemory()`, `sqlite.OpenBytes(raw)`, `sqlite.LoadFromDir(d, "snap.db")`, `db.SaveToDir(d, "snap.db")`.
+  - On-disk ACID persistence: `sqlite.OpenInDir(d, "app.db")` and `sqlite.OpenInDirReadOnly(d, "app.db")` via Aion's Dir-confined VFS (`aion_dir`, `openat(O_NOFOLLOW)`, `F_OFD_SETLK` locking, `PRAGMA synchronous=FULL`, rollback `journal_mode=DELETE`). Use `db.SetBusyTimeout(ms)` and check lock contention with `sqlite.IsBusy(err)`. Never share one bare `DB` handle across concurrent multi-statement transactions—open one `OpenInDir` handle per worker or guard transactions with a `Mutex`.
+  - `aionc audit` transparently reports trusted native C engines (`libsqlite3`, `OpenSSL 3`).
+- **C ABI Export (`export "C"` + `--buildmode`)**:
+  - Annotate pure or verified functions with `export "C" func name(...) ...` (add `may_abort` only if traps are allowed at the boundary).
+  - Build embeddable static or shared libraries with auto-generated `.h` headers: `aionc build --buildmode=c-archive -o libcore.a ./core` or `aionc build --buildmode=c-shared -o libcore.so ./core` (callable directly from C, Go cgo, Rust FFI, or Python `ctypes`).
+- **Sanitizers, Coverage, Docs, Audit & Debuggers**:
+  - `aionc test --asan <pkg>` / `aionc test --tsan <pkg>` / `aionc test --cover <pkg>` (also `--asan`/`--tsan` on `aionc build`).
+  - `aionc doc [--html|--json] <pkg>` generates API docs directly from `.ao` comments and contracts.
+  - `aionc audit [--viper] [--strict-caps] [--forbid-extern=non-std|all] [--forbid-caps=...] <target>` audits capabilities, externs, trusted C runtimes, and proof coverage.
+  - `tools/debug/` ships GDB (`aion_gdb.py`) and LLDB (`aion_lldb.py`) pretty-printers for `AionStr`, slices, maps, and RC headers when debugging `-g` binaries.

@@ -731,3 +731,23 @@ func main(os OS) i64 {
     return 0
 }
 ```
+
+---
+
+## Production Systems Reference: HTTPS, SQLite, C ABI, Sanitizers & Debugging
+
+Once your pure domain core is proven, Aion provides a capability-isolated systems stack for shipping real services and embeddable libraries:
+
+- **Production TLS 1.3 & HTTPS (`std/https` + `std/tls/sys`)**
+  - Backed by OpenSSL 3 (explicitly reported by `aionc audit`; unlike the experimental pure-Aion `std/tls`, `std/https` uses system OpenSSL 3 for TLS 1.3 transport).
+  - Supports multi-threaded TLS servers (`https.ServeConcurrentTLS`) and HTTPS clients (`https.Get`, `https.Post`, `https.Client`) using explicit `Net` and `Dir` capabilities.
+- **Capability-Isolated SQLite (`std/sqlite`)**
+  - **In-memory & atomic snapshots:** `sqlite.OpenMemory()`, `sqlite.LoadFromDir(d, "snap.db")`, and `db.SaveToDir(d, "snap.db")` (see `examples/43_sqlite_dir.ao`).
+  - **On-disk ACID databases:** `sqlite.OpenInDir(d, "app.db")` and `sqlite.OpenInDirReadOnly(d, "app.db")` run through Aion's Dir-confined VFS (`aion_dir`) with `openat(O_NOFOLLOW)`, `F_OFD_SETLK` multi-process locking, `PRAGMA synchronous = FULL`, and rollback-journal recovery. Under `dir-ro` sandboxes, `OpenInDir` is statically denied (`E108_SANDBOX_CAP_DENIED`) while `OpenInDirReadOnly` succeeds. Handle lock contention with `db.SetBusyTimeout(ms)` and `sqlite.IsBusy(err)`.
+- **Embeddable C ABI Libraries (`export "C"` + `--buildmode=c-archive|c-shared`)**
+  - Export proven functions to C, Go, Rust, or Python `ctypes` with `export "C" func` (see `examples/44_c_abi_export.ao`).
+  - Build with `aionc build --buildmode=c-shared -o libverified.so ./core` (or `--buildmode=c-archive -o libverified.a ./core`) to generate both the native library and a checked `.h` header enforcing `requires` contracts at the FFI boundary.
+- **Sanitizers, Coverage, Docs, Audit & Native Debugging**
+  - **Sanitizers & coverage:** `aionc test --asan <pkg>`, `aionc test --tsan <pkg>`, `aionc test --cover <pkg>`, and `aionc build --asan|--tsan`.
+  - **Documentation & auditing:** `aionc doc [--html|--json] <pkg>` extracts API docs and contracts; `aionc audit [--viper] [--strict-caps] <target>` reports capabilities, externs, trusted native C runtimes, and proof status.
+  - **Native debuggers (`tools/debug/`):** Compile with `aionc build -g` and load `tools/debug/aion_gdb.py` (GDB) or `tools/debug/aion_lldb.py` (LLDB) for pretty-printing Aion strings, slices, maps, and Perceus RC headers.
