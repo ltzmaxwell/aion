@@ -1,0 +1,204 @@
+package hash
+
+// Golden vectors adapted from Go 1.26.5 src/hash/{crc64,crc32,adler32,fnv}/*_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+// Covers: all 32/32 Go hash/crc64 TestGolden rows (ISO/ECMA incl. top-bit-set u64), all 33/33 Go hash/crc32 TestGolden rows (IEEE/Castagnoli), all 43/43 Go hash/adler32 TestGolden rows, and all 4/4 FNV-1a 32 + 4/4 FNV-1a 64 Go golden rows, plus extra RFC/spec vectors.
+// Skipped: BinaryMarshaler/TestGoldenMarshal/TestMarshal* (not in API), TestCRC64Hash/TestHashInterface (internal/testhash), FNV-1 & FNV-128/128a tests (only FNV-1a 32/64 in std/hash), CRC-32 Koopman/MakeTable/slicing8/arch/race tests (not in API).
+
+type crc64_vec struct {
+    iso u64
+    ecma u64
+    inp str
+}
+
+func test_go_hash_crc64_golden() {
+    vecs := []crc64_vec{
+        crc64_vec{iso: u64(0x0), ecma: u64(0x0), inp: ""},
+        crc64_vec{iso: u64(0x3420000000000000), ecma: u64(0x330284772e652b05), inp: "a"},
+        crc64_vec{iso: u64(0x36c4200000000000), ecma: u64(0xbc6573200e84b046), inp: "ab"},
+        crc64_vec{iso: u64(0x3776c42000000000), ecma: u64(0x2cd8094a1a277627), inp: "abc"},
+        crc64_vec{iso: u64(0x336776c420000000), ecma: u64(0x3c9d28596e5960ba), inp: "abcd"},
+        crc64_vec{iso: u64(0x32d36776c4200000), ecma: u64(0x040bdf58fb0895f2), inp: "abcde"},
+        crc64_vec{iso: u64(0x3002d36776c42000), ecma: u64(0xd08e9f8545a700f4), inp: "abcdef"},
+        crc64_vec{iso: u64(0x31b002d36776c420), ecma: u64(0xec20a3a8cc710e66), inp: "abcdefg"},
+        crc64_vec{iso: u64(0x0e21b002d36776c4), ecma: u64(0x67b4f30a647a0c59), inp: "abcdefgh"},
+        crc64_vec{iso: u64(0x8b6e21b002d36776), ecma: u64(0x9966f6c89d56ef8e), inp: "abcdefghi"},
+        crc64_vec{iso: u64(0x7f5b6e21b002d367), ecma: u64(0x32093a2ecd5773f4), inp: "abcdefghij"},
+        crc64_vec{iso: u64(0x8ec0e7c835bf9cdf), ecma: u64(0x8a0825223ea6d221), inp: "Discard medicine more than two years old."},
+        crc64_vec{iso: u64(0xc7db1759e2be5ab4), ecma: u64(0x8562c0ac2ab9a00d), inp: "He who has a shady past knows that nice guys finish last."},
+        crc64_vec{iso: u64(0xfbf9d9603a6fa020), ecma: u64(0x3ee2a39c083f38b4), inp: "I wouldn't marry him with a ten foot pole."},
+        crc64_vec{iso: u64(0xeafc4211a6daa0ef), ecma: u64(0x1f603830353e518a), inp: "Free! Free!/A trip/to Mars/for 900/empty jars/Burma Shave"},
+        crc64_vec{iso: u64(0x3e05b21c7a4dc4da), ecma: u64(0x02fd681d7b2421fd), inp: "The days of the digital watch are numbered.  -Tom Stoppard"},
+        crc64_vec{iso: u64(0x5255866ad6ef28a6), ecma: u64(0x790ef2b16a745a41), inp: "Nepal premier won't resign."},
+        crc64_vec{iso: u64(0x8a79895be1e9c361), ecma: u64(0x3ef8f06daccdcddf), inp: "For every action there is an equal and opposite government program."},
+        crc64_vec{iso: u64(0x8878963a649d4916), ecma: u64(0x049e41b2660b106d), inp: "His money is twice tainted: 'taint yours and 'taint mine."},
+        crc64_vec{iso: u64(0xa7b9d53ea87eb82f), ecma: u64(0x561cc0cfa235ac68), inp: "There is no reason for any individual to have a computer in their home. -Ken Olsen, 1977"},
+        crc64_vec{iso: u64(0xdb6805c0966a2f9c), ecma: u64(0xd4fe9ef082e69f59), inp: "It's a tiny change to the code and not completely disgusting. - Bob Manchek"},
+        crc64_vec{iso: u64(0xf3553c65dacdadd2), ecma: u64(0xe3b5e46cd8d63a4d), inp: "size:  a.out:  bad magic"},
+        crc64_vec{iso: u64(0x9d5e034087a676b9), ecma: u64(0x865aaf6b94f2a051), inp: "The major problem is with sendmail.  -Mark Horton"},
+        crc64_vec{iso: u64(0xa6db2d7f8da96417), ecma: u64(0x7eca10d2f8136eb4), inp: "Give me a rock, paper and scissors and I will move the world.  CCFestoon"},
+        crc64_vec{iso: u64(0x325e00cd2fe819f9), ecma: u64(0xd7dd118c98e98727), inp: "If the enemy is within range, then so are you."},
+        crc64_vec{iso: u64(0x88c6600ce58ae4c6), ecma: u64(0x70fb33c119c29318), inp: "It's well we cannot hear the screams/That we create in others' dreams."},
+        crc64_vec{iso: u64(0x28c4a3f3b769e078), ecma: u64(0x57c891e39a97d9b7), inp: "You remind me of a TV show, but that's all right: I watch it anyway."},
+        crc64_vec{iso: u64(0xa698a34c9d9f1dca), ecma: u64(0xa1f46ba20ad06eb7), inp: "C is as portable as Stonehedge!!"},
+        crc64_vec{iso: u64(0xf6c1e2a8c26c5cfc), ecma: u64(0x7ad25fafa1710407), inp: "Even if I could be Shakespeare, I think I should still choose to be Faraday. - A. Huxley"},
+        crc64_vec{iso: u64(0x0d402559dfe9b70c), ecma: u64(0x73cef1666185c13f), inp: "The fugacity of a constituent in a mixture of gases at a given temperature is proportional to its mole fraction.  Lewis-Randall Rule"},
+        crc64_vec{iso: u64(0xdb6efff26aa94946), ecma: u64(0xb41858f73c389602), inp: "How can you write a big system without C++?  -Paul Glick"},
+        crc64_vec{iso: u64(0xe7fcf1006b503b61), ecma: u64(0x27db187fc15bbc72), inp: "This is a test of the emergency broadcast system."},
+    }
+    var h_iso = NewCrc64Iso()
+    var h_ecma = NewCrc64Ecma()
+    for _, v := range vecs {
+        bs := str_to_bytes(v.inp)
+        assert(Crc64Iso(bs) == v.iso, "Crc64Iso: " + v.inp)
+        assert(Crc64Ecma(bs) == v.ecma, "Crc64Ecma: " + v.inp)
+        _ = h_iso.Reset()
+        _ = h_iso.Write(bs)
+        assert(h_iso.Sum64() == v.iso, "streaming Crc64Iso")
+        _ = h_ecma.Reset()
+        _ = h_ecma.Write(bs)
+        assert(h_ecma.Sum64() == v.ecma, "streaming Crc64Ecma")
+    }
+    // Chunked streaming write matches one-shot
+    _ = h_ecma.Reset()
+    _ = h_ecma.Write(str_to_bytes("abcde"))
+    _ = h_ecma.Write(str_to_bytes("fghij"))
+    assert(h_ecma.Sum64() == u64(0x32093a2ecd5773f4), "Crc64Ecma chunked")
+}
+
+type crc32_vec struct {
+    ieee u32
+    cast u32
+    inp str
+}
+
+type adler32_vec struct {
+    out u32
+    inp str
+}
+
+func repeat_bytes(pat []u8, count i64) []u8 {
+    var out []u8 = make([]u8, len(pat) * count)
+    var k i64 = 0
+    var c i64 = 0
+    for c < count {
+        var j i64 = 0
+        for j < len(pat) {
+            out[k] = pat[j]
+            k++
+            j++
+        }
+        c++
+    }
+    return out
+}
+
+func test_go_hash_crc32_adler32_fnv_golden() {
+    // All 33/33 Go hash/crc32 golden vectors (IEEE & Castagnoli)
+    c32_short := []crc32_vec{
+        crc32_vec{ieee: u32(0x0), cast: u32(0x0), inp: ""},
+        crc32_vec{ieee: u32(0xe8b7be43), cast: u32(0xc1d04330), inp: "a"},
+        crc32_vec{ieee: u32(0x9e83486d), cast: u32(0xe2a22936), inp: "ab"},
+        crc32_vec{ieee: u32(0x352441c2), cast: u32(0x364b3fb7), inp: "abc"},
+        crc32_vec{ieee: u32(0xed82cd11), cast: u32(0x92c80a31), inp: "abcd"},
+        crc32_vec{ieee: u32(0x8587d865), cast: u32(0xc450d697), inp: "abcde"},
+        crc32_vec{ieee: u32(0x4b8e39ef), cast: u32(0x53bceff1), inp: "abcdef"},
+        crc32_vec{ieee: u32(0x312a6aa6), cast: u32(0xe627f441), inp: "abcdefg"},
+        crc32_vec{ieee: u32(0xaeef2a50), cast: u32(0x0a9421b7), inp: "abcdefgh"},
+        crc32_vec{ieee: u32(0x8da988af), cast: u32(0x2ddc99fc), inp: "abcdefghi"},
+        crc32_vec{ieee: u32(0x3981703a), cast: u32(0xe6599437), inp: "abcdefghij"},
+        crc32_vec{ieee: u32(0x6b9cdfe7), cast: u32(0xb2cc01fe), inp: "Discard medicine more than two years old."},
+        crc32_vec{ieee: u32(0xc90ef73f), cast: u32(0x0e28207f), inp: "He who has a shady past knows that nice guys finish last."},
+        crc32_vec{ieee: u32(0xb902341f), cast: u32(0xbe93f964), inp: "I wouldn't marry him with a ten foot pole."},
+        crc32_vec{ieee: u32(0x042080e8), cast: u32(0x9e3be0c3), inp: "Free! Free!/A trip/to Mars/for 900/empty jars/Burma Shave"},
+        crc32_vec{ieee: u32(0x154c6d11), cast: u32(0xf505ef04), inp: "The days of the digital watch are numbered.  -Tom Stoppard"},
+        crc32_vec{ieee: u32(0x4c418325), cast: u32(0x85d3dc82), inp: "Nepal premier won't resign."},
+        crc32_vec{ieee: u32(0x33955150), cast: u32(0xc5142380), inp: "For every action there is an equal and opposite government program."},
+        crc32_vec{ieee: u32(0x26216a4b), cast: u32(0x75eb77dd), inp: "His money is twice tainted: 'taint yours and 'taint mine."},
+        crc32_vec{ieee: u32(0x1abbe45e), cast: u32(0x91ebe9f7), inp: "There is no reason for any individual to have a computer in their home. -Ken Olsen, 1977"},
+        crc32_vec{ieee: u32(0xc89a94f7), cast: u32(0xf0b1168e), inp: "It's a tiny change to the code and not completely disgusting. - Bob Manchek"},
+        crc32_vec{ieee: u32(0xab3abe14), cast: u32(0x572b74e2), inp: "size:  a.out:  bad magic"},
+        crc32_vec{ieee: u32(0xbab102b6), cast: u32(0x8a58a6d5), inp: "The major problem is with sendmail.  -Mark Horton"},
+        crc32_vec{ieee: u32(0x999149d7), cast: u32(0x9c426c50), inp: "Give me a rock, paper and scissors and I will move the world.  CCFestoon"},
+        crc32_vec{ieee: u32(0x6d52a33c), cast: u32(0x735400a4), inp: "If the enemy is within range, then so are you."},
+        crc32_vec{ieee: u32(0x90631e8d), cast: u32(0xbec49c95), inp: "It's well we cannot hear the screams/That we create in others' dreams."},
+        crc32_vec{ieee: u32(0x78309130), cast: u32(0xa95a2079), inp: "You remind me of a TV show, but that's all right: I watch it anyway."},
+        crc32_vec{ieee: u32(0x7d0a377f), cast: u32(0xde2e65c5), inp: "C is as portable as Stonehedge!!"},
+        crc32_vec{ieee: u32(0x8c79fd79), cast: u32(0x297a88ed), inp: "Even if I could be Shakespeare, I think I should still choose to be Faraday. - A. Huxley"},
+        crc32_vec{ieee: u32(0xa20b7167), cast: u32(0x66ed1d8b), inp: "The fugacity of a constituent in a mixture of gases at a given temperature is proportional to its mole fraction.  Lewis-Randall Rule"},
+        crc32_vec{ieee: u32(0x8e0bb443), cast: u32(0xdcded527), inp: "How can you write a big system without C++?  -Paul Glick"},
+    }
+    for _, v := range c32_short {
+        bs := str_to_bytes(v.inp)
+        assert(Crc32Ieee(bs) == v.ieee, "crc32 ieee: " + v.inp)
+        assert(Crc32Castagnoli(bs) == v.cast, "crc32 castagnoli: " + v.inp)
+    }
+    r1 := repeat_bytes(str_to_bytes("01234567"), 1024)
+    assert(Crc32Ieee(r1) == u32(0x1010dab0) && Crc32Castagnoli(r1) == u32(0x8a11661f), "crc32 repeat 8K")
+    r2 := repeat_bytes(str_to_bytes("a"), 1089)
+    assert(Crc32Ieee(r2) == u32(0x772d04d7) && Crc32Castagnoli(r2) == u32(0x5a6f5c45), "crc32 repeat 1089")
+    // Extra RFC 3720 CRC-32C check value (not in Go's golden table)
+    assert(Crc32Castagnoli(str_to_bytes("123456789")) == u32(0xe3069283), "crc32 castagnoli 1..9")
+
+    // All 43/43 Go hash/adler32 golden vectors (32 short + 11 long/boundary)
+    a32_short := []adler32_vec{
+        adler32_vec{out: u32(0x00000001), inp: ""},
+        adler32_vec{out: u32(0x00620062), inp: "a"},
+        adler32_vec{out: u32(0x012600c4), inp: "ab"},
+        adler32_vec{out: u32(0x024d0127), inp: "abc"},
+        adler32_vec{out: u32(0x03d8018b), inp: "abcd"},
+        adler32_vec{out: u32(0x05c801f0), inp: "abcde"},
+        adler32_vec{out: u32(0x081e0256), inp: "abcdef"},
+        adler32_vec{out: u32(0x0adb02bd), inp: "abcdefg"},
+        adler32_vec{out: u32(0x0e000325), inp: "abcdefgh"},
+        adler32_vec{out: u32(0x118e038e), inp: "abcdefghi"},
+        adler32_vec{out: u32(0x158603f8), inp: "abcdefghij"},
+        adler32_vec{out: u32(0x3f090f02), inp: "Discard medicine more than two years old."},
+        adler32_vec{out: u32(0x46d81477), inp: "He who has a shady past knows that nice guys finish last."},
+        adler32_vec{out: u32(0x40ee0ee1), inp: "I wouldn't marry him with a ten foot pole."},
+        adler32_vec{out: u32(0x16661315), inp: "Free! Free!/A trip/to Mars/for 900/empty jars/Burma Shave"},
+        adler32_vec{out: u32(0x5b2e1480), inp: "The days of the digital watch are numbered.  -Tom Stoppard"},
+        adler32_vec{out: u32(0x8c3c09ea), inp: "Nepal premier won't resign."},
+        adler32_vec{out: u32(0x45ac18fd), inp: "For every action there is an equal and opposite government program."},
+        adler32_vec{out: u32(0x53c61462), inp: "His money is twice tainted: 'taint yours and 'taint mine."},
+        adler32_vec{out: u32(0x7e511e63), inp: "There is no reason for any individual to have a computer in their home. -Ken Olsen, 1977"},
+        adler32_vec{out: u32(0xe4801a6a), inp: "It's a tiny change to the code and not completely disgusting. - Bob Manchek"},
+        adler32_vec{out: u32(0x61b507df), inp: "size:  a.out:  bad magic"},
+        adler32_vec{out: u32(0xb8631171), inp: "The major problem is with sendmail.  -Mark Horton"},
+        adler32_vec{out: u32(0x8b5e1904), inp: "Give me a rock, paper and scissors and I will move the world.  CCFestoon"},
+        adler32_vec{out: u32(0x7cc6102b), inp: "If the enemy is within range, then so are you."},
+        adler32_vec{out: u32(0x700318e7), inp: "It's well we cannot hear the screams/That we create in others' dreams."},
+        adler32_vec{out: u32(0x1e601747), inp: "You remind me of a TV show, but that's all right: I watch it anyway."},
+        adler32_vec{out: u32(0xb55b0b09), inp: "C is as portable as Stonehedge!!"},
+        adler32_vec{out: u32(0x39111dd0), inp: "Even if I could be Shakespeare, I think I should still choose to be Faraday. - A. Huxley"},
+        adler32_vec{out: u32(0x91dd304f), inp: "The fugacity of a constituent in a mixture of gases at a given temperature is proportional to its mole fraction.  Lewis-Randall Rule"},
+        adler32_vec{out: u32(0x2e5d1316), inp: "How can you write a big system without C++?  -Paul Glick"},
+        adler32_vec{out: u32(0xd0201df6), inp: "'Invariant assertions' is the most elegant programming technique!  -Tom Szymanski"},
+    }
+    for _, v := range a32_short {
+        assert(Adler32Checksum(str_to_bytes(v.inp)) == v.out, "adler32: " + v.inp)
+    }
+    ff_wants := []u32{u32(0x211297c8), u32(0xbaa198c8), u32(0x553499be), u32(0xf0c19abe), u32(0x8d5c9bbe), u32(0x2af69cbe), u32(0xc9809dbe), u32(0x69189ebe)}
+    ff_tails := []u8{u8('8'), u8('9'), u8('0'), u8('1'), u8('2'), u8('3'), u8('4'), u8('5')}
+    var k i64 = 0
+    for k < 8 {
+        var b []u8 = repeat_bytes([]u8{u8(0xff)}, 5548 + k)
+        push(mut b, ff_tails[k])
+        assert(Adler32Checksum(b) == ff_wants[k], "adler32 nmax boundary")
+        k++
+    }
+    assert(Adler32Checksum(repeat_bytes([]u8{u8(0)}, 100000)) == u32(0x86af0001), "adler32 1e5 zero")
+    assert(Adler32Checksum(repeat_bytes([]u8{u8('a')}, 100000)) == u32(0x79660b4d), "adler32 1e5 a")
+    assert(Adler32Checksum(repeat_bytes(str_to_bytes("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), 10000)) == u32(0x110588ee), "adler32 1e4 A-Z")
+    // Extra RFC 1950 / Wikipedia Adler-32 check value (not in Go's golden table)
+    assert(Adler32Checksum(str_to_bytes("Wikipedia")) == u32(0x11e60398), "adler32 Wikipedia")
+
+    // All 4/4 Go hash/fnv golden32a & 4/4 golden64a vectors (including top-bit-set values)
+    assert(Fnv1a32(str_to_bytes("")) == u32(0x811c9dc5), "fnv32a empty")
+    assert(Fnv1a32(str_to_bytes("a")) == u32(0xe40c292c), "fnv32a a")
+    assert(Fnv1a32(str_to_bytes("ab")) == u32(0x4d2505ca), "fnv32a ab")
+    assert(Fnv1a32(str_to_bytes("abc")) == u32(0x1a47e90b), "fnv32a abc")
+    assert(Fnv1a64(str_to_bytes("")) == u64(0xcbf29ce484222325), "fnv64a empty")
+    assert(Fnv1a64(str_to_bytes("a")) == u64(0xaf63dc4c8601ec8c), "fnv64a a")
+    assert(Fnv1a64(str_to_bytes("ab")) == u64(0x089c4407b545986a), "fnv64a ab")
+    assert(Fnv1a64(str_to_bytes("abc")) == u64(0xe71fa2190541574b), "fnv64a abc")
+}

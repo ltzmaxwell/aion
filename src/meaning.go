@@ -787,11 +787,15 @@ func isCastBuiltin(callee string) bool {
 
 // resolveBinArithType computes the unified type for +, -, *, /, % once for all tools.
 func resolveBinArithType(op string, left, right Expr, lt, rt string) string {
+	if (op == "+" || op == "-" || op == "*" || op == "/") &&
+		(lt == "flit" && isFloatMixIntLit(right) || rt == "flit" && isFloatMixIntLit(left)) {
+		return "flit"
+	}
 	ty := unify(lt, rt)
 	if op == "+" || op == "-" || op == "*" || op == "/" || op == "%" {
-		if lit, ok := right.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(lt) && intLitFitsType(lit.Val, lt) {
+		if lit, ok := right.(*IntLitExpr); ok && !lit.Unsigned && !lit.Typed && isNarrowOrUnsignedInt(lt) && intLitFitsType(lit.Val, lt) {
 			ty = lt
-		} else if lit, ok := left.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(rt) && intLitFitsType(lit.Val, rt) {
+		} else if lit, ok := left.(*IntLitExpr); ok && !lit.Unsigned && !lit.Typed && isNarrowOrUnsignedInt(rt) && intLitFitsType(lit.Val, rt) {
 			ty = rt
 		}
 	}

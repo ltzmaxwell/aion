@@ -168,6 +168,8 @@ func capMethodLookup(capName, method string, sp Span) (capMethodSpec, bool) {
 			return capMethodSpec{2, TypeRef{Name: "str", Span: sp}}, true
 		case "write":
 			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "write_timeout":
+			return capMethodSpec{3, TypeRef{Name: "i64", Span: sp}}, true
 		case "read_bytes":
 			return capMethodSpec{2, TypeRef{Name: "Slice", DType: "u8", Span: sp}}, true
 		case "write_bytes":
@@ -499,6 +501,11 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 			fc, ft := argv(0)
 			sc, _ := argv(1)
 			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tcp_write(%s, %s))", recvC, g.val(fc, ft, "i64"), sc), "i64"
+		case "write_timeout":
+			fc, ft := argv(0)
+			sc, _ := argv(1)
+			mc, mt := argv(2)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tcp_write_timeout(%s, %s, %s))", recvC, g.val(fc, ft, "i64"), sc, g.val(mc, mt, "i64")), "i64"
 		case "read_bytes":
 			fc, ft := argv(0)
 			nc, nt := argv(1)

@@ -293,8 +293,8 @@ func TestDifferencesFromGo(t *testing.T) {
 		t.Fatal(err)
 	}
 	blocks := regexp.MustCompile("(?s)```(go|aion)\n(.*?) // prints ([^\n]*)\n```").FindAllStringSubmatch(string(raw), -1)
-	if len(blocks) != 14 || strings.Count(string(raw), "```") != 2*len(blocks) {
-		t.Fatalf("found %d examples that end in `// prints …`, want 14", len(blocks))
+	if len(blocks) != 20 || strings.Count(string(raw), "```") != 2*len(blocks) {
+		t.Fatalf("found %d examples that end in `// prints …`, want 20", len(blocks))
 	}
 	for i, b := range blocks {
 		lang, body, want := b[1], b[2], b[3]

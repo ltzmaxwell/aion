@@ -342,6 +342,7 @@ type IntLitExpr struct {
 	Val      int64
 	UVal     uint64
 	Unsigned bool // true when literal exceeds MaxInt64 and fits in uint64
+	Typed    bool // true when inlined from an explicitly typed i64 constant
 	Span     Span
 }
 

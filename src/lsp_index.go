@@ -2017,7 +2017,7 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 	case *IntLitExpr:
 		return TypeRef{Name: "i64", Span: ex.Span}
 	case *FloatLitExpr:
-		return TypeRef{Name: "f64", Span: ex.Span}
+		return TypeRef{Name: "f32", Span: ex.Span}
 	case *StrLitExpr:
 		return TypeRef{Name: "str", Span: ex.Span}
 	case *BoolLitExpr:
@@ -2046,10 +2046,18 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 
 	case *BinaryExpr:
 		lt := a.walkExpr(ex.Left)
-		_ = a.walkExpr(ex.Right)
+		rt := a.walkExpr(ex.Right)
 		switch ex.Op {
 		case "==", "!=", "<", "<=", ">", ">=", "&&", "||":
 			return TypeRef{Name: "bool", Span: ex.Span}
+		case "+", "-", "*", "/", "%":
+			if isNumType(lt.Name) && isNumType(rt.Name) {
+				return TypeRef{Name: arithType(ex.Left, ex.Right, lt.Name, rt.Name), Span: ex.Span}
+			}
+		case "&", "|", "^", "<<", ">>":
+			if isNumType(lt.Name) && isNumType(rt.Name) {
+				return TypeRef{Name: bitType(ex.Op, ex.Left, ex.Right, lt.Name, rt.Name), Span: ex.Span}
+			}
 		}
 		return lt
 
@@ -2409,9 +2417,12 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 					ret = TypeRef{Name: "Slice", DType: key, Span: ex.Span}
 				}
 			case "sqrt", "rsqrt", "exp", "log", "sin", "cos", "pow":
-				if len(argTypes) >= 1 && argTypes[0].Name != "" {
-					ret = argTypes[0]
+				names := make([]string, len(argTypes))
+				for i, t := range argTypes {
+					names[i] = t.Name
 				}
+				rt, _ := mathBuiltinResultType(ex.Callee, names...)
+				ret = TypeRef{Name: rt, Span: ex.Span}
 			}
 			a.addOcc(SymOcc{Span: ex.Span, SymID: b.ID, Name: ex.Callee, IsCall: true, Type: ret, Resolved: true})
 			return ret
@@ -2842,6 +2853,9 @@ func formatExprShort(e Expr) string {
 	case *IntLitExpr:
 		if x.Unsigned {
 			return fmt.Sprintf("%d", x.UVal)
+		}
+		if x.Typed {
+			return fmt.Sprintf("i64(%d)", x.Val)
 		}
 		return fmt.Sprintf("%d", x.Val)
 	case *FloatLitExpr:

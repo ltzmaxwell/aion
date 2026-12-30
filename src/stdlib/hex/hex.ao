@@ -130,3 +130,67 @@ func Decode(s str) ([]u8, bool) {
     }
     return out, true
 }
+
+// Dump returns a canonical 16-byte-per-line hex dump matching Go's `encoding/hex.Dump`.
+func Dump(data []u8) str {
+    var n i64 = len(data)
+    if n == 0 {
+        return ""
+    }
+    var out []u8 = make([]u8, 0)
+    var off i64 = 0
+    for off < n
+        invariant off >= 0
+    {
+        var sh i64 = 28
+        for sh >= 0
+            invariant sh >= -4 && sh <= 28
+        {
+            var nib i64 = (off >> sh) & 15
+            push(mut out, u8(nibble_to_ascii(nib)))
+            sh = sh - 4
+        }
+        push(mut out, u8(32))
+        push(mut out, u8(32))
+        var j i64 = 0
+        for j < 16
+            invariant j >= 0 && j <= 16
+        {
+            if j == 8 {
+                push(mut out, u8(32))
+            }
+            if j < n - off {
+                var b i64 = i64(data[off + j])
+                push(mut out, u8(nibble_to_ascii((b >> 4) & 15)))
+                push(mut out, u8(nibble_to_ascii(b & 15)))
+                push(mut out, u8(32))
+            } else {
+                push(mut out, u8(32))
+                push(mut out, u8(32))
+                push(mut out, u8(32))
+            }
+            j++
+        }
+        push(mut out, u8(32))
+        push(mut out, u8(124))
+        var k i64 = 0
+        for k < 16 && k < n - off
+            invariant k >= 0 && k <= 16
+        {
+            var c i64 = i64(data[off + k])
+            if c >= 32 && c <= 126 {
+                push(mut out, u8(c))
+            } else {
+                push(mut out, u8(46))
+            }
+            k++
+        }
+        push(mut out, u8(124))
+        push(mut out, u8(10))
+        if n - off <= 16 {
+            break
+        }
+        off = off + 16
+    }
+    return bytes_to_str(out)
+}

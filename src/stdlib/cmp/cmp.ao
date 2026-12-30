@@ -1,0 +1,33 @@
+package cmp
+
+// Ordered comparison helpers matching Go's `cmp` package (NaN < non-NaN, NaN == NaN).
+// `Or` awaits `zero[T]()` (Phase 4 ADR 2 of docs/GO_PORT.md).
+
+func Less[T](x T, y T) bool {
+    x_nan := x != x
+    y_nan := y != y
+    return (x_nan && !y_nan) || x < y
+}
+
+func Compare[T](x T, y T) i64
+    ensures result >= -1 && result <= 1
+{
+    x_nan := x != x
+    y_nan := y != y
+    if x_nan {
+        if y_nan {
+            return 0
+        }
+        return -1
+    }
+    if y_nan {
+        return 1
+    }
+    if x < y {
+        return -1
+    }
+    if x > y {
+        return 1
+    }
+    return 0
+}

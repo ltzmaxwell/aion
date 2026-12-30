@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -204,7 +205,20 @@ func (c *Checker) checkTypeKnown(t TypeRef, sp Span) *Diagnostic {
 	return c.typeErr(sp, "unknown type %q", t.Name)
 }
 
-// isFloatLit reports an expression built only from float literals; C gives it the other operand's width.
+// isFloatMixIntLit reports an untyped integer literal that mixes with a float
+// literal in f64 (matching evalConstBinary where both sides have typ == "").
+func isFloatMixIntLit(e Expr) bool {
+	switch x := e.(type) {
+	case *IntLitExpr:
+		return !x.Typed && !x.Unsigned
+	case *UnaryExpr:
+		return (x.Op == "-" || x.Op == "+") && isFloatMixIntLit(x.X)
+	}
+	return false
+}
+
+// isFloatLit reports an expression built from float literals (and untyped integer literals);
+// C computes it in f64 or adapts it to the other operand's width.
 func isFloatLit(e Expr) bool {
 	switch x := e.(type) {
 	case *FloatLitExpr:
@@ -212,7 +226,48 @@ func isFloatLit(e Expr) bool {
 	case *UnaryExpr:
 		return x.Op == "-" && isFloatLit(x.X)
 	case *BinaryExpr:
-		return strings.Contains("+-*/", x.Op) && isFloatLit(x.Left) && isFloatLit(x.Right)
+		if !strings.Contains("+-*/", x.Op) {
+			return false
+		}
+		return isFloatLit(x.Left) && (isFloatLit(x.Right) || isFloatMixIntLit(x.Right)) ||
+			isFloatMixIntLit(x.Left) && isFloatLit(x.Right)
+	}
+	return false
+}
+
+// mathBuiltinResultType returns the result float type ("f64" or "f32") of a
+// math builtin from its argument type names, or ("", false) for other names.
+func mathBuiltinResultType(name string, argTypes ...string) (string, bool) {
+	switch name {
+	case "sqrt", "rsqrt", "exp", "log", "cos", "sin":
+		if len(argTypes) >= 1 && argTypes[0] == "f64" {
+			return "f64", true
+		}
+		return "f32", true
+	case "pow":
+		if len(argTypes) >= 1 && argTypes[0] == "f64" || len(argTypes) >= 2 && argTypes[1] == "f64" {
+			return "f64", true
+		}
+		return "f32", true
+	}
+	return "", false
+}
+
+// isPureLiteral reports a pure literal expression that never needs a temporary variable.
+func isPureLiteral(e Expr) bool {
+	if isFloatLit(e) {
+		return true
+	}
+	switch x := e.(type) {
+	case *IntLitExpr, *StrLitExpr, *BoolLitExpr, *NilLitExpr:
+		return true
+	case *UnaryExpr:
+		if x.Op == "-" {
+			if lit, ok := x.X.(*IntLitExpr); ok && lit.Val == math.MinInt64 {
+				return false
+			}
+		}
+		return (x.Op == "-" || x.Op == "+" || x.Op == "!") && isPureLiteral(x.X)
 	}
 	return false
 }
@@ -228,10 +283,10 @@ func arithType(l, r Expr, lt, rt string) string {
 	case lt == rt:
 		return lt
 	}
-	if lit, ok := r.(*IntLitExpr); ok && !lit.Unsigned && intLitFitsType(lit.Val, lt) {
+	if lit, ok := r.(*IntLitExpr); ok && !lit.Unsigned && !lit.Typed && intLitFitsType(lit.Val, lt) {
 		return lt
 	}
-	if lit, ok := l.(*IntLitExpr); ok && !lit.Unsigned && intLitFitsType(lit.Val, rt) {
+	if lit, ok := l.(*IntLitExpr); ok && !lit.Unsigned && !lit.Typed && intLitFitsType(lit.Val, rt) {
 		return rt
 	}
 	return "i64"
@@ -612,7 +667,7 @@ var capArgs = map[string]string{
 	"Exec.run_capture": "str Slice:str", "Exec.run_capture_dir": "str Slice:str Dir", "Exec.run_capture_in": "str Slice:str str",
 	"Exec.run_opts": "str Slice:str bool str bool i64", "Exec.run_dir_opts": "str Slice:str Dir bool str bool i64",
 	"Net.listen": "i64", "Net.connect": "str i64", "Net.accept_timeout": "i64 i64", "Net.read": "i64 i64",
-	"Net.write": "i64 str", "Net.read_bytes": "i64 i64", "Net.write_bytes": "i64 bytes", "Net.set_timeout": "i64 i64",
+	"Net.write": "i64 str", "Net.write_timeout": "i64 str i64", "Net.read_bytes": "i64 i64", "Net.write_bytes": "i64 bytes", "Net.set_timeout": "i64 i64",
 	"Net.close": "i64", "Net.port": "i64", "Net.lookup_host": "str", "Net.udp_bind": "i64", "Net.listen_shared": "i64",
 	"Net.udp_send_to": "i64 str i64 bytes", "Net.udp_recv_from": "i64 i64 i64", "Net.unix_listen": "Dir str", "Net.unix_connect": "Dir str",
 	"Net.set_nonblocking": "i64 bool", "Net.try_accept": "i64", "Net.try_read": "i64 i64", "Net.try_write_bytes": "i64 bytes",

@@ -57,7 +57,66 @@ func val_to_b64_char(v i64) i64
     return 47
 }
 
-func Encode(src []u8) str {
+func val_to_b64_url_char(v i64) i64
+    requires v >= 0 && v <= 63
+    ensures result >= 45 && result <= 122
+{
+    if v < 26 {
+        return 65 + v
+    }
+    if v < 52 {
+        return 97 + (v - 26)
+    }
+    if v < 62 {
+        return 48 + (v - 52)
+    }
+    if v == 62 {
+        return 45
+    }
+    return 95
+}
+
+func b64_url_char_to_val(b u8) i64
+    ensures result >= -1 && result <= 63
+{
+    var x i64 = i64(b)
+    if x >= 65 && x <= 90 {
+        return x - 65
+    }
+    if x >= 97 && x <= 122 {
+        return x - 71
+    }
+    if x >= 48 && x <= 57 {
+        return x + 4
+    }
+    if x == 45 {
+        return 62
+    }
+    if x == 95 {
+        return 63
+    }
+    return -1
+}
+
+func b64_enc_char(v i64, url bool) i64
+    requires v >= 0 && v <= 63
+{
+    if url {
+        return val_to_b64_url_char(v)
+    }
+    return val_to_b64_char(v)
+}
+
+func b64_dec_val(b u8, url bool) i64
+    ensures result >= -1 && result <= 63
+{
+    if url {
+        return b64_url_char_to_val(b)
+    }
+    return b64_char_to_val(b)
+}
+
+func encode_core(src []u8, pad bool, url bool) str {
     var out []u8 = make([]u8, 0)
     var n i64 = len(src)
     var i i64 = 0
@@ -70,29 +129,49 @@ func Encode(src []u8) str {
             var b1 i64 = i64(src[i + 1])
             var b2 i64 = i64(src[i + 2])
             var v i64 = (b0 << 16) | (b1 << 8) | b2
-            push(mut out, u8(val_to_b64_char((v >> 18) & 63)))
-            push(mut out, u8(val_to_b64_char((v >> 12) & 63)))
-            push(mut out, u8(val_to_b64_char((v >> 6) & 63)))
-            push(mut out, u8(val_to_b64_char(v & 63)))
+            push(mut out, u8(b64_enc_char((v >> 18) & 63, url)))
+            push(mut out, u8(b64_enc_char((v >> 12) & 63, url)))
+            push(mut out, u8(b64_enc_char((v >> 6) & 63, url)))
+            push(mut out, u8(b64_enc_char(v & 63, url)))
             i = i + 3
         } else if rem == 2 {
             var b1 i64 = i64(src[i + 1])
             var v i64 = (b0 << 16) | (b1 << 8)
-            push(mut out, u8(val_to_b64_char((v >> 18) & 63)))
-            push(mut out, u8(val_to_b64_char((v >> 12) & 63)))
-            push(mut out, u8(val_to_b64_char((v >> 6) & 63)))
-            push(mut out, u8(61))
+            push(mut out, u8(b64_enc_char((v >> 18) & 63, url)))
+            push(mut out, u8(b64_enc_char((v >> 12) & 63, url)))
+            push(mut out, u8(b64_enc_char((v >> 6) & 63, url)))
+            if pad {
+                push(mut out, u8(61))
+            }
             i = n
         } else {
             var v i64 = b0 << 16
-            push(mut out, u8(val_to_b64_char((v >> 18) & 63)))
-            push(mut out, u8(val_to_b64_char((v >> 12) & 63)))
-            push(mut out, u8(61))
-            push(mut out, u8(61))
+            push(mut out, u8(b64_enc_char((v >> 18) & 63, url)))
+            push(mut out, u8(b64_enc_char((v >> 12) & 63, url)))
+            if pad {
+                push(mut out, u8(61))
+                push(mut out, u8(61))
+            }
             i = n
         }
     }
     return bytes_to_str(out)
+}
+
+func Encode(src []u8) str {
+    return encode_core(src, true, false)
+}
+
+func EncodeNoPad(src []u8) str {
+    return encode_core(src, false, false)
+}
+
+func URLEncode(src []u8) str {
+    return encode_core(src, true, true)
+}
+
+func URLEncodeNoPad(src []u8) str {
+    return encode_core(src, false, true)
 }
 
 // without_line_ends leaves out \r and \n, which Go's decoder does not look at either.
@@ -160,4 +239,96 @@ func Decode(text str) ([]u8, bool) {
         i = i + 4
     }
     return out, true
+}
+
+func decode_strict(text str, pad bool, url bool) Result[[]u8, str] {
+    s := without_line_ends(text)
+    var n i64 = len(s)
+    if n == 0 {
+        return Result[[]u8, str].Ok(make([]u8, 0))
+    }
+    if pad {
+        if (n % 4) != 0 {
+            return Result[[]u8, str].Err("invalid padded base64 length")
+        }
+    } else if (n % 4) == 1 {
+        return Result[[]u8, str].Err("invalid unpadded base64 length")
+    }
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < n
+        invariant i >= 0 && i <= n
+    {
+        var rem i64 = n - i
+        if rem >= 4 {
+            c0 := str_byte(s, i)
+            c1 := str_byte(s, i + 1)
+            c2 := str_byte(s, i + 2)
+            c3 := str_byte(s, i + 3)
+            v0 := b64_dec_val(u8(c0), url)
+            v1 := b64_dec_val(u8(c1), url)
+            if v0 < 0 || v1 < 0 {
+                return Result[[]u8, str].Err("illegal base64 character")
+            }
+            if c2 == 61 {
+                if !pad || c3 != 61 || i + 4 != n {
+                    return Result[[]u8, str].Err("invalid base64 padding")
+                }
+                push(mut out, u8(((v0 << 2) | (v1 >> 4)) & 255))
+            } else if c3 == 61 {
+                if !pad || i + 4 != n {
+                    return Result[[]u8, str].Err("invalid base64 padding")
+                }
+                v2 := b64_dec_val(u8(c2), url)
+                if v2 < 0 {
+                    return Result[[]u8, str].Err("illegal base64 character")
+                }
+                push(mut out, u8(((v0 << 2) | (v1 >> 4)) & 255))
+                push(mut out, u8((((v1 & 15) << 4) | (v2 >> 2)) & 255))
+            } else {
+                v2 := b64_dec_val(u8(c2), url)
+                v3 := b64_dec_val(u8(c3), url)
+                if v2 < 0 || v3 < 0 {
+                    return Result[[]u8, str].Err("illegal base64 character")
+                }
+                push(mut out, u8(((v0 << 2) | (v1 >> 4)) & 255))
+                push(mut out, u8((((v1 & 15) << 4) | (v2 >> 2)) & 255))
+                push(mut out, u8((((v2 & 3) << 6) | v3) & 255))
+            }
+            i = i + 4
+        } else if rem == 2 {
+            v0 := b64_dec_val(u8(str_byte(s, i)), url)
+            v1 := b64_dec_val(u8(str_byte(s, i + 1)), url)
+            if v0 < 0 || v1 < 0 {
+                return Result[[]u8, str].Err("illegal base64 character")
+            }
+            push(mut out, u8(((v0 << 2) | (v1 >> 4)) & 255))
+            i = n
+        } else if rem == 3 {
+            v0 := b64_dec_val(u8(str_byte(s, i)), url)
+            v1 := b64_dec_val(u8(str_byte(s, i + 1)), url)
+            v2 := b64_dec_val(u8(str_byte(s, i + 2)), url)
+            if v0 < 0 || v1 < 0 || v2 < 0 {
+                return Result[[]u8, str].Err("illegal base64 character")
+            }
+            push(mut out, u8(((v0 << 2) | (v1 >> 4)) & 255))
+            push(mut out, u8((((v1 & 15) << 4) | (v2 >> 2)) & 255))
+            i = n
+        } else {
+            return Result[[]u8, str].Err("invalid base64 length")
+        }
+    }
+    return Result[[]u8, str].Ok(out)
+}
+
+func DecodeNoPad(text str) Result[[]u8, str] {
+    return decode_strict(text, false, false)
+}
+
+func URLDecode(text str) Result[[]u8, str] {
+    return decode_strict(text, true, true)
+}
+
+func URLDecodeNoPad(text str) Result[[]u8, str] {
+    return decode_strict(text, false, true)
 }
