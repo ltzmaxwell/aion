@@ -388,13 +388,6 @@ func (o *orderer) parts(e Expr) []part {
 	return ps
 }
 
-func head(nm string) string {
-	if i := strings.IndexByte(nm, '.'); i >= 0 {
-		return nm[:i]
-	}
-	return nm
-}
-
 func (o *orderer) constant(e Expr) bool {
 	if isPureLiteral(e) {
 		return true

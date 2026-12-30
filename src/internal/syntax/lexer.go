@@ -1,4 +1,4 @@
-package main
+package syntax
 
 import (
 	"fmt"
@@ -13,6 +13,13 @@ const utf8BOM = "\xef\xbb\xbf"
 func isIdentStart(ch byte) bool {
 	return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
 }
+
+// IsIdentByte reports whether b is a valid ASCII identifier character.
+func IsIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func isIdentByte(b byte) bool { return IsIdentByte(b) }
 
 func isDigit(ch byte) bool { return ch >= '0' && ch <= '9' }
 
@@ -79,7 +86,7 @@ type Token struct {
 	EndLine int
 }
 
-func lex(src string) []Token {
+func Lex(src string) []Token {
 	var toks []Token
 	line, col := 1, 1
 	i := 0

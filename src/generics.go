@@ -1950,44 +1950,6 @@ func cloneVarMap(src map[string]TypeRef) map[string]TypeRef {
 	return out
 }
 
-func cloneTypeRef(tr TypeRef) TypeRef {
-	out := tr
-	if len(tr.FnParams) > 0 {
-		out.FnParams = make([]TypeRef, len(tr.FnParams))
-		for i, p := range tr.FnParams {
-			out.FnParams[i] = cloneTypeRef(p)
-		}
-	}
-	if tr.FnRet != nil {
-		rt := cloneTypeRef(*tr.FnRet)
-		out.FnRet = &rt
-	}
-	if len(tr.TypeArgs) > 0 {
-		out.TypeArgs = make([]TypeRef, len(tr.TypeArgs))
-		for i, ta := range tr.TypeArgs {
-			out.TypeArgs[i] = cloneTypeRef(ta)
-		}
-	}
-	if len(tr.Inner) > 0 {
-		out.Inner = make([]*TypeRef, len(tr.Inner))
-		for i, in := range tr.Inner {
-			cp := cloneTypeRef(*in)
-			out.Inner[i] = &cp
-		}
-	}
-	if len(tr.FnParamNames) > 0 {
-		out.FnParamNames = append([]string(nil), tr.FnParamNames...)
-	}
-	if len(tr.FnContracts) > 0 {
-		out.FnContracts = append([]Contract(nil), tr.FnContracts...)
-	}
-	if tr.ResourceInv != nil {
-		ri := *tr.ResourceInv
-		out.ResourceInv = &ri
-	}
-	return out
-}
-
 func (m *monomorphizer) cloneStmts(stmts []Stmt, env map[string]TypeRef) []Stmt {
 	if stmts == nil {
 		return nil
@@ -2126,9 +2088,6 @@ func (m *monomorphizer) cloneStmt(st Stmt, env map[string]TypeRef) Stmt {
 		return st
 	}
 }
-
-// copyExpr copies e, so that a pass which changes names in place sees each use once.
-func copyExpr(e Expr) Expr { return (&monomorphizer{}).cloneExpr(e, nil) }
 
 func (m *monomorphizer) cloneExpr(e Expr, env map[string]TypeRef) Expr {
 	if e == nil {

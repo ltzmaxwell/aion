@@ -7,10 +7,6 @@ import (
 	"strings"
 )
 
-// arrayLit is the synthetic call `[N]T{a, b}` becomes: MakeType is [N]T, Args are the elements.
-// No source identifier can start with `#`.
-const arrayLit = "#array"
-
 // Stack array compile-time size limits (SPEC §2.2).
 // Prevents blowing small secondary thread stacks (e.g. 512 KiB on macOS) or bypassing sandbox heap limits.
 const (

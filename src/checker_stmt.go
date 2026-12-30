@@ -164,18 +164,6 @@ func (c *Checker) checkBody(body []Stmt) *Diagnostic {
 	return joinDiags(bad)
 }
 
-// declaredBy adds the names that st declares for the statements after it.
-func declaredBy(st Stmt, names map[string]bool) {
-	switch s := st.(type) {
-	case *VarDeclStmt:
-		names[s.Name] = true
-	case *MultiVarDeclStmt:
-		for _, nm := range s.Names {
-			names[nm] = true
-		}
-	}
-}
-
 // usesAny reports whether st mentions one of names.
 func usesAny(st Stmt, names map[string]bool) bool {
 	found := false
@@ -1282,27 +1270,6 @@ func (c *Checker) isMutPlace(e Expr) bool {
 			e = x.BaseExpr
 		default:
 			return false
-		}
-	}
-}
-
-func rootIdent(e Expr) *IdentExpr {
-	for {
-		switch x := e.(type) {
-		case *IdentExpr:
-			return x
-		case *FieldExpr:
-			e = x.X
-		case *IndexExpr:
-			if x.BaseExpr != nil {
-				e = x.BaseExpr
-			} else if x.Base != "" {
-				return &IdentExpr{Name: x.Base, Span: x.Span}
-			} else {
-				return nil
-			}
-		default:
-			return nil
 		}
 	}
 }

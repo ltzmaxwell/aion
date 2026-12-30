@@ -1785,10 +1785,6 @@ func visibleLocal(doc *LSPDoc, pos LSPPosition, name string) *LocalVarRecord {
 	return nil
 }
 
-func isIdentByte(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
-}
-
 func extractIdentSuffix(prefix string) string {
 	i := len(prefix)
 	for i > 0 && isIdentByte(prefix[i-1]) {
