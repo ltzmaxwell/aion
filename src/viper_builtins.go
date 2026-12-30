@@ -805,8 +805,11 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		g.needFloat = true
 		return "fNaN()", TypeRef{Name: "f64"}, true
 	case "f64_inf":
-		g.needFloat = true
-		return "fInf()", TypeRef{Name: "f64"}, true
+		if len(ex.Args) == 1 {
+			g.needFloat = true
+			av, _ := g.evalExpr(buf, ind, ex.Args[0].Expr)
+			return fmt.Sprintf("((%s) < 0 ? fNegInf() : fPosInf())", av), TypeRef{Name: "f64"}, true
+		}
 	case "f32_to_bits":
 		if len(ex.Args) == 1 {
 			g.needFloat = true
