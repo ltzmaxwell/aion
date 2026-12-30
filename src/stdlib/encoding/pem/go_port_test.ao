@@ -1,0 +1,75 @@
+package pem
+
+// Adapted from Go 1.26.5 src/encoding/pem/pem_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+// Ported: TestDecode (valid multi-block, empty blocks, headers+blank-line, headers-without-blank-line rejection; Go's broken-block skipping differs — see docs/DIFFERENCES_FROM_GO.md),
+// TestBadDecode (5/7 cases; pemTooManyEndingDashes and pemTrailingNonWhitespace differ — see docs/DIFFERENCES_FROM_GO.md), TestEncode (Proc-Type first + 64-char wrap).
+// Skipped: TestGetLine/TestLineBreaker (private Go helpers), TestBadEncode (EncodeBlock returns str, not Result), TestFuzz (testing/quick), TestCVE202224675 (10M-line alloc).
+
+func test_go_pem_decode_and_bad_blocks() {
+    multi := "preamble text\n-----BEGIN EMPTY-----\n-----END EMPTY-----\n-----BEGIN VALID HEADERS-----\nKey: Value\n\ndGVzdA==\n-----END VALID HEADERS-----\n"
+    match DecodeAll(multi) {
+        Ok(blocks) => {
+            assert(len(blocks) == 2, "2 blocks decoded")
+            assert(blocks[0].Kind == "EMPTY" && len(blocks[0].Data) == 0 && len(map_keys(blocks[0].Headers)) == 0, "empty block")
+            assert(blocks[1].Kind == "VALID HEADERS" && map_get(blocks[1].Headers, "Key") == "Value" && bytes_to_str(blocks[1].Data) == "test", "header block")
+        }
+        Err(e) => { assert(false, "DecodeAll valid: " + e.Msg) }
+    }
+
+    // Valid empty payload with headers + blank line (Go TestDecode)
+    match DecodeBlock("-----BEGIN HEADERS EMPTY-----\nHeader: 1\n\n-----END HEADERS EMPTY-----\n") {
+        Ok(db) => {
+            assert(db.Block.Kind == "HEADERS EMPTY" && map_get(db.Block.Headers, "Header") == "1" && len(db.Block.Data) == 0, "headers+blank+empty ok")
+        }
+        Err(e) => { assert(false, "headers+blank+empty: " + e.Msg) }
+    }
+
+    // Headers followed directly by base64 data (Go pem.Decode accepts this), plus header trimming & spaces/tabs in base64
+    match DecodeBlock("-----BEGIN HEADERS-----\nHeader: 1\ndGVzdA==\n-----END HEADERS-----\n") {
+        Ok(db) => {
+            assert(map_get(db.Block.Headers, "Header") == "1" && bytes_to_str(db.Block.Data) == "test", "headers directly before data ok")
+        }
+        Err(e) => { assert(false, "headers+data err: " + e.Msg) }
+    }
+    match DecodeBlock("-----BEGIN A-----\nKey :  val \n\ndGVz\t dA==\n-----END A-----\n") {
+        Ok(db) => {
+            assert(map_get(db.Block.Headers, "Key") == "val" && bytes_to_str(db.Block.Data) == "test", "header trim & b64 whitespace")
+        }
+        Err(e) => { assert(false, "trim+ws err: " + e.Msg) }
+    }
+
+    // Bad PEM inputs from Go TestBadDecode + headers-only without blank line + multiline BEGIN regression
+    // Aion differs from Go: broken blocks return Err instead of skipping, and END trailing text stays in Rest (docs/DIFFERENCES_FROM_GO.md)
+    bad := []str{
+        "\n-----BEGIN FOO-----\ndGVzdA==\n-----END FOO----",
+        "\n-----BEGIN FOO-----\ndGVzdA==\n-----END BAR-----",
+        "\n-----BEGIN FOO-----\ndGVzdA==\n-----ENDBAR-----",
+        "\n-----BEGIN FOO-----\nHeader: 1",
+        "-----BEGIN \n-----BEGIN \n-----BEGIN \n",
+        "-----BEGIN A\nB-----\nZg==\n-----END A\nB-----\n",
+        "-----BEGIN HEADERS-----\nHeader: 1\n-----END HEADERS-----\n",
+        "-----BEGIN CERTIFICATE-----\nnot a block\n-----BEGIN EMPTY-----\n-----END EMPTY-----\n",
+    }
+    for _, inp := range bad {
+        match DecodeBlock(inp) {
+            Ok(_) => { assert(false, "DecodeBlock should reject bad PEM") }
+            Err(_) => {}
+        }
+    }
+
+    // RFC 1421 & Go TestEncode: Proc-Type comes first, remaining headers sorted, 64-char base64 wrap
+    var hdrs = make(Map[str, str])
+    map_set(mut hdrs, "DEK-Info", "AES-128-CBC,001122")
+    map_set(mut hdrs, "Proc-Type", "4,ENCRYPTED")
+    map_set(mut hdrs, "Z-Key", "2")
+    blk := PemBlock{Kind: "TEST", Headers: hdrs, Data: str_to_bytes("01234567890123456789012345678901234567890123456789")}
+    enc := EncodeBlock(blk)
+    want := "-----BEGIN TEST-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,001122\nZ-Key: 2\n\nMDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3\nODk=\n-----END TEST-----\n"
+    assert(enc == want, "EncodeBlock exact Proc-Type-first + 64-char wrap")
+    match DecodeBlock(enc) {
+        Ok(db) => {
+            assert(db.Block.Kind == "TEST" && bytes_to_str(db.Block.Data) == "01234567890123456789012345678901234567890123456789", "encode/decode roundtrip")
+        }
+        Err(e) => { assert(false, "roundtrip err: " + e.Msg) }
+    }
+}

@@ -1,0 +1,136 @@
+package bits
+
+// Adapted from Go 1.26.5 src/math/bits/bits_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+// Ported: 8/16/32/64-bit LeadingZeros, TrailingZeros, OnesCount, Len, RotateLeft, Reverse, ReverseBytes, Add, Sub, Mul, Div, Rem.
+// Skipped: TestUintSize and plain-`uint` wrappers (Aion has no platform-sized `uint`; stop cases tested in src/bits_div_stops_test.go).
+
+func test_go_leading_and_trailing_zeros_all_widths() {
+    var i i64 = 0
+    for i < 256 {
+        var nlz i64 = 8
+        var ntz i64 = 8
+        var pop i64 = 0
+        var b i64 = 0
+        for b < 8 {
+            if ((i >> b) & 1) != 0 {
+                pop++
+                if ntz == 8 { ntz = b }
+                nlz = 7 - b
+            }
+            b++
+        }
+        assert(LeadingZeros8(u8(i)) == nlz, "LeadingZeros8")
+        assert(TrailingZeros8(u8(i)) == ntz, "TrailingZeros8")
+        assert(OnesCount8(u8(i)) == pop, "OnesCount8")
+        assert(Len8(u8(i)) == 8 - nlz, "Len8")
+
+        var k i64 = 0
+        for k < 56 {
+            var x u64 = u64(i) << u64(k)
+            if x <= u64(0xFFFF) {
+                var want_lz16 i64 = nlz - k + 8
+                var want_tz16 i64 = ntz + k
+                if x == u64(0) {
+                    want_lz16 = 16
+                    want_tz16 = 16
+                }
+                assert(LeadingZeros16(u16(x)) == want_lz16, "LeadingZeros16")
+                assert(TrailingZeros16(u16(x)) == want_tz16, "TrailingZeros16")
+                assert(OnesCount16(u16(x)) == pop, "OnesCount16")
+                assert(Len16(u16(x)) == 16 - want_lz16, "Len16")
+            }
+            if x <= u64(0xFFFFFFFF) {
+                var want_lz32 i64 = nlz - k + 24
+                var want_tz32 i64 = ntz + k
+                if x == u64(0) {
+                    want_lz32 = 32
+                    want_tz32 = 32
+                }
+                assert(LeadingZeros32(u32(x)) == want_lz32, "LeadingZeros32")
+                assert(TrailingZeros32(u32(x)) == want_tz32, "TrailingZeros32")
+                assert(OnesCount32(u32(x)) == pop, "OnesCount32")
+                assert(Len32(u32(x)) == 32 - want_lz32, "Len32")
+            }
+            var want_lz64 i64 = nlz - k + 56
+            var want_tz64 i64 = ntz + k
+            if x == u64(0) {
+                want_lz64 = 64
+                want_tz64 = 64
+            }
+            assert(LeadingZeros64(x) == want_lz64, "LeadingZeros64")
+            assert(TrailingZeros64(x) == want_tz64, "TrailingZeros64")
+            assert(OnesCount64(x) == pop, "OnesCount64")
+            assert(Len64(x) == 64 - want_lz64, "Len64")
+            k++
+        }
+        i++
+    }
+}
+
+func test_go_rotate_reverse_and_reverse_bytes() {
+    var m64 u64 = (u64(0x01234567) << u64(32)) | u64(0x89ABCDEF)
+    // Fixed expected rotation vectors
+    assert(RotateLeft8(u8(0x81), 1) == u8(0x03) && RotateLeft8(u8(0x81), -1) == u8(0xC0) && RotateLeft8(u8(0x12), 4) == u8(0x21), "RotateLeft8 fixed")
+    assert(RotateLeft16(u16(0x8001), 1) == u16(0x0003) && RotateLeft16(u16(0x1234), 4) == u16(0x2341) && RotateLeft16(u16(0x1234), -4) == u16(0x4123), "RotateLeft16 fixed")
+    assert(RotateLeft32(u32(0x12345678), 8) == u32(0x34567812) && RotateLeft32(u32(0x12345678), -8) == u32(0x78123456), "RotateLeft32 fixed")
+    assert(RotateLeft64(m64, 16) == ((u64(0x456789AB) << u64(32)) | u64(0xCDEF0123)), "RotateLeft64 +16")
+    assert(RotateLeft64(m64, -16) == ((u64(0xCDEF0123) << u64(32)) | u64(0x456789AB)), "RotateLeft64 -16")
+
+    var k i64 = -100
+    for k <= 100 {
+        assert(RotateLeft8(RotateLeft8(u8(0xB4), k), -k) == u8(0xB4), "RotateLeft8 roundtrip")
+        assert(RotateLeft16(RotateLeft16(u16(0x1234), k), -k) == u16(0x1234), "RotateLeft16 roundtrip")
+        assert(RotateLeft32(RotateLeft32(u32(0x12345678), k), -k) == u32(0x12345678), "RotateLeft32 roundtrip")
+        assert(RotateLeft64(RotateLeft64(m64, k), -k) == m64, "RotateLeft64 roundtrip")
+        k = k + 13
+    }
+    assert(ReverseBytes16(u16(0x1234)) == u16(0x3412) && ReverseBytes16(u16(0xABCD)) == u16(0xCDAB), "ReverseBytes16")
+    assert(Reverse16(u16(0x0001)) == u16(0x8000) && Reverse16(u16(0xA53C)) == u16(0x3CA5), "Reverse16 fixed")
+    assert(Reverse32(u32(0x00000001)) == u32(0x80000000) && Reverse32(u32(0x12345678)) == u32(0x1E6A2C48), "Reverse32 fixed")
+}
+
+func test_go_add_sub_mul_div_rem() {
+    var max32 u32 = u32(0xFFFFFFFF)
+    var max64 u64 = u64(wrap_sub(0, 1))
+    var hi63 u64 = u64(1) << u64(63)
+
+    // Add32 & Sub32 (with and without carry/borrow)
+    sn32, cn32 := Add32(u32(10), u32(25), u32(1))
+    assert(sn32 == u32(36) && cn32 == u32(0), "Add32 no carry")
+    s32, c32 := Add32(max32, u32(1), u32(0))
+    assert(s32 == u32(0) && c32 == u32(1), "Add32 overflow")
+    s32b, c32b := Add32(max32, max32, u32(1))
+    assert(s32b == max32 && c32b == u32(1), "Add32 max+max+1")
+    dn32, bn32 := Sub32(u32(50), u32(12), u32(1))
+    assert(dn32 == u32(37) && bn32 == u32(0), "Sub32 no borrow")
+    d32, b32 := Sub32(u32(0), u32(1), u32(0))
+    assert(d32 == max32 && b32 == u32(1), "Sub32 borrow")
+    d32b, b32b := Sub32(u32(0), max32, u32(1))
+    assert(d32b == u32(0) && b32b == u32(1), "Sub32 0-max-1")
+
+    // Mul32 & Div32 & Rem32
+    mh32, ml32 := Mul32(max32, max32)
+    assert(mh32 == u32(0xFFFFFFFE) && ml32 == u32(1), "Mul32 max*max")
+    q32, r32 := Div32(mh32, ml32, max32)
+    assert(q32 == max32 && r32 == u32(0), "Div32 exact")
+    assert(Rem32(u32(10), u32(5), u32(3)) == u32(0), "Rem32 hi>=y")
+
+    // Mul64 & Div64 & Rem64
+    mh64, ml64 := Mul64(max64, max64)
+    assert(mh64 == (max64 - u64(1)) && ml64 == u64(1), "Mul64 max*max")
+    q64, r64 := Div64(mh64, ml64, max64)
+    assert(q64 == max64 && r64 == u64(0), "Div64 max*max/max (s==0)")
+
+    mh64b, ml64b := Mul64(u64(0x123456789ABCDEF), u64(0xFEDCBA987654321))
+    q64b, r64b := Div64(mh64b, ml64b, u64(0x123456789ABCDEF))
+    assert(q64b == u64(0xFEDCBA987654321) && r64b == u64(0), "Div64 roundtrip (s>0)")
+
+    q64c, r64c := Div64(u64(1), u64(7), hi63)
+    assert(q64c == u64(2) && r64c == u64(7), "Div64 hi63")
+    q64d, r64d := Div64(hi63 - u64(1), max64, hi63)
+    assert(q64d == max64 && r64d == (hi63 - u64(1)), "Div64 max quot")
+
+    assert(Rem64(max64, max64, u64(3)) == u64(0), "Rem64 (2^128-1)%3 == 0")
+    assert(Rem64(max64, max64, u64(5)) == u64(0), "Rem64 (2^128-1)%5 == 0")
+    assert(Rem64(max64, max64, u64(7)) == u64(3), "Rem64 (2^128-1)%7 == 3")
+}
