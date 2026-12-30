@@ -1,11 +1,17 @@
 package cruntime
 
-// Sqlite provides the capability-isolated in-memory + snapshot SQLite3 C runtime
-// for `std/sqlite`. It is emitted and linked (`-lsqlite3`) ONLY when a program
-// references `aion_sqlite_*` symbols, and is explicitly rejected in `--sim` mode.
+// Sqlite provides the capability-isolated in-memory, snapshot, and Dir-confined
+// on-disk VFS SQLite3 C runtime for `std/sqlite`. It is emitted and linked
+// (`-lsqlite3`) ONLY when a program references `aion_sqlite_*` symbols, and is
+// explicitly rejected in `--sim` mode.
 const Sqlite = `
 #include <sqlite3.h>
 #include <ctype.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <unistd.h>
+#include <errno.h>
 
 #ifndef AION_SQLITE_MAX_DBS
 #define AION_SQLITE_MAX_DBS 256
@@ -16,10 +22,36 @@ const Sqlite = `
 #ifndef AION_SQLITE_MAX_SNAPSHOT_BYTES
 #define AION_SQLITE_MAX_SNAPSHOT_BYTES (256LL * 1024LL * 1024LL)
 #endif
+#ifndef AION_SQLITE_VFS_NAME
+#define AION_SQLITE_VFS_NAME "aion_dir"
+#endif
+
+// Standard SQLite POSIX byte-range lock offsets (matches upstream os_unix.c for
+// interoperability with stock sqlite3 and multi-process contention).
+#define AION_SQLITE_PENDING_BYTE  0x40000000LL
+#define AION_SQLITE_RESERVED_BYTE (AION_SQLITE_PENDING_BYTE + 1LL)
+#define AION_SQLITE_SHARED_FIRST  (AION_SQLITE_PENDING_BYTE + 2LL)
+#define AION_SQLITE_SHARED_SIZE   510LL
+
+typedef struct AionSqliteMount {
+    uint64_t mount_id;
+    int parent_fd;
+    char leaf[256];
+    char journal[272];
+    char wal[272];
+    int32_t readonly;
+    mode_t db_mode;
+    int32_t refs;
+    int32_t closing;
+    dev_t db_dev;
+    ino_t db_ino;
+    int32_t has_dev_ino;
+} AionSqliteMount;
 
 typedef struct AionSqliteDB {
     pthread_mutex_t mu;
     sqlite3* db;
+    AionSqliteMount* mount; // NULL for :memory: / OpenBytes; non-NULL for OpenInDir
     uint32_t gen;
     int32_t refs;
     int32_t closing;
@@ -35,11 +67,28 @@ typedef struct AionSqliteStmt {
     int32_t closing;
 } AionSqliteStmt;
 
+typedef struct AionSqliteVfsFile {
+    sqlite3_file base;
+    AionSqliteMount* mount;
+    int fd;
+    int is_main;
+    int readonly;
+    int dir_needs_sync;
+    int lock_level;
+    char leaf[272];
+} AionSqliteVfsFile;
+
 AION_GLOBAL pthread_mutex_t aion_sqlite_tbl_mu AION_INIT(PTHREAD_MUTEX_INITIALIZER);
+AION_GLOBAL pthread_mutex_t aion_sqlite_vfs_mu AION_INIT(PTHREAD_MUTEX_INITIALIZER);
 AION_GLOBAL AionSqliteDB* aion_sqlite_dbs[AION_SQLITE_MAX_DBS] AION_INIT({0});
 AION_GLOBAL uint32_t aion_sqlite_db_gens[AION_SQLITE_MAX_DBS] AION_INIT({0});
 AION_GLOBAL AionSqliteStmt* aion_sqlite_stmts[AION_SQLITE_MAX_STMTS] AION_INIT({0});
 AION_GLOBAL uint32_t aion_sqlite_stmt_gens[AION_SQLITE_MAX_STMTS] AION_INIT({0});
+AION_GLOBAL AionSqliteMount* aion_sqlite_mounts[AION_SQLITE_MAX_DBS] AION_INIT({0});
+AION_GLOBAL uint64_t aion_sqlite_mount_seq AION_INIT(0);
+AION_GLOBAL int aion_sqlite_vfs_registered AION_INIT(0);
+AION_GLOBAL sqlite3_vfs aion_sqlite_dir_vfs AION_INIT({0});
+AION_GLOBAL uint64_t aion_sqlite_rng_state AION_INIT(0x9e3779b97f4a7c15ULL);
 
 static inline int64_t aion_sqlite_pack_handle(int slot, uint32_t gen) {
     return (((int64_t)gen) << 16) | (int64_t)(slot + 1);
@@ -88,9 +137,777 @@ static int aion_sqlite_strcasecmp(const char* a, const char* b) {
     return tolower((unsigned char)*a) - tolower((unsigned char)*b);
 }
 
+static int aion_sqlite_fsync_fd(int fd) {
+    if (fd < 0) return -1;
+#if defined(__APPLE__) && defined(F_FULLFSYNC)
+    for (;;) {
+        if (fcntl(fd, F_FULLFSYNC) == 0) return 0;
+        if (errno == EINTR) continue;
+        if (errno == ENOTSUP || errno == EINVAL || errno == ENOTTY) break;
+        return -1;
+    }
+#endif
+    for (;;) {
+        if (fsync(fd) == 0) return 0;
+        if (errno == EINTR) continue;
+        return -1;
+    }
+}
+
+static void aion_sqlite_mount_release(AionSqliteMount* m) {
+    if (!m) return;
+    int should_free = 0;
+    pthread_mutex_lock(&aion_sqlite_tbl_mu);
+    m->refs--;
+    if (m->refs == 0 && m->closing) {
+        should_free = 1;
+    }
+    pthread_mutex_unlock(&aion_sqlite_tbl_mu);
+    if (should_free) {
+        if (m->parent_fd >= 0) {
+            close(m->parent_fd);
+            m->parent_fd = -1;
+        }
+        aion_mem_track_sub((int64_t)sizeof(AionSqliteMount));
+        __atomic_sub_fetch(&aion_live_allocs, 1, __ATOMIC_RELAXED);
+        free(m);
+    }
+}
+
+static void aion_sqlite_mount_unpublish(AionSqliteMount* m) {
+    if (!m) return;
+    pthread_mutex_lock(&aion_sqlite_tbl_mu);
+    for (int i = 0; i < AION_SQLITE_MAX_DBS; i++) {
+        if (aion_sqlite_mounts[i] == m) {
+            aion_sqlite_mounts[i] = NULL;
+            break;
+        }
+    }
+    m->closing = 1;
+    pthread_mutex_unlock(&aion_sqlite_tbl_mu);
+    aion_sqlite_mount_release(m);
+}
+
+static AionSqliteMount* aion_sqlite_mount_acquire_by_id(uint64_t mid) {
+    if (mid == 0) return NULL;
+    AionSqliteMount* found = NULL;
+    pthread_mutex_lock(&aion_sqlite_tbl_mu);
+    for (int i = 0; i < AION_SQLITE_MAX_DBS; i++) {
+        AionSqliteMount* m = aion_sqlite_mounts[i];
+        if (m != NULL && !m->closing && m->mount_id == mid) {
+            m->refs++;
+            found = m;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&aion_sqlite_tbl_mu);
+    return found;
+}
+
+// Parse strictly formatted VFS path "/<mount_id>/<name>" and validate that <name>
+// matches the mount's exact leaf, "<leaf>-journal", or (when allow_wal) "<leaf>-wal".
+// Returns 1 on match with retained mount in *out_mount and target kind:
+//   1 = main db, 2 = journal, 3 = wal.
+static int aion_sqlite_vfs_parse_path(
+    const char* zName,
+    int allow_wal,
+    AionSqliteMount** out_mount,
+    const char** out_leaf,
+    int* out_kind
+) {
+    *out_mount = NULL;
+    *out_leaf = NULL;
+    *out_kind = 0;
+    if (!zName || zName[0] != '/') return 0;
+    const char* p = zName + 1;
+    if (*p < '0' || *p > '9') return 0;
+    uint64_t mid = 0;
+    while (*p >= '0' && *p <= '9') {
+        if (mid > (UINT64_MAX - 9ULL) / 10ULL) return 0;
+        mid = mid * 10ULL + (uint64_t)(*p - '0');
+        p++;
+    }
+    if (*p != '/' || mid == 0) return 0;
+    const char* name = p + 1;
+    if (*name == '\0' || strchr(name, '/') != NULL || strchr(name, '\\') != NULL) return 0;
+
+    AionSqliteMount* m = aion_sqlite_mount_acquire_by_id(mid);
+    if (!m) return 0;
+
+    if (strcmp(name, m->leaf) == 0) {
+        *out_mount = m;
+        *out_leaf = m->leaf;
+        *out_kind = 1;
+        return 1;
+    }
+    if (strcmp(name, m->journal) == 0) {
+        *out_mount = m;
+        *out_leaf = m->journal;
+        *out_kind = 2;
+        return 1;
+    }
+    if (allow_wal && strcmp(name, m->wal) == 0) {
+        *out_mount = m;
+        *out_leaf = m->wal;
+        *out_kind = 3;
+        return 1;
+    }
+    aion_sqlite_mount_release(m);
+    return 0;
+}
+
+static int aion_sqlite_ofd_lock_range(int fd, short ltype, off_t start, off_t len) {
+    struct flock fl;
+    memset(&fl, 0, sizeof(fl));
+    fl.l_type = ltype;
+    fl.l_whence = SEEK_SET;
+    fl.l_start = start;
+    fl.l_len = len;
+    fl.l_pid = 0;
+#ifdef F_OFD_SETLK
+    int cmd = F_OFD_SETLK;
+#else
+    int cmd = F_SETLK;
+#endif
+    for (;;) {
+        if (fcntl(fd, cmd, &fl) == 0) return SQLITE_OK;
+        if (errno == EINTR) continue;
+        if (errno == EACCES || errno == EAGAIN) return SQLITE_BUSY;
+        return SQLITE_IOERR_LOCK;
+    }
+}
+
+static int aion_sqlite_vfs_unlock(sqlite3_file* pFile, int eFileLock) {
+    AionSqliteVfsFile* f = (AionSqliteVfsFile*)pFile;
+    if (f->lock_level <= eFileLock) return SQLITE_OK;
+    if (eFileLock == SQLITE_LOCK_SHARED) {
+        if (f->lock_level == SQLITE_LOCK_EXCLUSIVE) {
+            int rc = aion_sqlite_ofd_lock_range(f->fd, F_RDLCK,
+                (off_t)AION_SQLITE_SHARED_FIRST, (off_t)AION_SQLITE_SHARED_SIZE);
+            if (rc != SQLITE_OK) return SQLITE_IOERR_UNLOCK;
+        }
+        int rc = aion_sqlite_ofd_lock_range(f->fd, F_UNLCK,
+            (off_t)AION_SQLITE_PENDING_BYTE, 2);
+        if (rc != SQLITE_OK) return SQLITE_IOERR_UNLOCK;
+        f->lock_level = SQLITE_LOCK_SHARED;
+        return SQLITE_OK;
+    }
+    int rc = aion_sqlite_ofd_lock_range(f->fd, F_UNLCK,
+        (off_t)AION_SQLITE_PENDING_BYTE, (off_t)(2 + AION_SQLITE_SHARED_SIZE));
+    if (rc != SQLITE_OK) return SQLITE_IOERR_UNLOCK;
+    f->lock_level = SQLITE_LOCK_NONE;
+    return SQLITE_OK;
+}
+
+static int aion_sqlite_vfs_lock(sqlite3_file* pFile, int eFileLock) {
+    AionSqliteVfsFile* f = (AionSqliteVfsFile*)pFile;
+    if (f->lock_level >= eFileLock) return SQLITE_OK;
+
+    if (eFileLock == SQLITE_LOCK_SHARED) {
+        // Acquire PENDING read lock, then SHARED read lock, then drop PENDING.
+        int rc = aion_sqlite_ofd_lock_range(f->fd, F_RDLCK, (off_t)AION_SQLITE_PENDING_BYTE, 1);
+        if (rc != SQLITE_OK) return rc;
+        rc = aion_sqlite_ofd_lock_range(f->fd, F_RDLCK,
+            (off_t)AION_SQLITE_SHARED_FIRST, (off_t)AION_SQLITE_SHARED_SIZE);
+        (void)aion_sqlite_ofd_lock_range(f->fd, F_UNLCK, (off_t)AION_SQLITE_PENDING_BYTE, 1);
+        if (rc != SQLITE_OK) return rc;
+        f->lock_level = SQLITE_LOCK_SHARED;
+        return SQLITE_OK;
+    }
+
+    if (f->readonly) return SQLITE_READONLY;
+    if (f->lock_level == SQLITE_LOCK_NONE) return SQLITE_IOERR_LOCK;
+
+    if (eFileLock == SQLITE_LOCK_RESERVED) {
+        int rc = aion_sqlite_ofd_lock_range(f->fd, F_WRLCK, (off_t)AION_SQLITE_RESERVED_BYTE, 1);
+        if (rc != SQLITE_OK) return rc;
+        f->lock_level = SQLITE_LOCK_RESERVED;
+        return SQLITE_OK;
+    }
+
+    if (f->lock_level < SQLITE_LOCK_PENDING) {
+        int rc = aion_sqlite_ofd_lock_range(f->fd, F_WRLCK, (off_t)AION_SQLITE_PENDING_BYTE, 1);
+        if (rc != SQLITE_OK) return rc;
+        f->lock_level = SQLITE_LOCK_PENDING;
+    }
+    if (eFileLock == SQLITE_LOCK_EXCLUSIVE) {
+        int rc = aion_sqlite_ofd_lock_range(f->fd, F_WRLCK,
+            (off_t)AION_SQLITE_SHARED_FIRST, (off_t)AION_SQLITE_SHARED_SIZE);
+        if (rc != SQLITE_OK) return rc;
+        f->lock_level = SQLITE_LOCK_EXCLUSIVE;
+    }
+    return SQLITE_OK;
+}
+
+static int aion_sqlite_vfs_check_reserved(sqlite3_file* pFile, int* pResOut) {
+    AionSqliteVfsFile* f = (AionSqliteVfsFile*)pFile;
+    if (f->lock_level >= SQLITE_LOCK_RESERVED) {
+        *pResOut = 1;
+        return SQLITE_OK;
+    }
+    struct flock fl;
+    memset(&fl, 0, sizeof(fl));
+    fl.l_type = F_WRLCK;
+    fl.l_whence = SEEK_SET;
+    fl.l_start = (off_t)AION_SQLITE_RESERVED_BYTE;
+    fl.l_len = 1;
+    fl.l_pid = 0;
+#ifdef F_OFD_GETLK
+    int cmd = F_OFD_GETLK;
+#else
+    int cmd = F_GETLK;
+#endif
+    for (;;) {
+        if (fcntl(f->fd, cmd, &fl) == 0) {
+            *pResOut = (fl.l_type != F_UNLCK) ? 1 : 0;
+            return SQLITE_OK;
+        }
+        if (errno == EINTR) continue;
+        return SQLITE_IOERR_CHECKRESERVEDLOCK;
+    }
+}
+
+static int aion_sqlite_vfs_close(sqlite3_file* pFile) {
+    AionSqliteVfsFile* f = (AionSqliteVfsFile*)pFile;
+    if (f->fd >= 0) {
+        (void)aion_sqlite_vfs_unlock(pFile, SQLITE_LOCK_NONE);
+        close(f->fd);
+        f->fd = -1;
+    }
+    if (f->mount) {
+        aion_sqlite_mount_release(f->mount);
+        f->mount = NULL;
+    }
+    return SQLITE_OK;
+}
+
+static int aion_sqlite_vfs_read(sqlite3_file* pFile, void* zBuf, int iAmt, sqlite3_int64 iOfst) {
+    AionSqliteVfsFile* f = (AionSqliteVfsFile*)pFile;
+    if (iAmt < 0 || iOfst < 0) return SQLITE_IOERR_READ;
+    uint8_t* dst = (uint8_t*)zBuf;
+    int got = 0;
+    while (got < iAmt) {
+        ssize_t n = pread(f->fd, dst + got, (size_t)(iAmt - got), (off_t)(iOfst + got));
+        if (n > 0) {
+            got += (int)n;
+        } else if (n == 0) {
+            memset(dst + got, 0, (size_t)(iAmt - got));
+            return SQLITE_IOERR_SHORT_READ;
+        } else {
+            if (errno == EINTR) continue;
+            return SQLITE_IOERR_READ;
+        }
+    }
+    return SQLITE_OK;
+}
+
+static int aion_sqlite_vfs_write(sqlite3_file* pFile, const void* zBuf, int iAmt, sqlite3_int64 iOfst) {
+    AionSqliteVfsFile* f = (AionSqliteVfsFile*)pFile;
+    if (f->readonly) return SQLITE_READONLY;
+    if (iAmt < 0 || iOfst < 0) return SQLITE_IOERR_WRITE;
+    const uint8_t* src = (const uint8_t*)zBuf;
+    int wrote = 0;
+    while (wrote < iAmt) {
+        ssize_t n = pwrite(f->fd, src + wrote, (size_t)(iAmt - wrote), (off_t)(iOfst + wrote));
+        if (n > 0) {
+            wrote += (int)n;
+        } else {
+            if (n < 0 && errno == EINTR) continue;
+            if (errno == ENOSPC) return SQLITE_FULL;
+            return SQLITE_IOERR_WRITE;
+        }
+    }
+    return SQLITE_OK;
+}
+
+static int aion_sqlite_vfs_truncate(sqlite3_file* pFile, sqlite3_int64 size) {
+    AionSqliteVfsFile* f = (AionSqliteVfsFile*)pFile;
+    if (f->readonly) return SQLITE_READONLY;
+    if (size < 0) return SQLITE_IOERR_TRUNCATE;
+    for (;;) {
+        if (ftruncate(f->fd, (off_t)size) == 0) return SQLITE_OK;
+        if (errno == EINTR) continue;
+        return SQLITE_IOERR_TRUNCATE;
+    }
+}
+
+static int aion_sqlite_vfs_sync(sqlite3_file* pFile, int flags) {
+    (void)flags;
+    AionSqliteVfsFile* f = (AionSqliteVfsFile*)pFile;
+    if (aion_sqlite_fsync_fd(f->fd) != 0) {
+        return SQLITE_IOERR_FSYNC;
+    }
+    if (f->dir_needs_sync && f->mount != NULL && f->mount->parent_fd >= 0) {
+        if (aion_sqlite_fsync_fd(f->mount->parent_fd) != 0) {
+            return SQLITE_IOERR_DIR_FSYNC;
+        }
+        f->dir_needs_sync = 0;
+    }
+    return SQLITE_OK;
+}
+
+static int aion_sqlite_vfs_filesize(sqlite3_file* pFile, sqlite3_int64* pSize) {
+    AionSqliteVfsFile* f = (AionSqliteVfsFile*)pFile;
+    struct stat st;
+    if (fstat(f->fd, &st) != 0) return SQLITE_IOERR_FSTAT;
+    *pSize = (sqlite3_int64)st.st_size;
+    return SQLITE_OK;
+}
+
+static int aion_sqlite_vfs_filecontrol(sqlite3_file* pFile, int op, void* pArg) {
+    AionSqliteVfsFile* f = (AionSqliteVfsFile*)pFile;
+    switch (op) {
+    case SQLITE_FCNTL_LOCKSTATE:
+        *(int*)pArg = f->lock_level;
+        return SQLITE_OK;
+    case SQLITE_FCNTL_SIZE_HINT:
+    case SQLITE_FCNTL_CHUNK_SIZE:
+        return SQLITE_OK;
+#ifdef SQLITE_FCNTL_HAS_MOVED
+    case SQLITE_FCNTL_HAS_MOVED: {
+        struct stat fd_st, dir_st;
+        if (fstat(f->fd, &fd_st) != 0) {
+            *(int*)pArg = 1;
+            return SQLITE_OK;
+        }
+        if (f->mount == NULL || f->mount->parent_fd < 0 ||
+            fstatat(f->mount->parent_fd, f->leaf, &dir_st, AT_SYMLINK_NOFOLLOW) != 0) {
+            *(int*)pArg = 1;
+            return SQLITE_OK;
+        }
+        *(int*)pArg = (fd_st.st_dev != dir_st.st_dev || fd_st.st_ino != dir_st.st_ino) ? 1 : 0;
+        return SQLITE_OK;
+    }
+#endif
+    default:
+        return SQLITE_NOTFOUND;
+    }
+}
+
+static int aion_sqlite_vfs_sector_size(sqlite3_file* pFile) {
+    (void)pFile;
+    return 4096;
+}
+
+static int aion_sqlite_vfs_device_chars(sqlite3_file* pFile) {
+    (void)pFile;
+    return 0;
+}
+
+static const sqlite3_io_methods aion_sqlite_vfs_io_methods = {
+    1,
+    aion_sqlite_vfs_close,
+    aion_sqlite_vfs_read,
+    aion_sqlite_vfs_write,
+    aion_sqlite_vfs_truncate,
+    aion_sqlite_vfs_sync,
+    aion_sqlite_vfs_filesize,
+    aion_sqlite_vfs_lock,
+    aion_sqlite_vfs_unlock,
+    aion_sqlite_vfs_check_reserved,
+    aion_sqlite_vfs_filecontrol,
+    aion_sqlite_vfs_sector_size,
+    aion_sqlite_vfs_device_chars
+};
+
+static int aion_sqlite_vfs_open(sqlite3_vfs* pVfs, const char* zName, sqlite3_file* pFile, int flags, int* pOutFlags) {
+    (void)pVfs;
+    AionSqliteVfsFile* f = (AionSqliteVfsFile*)pFile;
+    memset(f, 0, sizeof(*f));
+    f->base.pMethods = NULL;
+    f->fd = -1;
+
+    // Strictly reject anonymous temp files, super-journals, sub-journals, and temp DBs.
+    if (zName == NULL || (flags & (SQLITE_OPEN_SUPER_JOURNAL | SQLITE_OPEN_TEMP_DB | SQLITE_OPEN_TRANSIENT_DB | SQLITE_OPEN_SUBJOURNAL | SQLITE_OPEN_TEMP_JOURNAL))) {
+        return SQLITE_CANTOPEN;
+    }
+    AionSqliteMount* m = NULL;
+    const char* target = NULL;
+    int kind = 0;
+    if (!aion_sqlite_vfs_parse_path(zName, 0, &m, &target, &kind)) {
+        return SQLITE_CANTOPEN;
+    }
+    if (kind != 1 && kind != 2) {
+        aion_sqlite_mount_release(m);
+        return SQLITE_CANTOPEN;
+    }
+
+    int want_rw = (flags & SQLITE_OPEN_READWRITE) != 0;
+    int want_create = (flags & SQLITE_OPEN_CREATE) != 0;
+    int want_excl = (flags & SQLITE_OPEN_EXCLUSIVE) != 0;
+    if (m->readonly && (want_rw || want_create)) {
+        aion_sqlite_mount_release(m);
+        return SQLITE_READONLY;
+    }
+
+    int base_flags = (want_rw ? O_RDWR : O_RDONLY) | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+    mode_t create_mode = (kind == 2) ? (m->db_mode & 0600) : 0600;
+    if (create_mode == 0) create_mode = 0600;
+
+    int fd = -1;
+    int created = 0;
+    if (want_create) {
+        fd = openat(m->parent_fd, target, base_flags | O_CREAT | O_EXCL, create_mode);
+        if (fd >= 0) {
+            created = 1;
+        } else if (errno == EEXIST && !want_excl) {
+            fd = openat(m->parent_fd, target, base_flags, 0);
+        }
+    } else {
+        fd = openat(m->parent_fd, target, base_flags, 0);
+    }
+    if (fd < 0) {
+        int saved = errno;
+        aion_sqlite_mount_release(m);
+        if (saved == EACCES || saved == EROFS) return SQLITE_READONLY;
+        return SQLITE_CANTOPEN;
+    }
+
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
+        close(fd);
+        if (created) {
+            (void)unlinkat(m->parent_fd, target, 0);
+        }
+        aion_sqlite_mount_release(m);
+        return SQLITE_CANTOPEN;
+    }
+
+    // Clear O_NONBLOCK after verifying regular file.
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) {
+        (void)fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
+    }
+
+    if (kind == 1) {
+        pthread_mutex_lock(&aion_sqlite_tbl_mu);
+        m->db_mode = (st.st_mode & 0600) ? (st.st_mode & 0600) : 0600;
+        m->db_dev = st.st_dev;
+        m->db_ino = st.st_ino;
+        m->has_dev_ino = 1;
+        pthread_mutex_unlock(&aion_sqlite_tbl_mu);
+    }
+
+    f->mount = m; // transfers mount ref to VFS file
+    f->fd = fd;
+    f->is_main = (kind == 1) ? 1 : 0;
+    f->readonly = want_rw ? 0 : 1;
+    f->dir_needs_sync = created ? 1 : 0;
+    f->lock_level = SQLITE_LOCK_NONE;
+    snprintf(f->leaf, sizeof(f->leaf), "%s", target);
+    f->base.pMethods = &aion_sqlite_vfs_io_methods;
+
+    if (pOutFlags) {
+        *pOutFlags = want_rw ? SQLITE_OPEN_READWRITE : SQLITE_OPEN_READONLY;
+    }
+    return SQLITE_OK;
+}
+
+static int aion_sqlite_vfs_delete(sqlite3_vfs* pVfs, const char* zName, int syncDir) {
+    (void)pVfs;
+    AionSqliteMount* m = NULL;
+    const char* target = NULL;
+    int kind = 0;
+    if (!aion_sqlite_vfs_parse_path(zName, 0, &m, &target, &kind)) {
+        return SQLITE_IOERR_DELETE;
+    }
+    if (m->readonly) {
+        aion_sqlite_mount_release(m);
+        return SQLITE_READONLY;
+    }
+    struct stat st;
+    if (fstatat(m->parent_fd, target, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+        int saved = errno;
+        aion_sqlite_mount_release(m);
+        if (saved == ENOENT) return SQLITE_IOERR_DELETE_NOENT;
+        return SQLITE_IOERR_DELETE;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        aion_sqlite_mount_release(m);
+        return SQLITE_IOERR_DELETE;
+    }
+    if (unlinkat(m->parent_fd, target, 0) != 0) {
+        int saved = errno;
+        aion_sqlite_mount_release(m);
+        if (saved == ENOENT) return SQLITE_IOERR_DELETE_NOENT;
+        return SQLITE_IOERR_DELETE;
+    }
+    int rc = SQLITE_OK;
+    if (syncDir || kind == 2) {
+        if (aion_sqlite_fsync_fd(m->parent_fd) != 0) {
+            rc = SQLITE_IOERR_DIR_FSYNC;
+        }
+    }
+    aion_sqlite_mount_release(m);
+    return rc;
+}
+
+static int aion_sqlite_vfs_access(sqlite3_vfs* pVfs, const char* zName, int flags, int* pResOut) {
+    (void)pVfs;
+    *pResOut = 0;
+    AionSqliteMount* m = NULL;
+    const char* target = NULL;
+    int kind = 0;
+    if (!aion_sqlite_vfs_parse_path(zName, 1, &m, &target, &kind)) {
+        return SQLITE_OK;
+    }
+    // Never advertise WAL files to SQLite (WAL mode is explicitly rejected on open).
+    if (kind == 3) {
+        aion_sqlite_mount_release(m);
+        *pResOut = 0;
+        return SQLITE_OK;
+    }
+    struct stat st;
+    if (fstatat(m->parent_fd, target, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+        int saved = errno;
+        aion_sqlite_mount_release(m);
+        *pResOut = 0;
+        return (saved == ENOENT) ? SQLITE_OK : SQLITE_IOERR_ACCESS;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_nlink != 1) {
+        aion_sqlite_mount_release(m);
+        *pResOut = 0;
+        return SQLITE_IOERR_ACCESS;
+    }
+    int res = 0;
+    if (flags == SQLITE_ACCESS_EXISTS || flags == SQLITE_ACCESS_READ) {
+        res = 1;
+    } else if (flags == SQLITE_ACCESS_READWRITE) {
+        res = m->readonly ? 0 : 1;
+    }
+    aion_sqlite_mount_release(m);
+    *pResOut = res;
+    return SQLITE_OK;
+}
+
+static int aion_sqlite_vfs_fullpathname(sqlite3_vfs* pVfs, const char* zName, int nOut, char* zOut) {
+    (void)pVfs;
+    if (!zName || zName[0] != '/' || nOut <= 1) return SQLITE_CANTOPEN;
+    size_t len = strlen(zName);
+    if ((int)(len + 1) > nOut) return SQLITE_CANTOPEN;
+    memcpy(zOut, zName, len + 1);
+    return SQLITE_OK;
+}
+
+static int aion_sqlite_vfs_randomness(sqlite3_vfs* pVfs, int nByte, char* zOut) {
+    (void)pVfs;
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    uint64_t mix = ((uint64_t)tv.tv_sec << 20) ^ (uint64_t)tv.tv_usec ^ ((uint64_t)getpid() << 32);
+    uint64_t s = __atomic_add_fetch(&aion_sqlite_rng_state, 0x9e3779b97f4a7c15ULL ^ mix, __ATOMIC_RELAXED);
+    for (int i = 0; i < nByte; i++) {
+        s ^= s >> 12;
+        s ^= s << 25;
+        s ^= s >> 27;
+        zOut[i] = (char)((s * 0x2545F4914F6CDD1DULL) >> 56);
+    }
+    return nByte;
+}
+
+static int aion_sqlite_vfs_sleep(sqlite3_vfs* pVfs, int microseconds) {
+    (void)pVfs;
+    if (microseconds > 0) {
+        struct timespec ts;
+        ts.tv_sec = microseconds / 1000000;
+        ts.tv_nsec = (microseconds % 1000000) * 1000L;
+        nanosleep(&ts, NULL);
+    }
+    return microseconds;
+}
+
+static int aion_sqlite_vfs_current_time_i64(sqlite3_vfs* pVfs, sqlite3_int64* piNow) {
+    (void)pVfs;
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    static const sqlite3_int64 unixEpoch = 24405875LL * 8640000LL;
+    *piNow = unixEpoch + (sqlite3_int64)tv.tv_sec * 1000LL + (sqlite3_int64)(tv.tv_usec / 1000);
+    return SQLITE_OK;
+}
+
+static int aion_sqlite_vfs_current_time(sqlite3_vfs* pVfs, double* prNow) {
+    sqlite3_int64 ms = 0;
+    (void)aion_sqlite_vfs_current_time_i64(pVfs, &ms);
+    *prNow = (double)ms / 86400000.0;
+    return SQLITE_OK;
+}
+
+static int aion_sqlite_ensure_vfs_registered(void) {
+    pthread_mutex_lock(&aion_sqlite_vfs_mu);
+    if (!aion_sqlite_vfs_registered) {
+        memset(&aion_sqlite_dir_vfs, 0, sizeof(aion_sqlite_dir_vfs));
+        aion_sqlite_dir_vfs.iVersion = 1;
+        aion_sqlite_dir_vfs.szOsFile = (int)sizeof(AionSqliteVfsFile);
+        aion_sqlite_dir_vfs.mxPathname = 512;
+        aion_sqlite_dir_vfs.zName = AION_SQLITE_VFS_NAME;
+        aion_sqlite_dir_vfs.xOpen = aion_sqlite_vfs_open;
+        aion_sqlite_dir_vfs.xDelete = aion_sqlite_vfs_delete;
+        aion_sqlite_dir_vfs.xAccess = aion_sqlite_vfs_access;
+        aion_sqlite_dir_vfs.xFullPathname = aion_sqlite_vfs_fullpathname;
+        aion_sqlite_dir_vfs.xRandomness = aion_sqlite_vfs_randomness;
+        aion_sqlite_dir_vfs.xSleep = aion_sqlite_vfs_sleep;
+        aion_sqlite_dir_vfs.xCurrentTime = aion_sqlite_vfs_current_time;
+        int rc = sqlite3_vfs_register(&aion_sqlite_dir_vfs, 0);
+        if (rc == SQLITE_OK) {
+            aion_sqlite_vfs_registered = 1;
+        } else {
+            pthread_mutex_unlock(&aion_sqlite_vfs_mu);
+            return 0;
+        }
+    }
+    pthread_mutex_unlock(&aion_sqlite_vfs_mu);
+    return 1;
+}
+
+// Non-trapping relative path resolver rooted in AionCapDir.
+// Never calls aion_fail on invalid paths or symlinked directories; returns -1 with errbuf filled.
+static int aion_sqlite_dir_resolve_parent(
+    AionCapDir d,
+    AionStr rel,
+    char* leaf_out,
+    size_t leaf_cap,
+    char* errbuf,
+    size_t errcap
+) {
+    if (d == NULL || d->dir_id == 0) {
+        snprintf(errbuf, errcap, "uninitialized Dir capability");
+        return -1;
+    }
+    if (rel.len <= 0 || rel.data == NULL) {
+        snprintf(errbuf, errcap, "empty SQLite database path");
+        return -1;
+    }
+    if (rel.data[0] == '/' || rel.data[0] == '\\') {
+        snprintf(errbuf, errcap, "absolute path is forbidden in Dir-confined SQLite");
+        return -1;
+    }
+    for (int64_t i = 0; i < rel.len; i++) {
+        char ch = rel.data[i];
+        if (ch == '\0' || ch == '\\') {
+            snprintf(errbuf, errcap, "invalid character in SQLite database path");
+            return -1;
+        }
+        if (ch == '.' && i + 1 < rel.len && rel.data[i + 1] == '.') {
+            int left_ok = (i == 0 || rel.data[i - 1] == '/');
+            int right_ok = (i + 2 == rel.len || rel.data[i + 2] == '/');
+            if (left_ok && right_ok) {
+                snprintf(errbuf, errcap, "parent traversal '..' is forbidden in Dir-confined SQLite");
+                return -1;
+            }
+        }
+    }
+
+    int cur = -1;
+    if (d->root_fd >= 0) {
+        cur = fcntl(d->root_fd, F_DUPFD_CLOEXEC, 0);
+    } else if (d->anchor != NULL) {
+        // Walk deferred sub-dir non-trappingly from anchor.
+        AionCapDir anc = d->anchor;
+        while (anc != NULL && anc->root_fd < 0 && anc->anchor != NULL) anc = anc->anchor;
+        if (anc != NULL && anc->root_fd >= 0) {
+            cur = fcntl(anc->root_fd, F_DUPFD_CLOEXEC, 0);
+        }
+#ifndef AION_SANDBOX_MODE
+        else if (anc != NULL && anc->root.data != NULL) {
+            cur = open(anc->root.data, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        }
+#endif
+        if (cur >= 0 && d->sub_rel.len > 0) {
+            int64_t spos = 0;
+            while (spos < d->sub_rel.len) {
+                while (spos < d->sub_rel.len && d->sub_rel.data[spos] == '/') spos++;
+                if (spos >= d->sub_rel.len) break;
+                int64_t sstart = spos;
+                while (spos < d->sub_rel.len && d->sub_rel.data[spos] != '/') spos++;
+                int64_t slen = spos - sstart;
+                if (slen == 1 && d->sub_rel.data[sstart] == '.') continue;
+                char comp[256];
+                if ((size_t)slen + 1 > sizeof(comp)) {
+                    close(cur);
+                    snprintf(errbuf, errcap, "sub-dir component too long");
+                    return -1;
+                }
+                memcpy(comp, d->sub_rel.data + sstart, (size_t)slen);
+                comp[slen] = '\0';
+                int nxt = openat(cur, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                close(cur);
+                if (nxt < 0) {
+                    snprintf(errbuf, errcap, "cannot open Dir sub-directory: %s", strerror(errno));
+                    return -1;
+                }
+                cur = nxt;
+            }
+        }
+    }
+#ifndef AION_SANDBOX_MODE
+    else if (d->root.data != NULL) {
+        cur = open(d->root.data, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    }
+#endif
+    if (cur < 0) {
+        snprintf(errbuf, errcap, "cannot open Dir root: %s", strerror(errno));
+        return -1;
+    }
+
+    int64_t pos = 0;
+    while (pos < rel.len && rel.data[pos] == '/') pos++;
+    while (pos < rel.len) {
+        int64_t start = pos;
+        while (pos < rel.len && rel.data[pos] != '/') pos++;
+        int64_t clen = pos - start;
+        int64_t next_pos = pos;
+        while (next_pos < rel.len && rel.data[next_pos] == '/') next_pos++;
+        int is_last = (next_pos >= rel.len);
+        if (clen == 1 && rel.data[start] == '.') {
+            if (is_last) {
+                close(cur);
+                snprintf(errbuf, errcap, "database filename cannot be '.'");
+                return -1;
+            }
+            pos = next_pos;
+            continue;
+        }
+        if ((size_t)clen + 1 > leaf_cap || clen > 235) {
+            close(cur);
+            snprintf(errbuf, errcap, "SQLite path component too long");
+            return -1;
+        }
+        char comp[256];
+        memcpy(comp, rel.data + start, (size_t)clen);
+        comp[clen] = '\0';
+        if (is_last) {
+            size_t ln = (size_t)clen;
+            if ((ln >= 8 && strcmp(comp + ln - 8, "-journal") == 0) ||
+                (ln >= 4 && strcmp(comp + ln - 4, "-wal") == 0) ||
+                (ln >= 4 && strcmp(comp + ln - 4, "-shm") == 0)) {
+                close(cur);
+                snprintf(errbuf, errcap, "cannot open auxiliary SQLite journal/WAL file directly");
+                return -1;
+            }
+            memcpy(leaf_out, comp, ln + 1);
+            return cur;
+        }
+        int next_fd = openat(cur, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        int saved = errno;
+        close(cur);
+        if (next_fd < 0) {
+            if (saved == ELOOP || saved == ENOTDIR) {
+                snprintf(errbuf, errcap, "symlink or non-directory component rejected in Dir path");
+            } else {
+                snprintf(errbuf, errcap, "parent directory error: %s", strerror(saved));
+            }
+            return -1;
+        }
+        cur = next_fd;
+        pos = next_pos;
+    }
+    close(cur);
+    snprintf(errbuf, errcap, "empty SQLite database filename");
+    return -1;
+}
+
 static int aion_sqlite_pragma_allowed(const char* name, const char* arg) {
     if (!name) return 0;
-    // Safe read-only metadata / integrity pragmas (no value argument allowed)
+    // Safe read-only metadata / integrity pragmas
     static const char* const ro_pragmas[] = {
         "table_info", "table_list", "table_xinfo",
         "index_list", "index_info", "index_xinfo",
@@ -102,7 +919,7 @@ static int aion_sqlite_pragma_allowed(const char* name, const char* arg) {
             return 1;
         }
     }
-    // Safe in-memory behavioral pragmas (read or set)
+    // Safe behavioral pragmas (read or set)
     static const char* const rw_pragmas[] = {
         "foreign_keys", "user_version", "application_id",
         "recursive_triggers", "case_sensitive_like",
@@ -127,7 +944,7 @@ static int aion_sqlite_authorizer(
 ) {
     (void)userdata;
     (void)trigger_or_view;
-    // Strictly confine all schema access to "main" or "temp" in-memory databases.
+    // Strictly confine all schema access to "main" or "temp" databases.
     if (db_name != NULL && db_name[0] != '\0' &&
         strcmp(db_name, "main") != 0 && strcmp(db_name, "temp") != 0) {
         return SQLITE_DENY;
@@ -177,6 +994,10 @@ static void aion_sqlite_db_release(AionSqliteDB* h) {
         if (h->db) {
             sqlite3_close_v2(h->db);
             h->db = NULL;
+        }
+        if (h->mount) {
+            aion_sqlite_mount_unpublish(h->mount);
+            h->mount = NULL;
         }
         pthread_mutex_destroy(&h->mu);
         aion_mem_track_sub((int64_t)sizeof(AionSqliteDB));
@@ -229,6 +1050,31 @@ static void aion_sqlite_stmt_release(AionSqliteStmt* s) {
     }
 }
 
+static int aion_sqlite_configure_hardening(sqlite3* db, char* errbuf, size_t errcap) {
+    int cfg_actual = 0;
+    int rc = sqlite3_db_config(db, SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION, 0, &cfg_actual);
+    if (rc == SQLITE_OK && cfg_actual != 0) {
+        snprintf(errbuf, errcap, "failed to disable SQLite load_extension");
+        return 0;
+    }
+    cfg_actual = 0;
+    rc = sqlite3_db_config(db, SQLITE_DBCONFIG_DEFENSIVE, 1, &cfg_actual);
+    if (rc != SQLITE_OK || cfg_actual != 1) {
+        snprintf(errbuf, errcap, "failed to enable SQLITE_DBCONFIG_DEFENSIVE");
+        return 0;
+    }
+#ifdef SQLITE_DBCONFIG_TRUSTED_SCHEMA
+    cfg_actual = 1;
+    rc = sqlite3_db_config(db, SQLITE_DBCONFIG_TRUSTED_SCHEMA, 0, &cfg_actual);
+    if (rc != SQLITE_OK || cfg_actual != 0) {
+        snprintf(errbuf, errcap, "failed to disable SQLITE_DBCONFIG_TRUSTED_SCHEMA");
+        return 0;
+    }
+#endif
+    sqlite3_busy_timeout(db, 5000);
+    return 1;
+}
+
 static int aion_sqlite_verify_quick_check(sqlite3* db, char* errbuf, size_t errcap) {
     sqlite3_stmt* st = NULL;
     int rc = sqlite3_prepare_v2(db, "PRAGMA quick_check;", -1, &st, NULL);
@@ -251,6 +1097,87 @@ static int aion_sqlite_verify_quick_check(sqlite3* db, char* errbuf, size_t errc
     }
     sqlite3_finalize(st);
     return ok;
+}
+
+static int aion_sqlite_query_single_text_pragma(sqlite3* db, const char* sql, char* out, size_t out_cap) {
+    out[0] = '\0';
+    sqlite3_stmt* st = NULL;
+    int rc = sqlite3_prepare_v2(db, sql, -1, &st, NULL);
+    if (rc != SQLITE_OK || !st) {
+        if (st) sqlite3_finalize(st);
+        return 0;
+    }
+    rc = sqlite3_step(st);
+    int ok = 0;
+    if (rc == SQLITE_ROW) {
+        const unsigned char* txt = sqlite3_column_text(st, 0);
+        if (txt) {
+            snprintf(out, out_cap, "%s", (const char*)txt);
+            ok = 1;
+        }
+    }
+    sqlite3_finalize(st);
+    return ok;
+}
+
+static int aion_sqlite_query_single_i64_pragma(sqlite3* db, const char* sql, int64_t* out) {
+    *out = 0;
+    sqlite3_stmt* st = NULL;
+    int rc = sqlite3_prepare_v2(db, sql, -1, &st, NULL);
+    if (rc != SQLITE_OK || !st) {
+        if (st) sqlite3_finalize(st);
+        return 0;
+    }
+    rc = sqlite3_step(st);
+    int ok = 0;
+    if (rc == SQLITE_ROW) {
+        *out = (int64_t)sqlite3_column_int64(st, 0);
+        ok = 1;
+    }
+    sqlite3_finalize(st);
+    return ok;
+}
+
+static int64_t aion_sqlite_publish_db(sqlite3* db, AionSqliteMount* mount) {
+    AionSqliteDB* h = (AionSqliteDB*)calloc(1, sizeof(AionSqliteDB));
+    if (!h) {
+        aion_sqlite_set_tls_err("out of memory");
+        sqlite3_close_v2(db);
+        if (mount) aion_sqlite_mount_unpublish(mount);
+        return -1;
+    }
+    pthread_mutex_init(&h->mu, NULL);
+    h->db = db;
+    h->mount = mount;
+    h->refs = 1;
+    h->closing = 0;
+
+    int64_t handle = -1;
+    pthread_mutex_lock(&aion_sqlite_tbl_mu);
+    for (int i = 0; i < AION_SQLITE_MAX_DBS; i++) {
+        if (aion_sqlite_dbs[i] == NULL) {
+            uint32_t gen = aion_sqlite_next_gen(aion_sqlite_db_gens[i]);
+            aion_sqlite_db_gens[i] = gen;
+            h->gen = gen;
+            aion_sqlite_dbs[i] = h;
+            handle = aion_sqlite_pack_handle(i, gen);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&aion_sqlite_tbl_mu);
+
+    if (handle < 0) {
+        aion_sqlite_set_tls_err("too many open SQLite databases");
+        sqlite3_close_v2(h->db);
+        if (h->mount) aion_sqlite_mount_unpublish(h->mount);
+        pthread_mutex_destroy(&h->mu);
+        free(h);
+        return -1;
+    }
+
+    aion_mem_track_add((int64_t)sizeof(AionSqliteDB));
+    __atomic_add_fetch(&aion_live_allocs, 1, __ATOMIC_RELAXED);
+    return handle;
 }
 
 static int64_t aion_sqlite_open_common(const uint8_t* snap_ptr, int64_t snap_len, int has_snap) {
@@ -284,29 +1211,12 @@ static int64_t aion_sqlite_open_common(const uint8_t* snap_ptr, int64_t snap_len
         return -1;
     }
 
-    int cfg_actual = 0;
-    rc = sqlite3_db_config(db, SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION, 0, &cfg_actual);
-    if (rc == SQLITE_OK && cfg_actual != 0) {
-        aion_sqlite_set_tls_err("failed to disable SQLite load_extension");
+    char herr[512] = "";
+    if (!aion_sqlite_configure_hardening(db, herr, sizeof(herr))) {
+        aion_sqlite_set_tls_err(herr);
         sqlite3_close_v2(db);
         return -1;
     }
-    cfg_actual = 0;
-    rc = sqlite3_db_config(db, SQLITE_DBCONFIG_DEFENSIVE, 1, &cfg_actual);
-    if (rc != SQLITE_OK || cfg_actual != 1) {
-        aion_sqlite_set_tls_err("failed to enable SQLITE_DBCONFIG_DEFENSIVE");
-        sqlite3_close_v2(db);
-        return -1;
-    }
-#ifdef SQLITE_DBCONFIG_TRUSTED_SCHEMA
-    cfg_actual = 1;
-    rc = sqlite3_db_config(db, SQLITE_DBCONFIG_TRUSTED_SCHEMA, 0, &cfg_actual);
-    if (rc != SQLITE_OK || cfg_actual != 0) {
-        aion_sqlite_set_tls_err("failed to disable SQLITE_DBCONFIG_TRUSTED_SCHEMA");
-        sqlite3_close_v2(db);
-        return -1;
-    }
-#endif
 
     // Force in-memory temp store and foreign keys BEFORE installing the authorizer.
     char* errmsg = NULL;
@@ -352,42 +1262,7 @@ static int64_t aion_sqlite_open_common(const uint8_t* snap_ptr, int64_t snap_len
         }
     }
 
-    AionSqliteDB* h = (AionSqliteDB*)calloc(1, sizeof(AionSqliteDB));
-    if (!h) {
-        aion_sqlite_set_tls_err("out of memory");
-        sqlite3_close_v2(db);
-        return -1;
-    }
-    pthread_mutex_init(&h->mu, NULL);
-    h->db = db;
-    h->refs = 1;
-    h->closing = 0;
-
-    int64_t handle = -1;
-    pthread_mutex_lock(&aion_sqlite_tbl_mu);
-    for (int i = 0; i < AION_SQLITE_MAX_DBS; i++) {
-        if (aion_sqlite_dbs[i] == NULL) {
-            uint32_t gen = aion_sqlite_next_gen(aion_sqlite_db_gens[i]);
-            aion_sqlite_db_gens[i] = gen;
-            h->gen = gen;
-            aion_sqlite_dbs[i] = h;
-            handle = aion_sqlite_pack_handle(i, gen);
-            break;
-        }
-    }
-    pthread_mutex_unlock(&aion_sqlite_tbl_mu);
-
-    if (handle < 0) {
-        aion_sqlite_set_tls_err("too many open SQLite databases");
-        sqlite3_close_v2(h->db);
-        pthread_mutex_destroy(&h->mu);
-        free(h);
-        return -1;
-    }
-
-    aion_mem_track_add((int64_t)sizeof(AionSqliteDB));
-    __atomic_add_fetch(&aion_live_allocs, 1, __ATOMIC_RELAXED);
-    return handle;
+    return aion_sqlite_publish_db(db, NULL);
 }
 
 static int64_t aion_sqlite_open_mem(void) {
@@ -400,6 +1275,231 @@ static int64_t aion_sqlite_open_bytes(AionSliceU8 data) {
         return -1;
     }
     return aion_sqlite_open_common(data->data, data->len, 1);
+}
+
+static int64_t aion_sqlite_open_dir_common(AionCapDir d, AionStr rel, int readonly) {
+    if (d == NULL || d->dir_id == 0) {
+        aion_sqlite_set_tls_err("uninitialized Dir capability");
+        return -1;
+    }
+    if (!readonly && d->readonly) {
+        aion_sqlite_set_tls_err("permission denied: cannot open writable SQLite database on read-only Dir");
+        return -2;
+    }
+    if (!aion_sqlite_ensure_vfs_registered()) {
+        aion_sqlite_set_tls_err("failed to register Dir-confined SQLite VFS");
+        return -1;
+    }
+
+    char leaf[256] = "";
+    char perr[512] = "";
+    int pfd = aion_sqlite_dir_resolve_parent(d, rel, leaf, sizeof(leaf), perr, sizeof(perr));
+    if (pfd < 0) {
+        aion_sqlite_set_tls_err(perr);
+        return -1;
+    }
+
+    char journal_name[272];
+    snprintf(journal_name, sizeof(journal_name), "%s-journal", leaf);
+
+    // Pre-open header & hot-journal checks on existing file without following symlinks.
+    int probe_fd = openat(pfd, leaf, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (probe_fd >= 0) {
+        struct stat st;
+        if (fstat(probe_fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
+            close(probe_fd);
+            close(pfd);
+            aion_sqlite_set_tls_err("SQLite database path must be a regular single-link file");
+            return -1;
+        }
+        if (st.st_size >= 100) {
+            uint8_t hdr[100];
+            ssize_t n = pread(probe_fd, hdr, sizeof(hdr), 0);
+            if (n >= 20 && memcmp(hdr, "SQLite format 3\0", 16) == 0 && (hdr[18] == 2 || hdr[19] == 2)) {
+                close(probe_fd);
+                close(pfd);
+                aion_sqlite_set_tls_err("WAL-mode SQLite file is not supported by OpenInDir; checkpoint to rollback journal mode first");
+                return -1;
+            }
+        }
+        close(probe_fd);
+    } else if (errno == ELOOP) {
+        close(pfd);
+        aion_sqlite_set_tls_err("symlink database path rejected by Dir-confined SQLite");
+        return -1;
+    } else if (errno == EACCES || errno == EPERM) {
+        close(pfd);
+        aion_sqlite_set_tls_err("permission denied opening SQLite database file");
+        return -2;
+    } else if (readonly && errno == ENOENT) {
+        close(pfd);
+        aion_sqlite_set_tls_err("SQLite database file not found");
+        return -3;
+    }
+
+    // Check for pre-planted symlink or unrecovered hot journal at <leaf>-journal.
+    struct stat jst;
+    if (fstatat(pfd, journal_name, &jst, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (!S_ISREG(jst.st_mode) || jst.st_nlink != 1) {
+            close(pfd);
+            aion_sqlite_set_tls_err("non-regular or symlink SQLite journal rejected");
+            return -1;
+        }
+        if (readonly && jst.st_size > 0) {
+            close(pfd);
+            aion_sqlite_set_tls_err("cannot open read-only SQLite database with unrecovered hot journal; open read-write first to recover");
+            return -1;
+        }
+    }
+
+    AionSqliteMount* m = (AionSqliteMount*)calloc(1, sizeof(AionSqliteMount));
+    if (!m) {
+        close(pfd);
+        aion_sqlite_set_tls_err("out of memory");
+        return -1;
+    }
+    m->parent_fd = pfd;
+    snprintf(m->leaf, sizeof(m->leaf), "%s", leaf);
+    snprintf(m->journal, sizeof(m->journal), "%s-journal", leaf);
+    snprintf(m->wal, sizeof(m->wal), "%s-wal", leaf);
+    m->readonly = (readonly || d->readonly) ? 1 : 0;
+    m->db_mode = 0600;
+    m->refs = 1;
+    m->closing = 0;
+
+    int mount_slot = -1;
+    pthread_mutex_lock(&aion_sqlite_tbl_mu);
+    for (int i = 0; i < AION_SQLITE_MAX_DBS; i++) {
+        if (aion_sqlite_mounts[i] == NULL) {
+            m->mount_id = ++aion_sqlite_mount_seq;
+            aion_sqlite_mounts[i] = m;
+            mount_slot = i;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&aion_sqlite_tbl_mu);
+
+    if (mount_slot < 0) {
+        close(m->parent_fd);
+        free(m);
+        aion_sqlite_set_tls_err("too many mounted SQLite databases");
+        return -1;
+    }
+    aion_mem_track_add((int64_t)sizeof(AionSqliteMount));
+    __atomic_add_fetch(&aion_live_allocs, 1, __ATOMIC_RELAXED);
+
+    char vfs_path[320];
+    snprintf(vfs_path, sizeof(vfs_path), "/%llu/%s", (unsigned long long)m->mount_id, m->leaf);
+
+    int open_flags = (readonly ? SQLITE_OPEN_READONLY : (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)) | SQLITE_OPEN_FULLMUTEX;
+    sqlite3* db = NULL;
+    int rc = sqlite3_open_v2(vfs_path, &db, open_flags, AION_SQLITE_VFS_NAME);
+    if (rc != SQLITE_OK || db == NULL) {
+        aion_sqlite_set_tls_err(db ? sqlite3_errmsg(db) : "sqlite3_open_v2 failed");
+        if (db) sqlite3_close_v2(db);
+        aion_sqlite_mount_unpublish(m);
+        return -1;
+    }
+
+    char herr[512] = "";
+    if (!aion_sqlite_configure_hardening(db, herr, sizeof(herr))) {
+        aion_sqlite_set_tls_err(herr);
+        sqlite3_close_v2(db);
+        aion_sqlite_mount_unpublish(m);
+        return -1;
+    }
+
+    char* errmsg = NULL;
+    if (readonly) {
+        rc = sqlite3_exec(db, "PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON; PRAGMA query_only = ON;", NULL, NULL, &errmsg);
+        if (rc != SQLITE_OK) {
+            aion_sqlite_set_tls_err(errmsg ? errmsg : sqlite3_errmsg(db));
+            if (errmsg) sqlite3_free(errmsg);
+            sqlite3_close_v2(db);
+            aion_sqlite_mount_unpublish(m);
+            return (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) ? -4 : -1;
+        }
+    } else {
+        rc = sqlite3_exec(db, "PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL; PRAGMA journal_mode = DELETE;", NULL, NULL, &errmsg);
+        if (rc != SQLITE_OK) {
+            aion_sqlite_set_tls_err(errmsg ? errmsg : sqlite3_errmsg(db));
+            if (errmsg) sqlite3_free(errmsg);
+            sqlite3_close_v2(db);
+            aion_sqlite_mount_unpublish(m);
+            return (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) ? -4 : -1;
+        }
+        char jmode[64] = "";
+        if (!aion_sqlite_query_single_text_pragma(db, "PRAGMA journal_mode;", jmode, sizeof(jmode)) ||
+            aion_sqlite_strcasecmp(jmode, "delete") != 0) {
+            char msg[192];
+            snprintf(msg, sizeof(msg), "SQLite failed to enforce rollback journal_mode=delete (got '%s')", jmode);
+            aion_sqlite_set_tls_err(msg);
+            sqlite3_close_v2(db);
+            aion_sqlite_mount_unpublish(m);
+            return -1;
+        }
+    }
+
+    rc = sqlite3_set_authorizer(db, aion_sqlite_authorizer, NULL);
+    if (rc != SQLITE_OK) {
+        aion_sqlite_set_tls_err(sqlite3_errmsg(db));
+        sqlite3_close_v2(db);
+        aion_sqlite_mount_unpublish(m);
+        return -1;
+    }
+
+    return aion_sqlite_publish_db(db, m);
+}
+
+static int64_t aion_sqlite_open_dir(AionCapDir d, AionStr rel) {
+    return aion_sqlite_open_dir_common(d, rel, 0);
+}
+
+static int64_t aion_sqlite_open_dir_ro(AionCapDir d, AionStr rel) {
+    return aion_sqlite_open_dir_common(d, rel, 1);
+}
+
+// Returns 1 if (d, rel) resolves to the same device+inode as any currently open
+// on-disk SQLite database, preventing SaveToDir from atomically replacing a live DB file.
+static int64_t aion_sqlite_is_open_target(AionCapDir d, AionStr rel) {
+    char leaf[256] = "";
+    char perr[128] = "";
+    int pfd = aion_sqlite_dir_resolve_parent(d, rel, leaf, sizeof(leaf), perr, sizeof(perr));
+    if (pfd < 0) return 0;
+    struct stat st;
+    int exists = (fstatat(pfd, leaf, &st, AT_SYMLINK_NOFOLLOW) == 0);
+    close(pfd);
+    if (!exists) return 0;
+    int64_t match = 0;
+    pthread_mutex_lock(&aion_sqlite_tbl_mu);
+    for (int i = 0; i < AION_SQLITE_MAX_DBS; i++) {
+        AionSqliteMount* m = aion_sqlite_mounts[i];
+        if (m != NULL && !m->closing && m->has_dev_ino &&
+            m->db_dev == st.st_dev && m->db_ino == st.st_ino) {
+            match = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&aion_sqlite_tbl_mu);
+    return match;
+}
+
+static int64_t aion_sqlite_set_busy_timeout(int64_t handle, int64_t ms) {
+    if (ms < 0 || ms > INT32_MAX) {
+        aion_sqlite_set_tls_err("busy timeout out of range");
+        return -1;
+    }
+    AionSqliteDB* h = aion_sqlite_db_acquire(handle);
+    if (!h) {
+        aion_sqlite_set_tls_err("database is closed");
+        return -1;
+    }
+    pthread_mutex_lock(&h->mu);
+    int rc = sqlite3_busy_timeout(h->db, (int)ms);
+    if (rc != SQLITE_OK) aion_sqlite_set_db_err(h, sqlite3_errmsg(h->db));
+    pthread_mutex_unlock(&h->mu);
+    aion_sqlite_db_release(h);
+    return rc == SQLITE_OK ? 0 : -1;
 }
 
 static int64_t aion_sqlite_close(int64_t handle) {
@@ -451,15 +1551,72 @@ static AionSliceU8 aion_sqlite_serialize(int64_t handle) {
         aion_sqlite_db_release(h);
         return AionSliceU8_new(0);
     }
-    // Temporarily lift authorizer strictly inside h->mu for SQLite's internal
-    // sqlite3_serialize() metadata queries, then unconditionally restore it.
+    // Temporarily lift authorizer strictly inside h->mu for internal size check & backup/serialize.
     sqlite3_set_authorizer(h->db, NULL, NULL);
+
+    // Check database size BEFORE allocating memory for the serialized copy.
+    int64_t pcount = 0, psize = 0;
+    if (aion_sqlite_query_single_i64_pragma(h->db, "PRAGMA page_count;", &pcount) &&
+        aion_sqlite_query_single_i64_pragma(h->db, "PRAGMA page_size;", &psize)) {
+        if (pcount > 0 && psize > 0 && pcount > AION_SQLITE_MAX_SNAPSHOT_BYTES / psize) {
+            sqlite3_set_authorizer(h->db, aion_sqlite_authorizer, NULL);
+            aion_sqlite_set_db_err(h, "SQLite snapshot exceeds 256 MiB limit");
+            pthread_mutex_unlock(&h->mu);
+            aion_sqlite_db_release(h);
+            return AionSliceU8_new(0);
+        }
+    }
+
     sqlite3_int64 sz = 0;
-    unsigned char* raw = sqlite3_serialize(h->db, "main", &sz, 0);
+    unsigned char* raw = NULL;
+    if (h->mount != NULL) {
+        // For on-disk DBs, copy via sqlite3_backup into a temporary :memory: DB so any
+        // disk read error fails loudly rather than silently producing zeroed pages.
+        sqlite3* mem_db = NULL;
+        int rc = sqlite3_open_v2(":memory:", &mem_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_MEMORY, NULL);
+        if (rc != SQLITE_OK || mem_db == NULL) {
+            aion_sqlite_set_db_err(h, mem_db ? sqlite3_errmsg(mem_db) : "failed to open temp memory db for serialize");
+            if (mem_db) sqlite3_close_v2(mem_db);
+            sqlite3_set_authorizer(h->db, aion_sqlite_authorizer, NULL);
+            pthread_mutex_unlock(&h->mu);
+            aion_sqlite_db_release(h);
+            return AionSliceU8_new(0);
+        }
+        sqlite3_backup* bk = sqlite3_backup_init(mem_db, "main", h->db, "main");
+        if (!bk) {
+            aion_sqlite_set_db_err(h, sqlite3_errmsg(mem_db));
+            sqlite3_close_v2(mem_db);
+            sqlite3_set_authorizer(h->db, aion_sqlite_authorizer, NULL);
+            pthread_mutex_unlock(&h->mu);
+            aion_sqlite_db_release(h);
+            return AionSliceU8_new(0);
+        }
+        int step_rc = sqlite3_backup_step(bk, -1);
+        int fin_rc = sqlite3_backup_finish(bk);
+        if (step_rc != SQLITE_DONE || fin_rc != SQLITE_OK) {
+            aion_sqlite_set_db_err(h, sqlite3_errmsg(mem_db));
+            sqlite3_close_v2(mem_db);
+            sqlite3_set_authorizer(h->db, aion_sqlite_authorizer, NULL);
+            pthread_mutex_unlock(&h->mu);
+            aion_sqlite_db_release(h);
+            return AionSliceU8_new(0);
+        }
+        raw = sqlite3_serialize(mem_db, "main", &sz, 0);
+        if (!raw || sz <= 0) {
+            const char* em = sqlite3_errmsg(mem_db);
+            aion_sqlite_set_db_err(h, (em && em[0]) ? em : "sqlite3_serialize failed (database empty or uninitialized)");
+        }
+        sqlite3_close_v2(mem_db);
+    } else {
+        raw = sqlite3_serialize(h->db, "main", &sz, 0);
+        if (!raw || sz <= 0) {
+            const char* em = sqlite3_errmsg(h->db);
+            aion_sqlite_set_db_err(h, (em && em[0]) ? em : "sqlite3_serialize failed (database empty or uninitialized)");
+        }
+    }
     sqlite3_set_authorizer(h->db, aion_sqlite_authorizer, NULL);
+
     if (!raw || sz <= 0) {
-        const char* em = sqlite3_errmsg(h->db);
-        aion_sqlite_set_db_err(h, (em && em[0]) ? em : "sqlite3_serialize failed (database empty or uninitialized)");
         if (raw) sqlite3_free(raw);
         pthread_mutex_unlock(&h->mu);
         aion_sqlite_db_release(h);
@@ -545,7 +1702,7 @@ static int64_t aion_sqlite_prepare(int64_t handle, AionStr sql) {
         if (stmt) sqlite3_finalize(stmt);
         pthread_mutex_unlock(&h->mu);
         aion_sqlite_db_release(h);
-        return -1;
+        return (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) ? -2 : -1;
     }
     if (stmt == NULL) {
         aion_sqlite_set_db_err(h, "empty SQL statement");
@@ -716,7 +1873,7 @@ static int64_t aion_sqlite_step(int64_t sh) {
         res = 101;
     } else {
         aion_sqlite_set_db_err(s->db_obj, sqlite3_errmsg(s->db_obj->db));
-        res = -1;
+        res = (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) ? -2 : -1;
     }
     pthread_mutex_unlock(&s->db_obj->mu);
     aion_sqlite_stmt_release(s);

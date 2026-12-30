@@ -13,36 +13,40 @@ import (
 // user packages must go through `import "std/sqlite"`.
 
 type sqliteBuiltinSpec struct {
-	params     []string // "i64", "f64", "str", "slice:u8"
+	params     []string // "i64", "f64", "str", "slice:u8", "dir"
 	ret        string   // "i64", "f64", "str", "slice:u8"
 	cFunc      string   // e.g. "aion_sqlite_open_mem"
 	hoistOwned bool     // true when C return is owned AionStr / AionSliceU8
 }
 
 var sqliteBuiltins = map[string]sqliteBuiltinSpec{
-	"sqlite_open_mem":    {params: nil, ret: "i64", cFunc: "aion_sqlite_open_mem"},
-	"sqlite_open_bytes":  {params: []string{"slice:u8"}, ret: "i64", cFunc: "aion_sqlite_open_bytes"},
-	"sqlite_close":       {params: []string{"i64"}, ret: "i64", cFunc: "aion_sqlite_close"},
-	"sqlite_last_err":    {params: []string{"i64"}, ret: "str", cFunc: "aion_sqlite_last_err", hoistOwned: true},
-	"sqlite_serialize":   {params: []string{"i64"}, ret: "slice:u8", cFunc: "aion_sqlite_serialize", hoistOwned: true},
-	"sqlite_changes":     {params: []string{"i64"}, ret: "i64", cFunc: "aion_sqlite_changes"},
-	"sqlite_prepare":     {params: []string{"i64", "str"}, ret: "i64", cFunc: "aion_sqlite_prepare"},
-	"sqlite_param_count": {params: []string{"i64"}, ret: "i64", cFunc: "aion_sqlite_param_count"},
-	"sqlite_bind_null":   {params: []string{"i64", "i64"}, ret: "i64", cFunc: "aion_sqlite_bind_null"},
-	"sqlite_bind_i64":    {params: []string{"i64", "i64", "i64"}, ret: "i64", cFunc: "aion_sqlite_bind_i64"},
-	"sqlite_bind_f64":    {params: []string{"i64", "i64", "f64"}, ret: "i64", cFunc: "aion_sqlite_bind_f64"},
-	"sqlite_bind_text":   {params: []string{"i64", "i64", "str"}, ret: "i64", cFunc: "aion_sqlite_bind_text"},
-	"sqlite_bind_blob":   {params: []string{"i64", "i64", "slice:u8"}, ret: "i64", cFunc: "aion_sqlite_bind_blob"},
-	"sqlite_step":        {params: []string{"i64"}, ret: "i64", cFunc: "aion_sqlite_step"},
-	"sqlite_col_count":   {params: []string{"i64"}, ret: "i64", cFunc: "aion_sqlite_col_count"},
-	"sqlite_col_name":    {params: []string{"i64", "i64"}, ret: "str", cFunc: "aion_sqlite_col_name", hoistOwned: true},
-	"sqlite_col_type":    {params: []string{"i64", "i64"}, ret: "i64", cFunc: "aion_sqlite_col_type"},
-	"sqlite_col_i64":     {params: []string{"i64", "i64"}, ret: "i64", cFunc: "aion_sqlite_col_i64"},
-	"sqlite_col_f64":     {params: []string{"i64", "i64"}, ret: "f64", cFunc: "aion_sqlite_col_f64"},
-	"sqlite_col_text":    {params: []string{"i64", "i64"}, ret: "str", cFunc: "aion_sqlite_col_text", hoistOwned: true},
-	"sqlite_col_blob":    {params: []string{"i64", "i64"}, ret: "slice:u8", cFunc: "aion_sqlite_col_blob", hoistOwned: true},
-	"sqlite_reset":       {params: []string{"i64"}, ret: "i64", cFunc: "aion_sqlite_reset"},
-	"sqlite_finalize":    {params: []string{"i64"}, ret: "i64", cFunc: "aion_sqlite_finalize"},
+	"sqlite_open_mem":         {params: nil, ret: "i64", cFunc: "aion_sqlite_open_mem"},
+	"sqlite_open_bytes":       {params: []string{"slice:u8"}, ret: "i64", cFunc: "aion_sqlite_open_bytes"},
+	"sqlite_open_dir":         {params: []string{"dir", "str"}, ret: "i64", cFunc: "aion_sqlite_open_dir"},
+	"sqlite_open_dir_ro":      {params: []string{"dir", "str"}, ret: "i64", cFunc: "aion_sqlite_open_dir_ro"},
+	"sqlite_is_open_target":   {params: []string{"dir", "str"}, ret: "i64", cFunc: "aion_sqlite_is_open_target"},
+	"sqlite_set_busy_timeout": {params: []string{"i64", "i64"}, ret: "i64", cFunc: "aion_sqlite_set_busy_timeout"},
+	"sqlite_close":            {params: []string{"i64"}, ret: "i64", cFunc: "aion_sqlite_close"},
+	"sqlite_last_err":         {params: []string{"i64"}, ret: "str", cFunc: "aion_sqlite_last_err", hoistOwned: true},
+	"sqlite_serialize":        {params: []string{"i64"}, ret: "slice:u8", cFunc: "aion_sqlite_serialize", hoistOwned: true},
+	"sqlite_changes":          {params: []string{"i64"}, ret: "i64", cFunc: "aion_sqlite_changes"},
+	"sqlite_prepare":          {params: []string{"i64", "str"}, ret: "i64", cFunc: "aion_sqlite_prepare"},
+	"sqlite_param_count":      {params: []string{"i64"}, ret: "i64", cFunc: "aion_sqlite_param_count"},
+	"sqlite_bind_null":        {params: []string{"i64", "i64"}, ret: "i64", cFunc: "aion_sqlite_bind_null"},
+	"sqlite_bind_i64":         {params: []string{"i64", "i64", "i64"}, ret: "i64", cFunc: "aion_sqlite_bind_i64"},
+	"sqlite_bind_f64":         {params: []string{"i64", "i64", "f64"}, ret: "i64", cFunc: "aion_sqlite_bind_f64"},
+	"sqlite_bind_text":        {params: []string{"i64", "i64", "str"}, ret: "i64", cFunc: "aion_sqlite_bind_text"},
+	"sqlite_bind_blob":        {params: []string{"i64", "i64", "slice:u8"}, ret: "i64", cFunc: "aion_sqlite_bind_blob"},
+	"sqlite_step":             {params: []string{"i64"}, ret: "i64", cFunc: "aion_sqlite_step"},
+	"sqlite_col_count":        {params: []string{"i64"}, ret: "i64", cFunc: "aion_sqlite_col_count"},
+	"sqlite_col_name":         {params: []string{"i64", "i64"}, ret: "str", cFunc: "aion_sqlite_col_name", hoistOwned: true},
+	"sqlite_col_type":         {params: []string{"i64", "i64"}, ret: "i64", cFunc: "aion_sqlite_col_type"},
+	"sqlite_col_i64":          {params: []string{"i64", "i64"}, ret: "i64", cFunc: "aion_sqlite_col_i64"},
+	"sqlite_col_f64":          {params: []string{"i64", "i64"}, ret: "f64", cFunc: "aion_sqlite_col_f64"},
+	"sqlite_col_text":         {params: []string{"i64", "i64"}, ret: "str", cFunc: "aion_sqlite_col_text", hoistOwned: true},
+	"sqlite_col_blob":         {params: []string{"i64", "i64"}, ret: "slice:u8", cFunc: "aion_sqlite_col_blob", hoistOwned: true},
+	"sqlite_reset":            {params: []string{"i64"}, ret: "i64", cFunc: "aion_sqlite_reset"},
+	"sqlite_finalize":         {params: []string{"i64"}, ret: "i64", cFunc: "aion_sqlite_finalize"},
 }
 
 func isSqliteBuiltin(name string) bool {
@@ -174,6 +178,8 @@ func (c *Checker) checkSqliteBuiltinCall(ex *CallExpr, argTypes []TypeRef) (Type
 			match = got.Name == "f64" || got.Name == "flit"
 		case "str":
 			match = got.Name == "str"
+		case "dir":
+			match = got.Name == "Dir"
 		}
 		if !match {
 			return TypeRef{}, &Diagnostic{

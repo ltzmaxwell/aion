@@ -1,17 +1,23 @@
 // Capability-isolated embedded SQLite3 driver (`std/sqlite`).
 //
 // Security & Isolation Model:
-// - Opens SQLite strictly in-memory (`SQLITE_OPEN_MEMORY | SQLITE_OPEN_FULLMUTEX`,
-//   never `SQLITE_OPEN_URI`) with `ENABLE_LOAD_EXTENSION=0`, `DEFENSIVE=1`,
-//   `TRUSTED_SCHEMA=0`, `PRAGMA temp_store=MEMORY`, and `PRAGMA foreign_keys=ON`.
-// - Never accepts ambient filesystem paths. Persistent snapshots are loaded and
-//   saved exclusively through an explicit `Dir` capability via `LoadFromDir` and
-//   `SaveToDir` (using `std/fs` `ReadBytes` and `WriteAtomic` with `openat` + `O_NOFOLLOW`).
-// - Installs a strict `sqlite3_set_authorizer` blocking `ATTACH`, `DETACH`,
-//   `VACUUM INTO`, `load_extension`, non-allowlisted `PRAGMA`s, and non-`main`/`temp`
-//   schemas.
-// - Rejects multi-statement SQL strings, embedded NUL bytes, WAL-mode snapshot
-//   headers (header bytes 18/19 == 2), and snapshots that fail `PRAGMA quick_check`.
+// - Supports both isolated in-memory databases (`OpenMemory`, `OpenBytes`,
+//   `LoadFromDir`, `SaveToDir`) and capability-isolated on-disk ACID databases
+//   (`OpenInDir`, `OpenInDirReadOnly`).
+// - Never accepts ambient filesystem paths or `SQLITE_OPEN_URI`. On-disk
+//   databases use a custom Dir-confined `sqlite3_vfs` ("aion_dir") pinned to
+//   the parent directory fd via `openat(..., O_NOFOLLOW | O_NONBLOCK)` with
+//   strict single-file + rollback-journal (`<leaf>`, `<leaf>-journal`) allowlisting,
+//   `F_OFD_SETLK` byte-range locking, `PRAGMA synchronous=FULL`, `F_FULLFSYNC`/
+//   parent-directory fsync durability, and `0600` file permissions.
+// - Hardens every connection with `ENABLE_LOAD_EXTENSION=0`, `DEFENSIVE=1`,
+//   `TRUSTED_SCHEMA=0`, `PRAGMA temp_store=MEMORY`, `PRAGMA foreign_keys=ON`,
+//   and a strict `sqlite3_set_authorizer` blocking `ATTACH`, `DETACH`,
+//   `VACUUM INTO`, `load_extension`, non-allowlisted `PRAGMA`s, and non-`main`/
+//   `temp` schemas.
+// - Rejects multi-statement SQL strings, embedded NUL bytes, WAL-mode databases
+//   (header bytes 18/19 == 2), symlinks, hard links, FIFOs, and unrecovered hot
+//   journals on read-only opens.
 // - All queries use bound parameters (`[]Val`), never string interpolation.
 // - Note: SQLite3 itself is a trusted native C engine (not formally proven by Viper).
 package sqlite
@@ -28,7 +34,16 @@ const (
 
     step_row = 100
     step_done = 101
+
+    // ERR_BUSY is the structured error code returned when SQLite encounters
+    // lock contention (`SQLITE_BUSY` / `SQLITE_LOCKED`) after the busy timeout.
+    ERR_BUSY = 1001
 )
+
+// IsBusy reports whether `e` is a SQLite lock-contention (`SQLITE_BUSY`) error.
+func IsBusy(e errors.Error) bool {
+    return e.Code == ERR_BUSY
+}
 
 // Val represents a typed SQLite parameter or column value.
 enum Val {
@@ -172,7 +187,7 @@ func (r Row) Blob(col str) Option[[]u8] {
     return Option[[]u8].None
 }
 
-// DB is an isolated, thread-safe in-memory SQLite database handle.
+// DB is an isolated, thread-safe SQLite database handle (in-memory or Dir-confined on-disk).
 // Call `Close()` when finished (for example via `defer db.Close()`).
 type DB struct {
     handle i64
@@ -204,6 +219,58 @@ func OpenBytes(snapshot []u8) Result[DB, errors.Error] {
     return Result[DB, errors.Error].Ok(DB{handle: h})
 }
 
+func map_open_dir_err(rc i64) errors.Error {
+    msg := sqlite_last_err(0)
+    if rc == -2 {
+        return errors.Permission(msg)
+    }
+    if rc == -3 {
+        return errors.NotFound(msg)
+    }
+    if rc == -4 {
+        return errors.Coded(ERR_BUSY, msg)
+    }
+    return errors.Invalid(msg)
+}
+
+// OpenInDir opens or creates an ACID on-disk SQLite database at `rel_path`
+// inside capability directory `d` using Aion's Dir-confined VFS (`aion_dir`).
+// Uses rollback-journal mode (`DELETE`) with `PRAGMA synchronous = FULL` and
+// `F_OFD_SETLK` locking; rejects symlinks, hard links, FIFOs, and WAL-mode files.
+// Requires a writable `Dir` capability (denied statically and at runtime under `dir-ro`).
+func OpenInDir(d Dir, rel_path str) Result[DB, errors.Error] {
+    h := sqlite_open_dir(d, rel_path)
+    if h < 0 {
+        return Result[DB, errors.Error].Err(map_open_dir_err(h))
+    }
+    return Result[DB, errors.Error].Ok(DB{handle: h})
+}
+
+// OpenInDirReadOnly opens an existing on-disk SQLite database at `rel_path`
+// inside capability directory `d` in read-only mode (`PRAGMA query_only = ON`).
+// Permitted under `dir-ro`. Rejects missing files, symlinks, WAL-mode files,
+// and databases with an unrecovered non-empty hot journal.
+func OpenInDirReadOnly(d Dir, rel_path str) Result[DB, errors.Error] {
+    h := sqlite_open_dir_ro(d, rel_path)
+    if h < 0 {
+        return Result[DB, errors.Error].Err(map_open_dir_err(h))
+    }
+    return Result[DB, errors.Error].Ok(DB{handle: h})
+}
+
+// SetBusyTimeout configures the lock contention wait timeout in milliseconds
+// for this connection (default: 5000ms).
+func (db DB) SetBusyTimeout(ms i64) Result[Unit, errors.Error] {
+    if db.handle <= 0 {
+        return Result[Unit, errors.Error].Err(errors.Closed())
+    }
+    rc := sqlite_set_busy_timeout(db.handle, ms)
+    if rc < 0 {
+        return Result[Unit, errors.Error].Err(errors.Invalid(sqlite_last_err(db.handle)))
+    }
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
 // LoadFromDir reads a SQLite database snapshot from capability directory `d`
 // at relative path `rel_path` and loads it into an isolated in-memory database.
 func LoadFromDir(d Dir, rel_path str) Result[DB, errors.Error] {
@@ -219,8 +286,9 @@ func (db DB) Close() {
     }
 }
 
-// Serialize snapshots the in-memory `main` database into a self-contained
-// SQLite binary image.
+// Serialize snapshots the `main` database into a self-contained SQLite binary
+// image. For on-disk databases opened via `OpenInDir`, uses `sqlite3_backup`
+// into a temporary in-memory database so read errors fail explicitly.
 func (db DB) Serialize() Result[[]u8, errors.Error] {
     if db.handle <= 0 {
         return Result[[]u8, errors.Error].Err(errors.Closed())
@@ -232,9 +300,13 @@ func (db DB) Serialize() Result[[]u8, errors.Error] {
     return Result[[]u8, errors.Error].Ok(snap)
 }
 
-// SaveToDir serializes the in-memory database and writes it atomically to
-// `rel_path` inside capability directory `d`.
+// SaveToDir serializes the database and writes it atomically to `rel_path`
+// inside capability directory `d`. Refuses to overwrite a file currently open
+// as a live on-disk SQLite database in this process.
 func (db DB) SaveToDir(d Dir, rel_path str) Result[Unit, errors.Error] {
+    if sqlite_is_open_target(d, rel_path) != 0 {
+        return Result[Unit, errors.Error].Err(errors.Invalid("cannot SaveToDir over a live open on-disk SQLite database"))
+    }
     snap := db.Serialize()?
     return fs.WriteAtomic(d, rel_path, snap)
 }
@@ -246,6 +318,9 @@ func (db DB) Prepare(sql str) Result[Stmt, errors.Error] {
         return Result[Stmt, errors.Error].Err(errors.Closed())
     }
     sh := sqlite_prepare(db.handle, sql)
+    if sh == -2 {
+        return Result[Stmt, errors.Error].Err(errors.Coded(ERR_BUSY, sqlite_last_err(db.handle)))
+    }
     if sh < 0 {
         return Result[Stmt, errors.Error].Err(errors.Invalid(sqlite_last_err(db.handle)))
     }
@@ -354,6 +429,9 @@ func (st Stmt) Step() Result[Option[Row], errors.Error] {
     if rc == step_done {
         return Result[Option[Row], errors.Error].Ok(Option[Row].None)
     }
+    if rc == -2 {
+        return Result[Option[Row], errors.Error].Err(errors.Coded(ERR_BUSY, sqlite_last_err(st.db_handle)))
+    }
     return Result[Option[Row], errors.Error].Err(errors.Err(sqlite_last_err(st.db_handle)))
 }
 
@@ -391,6 +469,9 @@ func (db DB) Exec(sql str, params []Val) Result[i64, errors.Error] {
         if rc == step_row {
             continue
         }
+        if rc == -2 {
+            return Result[i64, errors.Error].Err(errors.Coded(ERR_BUSY, sqlite_last_err(db.handle)))
+        }
         return Result[i64, errors.Error].Err(errors.Err(sqlite_last_err(db.handle)))
     }
     return Result[i64, errors.Error].Ok(sqlite_changes(db.handle))
@@ -410,6 +491,9 @@ func (db DB) Query(sql str, params []Val) Result[[]Row, errors.Error] {
         if rc == step_row {
             push(mut rows, read_current_row(st.handle))
             continue
+        }
+        if rc == -2 {
+            return Result[[]Row, errors.Error].Err(errors.Coded(ERR_BUSY, sqlite_last_err(db.handle)))
         }
         return Result[[]Row, errors.Error].Err(errors.Err(sqlite_last_err(db.handle)))
     }
