@@ -1373,13 +1373,18 @@ func (g *cgen) emitSwitch(s *SwitchStmt, indent, arena string) {
 	if s.Expr != nil {
 		sc, st := g.expr(s.Expr)
 		g.flushPre(innerInd)
-		g.tempSeq++
-		swVar = fmt.Sprintf("_sw_%d", g.tempSeq)
-		swTy = st
-		fmt.Fprintf(buf, "%s%s %s = %s;\n", innerInd, cType(st), swVar, sc)
-		if g.isManagedRC(st) {
-			fmt.Fprintf(buf, "%s%s;\n", innerInd, g.rcInc(swVar, st))
-			g.scopes[len(g.scopes)-1].ownedRC = append(g.scopes[len(g.scopes)-1].ownedRC, rcTemp{name: swVar, ty: st})
+		if st == "flit" {
+			swVar = sc
+			swTy = "flit"
+		} else {
+			g.tempSeq++
+			swVar = fmt.Sprintf("_sw_%d", g.tempSeq)
+			swTy = st
+			fmt.Fprintf(buf, "%s%s %s = %s;\n", innerInd, cType(st), swVar, sc)
+			if g.isManagedRC(st) {
+				fmt.Fprintf(buf, "%s%s;\n", innerInd, g.rcInc(swVar, st))
+				g.scopes[len(g.scopes)-1].ownedRC = append(g.scopes[len(g.scopes)-1].ownedRC, rcTemp{name: swVar, ty: st})
+			}
 		}
 		g.flushTemps(innerInd)
 	}

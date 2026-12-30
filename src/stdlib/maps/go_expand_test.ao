@@ -1,0 +1,38 @@
+package maps
+
+// Selected cases adapted from Go 1.26.5 src/maps/maps_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+// Covers: Copy, Equal, TestCloneLarge (500-entry Clone independence; live Go parity in src/stdlib_go_test.go). Skipped: TestCloneNil (SPEC §2.2 no nil Map), TestEqualFunc (covered by EqualBy in Phase 2).
+
+func test_go_maps_equal_and_copy() {
+    var m1 = make(Map[str, i64])
+    map_set(mut m1, "a", 1)
+    map_set(mut m1, "b", 2)
+    var m2 = make(Map[str, i64])
+    Copy[str, i64](mut m2, m1)
+    assert(Equal[str, i64](m1, m2), "Copy + Equal")
+    map_set(mut m2, "b", 3)
+    assert(!Equal[str, i64](m1, m2), "Equal diff val")
+    map_set(mut m2, "b", 2)
+    map_set(mut m2, "c", 3)
+    assert(!Equal[str, i64](m1, m2), "Equal diff len")
+
+    // NaN values are not equal (matching Go maps.Equal)
+    var mf1 = make(Map[str, f64])
+    var mf2 = make(Map[str, f64])
+    map_set(mut mf1, "k", f64_nan())
+    map_set(mut mf2, "k", f64_nan())
+    assert(!Equal[str, f64](mf1, mf2), "Equal NaN false")
+
+    // TestCloneLarge: 500-entry map clone is equal and independent
+    var big = make(Map[str, i64])
+    var i i64 = 0
+    for i < 500 {
+        map_set(mut big, "k" + i64_to_str(i), i * 3)
+        i++
+    }
+    var cloned = Clone[str, i64](big)
+    assert(Equal[str, i64](big, cloned), "CloneLarge equal")
+    map_set(mut cloned, "k250", -1)
+    assert(!Equal[str, i64](big, cloned), "CloneLarge independent")
+    assert(map_get(big, "k250") == 750, "CloneLarge original intact")
+}

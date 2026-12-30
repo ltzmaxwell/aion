@@ -94,3 +94,26 @@ func HasAll[K, V](m Map[K, V], ks []K) bool {
     }
     return true
 }
+
+func Copy[K, V](mut dst Map[K, V], src Map[K, V]) {
+    CopyInto[K, V](mut dst, src)
+}
+
+func Equal[K, V](a Map[K, V], b Map[K, V]) bool {
+    if len(a) != len(b) {
+        return false
+    }
+    ks := map_keys(a)
+    var i i64 = 0
+    for i < len(ks) {
+        k := ks[i]
+        if !map_has(b, k) {
+            return false
+        }
+        if map_get(a, k) != map_get(b, k) {
+            return false
+        }
+        i++
+    }
+    return true
+}

@@ -2303,7 +2303,7 @@ func main() {
 
 == const1.go:55
 Go: cannot use (1 << 10) (untyped int constant 1024) as byte value in variable declaration (overflows)
-Aion: refused E200_TYPE_ERROR: declaration of "b10": i64 may not fit in u8
+Aion: refused E200_TYPE_ERROR: declaration of "b10": 1024 does not fit in u8
 func main() {
     var b10 u8 = ((1 << 10))
     _ = b10

@@ -313,21 +313,18 @@ func (b *ssaBuilder) lowerExpr(e Expr) (string, string) {
 		return b.emit(b.fresh("ld"), "load", ety, base, idx), ety
 	case *CallExpr:
 		var args []string
-		var firstTy string
-		for i, a := range ex.Args {
+		var argTypes []string
+		for _, a := range ex.Args {
 			av, at := b.lowerExpr(a.Expr)
-			if i == 0 {
-				firstTy = at
-			}
+			argTypes = append(argTypes, at)
 			args = append(args, av)
 		}
 		rty := "i64"
 		switch ex.Callee {
-		case "f32", "exp", "sqrt", "rsqrt", "cos", "sin", "log", "pow":
+		case "f32":
 			rty = "f32"
-			if firstTy == "f64" {
-				rty = "f64"
-			}
+		case "exp", "sqrt", "rsqrt", "cos", "sin", "log", "pow":
+			rty, _ = mathBuiltinResultType(ex.Callee, argTypes...)
 		case "f64":
 			rty = "f64"
 		case "len":

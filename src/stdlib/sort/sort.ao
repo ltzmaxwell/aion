@@ -386,3 +386,221 @@ func StringsAreSorted(xs []str) bool {
     }
     return true
 }
+
+// Search returns the smallest index i in [0, n) at which f(i) is true, or n.
+func Search(n i64, f func(i64) bool) i64 {
+    if n <= 0 {
+        return 0
+    }
+    var lo i64 = 0
+    var hi i64 = n
+    for lo < hi {
+        if lo < 0 || hi <= lo {
+            break
+        }
+        mid := midpoint_in_bounds(lo, hi)
+        if !f(mid) {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+func SearchStrings(xs []str, target str) i64 {
+    var lo i64 = 0
+    var hi i64 = len(xs)
+    for lo < hi
+        invariant lo >= 0 && hi <= len(xs)
+    {
+        if lo < 0 {
+            break
+        }
+        if lo < hi {
+            mid := midpoint_in_bounds(lo, hi)
+            if str_cmp(xs[mid], target) < 0 {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+    }
+    return lo
+}
+
+func f64_less(a f64, b f64) bool {
+    return (a != a && b == b) || a < b
+}
+
+func SearchFloat64s(xs []f64, target f64) i64 {
+    var lo i64 = 0
+    var hi i64 = len(xs)
+    for lo < hi
+        invariant lo >= 0 && hi <= len(xs)
+    {
+        if lo < 0 {
+            break
+        }
+        if lo < hi {
+            mid := midpoint_in_bounds(lo, hi)
+            if !(xs[mid] >= target) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+    }
+    return lo
+}
+
+func insertion_sort_f64s(mut xs []f64, lo i64, hi i64) i64
+    requires lo >= 0 && hi >= lo && hi < len(xs) && hi < 9223372036854775807
+{
+    var i i64 = lo + 1
+    for i <= hi
+        invariant i >= lo + 1 && i <= hi + 1
+    {
+        key := xs[i]
+        var j i64 = i - 1
+        for j >= lo
+            invariant j >= lo - 1 && j < i
+        {
+            if !f64_less(key, xs[j]) {
+                break
+            }
+            xs[j + 1] = xs[j]
+            j--
+        }
+        xs[j + 1] = key
+        i++
+    }
+    return 0
+}
+
+func sift_f64s(mut xs []f64, lo i64, start i64, end i64, n i64)
+    requires lo >= 0 && start >= lo && start <= end && end < len(xs) && end < 9223372036854775807
+    requires n == len(xs)
+    ensures len(xs) == n
+{
+    var at i64 = start
+    for at - lo < end - at
+        invariant at >= lo && at <= end && end < len(xs)
+    {
+        var child i64 = at + (at - lo) + 1
+        if child < end {
+            if f64_less(xs[child], xs[child + 1]) {
+                child++
+            }
+        }
+        if !f64_less(xs[at], xs[child]) {
+            break
+        }
+        tmp := xs[at]
+        xs[at] = xs[child]
+        xs[child] = tmp
+        at = child
+    }
+}
+
+func heapsort_f64s(mut xs []f64, lo i64, hi i64) i64
+    requires lo >= 0 && hi < len(xs) && hi < 9223372036854775807
+{
+    if lo >= hi {
+        return 0
+    }
+    n := len(xs)
+    var root i64 = midpoint_in_bounds(lo, hi)
+    for root >= lo
+        invariant root >= lo - 1 && root < hi && hi < len(xs) && len(xs) == n
+    {
+        sift_f64s(mut xs, lo, root, hi, n)
+        root--
+    }
+    var end i64 = hi
+    for end > lo
+        invariant end >= lo && end <= hi && hi < len(xs) && len(xs) == n
+    {
+        tmp := xs[lo]
+        xs[lo] = xs[end]
+        xs[end] = tmp
+        end--
+        sift_f64s(mut xs, lo, lo, end, n)
+    }
+    return 0
+}
+
+func qsort_f64s(mut xs []f64, lo i64, hi i64, depth i64) i64
+    requires lo >= 0 && hi < len(xs) && hi < 9223372036854775807
+{
+    if lo >= hi {
+        return 0
+    }
+    if hi - lo <= 16 {
+        return insertion_sort_f64s(mut xs, lo, hi)
+    }
+    if depth <= 0 {
+        return heapsort_f64s(mut xs, lo, hi)
+    }
+    mid := lo + ((hi - lo) >> 1)
+    pivot := xs[mid]
+    var i i64 = lo
+    var j i64 = hi
+    for i <= j
+        invariant i >= lo && i <= hi + 1 && j >= lo - 1 && j <= hi
+    {
+        for i <= hi
+            invariant i >= lo && i <= hi + 1
+        {
+            if !f64_less(xs[i], pivot) {
+                break
+            }
+            i++
+        }
+        for j >= lo
+            invariant j >= lo - 1 && j <= hi
+        {
+            if !f64_less(pivot, xs[j]) {
+                break
+            }
+            j--
+        }
+        if i <= j && i <= hi && j >= lo {
+            tmp := xs[i]
+            xs[i] = xs[j]
+            xs[j] = tmp
+            i++
+            j--
+        } else {
+            break
+        }
+    }
+    if lo < j {
+        _ = qsort_f64s(mut xs, lo, j, depth - 1)
+    }
+    if i < hi && hi < len(xs) && len(xs) < 9223372036854775807 {
+        _ = qsort_f64s(mut xs, i, hi, depth - 1)
+    }
+    return 0
+}
+
+func Float64s(mut xs []f64) i64 {
+    n := len(xs)
+    if n <= 1 || n >= 9223372036854775807 {
+        return 0
+    }
+    return qsort_f64s(mut xs, 0, n - 1, split_limit(n))
+}
+
+func Float64sAreSorted(xs []f64) bool {
+    var i i64 = 1
+    for i < len(xs)
+        invariant i >= 1
+    {
+        if f64_less(xs[i], xs[i - 1]) {
+            return false
+        }
+        i++
+    }
+    return true
+}

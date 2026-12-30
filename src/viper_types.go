@@ -29,7 +29,7 @@ var viperReserved = map[string]bool{
 	"quasihavoc": true, "quasihavocall": true, "this": true, "Flt": true,
 	"aionDiv": true, "aionRem": true, "aionShl": true, "aionShr": true,
 	"aionBitAnd": true, "aionBitOr": true, "aionBitXor": true,
-	"strLt": true, "strEmpty": true, "fZero": true,
+	"strLt": true, "strEmpty": true, "fZero": true, "fNegZero": true,
 }
 
 func viperSanitizeRaw(s string) string {
@@ -193,7 +193,10 @@ func viperToFloat(v, src, dst string) string {
 		}
 		return fmt.Sprintf("fFromInt(%s)", v)
 	}
-	if dst == "f32" && src != "f32" && v != "fZero()" {
+	if dst == "f32" && src != "f32" && v != "fZero()" && v != "fNegZero()" {
+		if src == viperFloatLitTy {
+			return fmt.Sprintf("fLitRound32(%s)", v)
+		}
 		return fmt.Sprintf("fRound32(%s)", v)
 	}
 	return v
@@ -201,7 +204,14 @@ func viperToFloat(v, src, dst string) string {
 
 // viperFloatBinary lowers a float operation; every f32 result is rounded, so f32 and f64 never mix.
 func viperFloatBinary(op, l, lty, r, rty string) (string, string, bool) {
+	return viperFloatBinaryMode(op, l, lty, r, rty, false)
+}
+
+func viperFloatBinaryMode(op, l, lty, r, rty string, keepLit bool) (string, string, bool) {
 	ty := viperUnifyFloat(lty, rty)
+	if keepLit && (op == "+" || op == "-" || op == "*" || op == "/") {
+		ty = viperFloatLitTy
+	}
 	fn := map[string]string{"+": "fAdd", "-": "fSub", "*": "fMul", "/": "fDiv"}[op]
 	lf, rf := isViperFloatType(lty), isViperFloatType(rty)
 	switch {
@@ -765,6 +775,10 @@ func (g *vipergen) emitViperPrelude(buf *bytes.Buffer) {
 		buf.WriteString("// === IEEE-754 Float Domain (NaN-safe, deterministic softfloat casts, SPEC.md §3.4) ===\n")
 		buf.WriteString("domain Flt {\n")
 		buf.WriteString("  function fZero(): Flt\n")
+		buf.WriteString("  function fNegZero(): Flt\n")
+		buf.WriteString("  axiom fltNegZeroEq {\n")
+		buf.WriteString("    fEq(fNegZero(), fZero()) && fEq(fZero(), fNegZero())\n")
+		buf.WriteString("  }\n")
 		buf.WriteString("  function fLit(id: Int): Flt\n")
 		buf.WriteString("  function fAdd(a: Flt, b: Flt): Flt\n")
 		buf.WriteString("  function fSub(a: Flt, b: Flt): Flt\n")
@@ -775,6 +789,7 @@ func (g *vipergen) emitViperPrelude(buf *bytes.Buffer) {
 		buf.WriteString("  function fLe(a: Flt, b: Flt): Bool\n")
 		buf.WriteString("  function fEq(a: Flt, b: Flt): Bool\n")
 		buf.WriteString("  function fRound32(a: Flt): Flt\n")
+		buf.WriteString("  function fLitRound32(a: Flt): Flt\n")
 		buf.WriteString("  function fFromInt(i: Int): Flt\n")
 		buf.WriteString("  function fFromInt32(i: Int): Flt\n")
 		buf.WriteString("  function fExact(i: Int): Flt\n")
