@@ -187,8 +187,8 @@ jobs:
           ./bin/aionc check --export-lean /tmp/viper-ci/BftSafety.lean --verify-lean case-studies/protocol-core/v2_proven_core/bft
           ./bin/aionc check --export-lean /tmp/viper-ci/DexCore.lean --verify-lean case-studies/protocol-core/v2_proven_core/dex
           ./bin/aionc audit --viper --strict-caps case-studies/verified-ledger-service/core
-          ./bin/aionc check --strict-caps --viper --viper-fn ApplyTransfer --viper-mutate --viper-mutate-limit 6 --report case-studies/verified-ledger-service/core | tee /tmp/viper-ci/ledger_mutate.txt
-          grep -qE 'mutate=[1-9][0-9]*/[1-9]' /tmp/viper-ci/ledger_mutate.txt
+          (set -o pipefail; ./bin/aionc check --strict-caps --viper --viper-fn ApplyTransfer --viper-mutate --viper-mutate-limit 6 --report case-studies/verified-ledger-service/core | tee /tmp/viper-ci/ledger_mutate.txt)
+          grep -qE 'mutate=([4-9]|[1-9][0-9]+)/[1-9]' /tmp/viper-ci/ledger_mutate.txt
           bash scripts/showcase_custody.sh --out-dir /tmp/viper-ci/showcase-gnosight
 
       - name: Ask every tool about every rule of SPEC.md

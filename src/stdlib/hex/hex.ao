@@ -1,7 +1,9 @@
 package hex
 
-// Certified RFC 4648 hex codec with functional round-trip contracts proven by
-// both the built-in prover (zero unknowns) and Viper Silicon.
+// Certified RFC 4648 hex codec with nibble/byte round-trip identities
+// (`NibbleRoundtrip`/`ByteRoundtrip`) and output length contracts
+// (`Encode`/`EncodedLen`/`DecodedLen`) proven by both the built-in prover
+// (zero unknowns) and Viper Silicon.
 
 func EncodedLen(n i64) i64
     requires n >= 0 && n <= 4611686018427387903
