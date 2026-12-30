@@ -239,12 +239,27 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	for i := 0; i < *conc*2; i++ {
-		st, _, err := doReq(client, "GET", base+"/accounts/alice", *token, "")
-		if err != nil || st != 200 {
-			fmt.Fprintf(os.Stderr, "warmup failed: st=%d err=%v\n", st, err)
-			os.Exit(1)
-		}
+	// Warm up ALL `conc` TLS 1.3 keep-alive connections in parallel so zero TLS handshakes
+	// leak into the timed read workload.
+	var warmWG sync.WaitGroup
+	var warmErr atomic.Int64
+	for w := 0; w < *conc; w++ {
+		warmWG.Add(1)
+		go func() {
+			defer warmWG.Done()
+			for i := 0; i < 4; i++ {
+				st, _, err := doReq(client, "GET", base+"/accounts/alice", *token, "")
+				if err != nil || st != 200 {
+					warmErr.Add(1)
+					return
+				}
+			}
+		}()
+	}
+	warmWG.Wait()
+	if warmErr.Load() != 0 {
+		fmt.Fprintf(os.Stderr, "parallel warmup failed (%d errors)\n", warmErr.Load())
+		os.Exit(1)
 	}
 
 	// 1. Read-heavy workload: GET /accounts/alice

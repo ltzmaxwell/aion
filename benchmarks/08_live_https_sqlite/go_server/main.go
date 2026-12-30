@@ -64,7 +64,7 @@ func openSQLite(path string) (*sqliteDB, error) {
 		return nil, fmt.Errorf("sqlite3_open_v2 failed: %d", int(rc))
 	}
 	C.sqlite3_busy_timeout(db, 5000)
-	pragmas := "PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA journal_mode = DELETE;"
+	pragmas := "PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON; PRAGMA synchronous = EXTRA; PRAGMA fullfsync = ON; PRAGMA journal_mode = DELETE;"
 	cprag := C.CString(pragmas)
 	rc = C.go_sqlite_exec(db, cprag)
 	C.free(unsafe.Pointer(cprag))
@@ -286,22 +286,27 @@ func main() {
 			return
 		}
 		var req struct {
-			IdempotencyKey string `json:"idempotency_key"`
-			From           string `json:"from"`
-			To             string `json:"to"`
-			Amount         int64  `json:"amount"`
-			FeeBps         int64  `json:"fee_bps"`
+			IdempotencyKey *string `json:"idempotency_key"`
+			From           *string `json:"from"`
+			To             *string `json:"to"`
+			Amount         *int64  `json:"amount"`
+			FeeBps         *int64  `json:"fee_bps"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, 400, `{"error":"invalid_json"}`)
 			return
 		}
-		if !validIdent(req.IdempotencyKey) || !validIdent(req.From) || !validIdent(req.To) ||
-			req.From == req.To || req.From == "treasury" || req.To == "treasury" {
+		if req.IdempotencyKey == nil || req.From == nil || req.To == nil || req.Amount == nil || req.FeeBps == nil {
+			writeJSON(w, 400, `{"error":"missing_fields"}`)
+			return
+		}
+		ikey, fromName, toName, amount, feeBps := *req.IdempotencyKey, *req.From, *req.To, *req.Amount, *req.FeeBps
+		if !validIdent(ikey) || !validIdent(fromName) || !validIdent(toName) ||
+			fromName == toName || fromName == "treasury" || toName == "treasury" {
 			writeJSON(w, 400, `{"error":"invalid_transfer_parties"}`)
 			return
 		}
-		reqFP := fmt.Sprintf("%s|%s|%d|%d", req.From, req.To, req.Amount, req.FeeBps)
+		reqFP := fmt.Sprintf("%s|%s|%d|%d", fromName, toName, amount, feeBps)
 
 		store.mu.Lock()
 		defer store.mu.Unlock()
@@ -318,7 +323,7 @@ func main() {
 			writeJSON(w, 500, `{"error":"idempotency_lookup_failed"}`)
 			return
 		}
-		bindText(st, 1, req.IdempotencyKey)
+		bindText(st, 1, ikey)
 		rc := C.sqlite3_step(st)
 		if rc == C.SQLITE_ROW {
 			savedFP := C.GoString((*C.char)(unsafe.Pointer(C.sqlite3_column_text(st, 0))))
@@ -334,8 +339,8 @@ func main() {
 		}
 		C.sqlite3_finalize(st)
 
-		srcBal, srcOk, e1 := store.getBalanceLocked(req.From)
-		dstBal, dstOk, e2 := store.getBalanceLocked(req.To)
+		srcBal, srcOk, e1 := store.getBalanceLocked(fromName)
+		dstBal, dstOk, e2 := store.getBalanceLocked(toName)
 		trBal, trOk, e3 := store.getBalanceLocked("treasury")
 		if e1 != nil || e2 != nil || e3 != nil || !trOk {
 			rollback()
@@ -347,19 +352,19 @@ func main() {
 			writeJSON(w, 404, `{"error":"account_not_found"}`)
 			return
 		}
-		if req.Amount <= 0 || req.Amount > maxAmount || req.FeeBps < 0 || req.FeeBps > maxFeeBps {
+		if amount <= 0 || amount > maxAmount || feeBps < 0 || feeBps > maxFeeBps {
 			rollback()
 			writeJSON(w, 400, `{"error":"transfer_rejected"}`)
 			return
 		}
-		fee := (req.Amount * req.FeeBps) / 10000
-		totalDebit := req.Amount + fee
-		if srcBal < totalDebit || dstBal > maxBalance-req.Amount || trBal > maxBalance-fee {
+		fee := (amount * feeBps) / 10000
+		totalDebit := amount + fee
+		if srcBal < totalDebit || dstBal > maxBalance-amount || trBal > maxBalance-fee {
 			rollback()
 			writeJSON(w, 400, `{"error":"transfer_rejected"}`)
 			return
 		}
-		newSrc, newDst, newTr := srcBal-totalDebit, dstBal+req.Amount, trBal+fee
+		newSrc, newDst, newTr := srcBal-totalDebit, dstBal+amount, trBal+fee
 
 		updateBal := func(name string, bal int64) bool {
 			u, uerr := store.prepare("UPDATE accounts SET balance = ? WHERE name = ?")
@@ -371,7 +376,7 @@ func main() {
 			bindText(u, 2, name)
 			return C.sqlite3_step(u) == C.SQLITE_DONE
 		}
-		if !updateBal(req.From, newSrc) || !updateBal(req.To, newDst) || !updateBal("treasury", newTr) {
+		if !updateBal(fromName, newSrc) || !updateBal(toName, newDst) || !updateBal("treasury", newTr) {
 			rollback()
 			writeJSON(w, 500, `{"error":"write_failed"}`)
 			return
@@ -382,10 +387,10 @@ func main() {
 			writeJSON(w, 500, `{"error":"write_failed"}`)
 			return
 		}
-		bindText(insTx, 1, req.IdempotencyKey)
-		bindText(insTx, 2, req.From)
-		bindText(insTx, 3, req.To)
-		C.sqlite3_bind_int64(insTx, 4, C.sqlite3_int64(req.Amount))
+		bindText(insTx, 1, ikey)
+		bindText(insTx, 2, fromName)
+		bindText(insTx, 3, toName)
+		C.sqlite3_bind_int64(insTx, 4, C.sqlite3_int64(amount))
 		C.sqlite3_bind_int64(insTx, 5, C.sqlite3_int64(fee))
 		txRC := C.sqlite3_step(insTx)
 		C.sqlite3_finalize(insTx)
@@ -395,14 +400,14 @@ func main() {
 			return
 		}
 		respJSON := fmt.Sprintf(`{"ok":true,"idempotency_key":"%s","fee":%d,"from_balance":%d,"to_balance":%d,"treasury_balance":%d}`,
-			req.IdempotencyKey, fee, newSrc, newDst, newTr)
+			ikey, fee, newSrc, newDst, newTr)
 		insKey, kerr := store.prepare("INSERT INTO idempotency_keys (key, req_fingerprint, response_json) VALUES (?, ?, ?)")
 		if kerr != nil {
 			rollback()
 			writeJSON(w, 500, `{"error":"write_failed"}`)
 			return
 		}
-		bindText(insKey, 1, req.IdempotencyKey)
+		bindText(insKey, 1, ikey)
 		bindText(insKey, 2, reqFP)
 		bindText(insKey, 3, respJSON)
 		keyRC := C.sqlite3_step(insKey)
@@ -470,11 +475,13 @@ func main() {
 	})
 	srv := &http.Server{Handler: mux}
 
+	shutdownDone := make(chan struct{})
 	go func() {
 		<-sigCh
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
+		close(shutdownDone)
 	}()
 
 	_ = os.WriteFile(filepath.Join(dataDir, "port.txt"), []byte(strconv.Itoa(port)), 0o600)
@@ -482,5 +489,6 @@ func main() {
 		fmt.Fprintf(os.Stderr, "serve: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Println("SHUTDOWN_OK")
+	<-shutdownDone
+	fmt.Printf("SHUTDOWN_OK sqlite=%s\n", C.GoString(C.sqlite3_libversion()))
 }

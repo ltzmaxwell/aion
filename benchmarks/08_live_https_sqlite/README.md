@@ -1,51 +1,57 @@
 # Benchmark 08: Live HTTPS (TLS 1.3) + On-Disk SQLite3 Server (Aion vs Go)
 
-An apples-to-apples live server benchmark comparing Aion's `case-studies/verified-ledger-service/server/main.ao` (`std/https` OpenSSL 3 + `std/sqlite` `OpenInDir`) against a parity Go server (`go_server/main.go`, `net/http` `crypto/tls` + cgo `libsqlite3`).
+An apples-to-apples live network + storage benchmark comparing Aion's `case-studies/verified-ledger-service/server/main.ao` (`std/https` OpenSSL + `std/sqlite` `OpenInDir`) against a parity Go server (`go_server/main.go`, `net/http` `crypto/tls` + cgo `libsqlite3`).
 
-## Parity Checklist
+## Methodology & Parity Disclosures
 
-Both servers run the **exact same**:
-- Endpoints & JSON schemas (`GET /accounts/:name`, `POST /transfer` with idempotency-key conflict detection, `GET /audit`, Bearer auth)
-- System `libsqlite3` shared library with identical schema and pragmas (`PRAGMA temp_store=MEMORY`, `PRAGMA foreign_keys=ON`, `PRAGMA synchronous=FULL`, `PRAGMA journal_mode=DELETE`)
-- Single `Mutex`-serialized SQLite connection (fair concurrency serialization across 4 HTTP keep-alive client workers)
-- TLS 1.3 with identical freshly generated ECDSA P-256 certificate + CA verification and HTTP/1.1 keep-alive pooling
-- Compiled Go TLS 1.3 load generator (`bench_client.go`) verifying exact supply conservation (`total_supply == 11000000`) and `PRAGMA integrity_check == ok` at the end of every run
-
-> **Note on Rust:** Rust (`hyper` + `rustls`/`openssl` + `rusqlite`) is omitted from this self-contained benchmark harness to avoid network crate downloads during offline or CI execution.
+- **Alternating repeated runs:** Median and `(min–max)` spread across **5 alternating runs** (`aion, go`, `go, aion`, ...), with fresh temp directories per run and parallel TLS 1.3 keep-alive warmup across all 4 client workers before timed reads begin.
+- **SQLite parity & sync disclosure:**
+  - Both servers link the system `libsqlite3` (`3.51.0` on the reference machine below), use a single `Mutex`-serialized connection, prepare statements per query, run `BEGIN IMMEDIATE` + idempotency-key conflict checks + `COMMIT`, and enforce `PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE;`.
+  - Aion's Dir-confined `"aion_dir"` VFS uses `PRAGMA synchronous=FULL`, calls macOS `fcntl(fd, F_FULLFSYNC)` on every file and parent-directory sync, and syncs the parent directory on journal creation and `xDelete`.
+  - Go sets `PRAGMA synchronous=EXTRA; PRAGMA fullfsync=ON;` (which requests parent-dir sync after journal delete and full fsync). Despite `PRAGMA fullfsync=ON`, Go completes durable commits in ~3.1 ms/tx vs Aion's ~16.3 ms/tx on macOS APFS, indicating Apple's system `libsqlite3` issues fewer or lighter disk flush barriers per commit than Aion's explicit `F_FULLFSYNC` calls on every file + directory sync.
+- **Keep-alive parity:** Aion sets `MaxKeepaliveReq = 100000` (profiling showed the default 100-req limit caused TLS reconnect handshakes every 100 requests during 10k-req reads); Go has no per-connection request cap.
+- **Memory & build measurements:**
+  - Peak RSS is measured via OS kernel `os.wait4` (`ru_maxrss`), not polling `ps`.
+  - Build times use isolated fresh caches (`AION_CACHE_DIR` for Aion, `GOCACHE` for Go) measuring cold, warm unchanged, and warm 1-line-edit rebuilds on temp copies of each server.
+  - Binary size excludes dynamically linked shared libraries (both link system `libsqlite3`; Aion also links system OpenSSL, whereas Go statically bundles `crypto/tls` and the Go runtime).
+- **Note on Rust:** Rust (`hyper` + `rustls`/`openssl` + `rusqlite`) is omitted to keep this benchmark harness 100% self-contained without network crate downloads.
 
 ## Measured Results (Darwin arm64, Apple Silicon, Go 1.26.5)
 
-Command: `python3 benchmarks/08_live_https_sqlite/run_bench.py --reads 1200 --writes 200 --concurrency 4`
+Environment: `go1.26.5 darwin/arm64` · `sqlite3 3.51.0` · `OpenSSL 4.1.1` · APFS (`/dev/disk3s5`)
+Command: `python3 benchmarks/08_live_https_sqlite/run_bench.py --runs 5 --reads 10000 --writes 200 --concurrency 4`
 
-| Metric | Aion (`std/https` + `std/sqlite` `OpenInDir`) | Go (`net/http` + cgo `libsqlite3`) | Notes |
+| Metric | Aion (`std/https` + `std/sqlite` `OpenInDir`) | Go (`net/http` + cgo `libsqlite3`) | Comparison |
 | :--- | ---: | ---: | :--- |
-| **Read-heavy QPS** (`GET /accounts/alice`) | **10,943 req/s** | 25,383 req/s | Go is 2.3× faster (see root-cause analysis below) |
-| **Read latency** (p50 / p95 / p99) | **0.31 / 0.50 / 2.39 ms** | 0.13 / 0.25 / 0.62 ms | Zero-GC steady latency; 0 errors |
-| **Write-heavy QPS** (`POST /transfer`, ACID) | **61.5 req/s** | 444.7 req/s | macOS `F_FULLFSYNC` (~4.8 ms/flush) vs Apple `libsqlite3` `F_BARRIERFSYNC` (~0.46 ms/flush) |
-| **Write latency** (p50 / p95 / p99) | **64.04 / 69.89 / 80.98 ms** | 7.40 / 16.83 / 19.04 ms | 4 concurrent writers queued behind 3–4 `F_FULLFSYNC` barriers/tx |
-| **Peak RSS** | **8.89 MiB** | 19.75 MiB | **Aion uses 2.2× less RAM** |
-| **Binary size** | **482.9 KB** | 8,905.4 KB | **Aion binary is 18.4× smaller** |
-| **Dev cold / warm build** (`--dev`) | **12.25 s / 6.45 s** | 3.95 s (`go build`) | Go builds 1.6× faster than Aion warm `--dev` |
-| **Release build** | **5.68 s** | 3.95 s | Go builds 1.4× faster |
-| **Audit** (`total_supply`, `integrity`) | `11000000, ok` | `11000000, ok` | Exact supply conservation + integrity verified |
+| Read-heavy QPS (median, min–max) | **6,167.2** (4,598–6,718) req/s | 6,087.7 (4,726–7,544) req/s | ~Tied (1.01×; overlapping spread) |
+| Read latency p50 / p95 / p99 (median) | 0.33 / **2.19** / 5.17 ms | **0.25** / 2.74 / **5.05** ms | Go 1.3× lower p50; similar p95/p99 |
+| Write-heavy QPS (median, min–max) | 61.4 (60.9–61.9) req/s | **323.3** (280.4–388.8) req/s | **Go is 5.27× faster** |
+| Write latency p50 / p95 / p99 (median) | 64.04 / 71.01 / 72.70 ms | **11.78 / 19.05 / 23.73** ms | **Go is 5.4× lower p50** |
+| Peak RSS (`wait4 ru_maxrss`, median) | **9.05** (9.00–9.14) MiB | 21.38 (20.86–21.75) MiB | **Aion uses 2.36× less RAM** (0 leaks on `SIGTERM`) |
+| Binary size (excl. shared libs) | **482.9 KB** | 8,905.4 KB | **Aion executable is 18.4× smaller** (links system OpenSSL + `libsqlite3`) |
+| Build: cold cache | **10,861 ms** (`--dev`) / 13,919 ms (rel) | 12,888 ms (`go build`) | Aion `--dev` cold 1.19× faster; release 1.08× slower |
+| Build: warm unchanged | 4,900 ms (`--dev`) | **275 ms** (`go build`) | **Go is 17.8× faster** |
+| Build: warm 1-line edit | 5,124 ms (`--dev`) | **2,486 ms** (`go build`) | **Go is 2.06× faster** |
+| Audit (`total_supply`, `integrity`) | `11000000, ok` | `11000000, ok` | Exact supply conservation + integrity verified (0 errors) |
 
-## Honest Root-Cause Analysis (Wins & Losses)
+## Honest Analysis (Wins & Losses)
 
 - **Where Aion wins:**
-  1. **Memory footprint (`8.89 MiB` vs `19.75 MiB`):** Deterministic Perceus RC with zero GC heap overhead and 0 leaks verified at `SIGTERM` exit.
-  2. **Binary size (`482.9 KB` vs `8.9 MiB`):** Thin C11 binary linking system OpenSSL 3 and `libsqlite3` without a bundled Go runtime.
-  3. **Formally proven domain core:** `case-studies/verified-ledger-service/core/` is statically proven by Viper Silicon (total supply conservation, bounds, overflow freedom, `nopanic` C ABI exports) — a guarantee neither Go nor standard SQLite services provide at compile time.
-- **Where Aion currently loses (and why):**
-  1. **macOS ACID write throughput (`61.5` vs `444.7 req/s`):** Aion's `aion_dir` VFS calls macOS `fcntl(fd, F_FULLFSYNC)` unconditionally on every file and directory sync (~4.77 ms/op on Apple Silicon APFS × 3–4 barriers per rollback-journal commit ≈ 16 ms/tx). Apple's system `libsqlite3` defaults to `F_BARRIERFSYNC` (~0.46 ms/op — 10× faster, weaker power-loss guarantee). On Linux, both use standard `fsync(2)`.
-  2. **Read-heavy HTTPS QPS (`10.9k` vs `25.4k req/s`):** `std/https` (`ServeConcurrentTLS`) currently copies bytes through OpenSSL `BIO_s_mem`, dispatches requests across a worker channel, allocates fresh header maps per request, and `server/main.ao` prepares/finalizes a fresh `sqlite3_stmt` per query rather than caching prepared statements.
-  3. **Warm `--dev` rebuild latency (`6.45 s` vs `3.95 s`):** Separate-build caching currently re-emits and links C units across multi-package stdlib graphs (`std/https`, `std/http`, `std/sqlite`, `std/encoding/json`), leaving room for finer-grained object caching.
+  1. **Memory footprint (`9.05 MiB` vs `21.38 MiB`):** 2.36× lower kernel Peak RSS with tight 0.14 MiB spread across all 5 runs and 0 Perceus RC leaks at `SIGTERM` exit.
+  2. **Executable size (`482.9 KB` vs `8.9 MiB`):** 18.4× smaller binary (linking system OpenSSL and `libsqlite3` instead of bundling a GC runtime + TLS stack).
+  3. **Formally proven domain core:** `case-studies/verified-ledger-service/core/` is statically proven by Viper Silicon (supply conservation, bounds, overflow freedom, `nopanic` C ABI exports).
+- **Where Aion matches Go:**
+  1. **Sustained TLS 1.3 + SQLite read QPS (`6,167` vs `6,088 req/s`):** Effectively tied across 5 alternating 10,000-request runs once `MaxKeepaliveReq` is raised from 100 to 100,000 so keep-alive TLS connections are not torn down every 100 requests.
+- **Where Go wins clearly today:**
+  1. **macOS ACID write throughput (`323.3` vs `61.4 req/s`, 5.27× faster):** Aion's `aion_dir` VFS calls `fcntl(fd, F_FULLFSYNC)` on every file sync and parent-directory sync (~5 syncs per rollback-journal commit ≈ 16.3 ms/tx), whereas Go's cgo `libsqlite3` finishes in ~3.1 ms/tx even with `PRAGMA synchronous=EXTRA; PRAGMA fullfsync=ON;`.
+  2. **Warm & incremental builds (`275 ms` unchanged / `2.49 s` 1-line edit vs `4.90 s` / `5.12 s`):** Go caches compiled package archives and skips unchanged builds in 275 ms, whereas `aionc --dev` currently re-emits and links multi-package stdlib graphs on every invocation (17.8× slower unchanged, 2.06× slower on a 1-line edit).
 
 ## Reproduce
 
 ```bash
-# Quick smoke parity check (~5s)
+# Quick smoke parity check (~6s)
 python3 benchmarks/08_live_https_sqlite/run_bench.py --smoke
 
-# Full benchmark run
-python3 benchmarks/08_live_https_sqlite/run_bench.py --reads 1200 --writes 200 --concurrency 4
+# Full 5-run alternating benchmark (pass --data-dir /path/on/real/disk on Linux to avoid tmpfs)
+python3 benchmarks/08_live_https_sqlite/run_bench.py --runs 5 --reads 10000 --writes 200 --concurrency 4
 ```

@@ -574,6 +574,7 @@ func run_server(os OS, d Dir, @secret api_token []u8) i64 {
     var serve_cfg = http.DefaultServeConfig()
     serve_cfg.MaxWorkers = 4
     serve_cfg.MaxConns = 64
+    serve_cfg.MaxKeepaliveReq = 100000
 
     served := https.ServeConcurrentTLS(n, sp, clk, lfd, tls_cfg, r, serve_cfg, stop_ch)
 
