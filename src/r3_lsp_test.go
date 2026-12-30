@@ -137,7 +137,7 @@ func main() i64 {
 			if d == nil || len(got) != 1 || got[0].Code != d.ErrorCode {
 				t.Fatalf("check: %v, editor: %+v", d, got)
 			}
-			if want := d.withSourceNames().Message; !strings.HasPrefix(got[0].Message, want) || strings.Contains(got[0].Message, shadowMark) {
+			if want := d.WithSourceNames().Message; !strings.HasPrefix(got[0].Message, want) || strings.Contains(got[0].Message, shadowMark) {
 				t.Fatalf("editor says %q, check says %q", got[0].Message, want)
 			}
 		})

@@ -86,7 +86,7 @@ func (p *Parser) packResults(st *ReturnStmt, ty TypeRef) *Diagnostic {
 func packed(ty TypeRef, vals []Expr, sp Span) Expr {
 	lit := &StructLitExpr{TypeName: ty.Name, TypeArgs: ty.TypeArgs, Span: sp}
 	for i, v := range vals {
-		lit.Fields = append(lit.Fields, StructLitField{Name: resultField(i), Value: v, Span: v.exprSpan()})
+		lit.Fields = append(lit.Fields, StructLitField{Name: resultField(i), Value: v, Span: v.ExprSpan()})
 	}
 	return lit
 }

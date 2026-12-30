@@ -7,13 +7,15 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"aionc/internal/names"
 )
 
 // Every type gets one full name while a program is put together, so later passes compare
 // plain names. mergePackage calls a library's types `pkg.T`; when all packages are in,
 // settleTypes calls them `T_in_pkg`, which sourceNames shows as `pkg.T`.
 
-const typeMark = "_in_"
+const typeMark = names.TypeMark
 
 type typeNamer struct {
 	f      *File
@@ -162,23 +164,7 @@ func plainTypeName(name string) string {
 // writtenTypeName is `pkg.T`, as the source of another package writes it.
 func writtenTypeName(name, pkg string) string { return pkg + "." + plainTypeName(name) }
 
-// sourceTypes restores `pkg.T` in the word w, which may be `T_in_pkg__i64` or `Ref_T_in_pkg`.
-func sourceTypes(w string) string {
-	for i := range w {
-		if i > 0 && w[i-1] != '_' {
-			continue
-		}
-		for j := len(w); j > i; j-- {
-			if j < len(w) && w[j] != '_' {
-				continue
-			}
-			if src, ok := internalNames.Load(w[i:j]); ok {
-				return w[:i] + src.(string) + sourceTypes(w[j:])
-			}
-		}
-	}
-	return w
-}
+func sourceTypes(w string) string { return names.SourceTypes(w) }
 
 func (n *typeNamer) unit(want func(imported bool) bool) {
 	for _, d := range n.f.Structs {

@@ -81,10 +81,10 @@ func (g *vipergen) assertWhole(buf *bytes.Buffer, ind string, e Expr, v string, 
 	}
 	if r.missing {
 		for _, cl := range g.deepRuleClauses(t, v) {
-			g.assertRule(buf, ind, e.exprSpan(), cl)
+			g.assertRule(buf, ind, e.ExprSpan(), cl)
 		}
 	} else if sd := g.structs[t.Name]; r.written && sd != nil {
-		g.assertStructInv(buf, ind, e.exprSpan(), sd, v)
+		g.assertStructInv(buf, ind, e.ExprSpan(), sd, v)
 	}
 }
 
@@ -146,7 +146,7 @@ func (g *vipergen) assertRefRun(buf *bytes.Buffer, ind string, st Stmt) {
 			continue
 		}
 		if sd := g.structs[entry.refType]; sd != nil && len(sd.Invariants) > 0 {
-			g.assertStructInv(buf, ind, st.stmtSpan(), sd, g.heapStruct(sd, entry.vName))
+			g.assertStructInv(buf, ind, st.StmtSpan(), sd, g.heapStruct(sd, entry.vName))
 		}
 	}
 }

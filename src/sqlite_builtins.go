@@ -186,7 +186,7 @@ func (c *Checker) checkSqliteBuiltinCall(ex *CallExpr, argTypes []TypeRef) (Type
 			return TypeRef{}, &Diagnostic{
 				ErrorCode: "E200_TYPE_ERROR",
 				File:      c.file,
-				Span:      ex.Args[i].Expr.exprSpan(),
+				Span:      ex.Args[i].Expr.ExprSpan(),
 				Message:   fmt.Sprintf("%s argument %d expects %s, got %s", ex.Callee, i+1, want, formatTypeRef(got)),
 			}
 		}

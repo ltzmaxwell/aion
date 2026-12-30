@@ -19,25 +19,6 @@ const (
 	maxFuncArrayBytes int64 = 131072 // 128 KiB total stack-array budget per function
 )
 
-// arrayDTypeParts splits an Array DType "<len>:<elemKey>" into its length string and element key.
-func arrayDTypeParts(dt string) (lenPart, elemKey string, ok bool) {
-	lenPart, elemKey, ok = strings.Cut(dt, ":")
-	return lenPart, elemKey, ok && lenPart != "" && elemKey != ""
-}
-
-// parseArrayDType parses an Array DType "<N>:<elemKey>" into N and elemKey.
-func parseArrayDType(dt string) (n int64, elemKey string, ok bool) {
-	lenPart, elemKey, has := arrayDTypeParts(dt)
-	if !has {
-		return 0, "", false
-	}
-	v, err := strconv.ParseInt(lenPart, 10, 64)
-	if err != nil || v < 0 {
-		return 0, "", false
-	}
-	return v, elemKey, true
-}
-
 // arrayValTyParts splits a codegen array valTy "arr:<N>:<elemValTy>" into N and elemValTy.
 func arrayValTyParts(ty string) (n int64, elemValTy string, ok bool) {
 	rest, found := strings.CutPrefix(ty, "arr:")
@@ -62,25 +43,6 @@ func arrCType(ty string) string {
 		return "AionArr_" + sanitizeCIdent(strings.TrimPrefix(ty, "arr:"))
 	}
 	return fmt.Sprintf("AionArr_%d_%s", n, sanitizeCIdent(elem))
-}
-
-// formatArrayTypeRef formats a fixed-size array TypeRef for diagnostics and LSP hover.
-func formatArrayTypeRef(t TypeRef, fmtElem func(TypeRef) string) string {
-	lenStr := strconv.FormatInt(t.ArrayLen, 10)
-	if t.ArrayLenName != "" {
-		lenStr = t.ArrayLenName
-	} else if t.DType != "" {
-		if lp, _, ok := arrayDTypeParts(t.DType); ok {
-			lenStr = lp
-		}
-	}
-	var elemStr string
-	if len(t.Inner) == 1 && t.Inner[0] != nil {
-		elemStr = fmtElem(*t.Inner[0])
-	} else if _, ek, ok := arrayDTypeParts(t.DType); ok {
-		elemStr = fmtElem(parseContainerElemKey(ek, t.Span))
-	}
-	return "[" + lenStr + "]" + elemStr
 }
 
 // safeMulInt64 computes a * b with signed int64 overflow detection.

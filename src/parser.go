@@ -64,7 +64,7 @@ func (p *Parser) enterDepth(sp Span) *Diagnostic {
 
 func parseFile(path, src string) (*File, *Diagnostic) {
 	p := &Parser{file: path, toks: lex(src), imports: map[string]bool{}}
-	f := &File{Path: path}
+	f := newFile(path, "")
 	for _, t := range p.toks {
 		if t.Kind == TokBad {
 			return nil, p.fail(t.Span, "E001_PARSE_ERROR", t.Text)
@@ -1124,28 +1124,6 @@ func methodName(recv TypeRef, m string) string {
 }
 
 // innerKey is the DType of t, made from its inner types.
-func innerKey(t TypeRef) string {
-	switch {
-	case t.Name == "Map" && len(t.Inner) == 2:
-		k, v := t.Inner[0], t.Inner[1]
-		if (v.Name == "Ref" || v.Name == "Slice" || v.Name == "Array") && v.DType != "" {
-			return k.Name + ":" + v.Name + ":" + v.DType
-		}
-		return k.Name + ":" + v.Name
-	case t.Name == "Array" && len(t.Inner) == 1:
-		lenPart := strconv.FormatInt(t.ArrayLen, 10)
-		if t.ArrayLenName != "" {
-			lenPart = t.ArrayLenName
-		}
-		return lenPart + ":" + containerElemKey(*t.Inner[0])
-	case len(t.Inner) != 1:
-		return t.DType
-	case t.Name == "Ref":
-		return t.Inner[0].Name
-	}
-	return containerElemKey(*t.Inner[0])
-}
-
 // sliceLit is the call `[]T{a, b}` becomes: MakeType is []T, the arguments are the elements.
 // No source can write a name that starts with `#`.
 const sliceLit = "#slice"
@@ -1163,36 +1141,6 @@ func makeCallee(t TypeRef) string {
 		return "make_mutex:" + t.DType
 	}
 	return "make_slice_" + t.DType
-}
-
-func containerElemKey(t TypeRef) string {
-	switch t.Name {
-	case "Ref":
-		if t.DType != "" {
-			return "Ref:" + t.DType
-		}
-	case "Slice":
-		if t.DType != "" {
-			return "Slice:" + t.DType
-		}
-	case "Array":
-		if t.DType != "" {
-			return "Array:" + t.DType
-		}
-	case "Map":
-		if t.DType != "" {
-			return "Map:" + t.DType
-		}
-	case "Chan":
-		if t.DType != "" {
-			return "Chan:" + t.DType
-		}
-	case "Mutex":
-		if t.DType != "" {
-			return "Mutex:" + t.DType
-		}
-	}
-	return t.Name
 }
 
 // needPackage refuses the type `pkg.name` when pkg does not mean an imported package here.
@@ -1548,7 +1496,7 @@ func (p *Parser) tempName(shown string, sp Span, k int) string {
 
 // hoist stores e in a fresh temporary declared before the current statement.
 func (p *Parser) hoist(e Expr) Expr {
-	sp := e.exprSpan()
+	sp := e.ExprSpan()
 	name := p.tempName(claimOf(e), sp, len(p.pending))
 	p.pending = append(p.pending, &VarDeclStmt{OrderTemp: true, Name: name, Init: e, Span: sp, NameSpan: sp})
 	return &IdentExpr{Name: name, Span: sp}
@@ -1641,7 +1589,7 @@ func (p *Parser) assignInner(target, base Expr, idx *Expr, val Expr, sp Span, st
 		val = p.hoistOnce(val) // while base is held, a Ref to the same object cannot be read
 	}
 	name := p.tempName(claimOf(base), sp, 99)
-	at := target.exprSpan()
+	at := target.ExprSpan()
 	return &WithStmt{Name: name, IsMut: true, Assign: true, Target: base, Body: []Stmt{store(name, val)}, Span: at, NameSpan: at}, nil
 }
 
@@ -2302,7 +2250,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 		val := &BinaryExpr{Op: binOp, Left: copyExpr(e), Right: &IntLitExpr{Val: 1, Span: op.Span}, Span: op.Span}
 		return p.makeAssign(e, val, op.Span)
 	}
-	return &ExprStmt{Expr: e, Span: e.exprSpan()}, nil
+	return &ExprStmt{Expr: e, Span: e.ExprSpan()}, nil
 }
 
 func (p *Parser) parseExpr() (Expr, *Diagnostic) {
@@ -2788,11 +2736,11 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			if id, ok := expr.(*IdentExpr); ok && p.isPackage(id.Name) {
 				expr = &IdentExpr{Name: id.Name + "." + fld.Text, Span: id.Span, MemberSpan: fld.Span}
 			} else {
-				expr = &FieldExpr{X: expr, Field: fld.Text, Span: expr.exprSpan(), FieldSpan: fld.Span}
+				expr = &FieldExpr{X: expr, Field: fld.Text, Span: expr.ExprSpan(), FieldSpan: fld.Span}
 			}
 		case TokLParen:
 			callee := ""
-			calleeSpan := expr.exprSpan()
+			calleeSpan := expr.ExprSpan()
 			var memberSpan Span
 			var callTypeArgs []TypeRef
 			if id, ok := expr.(*IdentExpr); ok {
@@ -2901,7 +2849,7 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			}
 			baseName := ""
 			var baseExpr Expr
-			baseSpan := expr.exprSpan()
+			baseSpan := expr.ExprSpan()
 			if isIdent {
 				baseName = id.Name
 			} else {

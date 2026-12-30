@@ -44,7 +44,7 @@ func asCountingLoop(ws *WhileStmt) *countingLoop {
 		return nil
 	}
 	if at != len(body)-1 {
-		cl.why = fmt.Sprintf("line %d: %s must be increased in the last statement of the loop", body[at].stmtSpan().Line, cl.iv)
+		cl.why = fmt.Sprintf("line %d: %s must be increased in the last statement of the loop", body[at].StmtSpan().Line, cl.iv)
 	}
 	cl.body = append(append([]Stmt{}, body[:at]...), body[at+1:]...)
 	return cl
@@ -177,7 +177,7 @@ func scanLoop(cl *countingLoop) *loopScan {
 	if s.why == "" {
 		s.why = boundScan.why
 	}
-	line := cl.bound.exprSpan().Line
+	line := cl.bound.ExprSpan().Line
 	for _, name := range sortedCountKeys(s.adds) {
 		if boundScan.uses[name] > 0 {
 			s.fail(line, "the loop's limit depends on %s, which the loop changes", name)
@@ -254,7 +254,7 @@ func (s *loopScan) stmts(list []Stmt) {
 	s.scopes = append(s.scopes, map[string]bool{})
 	defer func() { s.scopes = s.scopes[:len(s.scopes)-1] }()
 	for _, st := range runtimeStmts(list) {
-		line := st.stmtSpan().Line
+		line := st.StmtSpan().Line
 		switch x := st.(type) {
 		case *VarDeclStmt:
 			s.expr(x.Init)
@@ -354,7 +354,7 @@ func (s *loopScan) expr(e Expr) {
 			s.fail(x.Span.Line, "calls %s, which may depend on other turns", x.Callee)
 		}
 	default:
-		s.fail(e.exprSpan().Line, "this kind of expression is not analysed (%s)", nodeName(e))
+		s.fail(e.ExprSpan().Line, "this kind of expression is not analysed (%s)", nodeName(e))
 	}
 }
 

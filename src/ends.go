@@ -266,12 +266,12 @@ func (w *endWalk) ruleCalls(p *prover, fn *FnDecl) {
 	}
 	visitStmts(fn.Body, func(e Expr) {
 		if _, ok := e.(*StructLitExpr); ok {
-			w.gap(e.exprSpan(), "a struct's rule calls this function, which makes a struct itself")
+			w.gap(e.ExprSpan(), "a struct's rule calls this function, which makes a struct itself")
 		}
 	}, func(s Stmt) {
 		switch s.(type) {
 		case *FieldAssignStmt, *WithStmt:
-			w.gap(s.stmtSpan(), "a struct's rule calls this function, which changes a struct itself")
+			w.gap(s.StmtSpan(), "a struct's rule calls this function, which changes a struct itself")
 		}
 	})
 }
@@ -410,7 +410,7 @@ func (p *prover) falseMeasure(e Expr, when string) *Diagnostic {
 	if file == "" {
 		file = p.file
 	}
-	return &Diagnostic{ErrorCode: "E315_DECREASES_FALSE", File: file, Span: e.exprSpan(),
+	return &Diagnostic{ErrorCode: "E315_DECREASES_FALSE", File: file, Span: e.ExprSpan(),
 		Message:       sourceNames(fmt.Sprintf("`decreases %s` in %q is false: %s it does not get smaller, or is below zero", formatExprShort(e), p.fn.Name, when)),
 		SuggestedEdit: "name a whole number that gets smaller each time and never goes below zero, or remove the clause"}
 }

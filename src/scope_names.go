@@ -2,10 +2,9 @@ package main
 
 import (
 	"fmt"
-	"reflect"
-	"regexp"
 	"strings"
-	"sync"
+
+	"aionc/internal/names"
 )
 
 // uniqueLocalNames gives every local that hides an outer local its own name
@@ -120,55 +119,16 @@ func typeNames(f *File) []string {
 	return out
 }
 
-const shadowMark = "__s"
+const shadowMark = names.ShadowMark
 
-// internalNames maps each name this compiler made to the one the user wrote,
-// so a user's own `x__s3` is never shortened in a message.
-var internalNames sync.Map
+var (
+	internalNames = &names.InternalNames
+	copyTexts     = &names.CopyTexts
+)
 
-var internalWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*` + shadowMark + `[0-9]+\b`)
-
-var longTypeWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*` + typeMark + `[A-Za-z0-9_]*`)
-
-// sourceNames restores the names the user wrote in a message.
-func sourceNames(s string) string {
-	if strings.Contains(s, typeMark) {
-		s = longTypeWord.ReplaceAllStringFunc(s, sourceTypes)
-	}
-	if !strings.Contains(s, shadowMark) {
-		return s
-	}
-	return internalWord.ReplaceAllStringFunc(s, func(w string) string {
-		if src, ok := internalNames.Load(w); ok {
-			return src.(string)
-		}
-		return w
-	})
-}
-
-// copyTexts maps each copy of a generic type or function to what the source writes: `Box__i64` to `Box[i64]`,
-// and the prefix of a method on a reference, `Ref_T` to `Ref[T]`.
-var copyTexts sync.Map
-
-var copyWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*_[A-Za-z0-9_]+`)
-
-// messageText is sourceNames that also restores copies. Certificates keep the names of copies.
-func messageText(s string) string {
-	if strings.Contains(s, "__") || strings.Contains(s, "Ref_") {
-		s = copyWord.ReplaceAllStringFunc(s, func(w string) string {
-			if src, ok := copyTexts.Load(w); ok {
-				return src.(string)
-			}
-			if in, isRef := strings.CutPrefix(w, "Ref_"); isRef { // the receiver of a method
-				if src, ok := copyTexts.Load(in); ok {
-					return "Ref[" + src.(string) + "]"
-				}
-			}
-			return w
-		})
-	}
-	return sourceNames(s)
-}
+func sourceNames(s string) string      { return names.SourceNames(s) }
+func messageText(s string) string      { return names.MessageText(s) }
+func withSourceNames[T any](v T) T     { return names.WithSourceNames(v) }
 
 // writtenType is t as the source writes it.
 func writtenType(t TypeRef) string {
@@ -185,50 +145,6 @@ func writtenType(t TypeRef) string {
 		return t.Name + "[" + in(0) + "]"
 	}
 	return messageText(formatTypeRefShort(t))
-}
-
-// withSourceNames is a copy of v with sourceNames applied to every text in it.
-func withSourceNames[T any](v T) (out T) {
-	copySourceNames(reflect.ValueOf(&out).Elem(), reflect.ValueOf(&v).Elem())
-	return out
-}
-
-func copySourceNames(to, from reflect.Value) {
-	to.Set(from)
-	switch from.Kind() {
-	case reflect.String:
-		to.SetString(sourceNames(from.String()))
-	case reflect.Pointer:
-		if !from.IsNil() {
-			to.Set(reflect.New(from.Type().Elem()))
-			copySourceNames(to.Elem(), from.Elem())
-		}
-	case reflect.Slice:
-		if !from.IsNil() {
-			to.Set(reflect.MakeSlice(from.Type(), from.Len(), from.Len()))
-			for i := 0; i < from.Len(); i++ {
-				copySourceNames(to.Index(i), from.Index(i))
-			}
-		}
-	case reflect.Map:
-		if from.IsNil() || from.Type().Key().Kind() != reflect.String {
-			return
-		}
-		to.Set(reflect.MakeMapWithSize(from.Type(), from.Len()))
-		for _, own := range []bool{false, true} { // a name the user wrote wins over an internal one
-			for _, k := range from.MapKeys() {
-				if nm := sourceNames(k.String()); (nm == k.String()) == own {
-					to.SetMapIndex(reflect.ValueOf(nm).Convert(k.Type()), from.MapIndex(k))
-				}
-			}
-		}
-	case reflect.Struct:
-		for i := 0; i < from.NumField(); i++ {
-			if from.Type().Field(i).IsExported() {
-				copySourceNames(to.Field(i), from.Field(i))
-			}
-		}
-	}
 }
 
 type localName struct {

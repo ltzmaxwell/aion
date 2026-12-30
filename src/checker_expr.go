@@ -869,7 +869,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 							return spec.ret, nil
 						}
 						if iface, isIface := c.ifaces[vi.ty.Name]; isIface {
-							im := iface.method(methName)
+							im := iface.Method(methName)
 							if im == nil {
 								return TypeRef{}, withNearName(&Diagnostic{
 									ErrorCode: "E200_TYPE_ERROR",

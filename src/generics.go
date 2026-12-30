@@ -488,39 +488,6 @@ func isConcreteTypeRef(tr TypeRef, tparams map[string]bool) bool {
 	return true
 }
 
-func parseContainerElemKey(key string, sp Span) TypeRef {
-	switch {
-	case strings.HasPrefix(key, "Ref:"):
-		inner := parseContainerElemKey(strings.TrimPrefix(key, "Ref:"), sp)
-		return TypeRef{Name: "Ref", DType: inner.Name, Inner: []*TypeRef{&inner}, Span: sp}
-	case strings.HasPrefix(key, "Slice:"):
-		inner := parseContainerElemKey(strings.TrimPrefix(key, "Slice:"), sp)
-		return TypeRef{Name: "Slice", DType: containerElemKey(inner), Inner: []*TypeRef{&inner}, Span: sp}
-	case strings.HasPrefix(key, "Array:"):
-		rest := strings.TrimPrefix(key, "Array:")
-		if n, ek, ok := parseArrayDType(rest); ok {
-			inner := parseContainerElemKey(ek, sp)
-			arr := TypeRef{Name: "Array", ArrayLen: n, Inner: []*TypeRef{&inner}, Span: sp}
-			arr.DType = innerKey(arr)
-			return arr
-		}
-	case strings.HasPrefix(key, "Chan:"):
-		inner := parseContainerElemKey(strings.TrimPrefix(key, "Chan:"), sp)
-		return TypeRef{Name: "Chan", DType: containerElemKey(inner), Inner: []*TypeRef{&inner}, Span: sp}
-	case strings.HasPrefix(key, "Mutex:"):
-		inner := parseContainerElemKey(strings.TrimPrefix(key, "Mutex:"), sp)
-		return TypeRef{Name: "Mutex", DType: containerElemKey(inner), Inner: []*TypeRef{&inner}, Span: sp}
-	case strings.HasPrefix(key, "Map:"):
-		rest := strings.TrimPrefix(key, "Map:")
-		if parts := strings.SplitN(rest, ":", 2); len(parts) == 2 {
-			kt := TypeRef{Name: parts[0], Span: sp}
-			vt := parseContainerElemKey(parts[1], sp)
-			return TypeRef{Name: "Map", DType: kt.Name + ":" + containerElemKey(vt), Inner: []*TypeRef{&kt, &vt}, Span: sp}
-		}
-	}
-	return TypeRef{Name: key, Span: sp}
-}
-
 func (m *monomorphizer) rewriteType(tr TypeRef, env map[string]TypeRef) TypeRef {
 	if tr.Name == "" {
 		return tr
@@ -1037,7 +1004,7 @@ func (m *monomorphizer) rewriteStmts(stmts []Stmt, env map[string]TypeRef, vars 
 					}
 				} else if recv, meth, dotted := strings.Cut(ce.Callee, "."); dotted {
 					for _, id := range m.file.Interfaces {
-						if im := id.method(meth); id.Name == vars[recv].Name && im != nil && len(im.RetTypes) == len(s.Names) {
+						if im := id.Method(meth); id.Name == vars[recv].Name && im != nil && len(im.RetTypes) == len(s.Names) {
 							for idx, nm := range s.Names {
 								if nm != "_" {
 									vars[nm] = im.RetTypes[idx]

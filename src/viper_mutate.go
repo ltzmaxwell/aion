@@ -164,7 +164,7 @@ func collectViperMutationSites(f *File, onlyFns map[string]bool) []viperMutation
 					// Mutation 5: flip if-guard condition
 					node := s
 					origCond := node.Cond
-					flipped := &UnaryExpr{Op: "!", X: origCond, Span: origCond.exprSpan()}
+					flipped := &UnaryExpr{Op: "!", X: origCond, Span: origCond.ExprSpan()}
 					sites = append(sites, viperMutationSite{
 						fn:     fn.Name,
 						file:   fnFile,

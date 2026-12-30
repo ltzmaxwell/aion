@@ -5,30 +5,6 @@ import (
 	"strings"
 )
 
-// goBitArithPrec maps operators in Go's precedence levels 4 and 5; all other ops return 0.
-func goBitArithPrec(op string) int {
-	switch op {
-	case "+", "-", "|", "^":
-		return 4
-	case "*", "/", "%", "<<", ">>", "&":
-		return 5
-	}
-	return 0
-}
-
-// precConflict reports whether parent and an unparenthesized child in Go levels 4-5 group
-// differently in Go and Aion (left child needs Go(child) >= Go(parent); right needs >).
-func precConflict(parent, child string, isRight bool) bool {
-	gp, gc := goBitArithPrec(parent), goBitArithPrec(child)
-	if gp == 0 || gc == 0 {
-		return false
-	}
-	if isRight {
-		return gc <= gp
-	}
-	return gc < gp
-}
-
 // checkBitArithPrec rejects a maximal unparenthesized run of level 6-11 ops whose Go and Aion
 // parse trees differ, printing both whole-run groupings when the run has at most 8 operators.
 func (p *Parser) checkBitArithPrec(root Expr) *Diagnostic {

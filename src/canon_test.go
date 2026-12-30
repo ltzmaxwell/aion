@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"sort"
@@ -145,16 +146,21 @@ func TestSavedProofsSeeEveryPartOfTheSource(t *testing.T) {
 		t.Errorf("%s can change and the saved proof is still used", g)
 	}
 
-	file, err := parser.ParseFile(token.NewFileSet(), "ast.go", nil, 0)
+	file, err := parser.ParseFile(token.NewFileSet(), filepath.Join("internal", "ast", "ast.go"), nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	seen := 0
 	for _, d := range file.Decls {
-		if m, ok := d.(*ast.FuncDecl); ok && m.Recv != nil && (m.Name.Name == "exprSpan" || m.Name.Name == "stmtSpan") {
+		if m, ok := d.(*ast.FuncDecl); ok && m.Recv != nil && (m.Name.Name == "ExprSpan" || m.Name.Name == "StmtSpan") {
+			seen++
 			if n := m.Recv.List[0].Type.(*ast.StarExpr).X.(*ast.Ident).Name; !known[n] {
 				t.Errorf("add %s to canonExprs or canonStmts", n)
 			}
 		}
+	}
+	if seen < 30 {
+		t.Fatalf("expected at least 30 AST node span methods in internal/ast/ast.go, got %d", seen)
 	}
 }
 

@@ -232,7 +232,7 @@ func (p *prover) stop(by settledBy, node any, sp Span, what, add string) {
 
 func (p *prover) stopUnless(ok bool, node Expr, why, add string) {
 	if p.np != nil && !ok {
-		p.stop(byViperAt, node, node.exprSpan(), fmt.Sprintf("`%s` %s", formatExprShort(node), why), add)
+		p.stop(byViperAt, node, node.ExprSpan(), fmt.Sprintf("`%s` %s", formatExprShort(node), why), add)
 	}
 }
 
@@ -298,9 +298,9 @@ func (w *stopWalk) unreached(fn *FnDecl) (gaps []stopGap) {
 	visitStmts(fn.Body, func(e Expr) {
 		switch e.(type) {
 		case *BinaryExpr, *UnaryExpr, *IndexExpr, *SliceExpr, *CallExpr, *FieldExpr, *StructLitExpr:
-			miss(e, e.exprSpan())
+			miss(e, e.ExprSpan())
 		}
-	}, func(s Stmt) { miss(s, s.stmtSpan()) })
+	}, func(s Stmt) { miss(s, s.StmtSpan()) })
 	return gaps
 }
 
@@ -473,7 +473,7 @@ func (p *prover) stopRef(node any, e Expr, v symVal, write bool) {
 		return
 	}
 	if v.ty.Name == "" {
-		p.notModelled(e.exprSpan(), fmt.Sprintf("the type of `%s` is not known here", formatExprShort(e)), "assign it to a variable first")
+		p.notModelled(e.ExprSpan(), fmt.Sprintf("the type of `%s` is not known here", formatExprShort(e)), "assign it to a variable first")
 		return
 	}
 	if v.ty.Name != "Ref" {
@@ -487,19 +487,19 @@ func (p *prover) stopRef(node any, e Expr, v symVal, write bool) {
 	}
 	name := formatExprShort(e)
 	if !v.held {
-		p.stop(byViperAt, node, e.exprSpan(), fmt.Sprintf("`%s` may be nil", name), fmt.Sprintf("add `requires !is_nil(%s)`, or test it first", name))
+		p.stop(byViperAt, node, e.ExprSpan(), fmt.Sprintf("`%s` may be nil", name), fmt.Sprintf("add `requires !is_nil(%s)`, or test it first", name))
 	}
 	switch {
 	case !mutRef && write && v.lock < lockWrite:
-		p.notModelled(e.exprSpan(), fmt.Sprintf("the object behind `%s` may be in use elsewhere, and then writing to it stops", name), "take it as a `mut` parameter")
+		p.notModelled(e.ExprSpan(), fmt.Sprintf("the object behind `%s` may be in use elsewhere, and then writing to it stops", name), "take it as a `mut` parameter")
 	case !mutRef && v.lock < lockRead:
-		p.notModelled(e.exprSpan(), fmt.Sprintf("the object behind `%s` may be in use for writing elsewhere, and then reading it stops", name), "take it as a parameter")
+		p.notModelled(e.ExprSpan(), fmt.Sprintf("the object behind `%s` may be in use for writing elsewhere, and then reading it stops", name), "take it as a parameter")
 	}
 }
 
 // stopWrite judges writing a field of variable name.
 func (p *prover) stopWrite(node Stmt, name string) {
-	sp := node.stmtSpan()
+	sp := node.StmtSpan()
 	v := p.lookVar(name)
 	if v == nil {
 		p.notModelled(sp, fmt.Sprintf("writing to `%s` is not understood by the prover", name), "use a local variable")
@@ -527,7 +527,7 @@ func (p *prover) stopMutPlace(e Expr) {
 				return // the Ref itself is lent; judged as an argument
 			}
 		}
-		p.notModelled(e.exprSpan(), fmt.Sprintf("`%s` is behind a Ref that may be in use elsewhere", formatExprShort(e)), "copy the value to a variable, change it, and write it back")
+		p.notModelled(e.ExprSpan(), fmt.Sprintf("`%s` is behind a Ref that may be in use elsewhere", formatExprShort(e)), "copy the value to a variable, change it, and write it back")
 	}
 }
 
