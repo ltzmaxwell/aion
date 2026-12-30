@@ -164,6 +164,8 @@ int main(void) {
 		candidates = append(candidates, p)
 	}
 
+	requireWasm := os.Getenv("AION_REQUIRE_WASM") == "1"
+
 	var wasmClang string
 	for _, cand := range candidates {
 		if cand == "" {
@@ -179,6 +181,9 @@ int main(void) {
 		}
 	}
 	if wasmClang == "" {
+		if requireWasm {
+			t.Fatalf("AION_REQUIRE_WASM=1 but no wasm32-capable clang found")
+		}
 		t.Logf("skipping wasm32 object/module checks: no wasm32-capable clang found")
 		return
 	}
@@ -262,6 +267,9 @@ int64_t wasm_live_allocs(void) {
 		wasmLD, _ = exec.LookPath("wasm-ld")
 	}
 	if wasmLD == "" {
+		if requireWasm {
+			t.Fatalf("AION_REQUIRE_WASM=1 but wasm-ld not installed (checked alongside %s and PATH)", wasmClang)
+		}
 		t.Logf("wasm32 object verified via %s; skipping final .wasm link (wasm-ld not installed)", wasmClang)
 		return
 	}
@@ -280,6 +288,9 @@ int64_t wasm_live_allocs(void) {
 	// 5. Execute the linked `.wasm` module live in Node.js WebAssembly runtime (zero imports!) when node is installed.
 	nodePath, err := exec.LookPath("node")
 	if err != nil {
+		if requireWasm {
+			t.Fatalf("AION_REQUIRE_WASM=1 but node not installed: %v", err)
+		}
 		t.Logf("skipping live WebAssembly execution: node not installed")
 		return
 	}

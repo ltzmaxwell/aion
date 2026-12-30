@@ -15,38 +15,38 @@ import "std/net"
 // (`Limit` / `KeepAlive`).
 
 const (
-    DEFAULT_MAX_WORKERS       = 8
-    DEFAULT_MAX_CONNS         = 256
+    DEFAULT_MAX_WORKERS = 8
+    DEFAULT_MAX_CONNS = 256
     DEFAULT_MAX_KEEPALIVE_REQ = 100
     DEFAULT_HEADER_TIMEOUT_MS = 5000
-    DEFAULT_BODY_TIMEOUT_MS   = 15000
-    DEFAULT_IDLE_TIMEOUT_MS   = 30000
-    CONN_STATE_IDLE           = 0
-    CONN_STATE_HEAD           = 1
-    CONN_STATE_BODY           = 2
+    DEFAULT_BODY_TIMEOUT_MS = 15000
+    DEFAULT_IDLE_TIMEOUT_MS = 30000
+    CONN_STATE_IDLE = 0
+    CONN_STATE_HEAD = 1
+    CONN_STATE_BODY = 2
 )
 
 type ServeConfig struct {
-    MaxWorkers      i64
-    MaxConns        i64
+    MaxWorkers i64
+    MaxConns i64
     MaxKeepaliveReq i64
     HeaderTimeoutMs i64
-    BodyTimeoutMs   i64
-    IdleTimeoutMs   i64
-    MaxHeaderBytes  i64
-    MaxBodyBytes    i64
+    BodyTimeoutMs i64
+    IdleTimeoutMs i64
+    MaxHeaderBytes i64
+    MaxBodyBytes i64
 }
 
 func DefaultServeConfig() ServeConfig {
     return ServeConfig{
-        MaxWorkers:      DEFAULT_MAX_WORKERS,
-        MaxConns:        DEFAULT_MAX_CONNS,
+        MaxWorkers: DEFAULT_MAX_WORKERS,
+        MaxConns: DEFAULT_MAX_CONNS,
         MaxKeepaliveReq: DEFAULT_MAX_KEEPALIVE_REQ,
         HeaderTimeoutMs: DEFAULT_HEADER_TIMEOUT_MS,
-        BodyTimeoutMs:   DEFAULT_BODY_TIMEOUT_MS,
-        IdleTimeoutMs:   DEFAULT_IDLE_TIMEOUT_MS,
-        MaxHeaderBytes:  MAX_HEAD_BYTES,
-        MaxBodyBytes:    MAX_REQUEST_BODY,
+        BodyTimeoutMs: DEFAULT_BODY_TIMEOUT_MS,
+        IdleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
+        MaxHeaderBytes: MAX_HEAD_BYTES,
+        MaxBodyBytes: MAX_REQUEST_BODY,
     }
 }
 
@@ -80,23 +80,23 @@ func normalize_serve_config(cfg ServeConfig) ServeConfig {
 }
 
 type connEntry struct {
-    framer      HttpFramer
+    framer HttpFramer
     reqs_served i64
-    state       i64
+    state i64
     deadline_ms i64
 }
 
 type workJob struct {
-    fd          i64
-    req         Request
-    framer      HttpFramer
-    keep        bool
+    fd i64
+    req Request
+    framer HttpFramer
+    keep bool
     reqs_served i64
 }
 
 type parkItem struct {
-    fd          i64
-    framer      HttpFramer
+    fd i64
+    framer HttpFramer
     reqs_served i64
 }
 
@@ -158,14 +158,7 @@ func dispatch_or_503(
 }
 
 func check_custom_header_limit(f HttpFramer, max_hdr i64) bool {
-    if f.stage != STAGE_HEAD {
-        return true
-    }
-    end := find_head_end(f.buf, 0)
-    if end >= 0 {
-        return end <= max_hdr
-    }
-    return len(f.buf) <= max_hdr
+    return f.CheckHeaderLimit(max_hdr)
 }
 
 func park_or_dispatch(
@@ -183,7 +176,7 @@ func park_or_dispatch(
 ) {
     now := clk.now_ms()
     // If pipelined bytes are already buffered from the previous request, try advancing immediately!
-    if len(f.buf) > f.pos {
+    if f.BufferedLen() > 0 {
         if !check_custom_header_limit(f, cfg.MaxHeaderBytes) {
             refuse_close_nb(n, fd, 431)
             dec_active_conns(active_conns)
@@ -194,15 +187,15 @@ func park_or_dispatch(
             req := f.Request()
             next_served := reqs_served + 1
             var keep bool = ShouldKeepAlive(req) && next_served < cfg.MaxKeepaliveReq
-            if f.http10 && !header_has_token(req.Headers, "Connection", "keep-alive") {
+            if f.IsHTTP10() && !header_has_token(req.Headers, "Connection", "keep-alive") {
                 keep = false
             }
             f.Next()
             dispatch_or_503(n, work_ch, active_conns, workJob{
-                fd:          fd,
-                req:         req,
-                framer:      f,
-                keep:        keep,
+                fd: fd,
+                req: req,
+                framer: f,
+                keep: keep,
                 reqs_served: next_served,
             })
             return
@@ -222,9 +215,9 @@ func park_or_dispatch(
     match poller.Add(fd, net.POLL_READ) {
         Ok(_) => {
             map_set(mut conns, fd, connEntry{
-                framer:      f,
+                framer: f,
                 reqs_served: reqs_served,
-                state:       initial_state,
+                state: initial_state,
                 deadline_ms: dl,
             })
         }
@@ -250,13 +243,6 @@ func handle_readable_conn(
     }
     var entry connEntry = map_get(conns, fd)
     var f HttpFramer = entry.framer
-    if f.pos < 0 || f.pos > len(f.buf) || f.need < 0 || f.max_body < -2 {
-        _ = poller.Del(fd)
-        _ = map_del(mut conns, fd)
-        _ = n.close(fd)
-        dec_active_conns(active_conns)
-        return
-    }
     now := clk.now_ms()
     if entry.state == CONN_STATE_IDLE {
         entry.state = CONN_STATE_HEAD
@@ -264,16 +250,14 @@ func handle_readable_conn(
     }
     var closed_or_dispatched bool = false
     var reads i64 = 0
-    for reads < 16
-        invariant f.pos >= 0 && f.pos <= len(f.buf) && f.need >= 0 && f.max_body >= -2
-    {
+    for reads < 16 {
         reads++
         tr := net.TryReadFd(n, fd, READ_SIZE)
         if tr.WouldBlock {
             break
         }
         if tr.EOF {
-            if len(f.buf) == f.pos {
+            if f.BufferedLen() == 0 {
                 _ = poller.Del(fd)
                 _ = map_del(mut conns, fd)
                 _ = n.close(fd)
@@ -287,10 +271,10 @@ func handle_readable_conn(
             if r_eof == 1 {
                 req := f.Request()
                 dispatch_or_503(n, work_ch, active_conns, workJob{
-                    fd:          fd,
-                    req:         req,
-                    framer:      f,
-                    keep:        false,
+                    fd: fd,
+                    req: req,
+                    framer: f,
+                    keep: false,
                     reqs_served: entry.reqs_served + 1,
                 })
             } else {
@@ -321,13 +305,12 @@ func handle_readable_conn(
             closed_or_dispatched = true
             break
         }
-        prev_stage := f.stage
+        prev_stage := f.Stage()
         r := f.Advance(false)
-        if f.expects && f.stage != STAGE_HEAD {
-            f.expects = false
+        if f.TakeExpectContinue() {
             _ = net.TryWriteFd(n, fd, str_to_bytes("HTTP/1.1 100 Continue\r\n\r\n"))
         }
-        if prev_stage == STAGE_HEAD && f.stage != STAGE_HEAD && f.stage != STAGE_DONE {
+        if prev_stage == STAGE_HEAD && f.Stage() != STAGE_HEAD && f.Stage() != STAGE_DONE {
             entry.state = CONN_STATE_BODY
             entry.deadline_ms = clk.now_ms() + cfg.BodyTimeoutMs
         }
@@ -337,15 +320,15 @@ func handle_readable_conn(
             req := f.Request()
             next_served := entry.reqs_served + 1
             var keep bool = ShouldKeepAlive(req) && next_served < cfg.MaxKeepaliveReq
-            if f.http10 && !header_has_token(req.Headers, "Connection", "keep-alive") {
+            if f.IsHTTP10() && !header_has_token(req.Headers, "Connection", "keep-alive") {
                 keep = false
             }
             f.Next()
             dispatch_or_503(n, work_ch, active_conns, workJob{
-                fd:          fd,
-                req:         req,
-                framer:      f,
-                keep:        keep,
+                fd: fd,
+                req: req,
+                framer: f,
+                keep: keep,
                 reqs_served: next_served,
             })
             closed_or_dispatched = true
@@ -439,7 +422,7 @@ func serve_concurrent_impl(
     r Router,
     raw_cfg ServeConfig,
     stop_ch Chan[i64],
-) i64 {
+) i64{
     match net.PollerNew(n) {
         Ok(poller) => {
             return serve_concurrent_with_poller(n, sp, clk, poller, listen_fd, has_inject, inject_ch, r, raw_cfg, stop_ch)
@@ -461,7 +444,7 @@ func serve_concurrent_with_poller(
     r Router,
     raw_cfg ServeConfig,
     stop_ch Chan[i64],
-) i64 {
+) i64{
     cfg := normalize_serve_config(raw_cfg)
     if listen_fd > 0 {
         _ = n.set_nonblocking(listen_fd, true)
@@ -535,8 +518,8 @@ func serve_concurrent_with_poller(
                 if job.keep && wrote && !mutex_get(stop_flag) {
                     with mut pq := park_q {
                         push(mut pq, parkItem{
-                            fd:          job.fd,
-                            framer:      job.framer,
+                            fd: job.fd,
+                            framer: job.framer,
                             reqs_served: job.reqs_served,
                         })
                     }
@@ -682,7 +665,7 @@ func ServeConcurrent(
     r Router,
     cfg ServeConfig,
     stop_ch Chan[i64],
-) i64 {
+) i64{
     dummy_ch := make(Chan[i64], 1)
     return serve_concurrent_impl(n, sp, clk, listen_fd, false, dummy_ch, r, cfg, stop_ch)
 }
@@ -698,7 +681,7 @@ func ServeConcurrentWithChannel(
     r Router,
     cfg ServeConfig,
     stop_ch Chan[i64],
-) i64 {
+) i64{
     return serve_concurrent_impl(n, sp, clk, listen_fd, true, inject_ch, r, cfg, stop_ch)
 }
 
@@ -746,7 +729,7 @@ func WriteStreamingResponse(
     headers Map[str, str],
     body io.Reader,
     chunk_size i64,
-) Result[i64, errors.Error] {
+) Result[i64, errors.Error]{
     var csz i64 = chunk_size
     if csz <= 0 {
         csz = io.DEFAULT_CHUNK_SIZE
@@ -835,6 +818,9 @@ func ReadChunkedBodyToWriter(r io.Reader, dst io.Writer, max_bytes i64) Result[i
                 return Result[i64, errors.Error].Err(errors.Invalid("unexpected EOF in chunk header"))
             }
         }
+        if eol > len(buf) - 2 {
+            return Result[i64, errors.Error].Err(errors.Invalid("malformed chunk header"))
+        }
         size := parse_chunk_size(bytes_to_str(bytes_between(buf, 0, eol)))
         if size < 0 {
             return Result[i64, errors.Error].Err(errors.Invalid("malformed chunk size"))
@@ -856,6 +842,9 @@ func ReadChunkedBodyToWriter(r io.Reader, dst io.Writer, max_bytes i64) Result[i
                 }
                 if teol == 0 {
                     return Result[i64, errors.Error].Ok(total)
+                }
+                if teol > len(buf) - 2 {
+                    return Result[i64, errors.Error].Err(errors.Invalid("malformed chunk trailer"))
                 }
                 buf = bytes_between(buf, teol + 2, len(buf))
             }

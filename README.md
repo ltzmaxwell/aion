@@ -93,7 +93,7 @@ aionc check --strict-caps --report ./core && aionc test --strict-caps ./core && 
 # 1. Build the compiler (./bin/aionc, zero external Go dependencies)
 make build
 
-# 2. Run the compiler/runtime test suite + all 56 stdlib test suites in parallel (0 RC leaks enforced)
+# 2. Run the compiler/runtime test suite + all 57 stdlib test suites in parallel (0 RC leaks enforced)
 make test
 
 # 3. Run an example (fast dev compile via --dev, or default -O2)
@@ -127,7 +127,7 @@ bash case-studies/clearing-engine/verify.sh
 # stock z3 --export-smt2 unsat, --export-lean, prove-assist synthesis, and --viper-opt elisions:
 bash case-studies/custody-vault/verify.sh
 
-# Whole-package Tier-2 Silicon verification across 47 of 56 stdlib packages (ZERO --viper-fn filtering, incl. std/avl, std/hash, std/bigint, std/net, std/time, std/bytes, std/ws, std/cap):
+# Whole-package Tier-2 Silicon verification across 49 of 57 stdlib packages (ZERO --viper-fn filtering, incl. std/avl, std/hash, std/bigint, std/compress, std/http/wire, std/net, std/time, std/bytes, std/ws, std/cap):
 bash scripts/verify_stdlib_viper.sh
 
 # Quick Go tests while you work (no real Viper runs, fewer random programs); run `make test-go` before a pull request
@@ -179,14 +179,14 @@ make playground
 
 ## Standard Library (`src/stdlib/`)
 
-56 stdlib packages (all 56 with `*_test.ao` suites verified for `0 leaks` by `aionc test src/stdlib/...`; 47 of 56 whole-package Viper Silicon verified via `scripts/verify_stdlib_viper.sh`):
+57 stdlib packages (all 57 with `*_test.ao` suites verified for `0 leaks` by `aionc test src/stdlib/...`; 49 of 57 whole-package Viper Silicon verified via `scripts/verify_stdlib_viper.sh`):
 
 | Category | Packages |
 | :--- | :--- |
 | **Core & Data** | `errors`, `result`, `slices`, `maps`, `sort`, `collections` (Heap, Deque, Set), `avl` (persistent Merkle AVL), `bigint`, `rand`, `simd` (proof-verified safe NEON/SSE2 SIMD), `cap` (capability wrappers) |
 | **Text & Formats** | `strings`, `bytes`, `utf8`, `unicode`, `strconv`, `fmt`, `regexp`, `template`, `mime`, `encoding`, `encoding/json`, `encoding/csv`, `encoding/base32`, `encoding/pem`, `base64`, `hex`, `binary`, `toml`, `proto` |
 | **Systems, I/O & Storage** | `os`, `fs`, `path`, `io`, `bufio`, `exec`, `flag`, `log`, `time`, `context`, `sync`, `compress`, `testing`, `sqlite` (capability-isolated in-memory/snapshot & Dir-confined on-disk ACID SQLite3) |
-| **Networking & Crypto** | `net` (TCP, UDP, Unix sockets, IP), `http`, `https` (production TLS 1.3 via OpenSSL 3), `tls/sys` (OpenSSL 3 bindings), `ws`, `url`, `tls` (experimental pure-Aion TLS 1.3), `crypto` (experimental: Ed25519, AES-GCM, X.509, Bech32), `hash` (SHA-256/512, BLAKE3) |
+| **Networking & Crypto** | `net` (TCP, UDP, Unix sockets, IP), `http`, `http/wire` (pure Viper-verified RFC 9112 parser/framer), `https` (production TLS 1.3 via OpenSSL 3), `tls/sys` (OpenSSL 3 bindings), `ws`, `url`, `tls` (experimental pure-Aion TLS 1.3), `crypto` (experimental: Ed25519, AES-GCM, X.509, Bech32), `hash` (SHA-256/512, BLAKE3) |
 | **Math & ML** | `math`, `math/bits`, `ml` (pure-Aion tensors) |
 
 ---

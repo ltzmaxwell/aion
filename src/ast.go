@@ -782,6 +782,8 @@ func visitOwnExpr(e Expr, f func(Expr)) {
 // exprParts calls sub on the expressions directly below e; a closure has none.
 func exprParts(e Expr, sub func(Expr)) {
 	switch ex := e.(type) {
+	case *IntLitExpr, *IdentExpr, *FloatLitExpr, *StrLitExpr, *BoolLitExpr, *NilLitExpr, *FnLitExpr:
+		// leaf expressions (closures are handled by visitExpr when desired)
 	case *UnaryExpr:
 		sub(ex.X)
 	case *TryExpr:
@@ -833,8 +835,14 @@ func stmtExprs(stmts []Stmt, sub func(Expr), fs func(Stmt)) {
 			fs(st)
 		}
 		switch s := st.(type) {
+		case *BreakStmt, *ContinueStmt:
+			// leaf statements
 		case *VarDeclStmt:
 			sub(s.Init)
+		case *ConstDeclStmt:
+			for _, d := range s.Decls {
+				sub(d.Init)
+			}
 		case *MultiVarDeclStmt:
 			sub(s.Init)
 		case *MultiAssignStmt:

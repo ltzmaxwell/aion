@@ -4,10 +4,10 @@ package http
 // for TM2 RPC endpoints. Self-contained (zero imports).
 
 type Route struct {
-    Method    str
-    Path      str
+    Method str
+    Path str
     IsPrefix bool
-    Handler   func(Request) Response
+    Handler func(Request) Response
 }
 
 type Router struct {
@@ -171,12 +171,12 @@ func RouterDispatch(r Router, req Request) Response {
                         k++
                     }
                     var req2 Request = Request{
-                        Method:  req.Method,
-                        Target:  req.Target,
-                        Path:    req.Path,
-                        Query:   q,
+                        Method: req.Method,
+                        Target: req.Target,
+                        Path: req.Path,
+                        Query: q,
                         Headers: req.Headers,
-                        Body:    req.Body,
+                        Body: req.Body,
                     }
                     h := rt.Handler
                     return h(req2)
@@ -267,7 +267,7 @@ func serve_requests(n Net, fd i64, r Router, max_reqs i64, stop Chan[i64]) i64 {
         resp := RouterDispatch(r, req)
         count++
         var keep bool = ShouldKeepAlive(req) && count < limit
-        if f.http10 && !header_has_token(req.Headers, "Connection", "keep-alive") {
+        if f.IsHTTP10() && !header_has_token(req.Headers, "Connection", "keep-alive") {
             keep = false
         }
         _ = n.write(fd, ResponseWire(req, resp, keep))

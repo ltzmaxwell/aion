@@ -192,7 +192,7 @@ func split_everywhere(raw str, is_response bool) i64 {
     var cut i64 = 0
     for cut < len(raw) {
         var f HttpFramer = RequestFramer(100)
-        f.is_response = is_response
+        f.SetIsResponse(is_response)
         f.FeedStr(str_slice(raw, 0, cut))
         var r i64 = f.Advance(false)
         if r == 0 {
