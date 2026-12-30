@@ -18,7 +18,11 @@ An apples-to-apples live network + storage benchmark comparing Aion's `case-stud
 
 ## Measured Results (Darwin arm64, Apple Silicon, Go 1.26.5)
 
-Environment: `go1.26.5 darwin/arm64` · `sqlite3 3.51.0` · `OpenSSL 4.1.1` · APFS (`/dev/disk3s5`)
+Environment: `go1.26.5 darwin/arm64` · `fs=apfs`
+Loaded libraries (via `otool -L` + symbol query):
+- **Aion:** `sqlite 3.51.0` (`/usr/lib/libsqlite3.dylib`) · `OpenSSL 3.6.3` (`/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib`)
+- **Go:** `sqlite 3.51.0` (`/usr/lib/libsqlite3.dylib`) · Go stdlib `crypto/tls`
+
 Command: `python3 benchmarks/08_live_https_sqlite/run_bench.py --runs 5 --reads 10000 --writes 200 --concurrency 4`
 
 | Metric | Aion (`std/https` + `std/sqlite` `OpenInDir`) | Go (`net/http` + cgo `libsqlite3`) | Comparison |
@@ -38,7 +42,7 @@ Command: `python3 benchmarks/08_live_https_sqlite/run_bench.py --runs 5 --reads 
 
 - **Where Aion wins:**
   1. **Memory footprint (`9.05 MiB` vs `21.38 MiB`):** 2.36× lower kernel Peak RSS with tight 0.14 MiB spread across all 5 runs and 0 Perceus RC leaks at `SIGTERM` exit.
-  2. **Executable size (`482.9 KB` vs `8.9 MiB`):** 18.4× smaller binary (linking system OpenSSL and `libsqlite3` instead of bundling a GC runtime + TLS stack).
+  2. **Executable size (`482.9 KB` vs `8.7 MiB`):** 18.4× smaller binary (linking Homebrew `openssl@3` and system `libsqlite3` instead of bundling a GC runtime + TLS stack).
   3. **Formally proven domain core:** `case-studies/verified-ledger-service/core/` is statically proven by Viper Silicon (supply conservation, bounds, overflow freedom, `nopanic` C ABI exports).
 - **Where Aion matches Go:**
   1. **Sustained TLS 1.3 + SQLite read QPS (`6,167` vs `6,088 req/s`):** Effectively tied across 5 alternating 10,000-request runs once `MaxKeepaliveReq` is raised from 100 to 100,000 so keep-alive TLS connections are not torn down every 100 requests.

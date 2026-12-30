@@ -2,10 +2,10 @@
 // `case-studies/verified-ledger-service/server/main.ao` for apples-to-apples
 // benchmarking (`benchmarks/08_live_https_sqlite/`).
 //
-// Uses the exact same system `libsqlite3` via minimal cgo, identical pragmas
-// (`synchronous=FULL`, `journal_mode=DELETE`, `foreign_keys=ON`, `temp_store=MEMORY`),
-// identical single Mutex-serialized connection, identical TLS 1.3 + HTTP/1.1 keep-alive,
-// and identical JSON REST + idempotency semantics.
+// Uses the system `libsqlite3` via minimal cgo (`PRAGMA synchronous=EXTRA`,
+// `PRAGMA fullfsync=ON`, `journal_mode=DELETE`, `foreign_keys=ON`, `temp_store=MEMORY`),
+// single Mutex-serialized connection, TLS 1.3 + HTTP/1.1 keep-alive,
+// and matching JSON REST + idempotency semantics.
 package main
 
 /*

@@ -52,36 +52,69 @@ def ru_maxrss_mib(rusage):
 def fs_type_for(path):
     try:
         if platform.system() == "Darwin":
-            out = subprocess.check_output(["df", "-T", path], text=True).splitlines()
-        else:
-            out = subprocess.check_output(["df", "-T", path], text=True).splitlines()
+            # On macOS, `df -T` filters by type rather than printing it; inspect `mount`.
+            dev = subprocess.check_output(["df", path], text=True).splitlines()[1].split()[0]
+            for line in subprocess.check_output(["mount"], text=True).splitlines():
+                if line.startswith(dev + " on ") and "(" in line:
+                    return line.split("(", 1)[1].split(",", 1)[0].strip()
+            return dev
+        out = subprocess.check_output(["df", "-T", path], text=True).splitlines()
         if len(out) >= 2:
             cols = out[1].split()
             return cols[1] if len(cols) >= 2 else "unknown"
     except Exception:
         pass
-    try:
-        out = subprocess.check_output(["df", path], text=True).splitlines()
-        if len(out) >= 2:
-            return out[1].split()[0]
-    except Exception:
-        pass
     return "unknown"
 
 
-def detect_versions():
+def linked_lib_path(binary, needle):
+    try:
+        if platform.system() == "Darwin":
+            out = subprocess.check_output(["otool", "-L", binary], text=True)
+            for line in out.splitlines()[1:]:
+                p = line.strip().split(" ", 1)[0]
+                if needle in p:
+                    return p
+        else:
+            out = subprocess.check_output(["ldd", binary], text=True)
+            for line in out.splitlines():
+                if needle in line and "=>" in line:
+                    rhs = line.split("=>", 1)[1].strip().split(" ", 1)[0]
+                    if rhs and rhs != "not":
+                        return rhs
+    except Exception:
+        pass
+    return ""
+
+
+def detect_loaded_versions(aion_bin, go_bin):
+    import ctypes
     go_ver = subprocess.check_output(["go", "version"], text=True).strip()
-    sqlite_ver = "unknown"
-    try:
-        sqlite_ver = subprocess.check_output(["sqlite3", "--version"], text=True).strip().split()[0]
-    except Exception:
-        pass
-    openssl_ver = "unknown"
-    try:
-        openssl_ver = subprocess.check_output(["openssl", "version"], text=True).strip()
-    except Exception:
-        pass
-    return go_ver, sqlite_ver, openssl_ver
+
+    def query_sqlite(bin_path):
+        lib_path = linked_lib_path(bin_path, "sqlite3")
+        if not lib_path:
+            return "unknown"
+        try:
+            lib = ctypes.CDLL(lib_path)
+            lib.sqlite3_libversion.restype = ctypes.c_char_p
+            return f"{lib.sqlite3_libversion().decode()} ({lib_path})"
+        except Exception:
+            return lib_path
+
+    def query_openssl(bin_path):
+        lib_path = linked_lib_path(bin_path, "libcrypto") or linked_lib_path(bin_path, "libssl")
+        if not lib_path:
+            return "unknown"
+        try:
+            lib = ctypes.CDLL(lib_path)
+            lib.OpenSSL_version.argtypes = [ctypes.c_int]
+            lib.OpenSSL_version.restype = ctypes.c_char_p
+            return f"{lib.OpenSSL_version(0).decode()} ({lib_path})"
+        except Exception:
+            return lib_path
+
+    return go_ver, query_sqlite(aion_bin), query_sqlite(go_bin), query_openssl(aion_bin)
 
 
 def bench_once(name, server_bin, client_bin, reads, writes, conc, data_root, run_idx):
@@ -134,16 +167,20 @@ def bench_once(name, server_bin, client_bin, reads, writes, conc, data_root, run
     except Exception as exc:
         primary_err = exc
     finally:
-        # Graceful SIGTERM + kernel ru_maxrss via os.wait4; kill on timeout.
+        # Use os.kill directly (never proc.send_signal, which calls proc.poll() and
+        # reaps a crashed process before os.wait4 can collect exit status + ru_maxrss).
         try:
-            proc.send_signal(signal.SIGTERM)
+            os.kill(proc.pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
         deadline = time.time() + 15.0
         exited = False
         exit_status = 0
         while time.time() < deadline:
-            wpid, st, rusage = os.wait4(proc.pid, os.WNOHANG)
+            try:
+                wpid, st, rusage = os.wait4(proc.pid, os.WNOHANG)
+            except ChildProcessError:
+                break
             if wpid == proc.pid:
                 exited = True
                 exit_status = st
@@ -152,11 +189,14 @@ def bench_once(name, server_bin, client_bin, reads, writes, conc, data_root, run
             time.sleep(0.01)
         if not exited:
             try:
-                proc.kill()
+                os.kill(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            _, exit_status, rusage = os.wait4(proc.pid, 0)
-            peak_rss = ru_maxrss_mib(rusage)
+            try:
+                _, exit_status, rusage = os.wait4(proc.pid, 0)
+                peak_rss = ru_maxrss_mib(rusage)
+            except ChildProcessError:
+                pass
         log_f.flush()
         log_f.seek(0)
         srv_out = log_f.read()
@@ -261,7 +301,6 @@ def main():
     if not os.path.exists(AIONC):
         raise SystemExit(f"missing {AIONC}; run `make aionc` first")
 
-    go_ver, sqlite_ver, openssl_ver = detect_versions()
     base_tmp_parent = args.data_dir if args.data_dir else None
     if base_tmp_parent:
         os.makedirs(base_tmp_parent, exist_ok=True)
@@ -272,6 +311,7 @@ def main():
         run_timed(["go", "build", "-o", client_bin, CLIENT_SRC], cwd=BENCH_DIR)
 
         builds = measure_builds(tmp)
+        go_ver, aion_sqlite_ver, go_sqlite_ver, aion_openssl_ver = detect_loaded_versions(builds["aion_rel_bin"], builds["go_bin"])
         aion_runs = []
         go_runs = []
 
@@ -292,8 +332,9 @@ def main():
         summary = {
             "platform": f"{platform.system()} {platform.machine()}",
             "go_version": go_ver,
-            "sqlite_cli_version": sqlite_ver,
-            "openssl_version": openssl_ver,
+            "aion_sqlite_version": aion_sqlite_ver,
+            "go_sqlite_version": go_sqlite_ver,
+            "aion_openssl_version": aion_openssl_ver,
             "fs_type": fs_type,
             "runs": args.runs,
             "reads": args.reads,
@@ -309,7 +350,9 @@ def main():
                 json.dump(summary, f, indent=2)
 
         print(f"=== Live HTTPS (TLS 1.3) + On-Disk SQLite3 Benchmark ({summary['platform']}) ===")
-        print(f"Env: {go_ver} | sqlite3={sqlite_ver} | {openssl_ver} | fs={fs_type}")
+        print(f"Env: {go_ver} | fs={fs_type}")
+        print(f"Aion libs: sqlite={aion_sqlite_ver} | openssl={aion_openssl_ver}")
+        print(f"Go libs:   sqlite={go_sqlite_ver} | tls=Go stdlib crypto/tls")
         print(f"Config: median of {args.runs} alternating runs, reads={args.reads}, writes={args.writes}, concurrency={args.concurrency}")
         print()
         print("| Metric | Aion (`std/https` + `std/sqlite` `OpenInDir`) | Go (`net/http` + cgo `libsqlite3`) |")
