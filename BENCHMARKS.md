@@ -111,6 +111,19 @@ python3 scripts/bench_compare.py --smoke           # Fast CI parity check (~15s)
 
 *Honest note on wall time (`55.28 ms` vs `14.79–37.83 ms`): Aion's `@derive(Json)` prioritizes zero-boilerplate RFC 8259 safety (duplicate/unknown/missing key rejection, overflow-checked integers, runtime `invariant` validation before struct construction) and allocates owned Perceus-managed `str` fields & `[]u8` encode buffers per round-trip, whereas the hand-written Go/Rust/C11 baselines borrow slices directly from the input buffer. Reducing per-field owned-string copies in `@derive(Json)` decoding is a straightforward future optimization.*
 
+### 2.8 `08_live_https_sqlite` — Live HTTPS (TLS 1.3) + On-Disk SQLite3 Server (`Aion` vs `Go`)
+*Apples-to-apples live network + storage benchmark in [`benchmarks/08_live_https_sqlite/`](benchmarks/08_live_https_sqlite/README.md): identical REST/JSON ledger endpoints, identical system `libsqlite3` (`PRAGMA synchronous=FULL`, `journal_mode=DELETE`, `foreign_keys=ON`, 1 `Mutex`-serialized connection), identical TLS 1.3 ECDSA keep-alive connections (`4` concurrent clients), exact conservation (`total_supply == 11000000`) & `PRAGMA integrity_check == ok` verified.*
+
+| Metric | Aion (`std/https` + `std/sqlite` `OpenInDir`) | Go (`net/http` + cgo `libsqlite3`) | Notes |
+| :--- | ---: | ---: | :--- |
+| Read-heavy QPS (`GET /accounts/alice`, 1,200 reqs) | **10,943 req/s** (`0.31/0.50/2.39 ms`) | 25,383 req/s (`0.13/0.25/0.62 ms`) | Go is 2.3× faster (OpenSSL `BIO_s_mem` copy + worker-channel hop + per-query `prepare`) |
+| Write-heavy QPS (`POST /transfer`, 200 ACID writes) | **61.5 req/s** (`64.0/69.9/81.0 ms`) | 444.7 req/s (`7.4/16.8/19.0 ms`) | macOS APFS `F_FULLFSYNC` (~4.8 ms/flush) vs Apple `libsqlite3` `F_BARRIERFSYNC` (~0.46 ms/flush) |
+| Peak RSS | **8.89 MiB** | 19.75 MiB | **Aion uses 2.2× less RAM** (0 leaks on `SIGTERM`) |
+| Binary size | **482.9 KB** | 8,905.4 KB | **Aion binary is 18.4× smaller** |
+| Build time (`--dev` cold / warm / release) | 12.25 s / 6.45 s / 5.68 s | 3.95 s (`go build`) | Go builds 1.4–1.6× faster |
+
+*Reproduce:* `python3 benchmarks/08_live_https_sqlite/run_bench.py` (or `--smoke`).
+
 ---
 
 ## 3. Honest Analysis: Where Aion Wins vs. Where Rust / C11 / Go Still Win
