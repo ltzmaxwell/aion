@@ -80,7 +80,7 @@ func (s *secondTally) afterChecks(f *File, obs []Obligation, fn string, cfg Vipe
 		}
 		if own == 0 {
 			info.Verdict, info.VerifiedFns = "verified", []string{fn}
-			info.noteLooked(em)
+			noteLooked(info, em)
 			got, _ := confirm(f, obs, info)
 			for _, o := range got {
 				if o.Fn == fn && o.ConfirmedBy != "" {
@@ -195,8 +195,8 @@ func (s *secondTally) ask(name string, f *File, obs []Obligation, keep func(stri
 			}
 			if o.Status != "proven" && merged[i].Status == "proven" {
 				seen := false
-				for _, l := range info.looked[o.Fn] {
-					seen = seen || l.isPromise(o)
+				for _, l := range info.Looked()[o.Fn] {
+					seen = seen || isPromise(l, o)
 				}
 				if !seen {
 					s.unlooked = append(s.unlooked, fmt.Sprintf("%s:%d %s: called proven by Viper without a look: %s %s", name, o.Line, o.Fn, o.Kind, o.Claim))

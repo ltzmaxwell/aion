@@ -1,4 +1,4 @@
-package main
+package toolutil
 
 import (
 	"fmt"
@@ -9,7 +9,8 @@ import (
 	"strings"
 )
 
-type openSSLConfig struct {
+// OpenSSLConfig describes discovered OpenSSL 3 compiler/linker flags and CA paths.
+type OpenSSLConfig struct {
 	CFlags  []string
 	LDFlags []string
 	LibDirs []string
@@ -28,20 +29,21 @@ func appendUniquePath(dst []string, p string) []string {
 	return append(dst, p)
 }
 
-func resolveOpenSSLConfig() (openSSLConfig, error) {
-	var cfg openSSLConfig
+// ResolveOpenSSLConfig locates OpenSSL 3 headers, libraries, and CA bundle paths.
+func ResolveOpenSSLConfig() (OpenSSLConfig, error) {
+	var cfg OpenSSLConfig
 
-	tryPrefix := func(prefix string) (openSSLConfig, bool) {
+	tryPrefix := func(prefix string) (OpenSSLConfig, bool) {
 		incDir := filepath.Join(prefix, "include")
 		libDir := filepath.Join(prefix, "lib")
 		if _, err := os.Stat(filepath.Join(incDir, "openssl", "ssl.h")); err != nil {
-			return openSSLConfig{}, false
+			return OpenSSLConfig{}, false
 		}
 		realLibDir := libDir
 		if r, err := filepath.EvalSymlinks(libDir); err == nil {
 			realLibDir = r
 		}
-		out := openSSLConfig{
+		out := OpenSSLConfig{
 			CFlags:  []string{"-I" + incDir},
 			LDFlags: []string{"-L" + libDir, "-lssl", "-lcrypto"},
 		}
@@ -71,7 +73,7 @@ func resolveOpenSSLConfig() (openSSLConfig, error) {
 		if c, ok := tryPrefix(envPrefix); ok {
 			return c, nil
 		}
-		return openSSLConfig{}, fmt.Errorf("AION_OPENSSL_PREFIX=%q does not contain include/openssl/ssl.h", envPrefix)
+		return OpenSSLConfig{}, fmt.Errorf("AION_OPENSSL_PREFIX=%q does not contain include/openssl/ssl.h", envPrefix)
 	}
 
 	if runtime.GOOS == "darwin" {
@@ -122,5 +124,5 @@ func resolveOpenSSLConfig() (openSSLConfig, error) {
 		}
 	}
 
-	return openSSLConfig{}, fmt.Errorf("OpenSSL 3 development headers/libraries not found (install openssl@3 on macOS or libssl-dev on Linux, or set AION_OPENSSL_PREFIX)")
+	return OpenSSLConfig{}, fmt.Errorf("OpenSSL 3 development headers/libraries not found (install openssl@3 on macOS or libssl-dev on Linux, or set AION_OPENSSL_PREFIX)")
 }

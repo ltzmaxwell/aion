@@ -10,15 +10,6 @@ import (
 // What the built-in prover calls proven can be confirmed by Viper, which has its own translation of
 // the source. Z3 and `emit-smt` start from the built-in prover's formulas, so they cannot confirm it.
 
-// Unconfirmed is a promise that the built-in prover proved and no second prover confirmed.
-type Unconfirmed struct {
-	Fn    string `json:"fn"`
-	Line  int    `json:"line"`
-	Kind  string `json:"kind"`
-	Claim string `json:"claim,omitempty"`
-	Why   string `json:"why"`
-}
-
 const (
 	whyLeftOut  = "Viper leaves out a `main` that promises nothing"
 	whyNotAsked = "Viper was not asked about this function"
@@ -33,42 +24,39 @@ func builtinProved(o Obligation) bool {
 	return o.Status == "proven" && (o.Solver == "builtin" || o.Solver == "z3")
 }
 
-// fullRun is a run whose verdict counts for more than the places it happened to look at.
-func (v *ViperInfo) fullRun() bool {
-	return v != nil && v.Verdict == "verified" && v.CheckOverflow && v.Vacuity && v.StrictAI && v.Dropped == 0
-}
-
 // noteLooked keeps the places this run asserted in the functions it verified. The declarations in
 // front of them are left out: a promise there is assumed, not checked.
-func (v *ViperInfo) noteLooked(em *ViperEmitResult) {
-	v.looked = map[string][]ViperSourceLoc{}
-	if em == nil || em.SourceMap == nil {
-		return
-	}
-	for _, fn := range v.VerifiedFns {
-		for _, l := range em.SourceMap.ByFunc[fn] {
-			if !l.assumed {
-				v.looked[fn] = append(v.looked[fn], l)
+func noteLooked(v *ViperInfo, em *ViperEmitResult) {
+	m := map[string][]ViperSourceLoc{}
+	if em != nil && em.SourceMap != nil {
+		for _, fn := range v.VerifiedFns {
+			for _, l := range em.SourceMap.ByFunc[fn] {
+				if !l.Assumed() {
+					m[fn] = append(m[fn], l)
+				}
 			}
 		}
 	}
+	v.SetLooked(m)
 }
 
-func (v *ViperInfo) addLooked(from *ViperInfo) {
+func addLooked(v, from *ViperInfo) {
 	if from == nil {
 		return
 	}
-	if v.looked == nil {
-		v.looked = map[string][]ViperSourceLoc{}
+	m := v.Looked()
+	if m == nil {
+		m = map[string][]ViperSourceLoc{}
+		v.SetLooked(m)
 	}
-	for fn, ls := range from.looked {
-		v.looked[fn] = ls
+	for fn, ls := range from.Looked() {
+		m[fn] = ls
 	}
 }
 
 // isPromise reports whether l is where Viper checks the promise o.
-func (l ViperSourceLoc) isPromise(o Obligation) bool {
-	if o.atExit { // Viper checks it once, for every way out
+func isPromise(l ViperSourceLoc, o Obligation) bool {
+	if o.AtExit() { // Viper checks it once, for every way out
 		return l.Kind == "exit_rule" && strings.HasPrefix(l.VprText, "ensures "+viperStructInvFn(o.Callee)+"(")
 	}
 	if l.Line != o.Line || l.Col != maxInt(1, o.Col) {
@@ -131,7 +119,7 @@ func confirm(f *File, obs []Obligation, v *ViperInfo) ([]Obligation, []Unconfirm
 		structName string
 		atExit     bool
 	}
-	at := func(o Obligation) ruleAt { return ruleAt{fnPlace{o.Fn, o.Line, o.Col}, o.Callee, o.atExit} }
+	at := func(o Obligation) ruleAt { return ruleAt{fnPlace{o.Fn, o.Line, o.Col}, o.Callee, o.AtExit()} }
 	rules := map[ruleAt]int{}
 	for _, o := range obs {
 		if o.Kind == "struct_invariant" {
@@ -145,7 +133,7 @@ func confirm(f *File, obs []Obligation, v *ViperInfo) ([]Obligation, []Unconfirm
 			return whyLeftOut
 		case !slices.Contains(v.VerifiedFns, o.Fn):
 			return whyNotAsked
-		case !v.fullRun():
+		case !v.FullRun():
 			return whyWeakRun
 		case o.Kind == "nopanic":
 			return whyNopanic
@@ -153,8 +141,8 @@ func confirm(f *File, obs []Obligation, v *ViperInfo) ([]Obligation, []Unconfirm
 			return whyInline
 		}
 		seen := 0
-		for _, l := range v.looked[o.Fn] {
-			if l.isPromise(o) {
+		for _, l := range v.Looked()[o.Fn] {
+			if isPromise(l, o) {
 				seen++
 			}
 		}
@@ -217,15 +205,15 @@ func removedByBuiltin(f *File, obs []Obligation, v *ViperInfo) removedChecks {
 	}
 	for _, fn := range f.Funcs {
 		looked, rules := map[ViperSourceLoc]bool{}, map[fnPlace]bool{}
-		if v.fullRun() && !fn.Imported {
-			for _, l := range v.looked[fn.Name] {
+		if v.FullRun() && !fn.Imported {
+			for _, l := range v.Looked()[fn.Name] {
 				if l.ASTNode != nil && !inline[l.ASTNode] {
 					looked[ViperSourceLoc{Kind: l.Kind, InvIdx: l.InvIdx, ASTNode: l.ASTNode}] = true
 				}
 			}
 			for _, o := range ruled[fn.Name] {
 				k := fnPlace{fn.Name, o.Line, o.Col}
-				if o.atExit {
+				if o.AtExit() {
 					k = fnPlace{fn.Name, fn.Span.Line, fn.Span.Col}
 				}
 				was, seen := rules[k]
@@ -343,7 +331,7 @@ func confirmLines(c Cert) []string {
 
 // disputed reports whether the built-in prover had proved the place where Viper's check failed.
 func disputed(f *File, loc ViperSourceLoc) bool {
-	if loc.assumed {
+	if loc.Assumed() {
 		return false
 	}
 	found := false
@@ -351,7 +339,7 @@ func disputed(f *File, loc ViperSourceLoc) bool {
 		if o.Fn != loc.Func {
 			continue
 		}
-		if loc.isPromise(o) {
+		if isPromise(loc, o) {
 			if o.Status != "proven" {
 				return false // Viper's answer may be about this one
 			}

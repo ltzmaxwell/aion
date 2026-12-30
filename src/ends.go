@@ -50,14 +50,6 @@ func (p *prover) keepsClauses(x *CallExpr, fn *FnDecl, vals []symVal, pre map[st
 	}
 }
 
-// UnprovenCall is a call whose `requires` is only tested at run time.
-type UnprovenCall struct {
-	Fn     string `json:"fn"`
-	Line   int    `json:"line"`
-	Callee string `json:"callee"`
-	Claim  string `json:"claim"`
-}
-
 // settleUnread marks as proven what keepsClauses showed, and lists the rest apart from obs.
 func settleUnread(obs []Obligation, ends []fnEnd) (settled []Obligation, open []UnprovenCall) {
 	kept := map[string]map[callClause]bool{}
@@ -572,13 +564,6 @@ func dischargeEnds(f *File, looked func(fn, kind string, node any) bool) {
 	}
 }
 
-// UnshownEnd names a function that is not shown to end, and the first reason.
-type UnshownEnd struct {
-	Fn   string `json:"fn"`
-	Line int    `json:"line"`
-	Why  string `json:"why"`
-}
-
 // endsOf follows the calls: a function ends when its own code does and everything it calls does.
 func endsOf(f *File) (always []string, not []UnshownEnd) {
 	open := map[*FnDecl]*UnshownEnd{}
@@ -664,7 +649,7 @@ func trustLines(c Cert) []string {
 		out = append(out, fmt.Sprintf("  tested at run time: %s (line %d) calls %s, which requires %s", sourceNames(u.Fn), u.Line, sourceNames(u.Callee), u.Claim))
 	}
 	for _, h := range t.HiddenPromises {
-		out = append(out, "  not proven: "+h.String())
+		out = append(out, "  not proven: "+formatHiddenPromise(h))
 	}
 	list("promises nothing to prove", t.NothingStated)
 	list("trusted, not written in Aion", t.UnsafeFns)

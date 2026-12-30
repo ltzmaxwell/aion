@@ -1103,22 +1103,6 @@ func (bx box) narrow(c cons) {
 	}
 }
 
-type Obligation struct {
-	Fn      string `json:"fn"`
-	Kind    string `json:"kind"`
-	Callee  string `json:"callee,omitempty"`
-	Line    int    `json:"line"`
-	Col     int    `json:"col"`
-	Claim   string `json:"claim,omitempty"` // the promise as written; Formula is the prover's own form of it
-	Formula string `json:"formula"`
-	Status  string `json:"status"`
-	Solver  string `json:"solver,omitempty"`
-
-	ConfirmedBy string `json:"confirmed_by,omitempty"` // a second prover with its own translation, that proved it too
-
-	atExit bool // the rule of a changed `mut` parameter, when the function returns
-}
-
 func claimOf(e Expr) string { return sourceNames(formatExprShort(e)) }
 
 // retPath is one way out of a function: the state there and, in env, its parameters and result.

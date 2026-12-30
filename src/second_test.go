@@ -179,7 +179,7 @@ func TestConfirmNeedsARealLook(t *testing.T) {
 		"assumptions": func(v *ViperInfo) { v.StrictAI = false },
 		"failed":      func(v *ViperInfo) { v.Verdict = "failed" },
 		"not asked":   func(v *ViperInfo) { v.VerifiedFns = nil },
-		"not seen":    func(v *ViperInfo) { v.looked = nil },
+		"not seen":    func(v *ViperInfo) { v.SetLooked(nil) },
 	} {
 		v := *info
 		weak(&v)
@@ -188,14 +188,15 @@ func TestConfirmNeedsARealLook(t *testing.T) {
 		}
 	}
 	only := *info
-	only.looked = map[string][]ViperSourceLoc{}
-	for fn, ls := range info.looked {
+	onlyLooked := map[string][]ViperSourceLoc{}
+	for fn, ls := range info.Looked() {
 		for _, l := range ls {
 			if l.Kind != "ensures" {
-				only.looked[fn] = append(only.looked[fn], l)
+				onlyLooked[fn] = append(onlyLooked[fn], l)
 			}
 		}
 	}
+	only.SetLooked(onlyLooked)
 	got, open := confirm(u.File, obs, &only)
 	for _, o := range got {
 		if o.Kind == "ensures" && o.ConfirmedBy != "" {
@@ -339,10 +340,10 @@ func TestExitRulesAreConfirmed(t *testing.T) {
 		t.Errorf("removed %d, confirmed %d %v", r.Removed, r.Confirmed, r.Unconfirmed)
 	}
 	// One of the two Viper promises gone: neither value is known to be covered.
-	ls := info.looked["widen"]
+	ls := info.Looked()["widen"]
 	for i, l := range ls {
 		if l.Kind == "exit_rule" {
-			info.looked["widen"] = append(ls[:i:i], ls[i+1:]...)
+			info.Looked()["widen"] = append(ls[:i:i], ls[i+1:]...)
 			break
 		}
 	}

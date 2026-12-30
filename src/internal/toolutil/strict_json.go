@@ -1,4 +1,4 @@
-package main
+package toolutil
 
 import (
 	"bytes"
@@ -9,9 +9,10 @@ import (
 	"strings"
 )
 
-// decodeStrictJSON decodes the one JSON value in raw into v. It refuses fields v lacks, a key
-// twice in one object (also in another case: Go matches keys so), and anything after the value.
-func decodeStrictJSON(raw []byte, v any) error {
+// DecodeStrictJSON decodes the single JSON value in raw into v. It refuses unknown fields,
+// duplicate keys in the same object (including case-insensitive matches, since encoding/json
+// matches keys case-insensitively), and any trailing data after the value.
+func DecodeStrictJSON(raw []byte, v any) error {
 	if err := checkDuplicateKeys(raw); err != nil {
 		return err
 	}

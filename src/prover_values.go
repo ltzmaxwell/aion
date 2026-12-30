@@ -256,24 +256,12 @@ func typeParams(ty TypeRef) (out []Param) {
 	return out
 }
 
-// HiddenPromise is a promise that no prover looked at, because a function type or an interface
-// stands between the code and those who call it.
-type HiddenPromise struct {
-	Fn     string `json:"fn"`
-	Line   int    `json:"line"`
-	Use    string `json:"use"` // "call": fn calls callee; "value": fn makes callee a value, or stores it under another type
-	Callee string `json:"callee"`
-	Kind   string `json:"kind"` // "requires", or "ensures" for a result that the type promises
-	Claim  string `json:"claim"`
-	Tested bool   `json:"tested"` // at run time
-}
-
 const (
 	useCall  = "call"
 	useValue = "value"
 )
 
-func (h HiddenPromise) String() string {
+func formatHiddenPromise(h HiddenPromise) string {
 	s := fmt.Sprintf("%s (line %d) ", sourceNames(h.Fn), h.Line)
 	switch {
 	case h.Use == useCall:

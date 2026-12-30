@@ -17,12 +17,6 @@ import (
 	"sync"
 )
 
-// Dep pins an imported package to the cert its proofs are trusted from.
-type Dep struct {
-	Package  string `json:"package"`
-	CertHash string `json:"cert_hash"`
-}
-
 // Unit is what check/build/verify-cert work on: a file or a package dir,
 // plus its certified dependencies merged in under qualified names.
 type Unit struct {
