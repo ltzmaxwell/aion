@@ -121,7 +121,10 @@ typedef struct {
     uint32_t gen;
     int32_t in_use;
     int32_t closing; // closed by the program; the OS fd stays open until refs drops to 0
+    int32_t shut;    // shutdown(SHUT_RDWR) requested; wakes blocked poll/accept/recv loops
     uint32_t refs;   // calls currently using os_fd
+    pthread_mutex_t wr_mu; // serializes SO_SNDTIMEO save/restore on non-Linux write_timeout
+    int32_t mu_init;
 } AionNetFdSlot;
 
 #define AION_MAX_NET_FDS 1024
@@ -142,7 +145,12 @@ static int64_t aion_net_fd_alloc(int os_fd) {
             aion_net_fd_tab[i].os_fd = os_fd;
             aion_net_fd_tab[i].in_use = 1;
             aion_net_fd_tab[i].closing = 0;
+            aion_net_fd_tab[i].shut = 0;
             aion_net_fd_tab[i].refs = 0;
+            if (!aion_net_fd_tab[i].mu_init) {
+                pthread_mutex_init(&aion_net_fd_tab[i].wr_mu, NULL);
+                aion_net_fd_tab[i].mu_init = 1;
+            }
             pthread_mutex_unlock(&aion_net_fd_mu);
             return ((int64_t)g << 20) | (int64_t)(i + 1);
         }
@@ -185,29 +193,59 @@ static void aion_net_fd_put(AionNetFdSlot* s) {
         os_fd = s->os_fd;
         s->os_fd = -1;
         s->closing = 0;
+        s->shut = 0;
         s->in_use = 0;
     }
     pthread_mutex_unlock(&aion_net_fd_mu);
     if (os_fd >= 0) close(os_fd);
 }
 
-// Waits up to timeout_ms (< 0: no limit) for input on a pinned fd. It polls in short steps
-// because shutdown() does not wake a poll/accept on every socket kind on every OS.
+static int aion_net_slot_stopped(AionNetFdSlot* s) {
+    return __atomic_load_n(&s->closing, __ATOMIC_ACQUIRE) || __atomic_load_n(&s->shut, __ATOMIC_ACQUIRE);
+}
+
+static int64_t aion_mono_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
+}
+
+static int64_t aion_deadline_ms(int64_t timeout_ms) {
+    if (timeout_ms < 0) return -1;
+    int64_t now0 = aion_mono_ms();
+    return (now0 >= 0 && timeout_ms > INT64_MAX - now0) ? INT64_MAX : (now0 + timeout_ms);
+}
+
+// Waits up to timeout_ms (< 0: no limit, 0: poll once) for input on a pinned fd.
+// Uses a real monotonic deadline so EINTR never drops unelapsed wait time and close wakes it.
 static int aion_net_poll_in(AionNetFdSlot* s, int os_fd, int64_t timeout_ms) {
-    int64_t waited = 0;
+    int64_t deadline = aion_deadline_ms(timeout_ms);
+    int tried = 0;
     for (;;) {
-        if (__atomic_load_n(&s->closing, __ATOMIC_ACQUIRE)) return 0;
+        if (aion_net_slot_stopped(s)) return 0;
         int64_t step = 100;
-        if (timeout_ms >= 0 && timeout_ms - waited < step) step = timeout_ms - waited;
+        int64_t rem = -1;
+        if (deadline >= 0) {
+            rem = deadline - aion_mono_ms();
+            if (rem <= 0) {
+                if (tried) return 0;
+                step = 0;
+            } else if (rem < step) {
+                step = rem;
+            }
+        }
         struct pollfd pfd;
         pfd.fd = os_fd;
         pfd.events = POLLIN;
         pfd.revents = 0;
         int r = poll(&pfd, 1, (int)step);
-        if (r > 0) return __atomic_load_n(&s->closing, __ATOMIC_ACQUIRE) ? 0 : 1;
-        if (r < 0 && errno != EINTR) return -1;
-        waited += step;
-        if (timeout_ms >= 0 && waited >= timeout_ms) return 0;
+        if (r > 0) return aion_net_slot_stopped(s) ? 0 : 1;
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        tried = 1;
+        if (deadline >= 0 && rem <= 0) return 0;
     }
 }
 
@@ -453,6 +491,7 @@ static int64_t aion_tcp_shutdown(int64_t handle) {
         return -1;
     }
     s->refs++;
+    __atomic_store_n(&s->shut, 1, __ATOMIC_RELEASE);
     int os_fd = s->os_fd;
     pthread_mutex_unlock(&aion_net_fd_mu);
     int rc = shutdown(os_fd, SHUT_RDWR);
@@ -471,14 +510,8 @@ static int64_t aion_tcp_port(int64_t fd) {
     return (int64_t)ntohs(addr.sin_port);
 }
 
-static int64_t aion_mono_ms(void) {
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
-    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
-}
-
 static int aion_tcp_accept_wait(AionNetFdSlot* slot, int os_fd, int64_t timeout_ms) {
-    int64_t deadline = timeout_ms >= 0 ? (aion_mono_ms() + timeout_ms) : -1;
+    int64_t deadline = aion_deadline_ms(timeout_ms);
     for (;;) {
         int64_t rem = -1;
         if (deadline >= 0) {
@@ -491,7 +524,7 @@ static int aion_tcp_accept_wait(AionNetFdSlot* slot, int os_fd, int64_t timeout_
         if (cfd >= 0) return cfd;
         int e = errno;
         if (e == EAGAIN || e == EWOULDBLOCK || e == EINTR || e == ECONNABORTED) {
-            if (deadline >= 0 && aion_mono_ms() >= deadline) return -1;
+            if (aion_net_slot_stopped(slot) || (deadline >= 0 && aion_mono_ms() >= deadline)) return -1;
             continue;
         }
         return -1;
@@ -636,7 +669,13 @@ static AionStr aion_tcp_read(int64_t fd, int64_t max_bytes) {
                     }
                     p = (nl == sep) ? sep : nl + 2;
                 }
-                want_total = hdr_end + cl;
+                if (cl < 0) {
+                    want_total = hdr_end;
+                } else if (cl > max_bytes - hdr_end) {
+                    want_total = max_bytes;
+                } else {
+                    want_total = hdr_end + cl;
+                }
             }
         }
         if (want_total >= 0 && total >= want_total) break;
@@ -662,6 +701,107 @@ static int64_t aion_tcp_write(int64_t fd, AionStr data) {
     return sent > 0 || data.len == 0 ? sent : -1;
 }
 
+// Writes data under one total monotonic deadline (ms); returns bytes sent or -1.
+// Linux uses MSG_DONTWAIT without touching socket options; non-Linux uses bounded SO_SNDTIMEO
+// under a deadline-bounded per-slot lock (avoid mixing concurrent Net.write/set_timeout on one fd).
+static int64_t aion_tcp_write_timeout(int64_t fd, AionStr data, int64_t timeout_ms) {
+    AionNetFdSlot* slot;
+    int os_fd = aion_net_fd_get(fd, &slot);
+    if (timeout_ms <= 0) {
+        aion_net_fd_put(slot);
+        return -1;
+    }
+    if (data.len <= 0) {
+        aion_net_fd_put(slot);
+        return 0;
+    }
+    int64_t deadline = aion_deadline_ms(timeout_ms);
+    int64_t sent = 0;
+#ifdef __linux__
+    while (sent < data.len) {
+        if (aion_net_slot_stopped(slot)) break;
+        int64_t rem = deadline - aion_mono_ms();
+        if (rem <= 0) break;
+        int step = rem > 100 ? 100 : (int)rem;
+        struct pollfd pfd;
+        pfd.fd = os_fd;
+        pfd.events = POLLOUT;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, step);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) continue;
+        if (aion_net_slot_stopped(slot)) break;
+        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) break;
+        ssize_t n = send(os_fd, data.data + sent, (size_t)(data.len - sent), MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (n > 0) {
+            sent += (int64_t)n;
+            continue;
+        }
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        break;
+    }
+#else
+    int locked = 0;
+    for (;;) {
+        if (pthread_mutex_trylock(&slot->wr_mu) == 0) {
+            locked = 1;
+            break;
+        }
+        if (aion_net_slot_stopped(slot) || aion_mono_ms() >= deadline) break;
+        struct timespec ts = {0, 1000000L};
+        nanosleep(&ts, NULL);
+    }
+    if (!locked) {
+        aion_net_fd_put(slot);
+        return -1;
+    }
+    struct timeval orig_tv;
+    socklen_t orig_len = sizeof(orig_tv);
+    int have_orig = (getsockopt(os_fd, SOL_SOCKET, SO_SNDTIMEO, &orig_tv, &orig_len) == 0);
+    while (sent < data.len) {
+        if (aion_net_slot_stopped(slot)) break;
+        int64_t rem = deadline - aion_mono_ms();
+        if (rem <= 0) break;
+        int step = rem > 50 ? 50 : (int)rem;
+        struct pollfd pfd;
+        pfd.fd = os_fd;
+        pfd.events = POLLOUT;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, step);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) continue;
+        if (aion_net_slot_stopped(slot)) break;
+        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) break;
+        rem = deadline - aion_mono_ms();
+        if (rem <= 0) break;
+        int send_ms = rem > 25 ? 25 : (int)rem;
+        struct timeval tv;
+        tv.tv_sec = (time_t)(send_ms / 1000);
+        tv.tv_usec = (suseconds_t)((send_ms % 1000) * 1000);
+        setsockopt(os_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        size_t chunk = (size_t)(data.len - sent);
+        if (chunk > 2048) chunk = 2048;
+        ssize_t n = aion_sock_write(os_fd, data.data + sent, chunk);
+        if (n > 0) {
+            sent += (int64_t)n;
+            continue;
+        }
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        break;
+    }
+    if (have_orig) setsockopt(os_fd, SOL_SOCKET, SO_SNDTIMEO, &orig_tv, sizeof(orig_tv));
+    pthread_mutex_unlock(&slot->wr_mu);
+#endif
+    aion_net_fd_put(slot);
+    return sent > 0 ? sent : -1;
+}
+
 static int64_t aion_tcp_close(int64_t fd) {
     return aion_net_fd_close(fd);
 }
@@ -673,9 +813,54 @@ static AionSliceU8 aion_tcp_read_bytes(int64_t fd, int64_t max_bytes) {
     out->len = 0;
     AionNetFdSlot* slot;
     int os_fd = aion_net_fd_get(fd, &slot);
-    ssize_t n = max_bytes > 0 ? read(os_fd, out->data, (size_t)max_bytes) : 0;
+    if (max_bytes > 0) {
+        struct timeval rtv = {0, 0};
+        socklen_t rlen = sizeof(rtv);
+        int64_t limit_ms = -1;
+        if (getsockopt(os_fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, &rlen) == 0 && (rtv.tv_sec > 0 || rtv.tv_usec > 0)) {
+            int64_t sec = (int64_t)rtv.tv_sec;
+            int64_t usec_ms = (int64_t)((rtv.tv_usec + 999) / 1000);
+            if (sec >= (INT64_MAX - usec_ms) / 1000LL) {
+                limit_ms = INT64_MAX;
+            } else {
+                limit_ms = sec * 1000LL + usec_ms;
+            }
+        }
+        int64_t deadline = aion_deadline_ms(limit_ms);
+        ssize_t n = -1;
+        int tried = 0;
+        for (;;) {
+            if (deadline >= 0) {
+                int64_t rem = deadline - aion_mono_ms();
+                if (rem <= 0) {
+                    if (tried) { n = -1; break; }
+                    rem = 0;
+                }
+                int pr = aion_net_poll_in(slot, os_fd, rem);
+                if (pr < 0) { n = -1; break; }
+                if (pr == 0) {
+                    if (aion_net_slot_stopped(slot) || aion_mono_ms() >= deadline) { n = -1; break; }
+                    tried = 1;
+                    continue;
+                }
+                tried = 1;
+                n = recv(os_fd, out->data, (size_t)max_bytes, MSG_DONTWAIT);
+                if (n >= 0) break;
+                int e = errno;
+                if (e == EAGAIN || e == EWOULDBLOCK || e == EINTR) {
+                    if (aion_net_slot_stopped(slot) || aion_mono_ms() >= deadline) { n = -1; break; }
+                    continue;
+                }
+                break;
+            }
+            tried = 1;
+            n = read(os_fd, out->data, (size_t)max_bytes);
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+        if (n > 0) out->len = (int64_t)n;
+    }
     aion_net_fd_put(slot);
-    if (n > 0) out->len = (int64_t)n;
     return out;
 }
 
@@ -779,11 +964,39 @@ static AionSliceStr aion_udp_recv_from(int64_t fd, int64_t max_bytes, int64_t ti
     char* buf = (char*)aion_xmalloc((size_t)max_bytes + 1);
     AionNetFdSlot* slot;
     int os_fd = aion_net_fd_get(fd, &slot);
-    int ready = aion_net_poll_in(slot, os_fd, timeout_ms) > 0;
+    int64_t deadline = aion_deadline_ms(timeout_ms);
     struct sockaddr_in from;
     memset(&from, 0, sizeof(from));
     socklen_t flen = sizeof(from);
-    ssize_t n = ready ? recvfrom(os_fd, buf, (size_t)max_bytes, 0, (struct sockaddr*)&from, &flen) : -1;
+    ssize_t n = -1;
+    int tried = 0;
+    for (;;) {
+        int64_t rem = -1;
+        if (deadline >= 0) {
+            rem = deadline - aion_mono_ms();
+            if (rem <= 0) {
+                if (tried) break;
+                rem = 0;
+            }
+        }
+        int pr = aion_net_poll_in(slot, os_fd, rem);
+        if (pr < 0) break;
+        if (pr == 0) {
+            if (aion_net_slot_stopped(slot) || (deadline >= 0 && aion_mono_ms() >= deadline)) break;
+            tried = 1;
+            continue;
+        }
+        tried = 1;
+        flen = sizeof(from);
+        n = recvfrom(os_fd, buf, (size_t)max_bytes, MSG_DONTWAIT, (struct sockaddr*)&from, &flen);
+        if (n >= 0) break;
+        int e = errno;
+        if (e == EAGAIN || e == EWOULDBLOCK || e == EINTR) {
+            if (aion_net_slot_stopped(slot) || (deadline >= 0 && aion_mono_ms() >= deadline)) break;
+            continue;
+        }
+        break;
+    }
     aion_net_fd_put(slot);
     if (n < 0) {
         free(buf);
@@ -858,7 +1071,13 @@ static int64_t aion_unix_open(AionCapDir d, AionStr rel, int listening) {
             if (pthread_fchdir_np(-1) != 0) aion_fail("runtime: cannot restore the thread working directory");
         }
 #endif
-        if (rc == 0 && listening) rc = listen(fd, 32);
+        if (rc == 0 && listening) {
+            rc = listen(fd, 32);
+            if (rc == 0) {
+                int ufl = fcntl(fd, F_GETFL, 0);
+                if (ufl >= 0) fcntl(fd, F_SETFL, ufl | O_NONBLOCK);
+            }
+        }
         if (rc != 0) { close(fd); fd = -1; }
     }
     close(pfd);

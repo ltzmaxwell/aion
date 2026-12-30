@@ -264,8 +264,8 @@ func host_value(host str, port i64) str {
     return host + ":" + i64_to_str(port)
 }
 
-// DoRequest returns ok only for a complete response: a malformed, cut-off or oversized
-// (MAX_RESPONSE_BODY) one, or a request that BuildRequest refuses, gives false.
+// DoRequest returns ok only for a complete response (malformed, cut-off or oversized gives false).
+// Close-delimited bodies (no Content-Length/chunked) cannot tell mid-body RST from EOF (read_bytes <= 0).
 func DoRequest(n Net, host str, port i64, method str, target str, headers Map[str, str], body str) (Response, bool) {
     wire := BuildRequest(method, host_value(host, port), target, headers, body)
     if len(wire) == 0 {
@@ -292,8 +292,80 @@ func DoRequest(n Net, host str, port i64, method str, target str, headers Map[st
     return f.Response(), true
 }
 
+// DoRequestTimeout bounds connect_timeout, write_timeout, and reads by one Clock deadline (DNS unbounded).
+// timeout_ms == 0 delegates to DoRequest (no limit); timeout_ms < 0 fails immediately.
+// Close-delimited bodies before deadline cannot tell mid-body RST from EOF (read_bytes collapses read <= 0).
+func DoRequestTimeout(n Net, clk Clock, host str, port i64, method str, target str, headers Map[str, str], body str, timeout_ms i64) (Response, bool) {
+    if timeout_ms < 0 {
+        return Response{}, false
+    }
+    if timeout_ms == 0 {
+        return DoRequest(n, host, port, method, target, headers, body)
+    }
+    wire := BuildRequest(method, host_value(host, port), target, headers, body)
+    if len(wire) == 0 {
+        return Response{}, false
+    }
+    now := clk.now_ms()
+    var deadline i64 = 9223372036854775807
+    if now >= 0 && timeout_ms <= 9223372036854775807 - now {
+        deadline = now + timeout_ms
+    } else if now < 0 {
+        deadline = now + timeout_ms
+    }
+    var fd i64 = n.connect_timeout(host, port, timeout_ms)
+    if fd < 0 {
+        return Response{}, false
+    }
+    now2 := clk.now_ms()
+    if now2 >= deadline {
+        _ = n.close(fd)
+        return Response{}, false
+    }
+    wrote := n.write_timeout(fd, wire, deadline - now2)
+    if wrote < len(wire) {
+        // After a short write with time left, read an early framed reply (e.g. 413); ignore close-delimited
+        // bodies here since a reset mid-write may truncate them. Does not read while write is still blocked.
+        if wrote > 0 && clk.now_ms() < deadline {
+            var ef HttpFramer = ResponseFramer(MAX_RESPONSE_BODY, method == "HEAD")
+            var er i64 = read_message_deadline(n, clk, fd, mut ef, deadline)
+            var ei i64 = 0
+            for er == 1 && !is_final(parse_status_code(ef.head)) && ei < 16 {
+                ef.Next()
+                er = read_message_deadline(n, clk, fd, mut ef, deadline)
+                ei++
+            }
+            st := parse_status_code(ef.head)
+            framed := method == "HEAD" || st == 204 || st == 304 || HasHeader(ef.headers, "Content-Length") || HasHeader(ef.headers, "Transfer-Encoding")
+            if er == 1 && is_final(st) && framed {
+                _ = n.close(fd)
+                return ef.Response(), true
+            }
+        }
+        _ = n.close(fd)
+        return Response{}, false
+    }
+    var f HttpFramer = ResponseFramer(MAX_RESPONSE_BODY, method == "HEAD")
+    var r i64 = read_message_deadline(n, clk, fd, mut f, deadline)
+    var interims i64 = 0
+    for r == 1 && !is_final(parse_status_code(f.head)) && interims < 16 {
+        f.Next()
+        r = read_message_deadline(n, clk, fd, mut f, deadline)
+        interims++
+    }
+    _ = n.close(fd)
+    if r != 1 || !is_final(parse_status_code(f.head)) {
+        return Response{}, false
+    }
+    return f.Response(), true
+}
+
 func Get(n Net, host str, port i64, target str) (Response, bool) {
     return DoRequest(n, host, port, "GET", target, make(Map[str, str]), "")
+}
+
+func GetTimeout(n Net, clk Clock, host str, port i64, target str, timeout_ms i64) (Response, bool) {
+    return DoRequestTimeout(n, clk, host, port, "GET", target, make(Map[str, str]), "", timeout_ms)
 }
 
 func Post(n Net, host str, port i64, target str, content_type str, body str) (Response, bool) {

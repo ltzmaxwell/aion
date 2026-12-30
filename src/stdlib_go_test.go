@@ -148,6 +148,7 @@ var stdCalls = []stdCall{
 	{"utf8.RuneLen", "r", `i64_to_str(utf8.RuneLen(num(a)))`, func(a, b, c string) string { return fmt.Sprint(utf8.RuneLen(rune(atoi64(a)))) }},
 	{"utf8.ValidRune", "r", `bool_text(utf8.ValidRune(num(a)))`, func(a, b, c string) string { return fmt.Sprint(utf8.ValidRune(rune(atoi64(a)))) }},
 	{"hex.Encode", "x", `hex.Encode(str_bytes(a))`, func(a, b, c string) string { return hex.EncodeToString([]byte(a)) }},
+	{"hex.Dump", "X", `hex.Dump(str_bytes(a))`, func(a, b, c string) string { return hex.Dump([]byte(a)) }},
 	{"hex.Decode", "h", `hex_decode(a)`, func(a, b, c string) string {
 		x, err := hex.DecodeString(a)
 		if err != nil {
@@ -787,6 +788,13 @@ func stdArg(r *rand.Rand, kind byte) string {
 		return some(5, `a~b~*~?~[a-c]~[^a]~[a~]~[~-~\~\*~/~.~é~[é-ü]~[]a]~[-]~[a-]~**`)
 	case 'x':
 		return some(5, "a~\x7f~é~漢~😀~\xff~\xc3~\xe6~\xe6\xbc~\xf0\x9f~\xf0\x9f\x98~\xc0\x80~\xed\xa0\x80~\xf4\x90\x80\x80~\x80~\xe0\x80\x80~\xef\xbf\xbd")
+	case 'X':
+		n := r.Intn(101)
+		bs := make([]byte, n)
+		for i := range bs {
+			bs[i] = byte(1 + r.Intn(255))
+		}
+		return string(bs)
 	case 'r':
 		return strconv.Itoa([]int{0, 0x41, 0x7f, 0x80, 0x7ff, 0x800, 0xd7ff, 0xd800, 0xdfff, 0xe000, 0xffff, 0x10000, 0x10ffff, 0x110000, -1, r.Intn(0x110000)}[r.Intn(16)])
 	case 'h':
