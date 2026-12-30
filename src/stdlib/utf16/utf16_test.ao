@@ -78,4 +78,7 @@ func test_go_utf16_encode_append_decode() {
     assert(b1 == 0xFFFD && b2 == 0xFFFD, "EncodeRune BMP returns FFFD")
     assert(DecodeRune(0xD800, 97) == 0xFFFD, "DecodeRune invalid pair")
     assert(DecodeRune(0xDC00, 0xD800) == 0xFFFD, "DecodeRune reversed pair")
+    assert(SurrogateRoundtrip(0x10000) == 0x10000, "SurrogateRoundtrip min")
+    assert(SurrogateRoundtrip(0x12345) == 0x12345, "SurrogateRoundtrip mid")
+    assert(SurrogateRoundtrip(0x10FFFF) == 0x10FFFF, "SurrogateRoundtrip max")
 }

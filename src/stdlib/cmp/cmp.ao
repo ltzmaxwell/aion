@@ -1,7 +1,50 @@
 package cmp
 
-// Ordered comparison helpers matching Go's `cmp` package (NaN < non-NaN, NaN == NaN).
-// `Or` awaits `zero[T]()` (Phase 4 ADR 2 of docs/GO_PORT.md).
+// Ordered comparison helpers matching Go's `cmp` (NaN < non-NaN, NaN == NaN).
+// Concrete `LessI64`/`CompareI64` (exact order) and `CompareStr` (range [-1,1] via `str_cmp`)
+// are Viper Silicon verified; generic `Less[T]`/`Compare[T]` verify at monomorphization.
+
+func LessI64(x i64, y i64) bool
+    ensures x < y ==> result
+    ensures x >= y ==> !result
+{
+    if x < y {
+        return true
+    }
+    return false
+}
+
+func CompareI64(x i64, y i64) i64
+    ensures result >= -1 && result <= 1
+    ensures x < y ==> result == -1
+    ensures x == y ==> result == 0
+    ensures x > y ==> result == 1
+{
+    if x < y {
+        return -1
+    }
+    if x > y {
+        return 1
+    }
+    return 0
+}
+
+func CompareStr(x str, y str) i64
+    ensures result >= -1 && result <= 1
+{
+    c := str_cmp(x, y)
+    if c < 0 {
+        return -1
+    }
+    if c > 0 {
+        return 1
+    }
+    return 0
+}
+
+func LessStr(x str, y str) bool {
+    return str_cmp(x, y) < 0
+}
 
 func Less[T](x T, y T) bool {
     x_nan := x != x

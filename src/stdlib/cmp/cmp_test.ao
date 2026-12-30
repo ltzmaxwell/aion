@@ -14,6 +14,13 @@ func test_go_cmp_ints_uints_and_strings() {
     assert(Less[str]("a", "aa") && !Less[str]("aa", "a"), "Less str prefix")
     assert(Compare[str]("a", "b") == -1 && Compare[str]("a", "a") == 0 && Compare[str]("b", "a") == 1, "Compare str")
     assert(Compare[str]("a", "aa") == -1 && Compare[str]("aa", "a") == 1, "Compare str prefix")
+
+    // Concrete Viper-verified helpers
+    assert(LessI64(-5, 3) && !LessI64(3, 3) && !LessI64(3, -5), "LessI64")
+    assert(CompareI64(-5, 3) == -1 && CompareI64(3, 3) == 0 && CompareI64(3, -5) == 1, "CompareI64")
+    assert(CompareStr("", "a") == -1 && CompareStr("abc", "abc") == 0 && CompareStr("b", "a") == 1, "CompareStr")
+    assert(CompareStr("a", "aa") == -1 && CompareStr("aa", "a") == 1, "CompareStr prefix")
+    assert(LessStr("a", "b") && !LessStr("b", "a") && !LessStr("a", "a"), "LessStr")
 }
 
 func test_go_cmp_floats_nan_inf_and_negzero() {

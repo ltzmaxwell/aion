@@ -488,10 +488,25 @@ func build_fixed_dist_table() Result[HuffTable, errors.Error] {
     return build_huff(lens)
 }
 
+// bits_left returns a non-negative upper-bounded count of remaining unread bits
+// in br, used as a single loop progress measure for DEFLATE termination proofs.
+func bits_left(br BitReader) i64
+    ensures result >= 0
+{
+    var rem_bytes i64 = len(br.data) - br.bytePos
+    if rem_bytes > 1000000000000000 {
+        rem_bytes = 1000000000000000
+    }
+    return rem_bytes * 8 + br.bitCnt
+}
+
 func decode_block_huff(mut br BitReader, litHt HuffTable, distHt HuffTable, mut out []u8) Result[Unit, errors.Error] {
+    var left i64 = bits_left(br)
     for true
         invariant br.bytePos >= 0 && br.bytePos <= len(br.data)
         invariant br.bitCnt >= 0 && br.bitCnt <= 56
+        invariant left >= 0
+        decreases left
     {
         sym := decode_huff(mut br, litHt)?
         if sym >= 0 && sym < 256 {
@@ -538,6 +553,11 @@ func decode_block_huff(mut br BitReader, litHt HuffTable, distHt HuffTable, mut 
         } else {
             return Result[Unit, errors.Error].Err(errors.Invalid("invalid literal/length symbol"))
         }
+        now := bits_left(br)
+        if now >= left {
+            return Result[Unit, errors.Error].Err(errors.Invalid("DEFLATE block made no progress"))
+        }
+        left = now
     }
     return Result[Unit, errors.Error].Ok(Unit{})
 }
@@ -561,9 +581,12 @@ func next_byte_pos(br BitReader) i64
 func Inflate(mut br BitReader) Result[[]u8, errors.Error] {
     var out []u8 = make([]u8, 0)
     var bfinal i64 = 0
+    var left i64 = bits_left(br)
     for bfinal == 0
         invariant br.bytePos >= 0 && br.bytePos <= len(br.data)
         invariant br.bitCnt >= 0 && br.bitCnt <= 56
+        invariant left >= 0
+        decreases left
     {
         bfinal = br.read_bits(1)?
         bt := br.read_bits(2)?
@@ -686,7 +709,9 @@ func Inflate(mut br BitReader) Result[[]u8, errors.Error] {
                 invariant pos >= 0 && pos <= total && len(all_lens) == total
                 invariant br.bytePos >= 0 && br.bytePos <= len(br.data)
                 invariant br.bitCnt >= 0 && br.bitCnt <= 56
+                decreases total - pos
             {
+                var prev_pos i64 = pos
                 sym := decode_huff(mut br, clHt)?
                 if sym >= 0 && sym < 16 {
                     all_lens[pos] = sym
@@ -705,6 +730,7 @@ func Inflate(mut br BitReader) Result[[]u8, errors.Error] {
                     for k < cnt
                         invariant k >= 0 && k <= cnt
                         invariant pos >= 0 && pos <= total && len(all_lens) == total
+                        invariant pos == prev_pos + k
                     {
                         if pos >= total {
                             return Result[[]u8, errors.Error].Err(errors.Invalid("repeat overflow in code lengths"))
@@ -723,6 +749,7 @@ func Inflate(mut br BitReader) Result[[]u8, errors.Error] {
                     for k < cnt
                         invariant k >= 0 && k <= cnt
                         invariant pos >= 0 && pos <= total && len(all_lens) == total
+                        invariant pos == prev_pos + k
                     {
                         if pos >= total {
                             return Result[[]u8, errors.Error].Err(errors.Invalid("repeat overflow in code lengths"))
@@ -741,6 +768,7 @@ func Inflate(mut br BitReader) Result[[]u8, errors.Error] {
                     for k < cnt
                         invariant k >= 0 && k <= cnt
                         invariant pos >= 0 && pos <= total && len(all_lens) == total
+                        invariant pos == prev_pos + k
                     {
                         if pos >= total {
                             return Result[[]u8, errors.Error].Err(errors.Invalid("repeat overflow in code lengths"))
@@ -751,6 +779,9 @@ func Inflate(mut br BitReader) Result[[]u8, errors.Error] {
                     }
                 } else {
                     return Result[[]u8, errors.Error].Err(errors.Invalid("invalid code-length symbol"))
+                }
+                if pos <= prev_pos {
+                    return Result[[]u8, errors.Error].Err(errors.Invalid("dynamic huffman lengths made no progress"))
                 }
             }
             var lit_lens []i64 = make([]i64, hlit)
@@ -773,6 +804,11 @@ func Inflate(mut br BitReader) Result[[]u8, errors.Error] {
             distHt := build_huff(dist_lens)?
             decode_block_huff(mut br, litHt, distHt, mut out)?
         }
+        now := bits_left(br)
+        if now >= left {
+            return Result[[]u8, errors.Error].Err(errors.Invalid("DEFLATE stream made no progress"))
+        }
+        left = now
     }
     return Result[[]u8, errors.Error].Ok(out)
 }
@@ -1157,6 +1193,7 @@ func GzipDecompress(src []u8) Result[[]u8, errors.Error] {
     for start < n || members == 0
         invariant start >= 0 && start <= n
         invariant members >= 0
+        decreases n - start
     {
         body := gzip_header_end(src, start)
         if body < 0 {
@@ -1165,7 +1202,7 @@ func GzipDecompress(src []u8) Result[[]u8, errors.Error] {
         var br = new_bit_reader_at(src, body)
         out := Inflate(mut br)?
         tail := next_byte_pos(br)
-        if tail > n - 8 {
+        if tail < body || tail > n - 8 {
             return Result[[]u8, errors.Error].Err(errors.Invalid("gzip checksum is cut off"))
         }
         if le32_at(src, tail) != u64(hash.Crc32Ieee(out)) {

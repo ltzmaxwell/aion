@@ -55,4 +55,9 @@ func test_wire_smuggling_and_hostile_inputs() {
     }
     assert(got == "/a=abc;/b=de;", "pipelined byte-by-byte framing: " + got)
     assert(f.CheckHeaderLimit(64), "empty head within limit")
+
+    // Multiple consecutive 1xx interim responses before final 200 OK
+    multi1xx := "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+    r1xx, ok1xx := ParseResponseChecked(multi1xx, false)
+    assert(ok1xx && r1xx.Status == 200 && r1xx.Body == "ok", "two consecutive 1xx before 200 OK")
 }

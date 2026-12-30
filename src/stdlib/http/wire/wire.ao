@@ -825,6 +825,7 @@ func (f mut HttpFramer) read_chunks() i64
 {
     for true
         invariant f.pos >= 0 && f.pos <= len(f.buf) && f.need >= 0 && f.max_body >= -2
+        decreases len(f.buf) - f.pos
     {
         eol := find_line_end(f.buf, f.pos)
         if eol < 0 || eol > len(f.buf) - 2 || eol - f.pos > MAX_CHUNK_LINE {
@@ -867,6 +868,7 @@ func (f mut HttpFramer) read_trailer() i64
 {
     for f.stage == STAGE_TRAILER
         invariant f.pos >= 0 && f.pos <= len(f.buf) && f.need >= 0 && f.max_body >= -2
+        decreases len(f.buf) - f.pos
     {
         eol := find_line_end(f.buf, f.pos)
         if len(f.buf) - f.need > MAX_HEAD_BYTES && (eol < 0 || eol - f.need > MAX_HEAD_BYTES) {
@@ -1065,8 +1067,11 @@ func ParseResponseChecked(raw str, head_request bool) (Response, bool)
 {
     var f HttpFramer = ResponseFramer(MAX_RESPONSE_BODY, head_request)
     f.FeedStr(raw)
+    var left i64 = len(f.buf) - f.pos
     for true
         invariant f.pos >= 0 && f.pos <= len(f.buf) && f.need >= 0 && f.max_body >= -2
+        invariant left >= 0
+        decreases left
     {
         if f.Advance(true) != 1 {
             return Response{}, false
@@ -1075,6 +1080,11 @@ func ParseResponseChecked(raw str, head_request bool) (Response, bool)
             break
         }
         f.Next()
+        now := len(f.buf) - f.pos
+        if now >= left {
+            return Response{}, false
+        }
+        left = now
     }
     return f.Response(), true
 }

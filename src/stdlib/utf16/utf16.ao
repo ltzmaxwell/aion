@@ -12,34 +12,93 @@ const (
     surr_self = 0x10000
 )
 
-func IsSurrogate(r i64) bool {
-    return surr1 <= r && r < surr3
+func IsSurrogate(r i64) bool
+    ensures r < 0xD800 ==> !result
+    ensures r >= 0xE000 ==> !result
+    ensures (r >= 0xD800 && r < 0xE000) ==> result
+{
+    if r < surr1 {
+        return false
+    }
+    if r >= surr3 {
+        return false
+    }
+    return true
 }
 
 func DecodeRune(r1 i64, r2 i64) i64
     ensures result >= 0xFFFD && result <= 0x10FFFF
+    ensures r1 < 0xD800 ==> result == 0xFFFD
+    ensures r1 >= 0xDC00 ==> result == 0xFFFD
+    ensures r2 < 0xDC00 ==> result == 0xFFFD
+    ensures r2 >= 0xE000 ==> result == 0xFFFD
+    ensures (r1 >= 0xD800 && r1 < 0xDC00 && r2 >= 0xDC00 && r2 < 0xE000) ==> result == ((r1 - 0xD800) * 1024) + (r2 - 0xDC00) + 0x10000
 {
-    if surr1 <= r1 && r1 < surr2 && surr2 <= r2 && r2 < surr3 {
-        return ((r1 - surr1) * 1024) + (r2 - surr2) + surr_self
+    if r1 < surr1 {
+        return replacement_char
     }
-    return replacement_char
+    if r1 >= surr2 {
+        return replacement_char
+    }
+    if r2 < surr2 {
+        return replacement_char
+    }
+    if r2 >= surr3 {
+        return replacement_char
+    }
+    return ((r1 - surr1) * 1024) + (r2 - surr2) + surr_self
 }
 
-func EncodeRune(r i64) (i64, i64) {
-    if r < surr_self || r > max_rune {
+func EncodeRune(r i64) (i64, i64)
+    ensures r < 0x10000 ==> (r0 == 0xFFFD && r1 == 0xFFFD)
+    ensures r > 0x10FFFF ==> (r0 == 0xFFFD && r1 == 0xFFFD)
+    ensures (r >= 0x10000 && r <= 0x10FFFF) ==> (r0 >= 0xD800 && r0 < 0xDC00 && r1 >= 0xDC00 && r1 < 0xE000)
+    ensures (r >= 0x10000 && r <= 0x10FFFF) ==> (((r0 - 0xD800) * 1024) + (r1 - 0xDC00) + 0x10000 == r)
+{
+    if r < surr_self {
+        return replacement_char, replacement_char
+    }
+    if r > max_rune {
         return replacement_char, replacement_char
     }
     v := r - surr_self
-    return surr1 + (v / 1024), surr2 + (v % 1024)
+    hi := v / 1024
+    lo := v % 1024
+    return surr1 + hi, surr2 + lo
+}
+
+// SurrogateRoundtrip encodes a supplementary scalar value into a UTF-16
+// surrogate pair and decodes it back, proving round-trip identity statically.
+func SurrogateRoundtrip(r i64) i64
+    requires 0x10000 <= r && r <= 0x10FFFF
+    ensures result == r
+{
+    r1, r2 := EncodeRune(r)
+    return DecodeRune(r1, r2)
 }
 
 func RuneLen(r i64) i64
     ensures result == -1 || result == 1 || result == 2
+    ensures r < 0 ==> result == -1
+    ensures (r >= 0 && r < 0xD800) ==> result == 1
+    ensures (r >= 0xD800 && r < 0xE000) ==> result == -1
+    ensures (r >= 0xE000 && r < 0x10000) ==> result == 1
+    ensures (r >= 0x10000 && r <= 0x10FFFF) ==> result == 2
+    ensures r > 0x10FFFF ==> result == -1
 {
-    if (0 <= r && r < surr1) || (surr3 <= r && r < surr_self) {
+    if r < 0 {
+        return -1
+    }
+    if r < surr1 {
         return 1
     }
-    if surr_self <= r && r <= max_rune {
+    if r < surr3 {
+        return -1
+    }
+    if r < surr_self {
+        return 1
+    }
+    if r <= max_rune {
         return 2
     }
     return -1
