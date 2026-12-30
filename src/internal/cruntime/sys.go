@@ -1072,19 +1072,24 @@ static AionSliceStr aion_dir_list(AionStr path) {
 AION_GLOBAL volatile sig_atomic_t aion_sig_shutdown_flag AION_INIT(0);
 static void aion_sig_shutdown_handler(int sig) {
     (void)sig;
-    aion_sig_shutdown_flag = 1;
+    __atomic_store_n(&aion_sig_shutdown_flag, (sig_atomic_t)1, __ATOMIC_RELEASE);
 }
 static int64_t aion_sig_trap_shutdown(void) {
 #ifdef AION_SANDBOX_MODE
     aion_fail("sandbox violation: signal trapping denied");
 #endif
-    aion_sig_shutdown_flag = 0;
-    signal(SIGINT, aion_sig_shutdown_handler);
-    signal(SIGTERM, aion_sig_shutdown_handler);
+    __atomic_store_n(&aion_sig_shutdown_flag, (sig_atomic_t)0, __ATOMIC_RELAXED);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = aion_sig_shutdown_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
     return 0;
 }
 static int64_t aion_sig_shutdown_requested(void) {
-    return aion_sig_shutdown_flag ? 1LL : 0LL;
+    return __atomic_load_n(&aion_sig_shutdown_flag, __ATOMIC_ACQUIRE) ? 1LL : 0LL;
 }
 
 static AionStr aion_env_get(AionStr key) {

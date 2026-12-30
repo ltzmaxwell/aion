@@ -1,0 +1,46 @@
+package core
+
+func test_calc_fee_and_conservation() {
+    assert(CalcFee(10000, 25) == 25, "25 bps of 10000 is 25")
+    assert(CalcFee(100, 100) == 1, "1% of 100 is 1")
+    assert(CalcFee(0, 500) == 0, "0 amount has 0 fee")
+
+    res := ApplyTransfer(1000, 200, 50, 500, 100)
+    assert(res.Ok, "valid transfer succeeds")
+    assert(res.Fee == 5, "1% fee is 5")
+    assert(res.NewSrc == 495, "sender debited amount + fee")
+    assert(res.NewDst == 700, "recipient credited amount")
+    assert(res.NewTreasury == 55, "treasury credited fee")
+    assert(res.NewSrc + res.NewDst + res.NewTreasury == 1250, "total supply conserved")
+}
+
+func test_rejects_overdraft_and_bounds() {
+    // Off-by-fee overdraft: sender has 500, needs 500 + 5 = 505
+    over := ApplyTransfer(500, 100, 0, 500, 100)
+    assert(!over.Ok, "overdraft rejected")
+    assert(over.NewSrc == 500 && over.NewDst == 100 && over.NewTreasury == 0, "balances unchanged on reject")
+
+    // Zero or negative amount rejected
+    z := ApplyTransfer(500, 100, 0, 0, 100)
+    assert(!z.Ok, "zero amount rejected")
+    neg := ApplyTransfer(500, 100, 0, -10, 100)
+    assert(!neg.Ok, "negative amount rejected")
+
+    // C ABI wrappers agree
+    assert(ledger_apply_src(1000, 200, 50, 500, 100) == 495, "cabi src")
+    assert(ledger_apply_dst(1000, 200, 50, 500, 100) == 700, "cabi dst")
+    assert(ledger_apply_treasury(1000, 200, 50, 500, 100) == 55, "cabi treasury")
+    assert(ledger_apply_src(500, 100, 0, 500, 100) == -1, "cabi overdraft returns -1")
+}
+
+func test_identifiers_and_constant_time_token() {
+    assert(ValidateIdentifier("alice_01"), "valid identifier")
+    assert(ValidateIdentifier("tx-key-99"), "valid dash identifier")
+    assert(!ValidateIdentifier(""), "empty rejected")
+    assert(!ValidateIdentifier("bad name"), "space rejected")
+    assert(!ValidateIdentifier("../escape"), "dot/slash rejected")
+
+    assert(ConstantTimeTokenEq(str_to_bytes("tok_secret_123"), str_to_bytes("tok_secret_123")), "matching token")
+    assert(!ConstantTimeTokenEq(str_to_bytes("tok_secret_123"), str_to_bytes("tok_secret_124")), "different token")
+    assert(!ConstantTimeTokenEq(str_to_bytes(""), str_to_bytes("")), "empty token rejected")
+}
