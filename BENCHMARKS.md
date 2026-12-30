@@ -128,17 +128,17 @@ python3 scripts/bench_compare.py --smoke           # Fast CI parity check (~15s)
 | Build: cold / warm / 1-line edit | **10.86** / 4.90 / 5.12 s (`--dev`) | 12.89 / **0.28** / **2.49** s (`go build`) | **Go is 17.8× faster unchanged & 2.06× faster on 1-line edit** (Aion release cold: 13.92 s) |
 
 #### Exclusive WAL Modes (`wal-normal` & `wal-full`, `OpenInDirWithOptions`, zero `-shm`)
-*Median (min–max) of 3 alternating runs on Apple Silicon (`apfs`), verified identical PRAGMAs (`journal_mode=wal locking_mode=exclusive wal_autocheckpoint=1000`, plus `fullfsync=ON` & `psow=0` on Go) on every run, crossing multiple auto-checkpoints + timed final `TRUNCATE` checkpoint + separate batched transaction (`50` transfers/tx):*
+*Median (min–max) of 3 alternating runs on Apple Silicon (`apfs`), verified identical PRAGMAs (`journal_mode=wal locking_mode=exclusive wal_autocheckpoint=1000`, plus `fullfsync=1` & `psow=0` verified via `sqlite3_file_control` on Go) on every run, crossing multiple auto-checkpoints + timed final `TRUNCATE` checkpoint + separate batched transaction (`50` transfers/tx). Durability note: `wal-normal` (`synchronous=NORMAL`) is atomic and survives process crashes (`SIGKILL`), but unlike `delete-full` and `wal-full` (`synchronous=FULL`) it can lose the most recent commits on sudden OS crash or power loss.*
 
 | Mode & Metric | Aion (`std/https` + `std/sqlite`) | Go (`net/http` + cgo `libsqlite3`) | Notes |
 | :--- | ---: | ---: | :--- |
-| **`wal-normal`** (`synchronous=1`, 5,000 writes) Write QPS | **4,766.5** (4,223–4,947) req/s | **6,464.9** (5,195–6,750) req/s | **Aion 77.6× faster than `delete-full`**; Go 1.36× faster overall due to checkpoint flush latency |
+| **`wal-normal`** (`synchronous=1`, 5,000 writes) Write QPS | **4,766.5** (4,223–4,947) req/s | **6,464.9** (5,195–6,750) req/s | **Aion 77.6× faster than `delete-full`** (trading per-commit power-loss durability for process-crash-safe WAL); Go 1.36× faster overall due to checkpoint flush latency |
 | **`wal-normal`** Write p50 / p95 / p99 | **0.49 / 0.97** / 12.98 ms | 0.52 / 0.98 / **2.83** ms | ~Tied on p50/p95; Aion p99 reflects `F_FULLFSYNC` every 1,000-frame auto-checkpoint |
 | **`wal-normal`** Final `TRUNCATE` checkpoint | 8.06 ms | **1.94 ms** | Aion runs explicit `F_FULLFSYNC`; Apple system `libsqlite3` `unix` VFS likely uses lighter flush barriers (not syscall-traced) |
 | **`wal-normal`** Batched writes (`100×50` = 5,000 transfers) | 131,593.5 transfers/s (p50 1.35 ms) | 128,979.7 transfers/s (p50 1.53 ms) | **~Tied** (1.02× over ~38 ms of work) at **2.13× lower Peak RSS** (`10.72` vs `22.84 MiB`) |
-| **`wal-full`** (`synchronous=2`, 1,000 writes) Write QPS | **248.1** (246.0–248.5) req/s | **1,004.5** (943.3–1,027.0) req/s | **Aion 4.0× faster than `delete-full`**; Go 4.05× faster (likely lighter macOS disk-flush barriers in system `libsqlite3`, not syscall-traced) |
+| **`wal-full`** (`synchronous=2`, 1,000 writes) Write QPS | **248.1** (246.0–248.5) req/s | **1,004.5** (943.3–1,027.0) req/s | **Aion 4.0× faster than `delete-full`** (same `synchronous=FULL` power-loss durability); Go 4.05× faster (likely lighter macOS disk-flush barriers in system `libsqlite3`, not syscall-traced) |
 | **`wal-full`** Write p50 / p95 / p99 | 15.99 / 19.06 / 28.12 ms | **3.49 / 8.29 / 10.81** ms | 1 `F_FULLFSYNC`/commit on Aion vs 4–5 in `delete-full` |
-| **`wal-full`** Batched writes (`40×50` = 2,000 transfers) | 12,087.0 transfers/s (p50 15.97 ms) | **64,220.8 transfers/s** (p50 **3.02 ms**) | **197× higher transfer throughput than unbatched `delete-full`**; **2.29× lower Peak RSS** (`9.30` vs `21.27 MiB`) |
+| **`wal-full`** Batched writes (`40×50` = 2,000 transfers) | 12,087.0 transfers/s (p50 15.97 ms) | **64,220.8 transfers/s** (p50 **3.02 ms**) | **Go is 5.31× faster**; Aion is **197× higher transfer throughput than unbatched `delete-full`** at **2.29× lower Peak RSS** (`9.30` vs `21.27 MiB`) |
 
 *Reproduce:* `python3 benchmarks/08_live_https_sqlite/run_bench.py --sqlite-mode wal-normal --runs 3 --reads 5000 --writes 5000 --concurrency 4 --batches 100 --batch-size 50` (or `--sqlite-mode delete-full|wal-full`).
 

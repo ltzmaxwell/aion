@@ -770,6 +770,30 @@ static int aion_sqlite_ensure_vfs_registered(void) {
     return 1;
 }
 
+static int aion_sqlite_ascii_ieq_n(const char* a, const char* b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ca = (unsigned char)a[i];
+        unsigned char cb = (unsigned char)b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb + ('a' - 'A'));
+        if (ca != cb) return 0;
+    }
+    return 1;
+}
+
+static int aion_sqlite_has_companion_suffix_len(const char* s, size_t len) {
+    if (s == NULL) return 0;
+    while (len > 0 && s[len - 1] == '/') len--;
+    static const char* const suffixes[3] = { "-journal", "-wal", "-shm" };
+    for (int i = 0; i < 3; i++) {
+        size_t sufl = strlen(suffixes[i]);
+        if (len >= sufl && aion_sqlite_ascii_ieq_n(s + len - sufl, suffixes[i], sufl)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // Non-trapping relative path resolver rooted in AionCapDir.
 // Never calls aion_fail on invalid paths or symlinked directories; returns -1 with errbuf filled.
 static int aion_sqlite_dir_resolve_parent(
@@ -888,9 +912,7 @@ static int aion_sqlite_dir_resolve_parent(
         comp[clen] = '\0';
         if (is_last) {
             size_t ln = (size_t)clen;
-            if ((ln >= 8 && strcmp(comp + ln - 8, "-journal") == 0) ||
-                (ln >= 4 && strcmp(comp + ln - 4, "-wal") == 0) ||
-                (ln >= 4 && strcmp(comp + ln - 4, "-shm") == 0)) {
+            if (aion_sqlite_has_companion_suffix_len(comp, ln)) {
                 close(cur);
                 snprintf(errbuf, errcap, "cannot open auxiliary SQLite journal/WAL file directly");
                 return -1;
@@ -1647,19 +1669,8 @@ static int64_t aion_sqlite_open_dir_opts(AionCapDir d, AionStr rel, int64_t jour
     return aion_sqlite_open_dir_common(d, rel, 0, journal_mode, sync_mode, 1);
 }
 
-static int aion_sqlite_has_suffix(const char* s, const char* suffix) {
-    size_t sl = strlen(s);
-    size_t sufl = strlen(suffix);
-    return sl >= sufl && strcmp(s + sl - sufl, suffix) == 0;
-}
-
-static int aion_sqlite_str_has_suffix(AionStr s, const char* suffix) {
-    size_t sufl = strlen(suffix);
-    return s.data != NULL && s.len >= (int64_t)sufl &&
-        memcmp(s.data + (size_t)s.len - sufl, suffix, sufl) == 0;
-}
-
-// Returns 1 if (d, rel) is itself a SQLite companion path (*-journal, *-wal, *-shm),
+// Returns 1 if (d, rel) is itself a SQLite companion path (*-journal, *-wal, *-shm,
+// case-insensitive and ignoring trailing slashes), cannot be safely resolved inside d,
 // has an accompanying rollback journal (<leaf>-journal), WAL (<leaf>-wal), or
 // SHM (<leaf>-shm) file, or resolves to the same device+inode as any currently
 // open on-disk SQLite database in this process, preventing SaveToDir from
@@ -1667,20 +1678,17 @@ static int aion_sqlite_str_has_suffix(AionStr s, const char* suffix) {
 static int64_t aion_sqlite_is_open_target(AionCapDir d, AionStr rel) {
     // Reject SQLite companion filenames BEFORE dir_resolve_parent, which intentionally
     // rejects -journal/-wal/-shm leaves and would otherwise return pfd < 0.
-    if (aion_sqlite_str_has_suffix(rel, "-journal") ||
-        aion_sqlite_str_has_suffix(rel, "-wal") ||
-        aion_sqlite_str_has_suffix(rel, "-shm")) {
+    if (rel.data == NULL || rel.len <= 0 ||
+        aion_sqlite_has_companion_suffix_len(rel.data, (size_t)rel.len)) {
         return 1;
     }
 
     char leaf[256] = "";
     char perr[128] = "";
     int pfd = aion_sqlite_dir_resolve_parent(d, rel, leaf, sizeof(leaf), perr, sizeof(perr));
-    if (pfd < 0) return 0;
+    if (pfd < 0) return 1;
 
-    if (aion_sqlite_has_suffix(leaf, "-journal") ||
-        aion_sqlite_has_suffix(leaf, "-wal") ||
-        aion_sqlite_has_suffix(leaf, "-shm")) {
+    if (aion_sqlite_has_companion_suffix_len(leaf, strlen(leaf))) {
         close(pfd);
         return 1;
     }

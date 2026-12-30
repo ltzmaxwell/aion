@@ -392,9 +392,11 @@ func (db DB) Serialize() Result[[]u8, errors.Error] {
 
 // SaveToDir serializes the database and writes it atomically to `rel_path`
 // inside capability directory `d`. Refuses to overwrite a target file that is
-// currently open as a live on-disk SQLite database in this process or that has
-// an accompanying rollback journal (`<rel_path>-journal`). Not safe against
-// concurrent external writers; use `OpenInDir` for multi-process access.
+// currently open as a live on-disk SQLite database in this process, that is
+// itself a SQLite companion filename (`*-journal`, `*-wal`, `*-shm`, ignoring
+// case and trailing slashes), or that has an accompanying `-journal`, `-wal`,
+// or `-shm` file. Not safe against concurrent external writers; use `OpenInDir`
+// for multi-process access.
 func (db DB) SaveToDir(d Dir, rel_path str) Result[Unit, errors.Error] {
     if sqlite_is_open_target(d, rel_path) != 0 {
         return Result[Unit, errors.Error].Err(errors.Invalid("cannot SaveToDir over a live open or journaled on-disk SQLite database"))

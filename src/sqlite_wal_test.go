@@ -472,7 +472,18 @@ func main(os OS) i64 {
     match sqlite.OpenMemory() {
         Ok(m) => {
             _ = m.Exec("CREATE TABLE t (x INTEGER)", empty_vals())
-            for _, target := range []str{"leftover.db", "any.db-wal", "any.db-journal", "any.db-shm"} {
+            for _, target := range []str{
+                "leftover.db",
+                "leftover.db/",
+                "any.db-wal",
+                "any.db-wal/",
+                "any.db-WAL",
+                "any.db-WAL/",
+                "any.db-journal",
+                "any.db-Journal/",
+                "any.db-shm",
+                "any.db-SHM/",
+            } {
                 match m.SaveToDir(d, target) {
                     Ok(_) => {
                         m.Close()

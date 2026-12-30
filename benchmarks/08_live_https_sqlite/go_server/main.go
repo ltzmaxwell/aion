@@ -23,6 +23,13 @@ static int go_sqlite_bind_text(sqlite3_stmt* st, int idx, const char* s, int n) 
 static int go_sqlite_checkpoint_truncate(sqlite3* db, int* nLog, int* nCkpt) {
     return sqlite3_wal_checkpoint_v2(db, "main", SQLITE_CHECKPOINT_TRUNCATE, nLog, nCkpt);
 }
+static int go_sqlite_get_psow(sqlite3* db) {
+    int psow = -1;
+    if (sqlite3_file_control(db, "main", SQLITE_FCNTL_POWERSAFE_OVERWRITE, &psow) != SQLITE_OK) {
+        return -1;
+    }
+    return psow;
+}
 */
 import "C"
 
@@ -125,7 +132,7 @@ func openSQLite(path, mode string) (*sqliteDB, string, error) {
 		queryInt("PRAGMA synchronous;"),
 		queryInt("PRAGMA wal_autocheckpoint;"),
 	)
-	fmt.Printf("GO_SQLITE_VFS fullfsync=%d psow=0\n", queryInt("PRAGMA fullfsync;"))
+	fmt.Printf("GO_SQLITE_VFS fullfsync=%d psow=%d\n", queryInt("PRAGMA fullfsync;"), int(C.go_sqlite_get_psow(db)))
 	for _, ddl := range []string{
 		"CREATE TABLE IF NOT EXISTS accounts (name TEXT PRIMARY KEY, balance INTEGER NOT NULL CHECK(balance >= 0))",
 		"CREATE TABLE IF NOT EXISTS transfers (id INTEGER PRIMARY KEY AUTOINCREMENT, idempotency_key TEXT UNIQUE NOT NULL, src TEXT NOT NULL, dst TEXT NOT NULL, amount INTEGER NOT NULL, fee INTEGER NOT NULL)",
