@@ -456,7 +456,7 @@ func TestDebugPrintersLiveLLDBRun(t *testing.T) {
 		"-o", "command script import "+lldbScript,
 		"-o", "breakpoint set --name aion_fn_inspect_point",
 		"-o", "run",
-		"-o", "frame variable greeting nums small big",
+		"-o", "frame variable v_greeting v_nums v_small v_big",
 		"-o", "continue",
 		"-o", "quit",
 		appBin,
