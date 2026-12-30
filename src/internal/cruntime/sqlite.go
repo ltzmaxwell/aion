@@ -55,6 +55,7 @@ typedef struct AionSqliteDB {
     uint32_t gen;
     int32_t refs;
     int32_t closing;
+    int32_t last_busy;
     char last_err[512];
 } AionSqliteDB;
 
@@ -267,7 +268,7 @@ static int aion_sqlite_ofd_lock_range(int fd, short ltype, off_t start, off_t le
 #ifdef F_OFD_SETLK
     int cmd = F_OFD_SETLK;
 #else
-    int cmd = F_SETLK;
+#error "aion_dir SQLite VFS requires F_OFD_SETLK (POSIX OFD locks)"
 #endif
     for (;;) {
         if (fcntl(fd, cmd, &fl) == 0) return SQLITE_OK;
@@ -355,7 +356,7 @@ static int aion_sqlite_vfs_check_reserved(sqlite3_file* pFile, int* pResOut) {
 #ifdef F_OFD_GETLK
     int cmd = F_OFD_GETLK;
 #else
-    int cmd = F_GETLK;
+#error "aion_dir SQLite VFS requires F_OFD_GETLK (POSIX OFD locks)"
 #endif
     for (;;) {
         if (fcntl(f->fd, cmd, &fl) == 0) {
@@ -592,7 +593,7 @@ static int aion_sqlite_vfs_open(sqlite3_vfs* pVfs, const char* zName, sqlite3_fi
     f->fd = fd;
     f->is_main = (kind == 1) ? 1 : 0;
     f->readonly = want_rw ? 0 : 1;
-    f->dir_needs_sync = created ? 1 : 0;
+    f->dir_needs_sync = (created || (kind == 2 && want_create)) ? 1 : 0;
     f->lock_level = SQLITE_LOCK_NONE;
     snprintf(f->leaf, sizeof(f->leaf), "%s", target);
     f->base.pMethods = &aion_sqlite_vfs_io_methods;
@@ -1337,18 +1338,17 @@ static int64_t aion_sqlite_open_dir_common(AionCapDir d, AionStr rel, int readon
         return -3;
     }
 
-    // Check for pre-planted symlink or unrecovered hot journal at <leaf>-journal.
+    // Reject pre-planted symlink, hard link, or non-regular file at <leaf>-journal.
     struct stat jst;
+    int has_journal = 0;
     if (fstatat(pfd, journal_name, &jst, AT_SYMLINK_NOFOLLOW) == 0) {
         if (!S_ISREG(jst.st_mode) || jst.st_nlink != 1) {
             close(pfd);
             aion_sqlite_set_tls_err("non-regular or symlink SQLite journal rejected");
             return -1;
         }
-        if (readonly && jst.st_size > 0) {
-            close(pfd);
-            aion_sqlite_set_tls_err("cannot open read-only SQLite database with unrecovered hot journal; open read-write first to recover");
-            return -1;
+        if (jst.st_size > 0) {
+            has_journal = 1;
         }
     }
 
@@ -1419,6 +1419,33 @@ static int64_t aion_sqlite_open_dir_common(AionCapDir d, AionStr rel, int readon
             aion_sqlite_mount_unpublish(m);
             return (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) ? -4 : -1;
         }
+        // Probe schema_version so SQLite itself distinguishes live writer lock
+        // contention (SQLITE_BUSY -> -4) from an unrecovered hot journal (SQLITE_READONLY).
+        sqlite3_stmt* sv_st = NULL;
+        int sv_rc = sqlite3_prepare_v2(db, "PRAGMA schema_version;", -1, &sv_st, NULL);
+        if (sv_rc == SQLITE_OK && sv_st != NULL) {
+            sv_rc = sqlite3_step(sv_st);
+            sqlite3_finalize(sv_st);
+        } else if (sv_st != NULL) {
+            sqlite3_finalize(sv_st);
+        }
+        if (sv_rc != SQLITE_ROW && sv_rc != SQLITE_DONE) {
+            int base_rc = sv_rc & 0xFF;
+            if (base_rc == SQLITE_BUSY || base_rc == SQLITE_LOCKED) {
+                aion_sqlite_set_tls_err(sqlite3_errmsg(db));
+                sqlite3_close_v2(db);
+                aion_sqlite_mount_unpublish(m);
+                return -4;
+            }
+            if (has_journal && (base_rc == SQLITE_READONLY || base_rc == SQLITE_CANTOPEN)) {
+                aion_sqlite_set_tls_err("cannot open read-only SQLite database with unrecovered hot journal; open read-write first to recover");
+            } else {
+                aion_sqlite_set_tls_err(sqlite3_errmsg(db));
+            }
+            sqlite3_close_v2(db);
+            aion_sqlite_mount_unpublish(m);
+            return -1;
+        }
     } else {
         rc = sqlite3_exec(db, "PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL; PRAGMA journal_mode = DELETE;", NULL, NULL, &errmsg);
         if (rc != SQLITE_OK) {
@@ -1459,13 +1486,23 @@ static int64_t aion_sqlite_open_dir_ro(AionCapDir d, AionStr rel) {
     return aion_sqlite_open_dir_common(d, rel, 1);
 }
 
-// Returns 1 if (d, rel) resolves to the same device+inode as any currently open
-// on-disk SQLite database, preventing SaveToDir from atomically replacing a live DB file.
+// Returns 1 if (d, rel) has an accompanying rollback journal (<leaf>-journal)
+// or resolves to the same device+inode as any currently open on-disk SQLite
+// database in this process, preventing SaveToDir from corrupting or clobbering it.
 static int64_t aion_sqlite_is_open_target(AionCapDir d, AionStr rel) {
     char leaf[256] = "";
     char perr[128] = "";
     int pfd = aion_sqlite_dir_resolve_parent(d, rel, leaf, sizeof(leaf), perr, sizeof(perr));
     if (pfd < 0) return 0;
+
+    char journal_name[272];
+    snprintf(journal_name, sizeof(journal_name), "%s-journal", leaf);
+    struct stat jst;
+    if (fstatat(pfd, journal_name, &jst, AT_SYMLINK_NOFOLLOW) == 0) {
+        close(pfd);
+        return 1;
+    }
+
     struct stat st;
     int exists = (fstatat(pfd, leaf, &st, AT_SYMLINK_NOFOLLOW) == 0);
     close(pfd);
@@ -1538,6 +1575,16 @@ static AionStr aion_sqlite_last_err(int64_t handle) {
     return out;
 }
 
+static int64_t aion_sqlite_last_busy(int64_t handle) {
+    AionSqliteDB* h = aion_sqlite_db_acquire(handle);
+    if (!h) return 0;
+    pthread_mutex_lock(&h->mu);
+    int64_t b = h->last_busy ? 1 : 0;
+    pthread_mutex_unlock(&h->mu);
+    aion_sqlite_db_release(h);
+    return b;
+}
+
 static AionSliceU8 aion_sqlite_serialize(int64_t handle) {
     AionSqliteDB* h = aion_sqlite_db_acquire(handle);
     if (!h) {
@@ -1545,6 +1592,7 @@ static AionSliceU8 aion_sqlite_serialize(int64_t handle) {
         return AionSliceU8_new(0);
     }
     pthread_mutex_lock(&h->mu);
+    h->last_busy = 0;
     if (sqlite3_get_autocommit(h->db) == 0) {
         aion_sqlite_set_db_err(h, "cannot serialize SQLite database while a transaction is active; commit or rollback first");
         pthread_mutex_unlock(&h->mu);
@@ -1556,8 +1604,18 @@ static AionSliceU8 aion_sqlite_serialize(int64_t handle) {
 
     // Check database size BEFORE allocating memory for the serialized copy.
     int64_t pcount = 0, psize = 0;
-    if (aion_sqlite_query_single_i64_pragma(h->db, "PRAGMA page_count;", &pcount) &&
-        aion_sqlite_query_single_i64_pragma(h->db, "PRAGMA page_size;", &psize)) {
+    int got_pcount = aion_sqlite_query_single_i64_pragma(h->db, "PRAGMA page_count;", &pcount);
+    if (!got_pcount) {
+        int ec = sqlite3_errcode(h->db) & 0xFF;
+        if (ec == SQLITE_BUSY || ec == SQLITE_LOCKED) {
+            h->last_busy = 1;
+            aion_sqlite_set_db_err(h, sqlite3_errmsg(h->db));
+            sqlite3_set_authorizer(h->db, aion_sqlite_authorizer, NULL);
+            pthread_mutex_unlock(&h->mu);
+            aion_sqlite_db_release(h);
+            return AionSliceU8_new(0);
+        }
+    } else if (aion_sqlite_query_single_i64_pragma(h->db, "PRAGMA page_size;", &psize)) {
         if (pcount > 0 && psize > 0 && pcount > AION_SQLITE_MAX_SNAPSHOT_BYTES / psize) {
             sqlite3_set_authorizer(h->db, aion_sqlite_authorizer, NULL);
             aion_sqlite_set_db_err(h, "SQLite snapshot exceeds 256 MiB limit");
@@ -1584,6 +1642,8 @@ static AionSliceU8 aion_sqlite_serialize(int64_t handle) {
         }
         sqlite3_backup* bk = sqlite3_backup_init(mem_db, "main", h->db, "main");
         if (!bk) {
+            int ec = sqlite3_errcode(mem_db) & 0xFF;
+            if (ec == SQLITE_BUSY || ec == SQLITE_LOCKED) h->last_busy = 1;
             aion_sqlite_set_db_err(h, sqlite3_errmsg(mem_db));
             sqlite3_close_v2(mem_db);
             sqlite3_set_authorizer(h->db, aion_sqlite_authorizer, NULL);
@@ -1594,6 +1654,11 @@ static AionSliceU8 aion_sqlite_serialize(int64_t handle) {
         int step_rc = sqlite3_backup_step(bk, -1);
         int fin_rc = sqlite3_backup_finish(bk);
         if (step_rc != SQLITE_DONE || fin_rc != SQLITE_OK) {
+            int sbase = step_rc & 0xFF;
+            int fbase = fin_rc & 0xFF;
+            if (sbase == SQLITE_BUSY || sbase == SQLITE_LOCKED || fbase == SQLITE_BUSY || fbase == SQLITE_LOCKED) {
+                h->last_busy = 1;
+            }
             aion_sqlite_set_db_err(h, sqlite3_errmsg(mem_db));
             sqlite3_close_v2(mem_db);
             sqlite3_set_authorizer(h->db, aion_sqlite_authorizer, NULL);

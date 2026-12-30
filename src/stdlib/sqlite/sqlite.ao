@@ -295,17 +295,22 @@ func (db DB) Serialize() Result[[]u8, errors.Error] {
     }
     snap := sqlite_serialize(db.handle)
     if len(snap) == 0 {
+        if sqlite_last_busy(db.handle) != 0 {
+            return Result[[]u8, errors.Error].Err(errors.Coded(ERR_BUSY, sqlite_last_err(db.handle)))
+        }
         return Result[[]u8, errors.Error].Err(errors.Err(sqlite_last_err(db.handle)))
     }
     return Result[[]u8, errors.Error].Ok(snap)
 }
 
 // SaveToDir serializes the database and writes it atomically to `rel_path`
-// inside capability directory `d`. Refuses to overwrite a file currently open
-// as a live on-disk SQLite database in this process.
+// inside capability directory `d`. Refuses to overwrite a target file that is
+// currently open as a live on-disk SQLite database in this process or that has
+// an accompanying rollback journal (`<rel_path>-journal`). Not safe against
+// concurrent external writers; use `OpenInDir` for multi-process access.
 func (db DB) SaveToDir(d Dir, rel_path str) Result[Unit, errors.Error] {
     if sqlite_is_open_target(d, rel_path) != 0 {
-        return Result[Unit, errors.Error].Err(errors.Invalid("cannot SaveToDir over a live open on-disk SQLite database"))
+        return Result[Unit, errors.Error].Err(errors.Invalid("cannot SaveToDir over a live open or journaled on-disk SQLite database"))
     }
     snap := db.Serialize()?
     return fs.WriteAtomic(d, rel_path, snap)

@@ -394,6 +394,29 @@ func main(os OS) i64 {
             }
         }
     }
+    if mode == "save" {
+        match sqlite.OpenMemory() {
+            Ok(mem) => {
+                _ = mem.Exec("CREATE TABLE t (x INTEGER)", empty_vals())
+                match mem.SaveToDir(d, rel) {
+                    Ok(_) => {
+                        mem.Close()
+                        io.println("ok_save")
+                        return 0
+                    }
+                    Err(e) => {
+                        mem.Close()
+                        io.println("err_save:" + e.Msg)
+                        return 1
+                    }
+                }
+            }
+            Err(e) => {
+                io.println("err_open:" + e.Msg)
+                return 1
+            }
+        }
+    }
     return 2
 }
 `
@@ -491,15 +514,38 @@ func main(os OS) i64 {
 		}
 	}
 
-	// 6. Unrecovered non-empty hot journal -> OpenInDirReadOnly rejects cleanly; OpenInDir recovers cleanly.
+	// 6. Unrecovered hot journal -> OpenInDirReadOnly rejects cleanly, SaveToDir refuses to overwrite,
+	//    and OpenInDir RW recovers cleanly.
 	hotDB := filepath.Join(dataDir, "hot.db")
 	if err := os.WriteFile(hotDB, rawReal, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Write a non-empty dummy rollback journal file (zeroed/partial hot journal).
-	if err := os.WriteFile(hotDB+"-journal", make([]byte, 512), 0o600); err != nil {
+	// Construct a valid SQLite rollback journal header (magic + sector=512 + pagesize=4096)
+	// so SQLite genuinely treats it as an unrecovered hot journal.
+	hotJournal := make([]byte, 512)
+	copy(hotJournal[0:8], []byte{0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7})
+	nPages := len(rawReal) / 4096
+	hotJournal[19] = byte(nPages)
+	hotJournal[22] = 0x02 // 512
+	hotJournal[26] = 0x10 // 4096
+	if err := os.WriteFile(hotDB+"-journal", hotJournal, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// SaveToDir must refuse to overwrite a DB that has an existing rollback journal!
+	outSave, errSave := exec.Command(helperBin, "save", "hot.db").CombinedOutput()
+	if errSave == nil || !strings.Contains(string(outSave), "err_save:") {
+		t.Fatalf("expected SaveToDir to refuse overwriting journaled DB, err=%v out=%s", errSave, string(outSave))
+	}
+	// SaveToDir must also refuse when ONLY <leaf>-journal exists (without <leaf> yet).
+	if err := os.WriteFile(filepath.Join(dataDir, "orphan.db-journal"), hotJournal, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outOrphan, errOrphan := exec.Command(helperBin, "save", "orphan.db").CombinedOutput()
+	if errOrphan == nil || !strings.Contains(string(outOrphan), "err_save:") {
+		t.Fatalf("expected SaveToDir to refuse overwriting path with orphan journal, err=%v out=%s", errOrphan, string(outOrphan))
+	}
+	_ = os.Remove(filepath.Join(dataDir, "orphan.db-journal"))
+
 	outRO, errRO := exec.Command(helperBin, "ro", "hot.db").CombinedOutput()
 	if errRO == nil || !strings.Contains(string(outRO), "hot journal") {
 		t.Fatalf("expected hot-journal rejection on OpenInDirReadOnly, err=%v out=%s", errRO, string(outRO))

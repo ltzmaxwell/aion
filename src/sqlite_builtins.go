@@ -28,6 +28,7 @@ var sqliteBuiltins = map[string]sqliteBuiltinSpec{
 	"sqlite_set_busy_timeout": {params: []string{"i64", "i64"}, ret: "i64", cFunc: "aion_sqlite_set_busy_timeout"},
 	"sqlite_close":            {params: []string{"i64"}, ret: "i64", cFunc: "aion_sqlite_close"},
 	"sqlite_last_err":         {params: []string{"i64"}, ret: "str", cFunc: "aion_sqlite_last_err", hoistOwned: true},
+	"sqlite_last_busy":        {params: []string{"i64"}, ret: "i64", cFunc: "aion_sqlite_last_busy"},
 	"sqlite_serialize":        {params: []string{"i64"}, ret: "slice:u8", cFunc: "aion_sqlite_serialize", hoistOwned: true},
 	"sqlite_changes":          {params: []string{"i64"}, ret: "i64", cFunc: "aion_sqlite_changes"},
 	"sqlite_prepare":          {params: []string{"i64", "str"}, ret: "i64", cFunc: "aion_sqlite_prepare"},
