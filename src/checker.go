@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"math"
 	"strings"
 )
 
@@ -207,34 +206,6 @@ func (c *Checker) checkTypeKnown(t TypeRef, sp Span) *Diagnostic {
 
 // isFloatMixIntLit reports an untyped integer literal that mixes with a float
 // literal in f64 (matching evalConstBinary where both sides have typ == "").
-func isFloatMixIntLit(e Expr) bool {
-	switch x := e.(type) {
-	case *IntLitExpr:
-		return !x.Typed && !x.Unsigned
-	case *UnaryExpr:
-		return (x.Op == "-" || x.Op == "+") && isFloatMixIntLit(x.X)
-	}
-	return false
-}
-
-// isFloatLit reports an expression built from float literals (and untyped integer literals);
-// C computes it in f64 or adapts it to the other operand's width.
-func isFloatLit(e Expr) bool {
-	switch x := e.(type) {
-	case *FloatLitExpr:
-		return true
-	case *UnaryExpr:
-		return x.Op == "-" && isFloatLit(x.X)
-	case *BinaryExpr:
-		if !strings.Contains("+-*/", x.Op) {
-			return false
-		}
-		return isFloatLit(x.Left) && (isFloatLit(x.Right) || isFloatMixIntLit(x.Right)) ||
-			isFloatMixIntLit(x.Left) && isFloatLit(x.Right)
-	}
-	return false
-}
-
 // mathBuiltinResultType returns the result float type ("f64" or "f32") of a
 // math builtin from its argument type names, or ("", false) for other names.
 func mathBuiltinResultType(name string, argTypes ...string) (string, bool) {
@@ -251,25 +222,6 @@ func mathBuiltinResultType(name string, argTypes ...string) (string, bool) {
 		return "f32", true
 	}
 	return "", false
-}
-
-// isPureLiteral reports a pure literal expression that never needs a temporary variable.
-func isPureLiteral(e Expr) bool {
-	if isFloatLit(e) {
-		return true
-	}
-	switch x := e.(type) {
-	case *IntLitExpr, *StrLitExpr, *BoolLitExpr, *NilLitExpr:
-		return true
-	case *UnaryExpr:
-		if x.Op == "-" {
-			if lit, ok := x.X.(*IntLitExpr); ok && lit.Val == math.MinInt64 {
-				return false
-			}
-		}
-		return (x.Op == "-" || x.Op == "+" || x.Op == "!") && isPureLiteral(x.X)
-	}
-	return false
 }
 
 // arithType is the type the generated code computes `l op r` in.
@@ -879,8 +831,6 @@ func (c *Checker) checkContractTypes(cts []Contract, results map[string]TypeRef)
 	}
 	return nil
 }
-
-func isVoid(t TypeRef) bool { return t.Name == "" || t.Name == "void" }
 
 func (c *Checker) checkParamTypes(params []Param, ret TypeRef, rets []TypeRef, sp Span) *Diagnostic {
 	for _, p := range params {

@@ -26,10 +26,7 @@ import (
 //   8. checkFileRaw (pass #2)    — re-verifies the lowered AST; everything downstream (prover,
 //                                  nopanic, ends, Viper, C11, IncStore) sees ONLY match + return.
 
-const (
-	preludeOriginPkg = "#prelude" // no source can name a package so
-	stdResultPkg     = "std/result"
-)
+const stdResultPkg = "std/result"
 
 // isPreludeType: these names mean the built-in type wherever the package has no type of that name.
 func isPreludeType(name string) bool {

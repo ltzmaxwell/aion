@@ -28,6 +28,15 @@ var (
 	copyWord     = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*_[A-Za-z0-9_]+`)
 )
 
+// Head returns the leading package or variable segment before the first dot,
+// or nm itself if there is no dot.
+func Head(nm string) string {
+	if i := strings.IndexByte(nm, '.'); i >= 0 {
+		return nm[:i]
+	}
+	return nm
+}
+
 // SourceTypes restores `pkg.T` in the word w, which may be `T_in_pkg__i64` or `Ref_T_in_pkg`.
 func SourceTypes(w string) string {
 	for i := range w {

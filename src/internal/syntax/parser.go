@@ -1,4 +1,4 @@
-package main
+package syntax
 
 import (
 	"fmt"
@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const maxParseDepth = 256
+const MaxParseDepth = 256
 
 type Parser struct {
 	file                   string
@@ -51,20 +51,20 @@ func (p *Parser) isPackage(name string) bool {
 
 func (p *Parser) enterDepth(sp Span) *Diagnostic {
 	p.depth++
-	if p.depth > maxParseDepth {
+	if p.depth > MaxParseDepth {
 		return &Diagnostic{
 			ErrorCode: "E001_PARSE_ERROR",
 			File:      p.file,
 			Span:      sp,
-			Message:   fmt.Sprintf("nesting depth exceeds maximum limit (%d)", maxParseDepth),
+			Message:   fmt.Sprintf("nesting depth exceeds maximum limit (%d)", MaxParseDepth),
 		}
 	}
 	return nil
 }
 
-func parseFile(path, src string) (*File, *Diagnostic) {
-	p := &Parser{file: path, toks: lex(src), imports: map[string]bool{}}
-	f := newFile(path, "")
+func ParseFile(path, src string) (*File, *Diagnostic) {
+	p := &Parser{file: path, toks: Lex(src), imports: map[string]bool{}}
+	f := &File{Path: path}
 	for _, t := range p.toks {
 		if t.Kind == TokBad {
 			return nil, p.fail(t.Span, "E001_PARSE_ERROR", t.Text)
@@ -897,7 +897,7 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 	}
 	fn.NameSpan = nameTok.Span
 	if fn.Recv != nil {
-		fn.Name = methodName(fn.Recv.Type, nameTok.Text)
+		fn.Name = MethodName(fn.Recv.Type, nameTok.Text)
 		if fn.Recv.Type.Name == "Ref" {
 			if len(fn.Recv.Type.Inner) == 1 {
 				for _, ta := range fn.Recv.Type.Inner[0].TypeArgs {
@@ -1115,7 +1115,7 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 }
 
 // methodName is what the method m of a receiver type is called.
-func methodName(recv TypeRef, m string) string {
+func MethodName(recv TypeRef, m string) string {
 	if recv.Name == "Ref" {
 		copyTexts.Store("Ref_"+recv.DType, "Ref["+recv.DType+"]")
 		return "Ref_" + recv.DType + "." + m
@@ -1123,13 +1123,8 @@ func methodName(recv TypeRef, m string) string {
 	return recv.Name + "." + m
 }
 
-// innerKey is the DType of t, made from its inner types.
-// sliceLit is the call `[]T{a, b}` becomes: MakeType is []T, the arguments are the elements.
-// No source can write a name that starts with `#`.
-const sliceLit = "#slice"
-
-// makeCallee is the function that `make(t, …)` calls.
-func makeCallee(t TypeRef) string {
+// MakeCallee is the function that `make(t, …)` calls.
+func MakeCallee(t TypeRef) string {
 	switch {
 	case t.Name == "Map" && (t.DType == "str:i64" || t.DType == "str:str"):
 		return "make_map_" + strings.ReplaceAll(t.DType, ":", "_")
@@ -1819,13 +1814,13 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 					vals = append(vals, v2)
 				}
 				ret := &ReturnStmt{Values: vals, Span: t.Span}
-				if resultsTemplate(p.litRet.Name) != nil {
+				if ResultsTemplate(p.litRet.Name) != nil {
 					return ret, p.packResults(ret, p.litRet)
 				}
 				return ret, nil
 			}
 			ret := &ReturnStmt{Value: val, Span: t.Span}
-			if resultsTemplate(p.litRet.Name) != nil {
+			if ResultsTemplate(p.litRet.Name) != nil {
 				return ret, p.packResults(ret, p.litRet)
 			}
 			return ret, nil
@@ -2782,7 +2777,7 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				}
 				tyCopy := ty
 				makeType = &tyCopy
-				callee = makeCallee(ty)
+				callee = MakeCallee(ty)
 				if p.peek().Kind == TokComma {
 					p.next()
 				}
@@ -2873,7 +2868,7 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				if _, err := p.expectKind(TokRBracket, "]"); err != nil {
 					return nil, err
 				}
-				expr = sliceOf(baseName, baseExpr, nil, hi, baseSpan)
+				expr = SliceOf(baseName, baseExpr, nil, hi, baseSpan)
 				continue
 			}
 			idx, err := p.parseExpr()
@@ -2895,7 +2890,7 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				if _, err := p.expectKind(TokRBracket, "]"); err != nil {
 					return nil, err
 				}
-				expr = sliceOf(baseName, baseExpr, idx, hi, baseSpan)
+				expr = SliceOf(baseName, baseExpr, idx, hi, baseSpan)
 				continue
 			}
 			var rest []Expr
@@ -3067,7 +3062,7 @@ func (p *Parser) parseStructLit(id *IdentExpr) (Expr, *Diagnostic) {
 
 // sliceOf builds `base[lo:hi]`; on a base that is not a variable it is a call that
 // monomorphizeFile resolves once types are known, like `.()` and `.method`.
-func sliceOf(base string, baseExpr, lo, hi Expr, sp Span) Expr {
+func SliceOf(base string, baseExpr, lo, hi Expr, sp Span) Expr {
 	if baseExpr == nil {
 		return &SliceExpr{Base: base, Lo: lo, Hi: hi, Span: sp}
 	}

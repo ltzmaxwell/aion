@@ -8,14 +8,6 @@ import (
 // First-class non-forgeable capability tickets (DESIGN.md Pillars 1 & 3):
 // OS, Dir, Net, Clock, Rand, Spawn, IO, GPU.
 
-func isCapType(name string) bool {
-	switch name {
-	case "OS", "Dir", "Net", "Clock", "Rand", "Spawn", "IO", "GPU", "Exec":
-		return true
-	}
-	return false
-}
-
 func isCapManagedRC(ty string) bool {
 	return ty == "cap:Dir" || ty == "cap:Rand"
 }
