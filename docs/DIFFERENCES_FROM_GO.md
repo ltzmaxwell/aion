@@ -172,6 +172,11 @@ The same holds for an index: in `xs[i] += f()`, Aion reads `i` before the call, 
 | `bufio.Reader.Peek` edge cases | on EOF or non-EOF error: `(partial, err)`; `Peek(-1)`: `ErrNegativeCount`; `n > buf`: `ErrBufferFull` | on EOF or non-EOF error: `Err(err)` without partial bytes; `Peek(-1)`: `Ok([])`; `n > buf`: grows buffer |
 | `bufio.NewReaderSize` / `NewWriterSize` small buffer, exact fill & large `Write` | reader size `< 16` becomes `16`; writer keeps `8`; 16-byte write into 16-byte writer stays buffered (error deferred to `Flush`); 10000-byte write into empty 4096 writer writes directly (`Buffered() == 0`, returns `(0, err)` on failure) | both normalize size `< 16` to `4096`; writer flushes at exact fill (reporting error immediately, `Buffered() == 0`) and chunks a 10000-byte write into 4096-byte flushes (leaving `Buffered() == 1808`, or returning `N == 4096` + error with `Buffered() == 4096` on failure) |
 | `bufio.Scanner` very long lines (> 64 KB) | stops with `bufio.ErrTooLong` at 64 KB by default | no 64 KB token cap |
+| `base32.Decode` (legacy) & `DecodeStrict`/`HexDecode` | `StdEncoding`/`HexEncoding` require uppercase, reject spaces, and ignore extra trailing `=` beyond required padding (`"MY======="` -> `"f"`) | legacy `Decode` accepts optional padding, lowercase, and spaces; `DecodeStrict`/`DecodeNoPadStrict` (standard `A-Z2-7`) and `HexDecode`/`HexDecodeNoPad` (extended-hex `0-9A-V`) also reject extra trailing `=` padding |
+| `csv.ParseAll` variable field counts | `Reader` defaults to `FieldsPerRecord = 0` (`ErrFieldCount` on mismatch) | accepts variable field counts per row (like Go `FieldsPerRecord = -1`) |
+| `pem.DecodeBlock` / `pem.DecodeAll` on a broken block before a valid block | skips broken blocks and searches forward for the next valid block | returns `Err` at the first malformed block |
+| `pem.DecodeBlock` marker position & text after `-----END X-----` | requires `-----BEGIN`/`-----END` at start of a line and rejects non-whitespace trailing text on END line | matches markers mid-line and preserves trailing text after END marker in `DecodedBlock.Rest` |
+| `pem.EncodeBlock` header key with `:` | `pem.Encode` returns an error | returns `str` without error (check header names before calling) |
 
 ## Same spelling, but the program stops
 

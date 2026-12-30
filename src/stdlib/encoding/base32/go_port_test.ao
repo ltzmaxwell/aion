@@ -1,0 +1,144 @@
+package base32
+
+// Adapted from Go 1.26.5 src/encoding/base32/base32_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+// Ported: TestEncode, TestDecode, TestDecodeCorrupt, TestWithoutPadding, TestNewLineCharacters (DecodeStrict/DecodeNoPadStrict/HexDecode/HexDecodeNoPad).
+// Skipped: TestEncoder/TestEncoderBuffering/TestDecoder/TestDecoderBuffering/TestIssue20044/TestDecoderError/TestReaderEOF/TestDecoderIssue*/TestBig/TestBufferedDecoding* (streaming io.Reader/io.Writer wrappers not in API), TestWithCustomPadding/TestNewEncoding* (custom alphabet/padding not in API), TestEncodedLen/TestDecodedLen (length helpers not in API).
+
+type b32_pair struct {
+    dec str
+    enc str
+}
+
+func test_go_base32_std_and_hex() {
+    std_pairs := []b32_pair{
+        b32_pair{dec: "", enc: ""},
+        b32_pair{dec: "f", enc: "MY======"},
+        b32_pair{dec: "fo", enc: "MZXQ===="},
+        b32_pair{dec: "foo", enc: "MZXW6==="},
+        b32_pair{dec: "foob", enc: "MZXW6YQ="},
+        b32_pair{dec: "fooba", enc: "MZXW6YTB"},
+        b32_pair{dec: "foobar", enc: "MZXW6YTBOI======"},
+        b32_pair{dec: "sure.", enc: "ON2XEZJO"},
+        b32_pair{dec: "sure", enc: "ON2XEZI="},
+        b32_pair{dec: "sur", enc: "ON2XE==="},
+        b32_pair{dec: "su", enc: "ON2Q===="},
+        b32_pair{dec: "leasure.", enc: "NRSWC43VOJSS4==="},
+        b32_pair{dec: "easure.", enc: "MVQXG5LSMUXA===="},
+        b32_pair{dec: "asure.", enc: "MFZXK4TFFY======"},
+        b32_pair{dec: "Twas brillig, and the slithy toves", enc: "KR3WC4ZAMJZGS3DMNFTSYIDBNZSCA5DIMUQHG3DJORUHSIDUN53GK4Y="},
+    }
+    for _, p := range std_pairs {
+        assert(Encode(str_to_bytes(p.dec)) == p.enc, "Std Encode")
+        got, ok := Decode(p.enc)
+        assert(ok && bytes_to_str(got) == p.dec, "Std Decode")
+        match DecodeStrict(p.enc) {
+            Ok(gs) => { assert(bytes_to_str(gs) == p.dec, "Std DecodeStrict") }
+            Err(e) => { assert(false, "Std DecodeStrict err: " + e) }
+        }
+        nopad := EncodeNoPad(str_to_bytes(p.dec))
+        got2, ok2 := Decode(nopad)
+        assert(ok2 && bytes_to_str(got2) == p.dec, "Std DecodeNoPad")
+        match DecodeNoPadStrict(nopad) {
+            Ok(gn) => { assert(bytes_to_str(gn) == p.dec, "Std DecodeNoPadStrict") }
+            Err(e) => { assert(false, "Std DecodeNoPadStrict err: " + e) }
+        }
+    }
+
+    // Unchanged Go TestDecodeCorrupt table on DecodeStrict (standard RFC 4648 A-Z2-7 alphabet)
+    good_std_strict := []str{"", "AA======", "AAAA====", "AAAAA===", "AAAAAAA=", "AAAAAAAA"}
+    for _, g := range good_std_strict {
+        match DecodeStrict(g) {
+            Ok(_) => {}
+            Err(e) => { assert(false, "DecodeStrict valid failed: " + g + " -> " + e) }
+        }
+    }
+    bad_std_strict := []str{
+        "!!!!", "x===", "AA=A====", "AAA=AAAA", "MMMMMMMMM", "MMMMMM",
+        "A=", "AA=", "AA==", "AA===", "AAAA=", "AAAA==", "AAAAA=", "AAAAA==",
+        "A=======", "AAA=====", "AAAAAA==",
+        "MY=", "MY", "MY=============", "my======", "M Y======", "0189====",
+    }
+    for _, b := range bad_std_strict {
+        match DecodeStrict(b) {
+            Ok(_) => { assert(false, "DecodeStrict should reject corrupt: " + b) }
+            Err(_) => {}
+        }
+    }
+    match DecodeNoPadStrict("MY======") {
+        Ok(_) => { assert(false, "DecodeNoPadStrict should reject padding") }
+        Err(_) => {}
+    }
+
+    // RFC 4648 Section 10 BASE32-HEX test vectors
+    hex_pairs := []b32_pair{
+        b32_pair{dec: "", enc: ""},
+        b32_pair{dec: "f", enc: "CO======"},
+        b32_pair{dec: "fo", enc: "CPNG===="},
+        b32_pair{dec: "foo", enc: "CPNMU==="},
+        b32_pair{dec: "foob", enc: "CPNMUOG="},
+        b32_pair{dec: "fooba", enc: "CPNMUOJ1"},
+        b32_pair{dec: "foobar", enc: "CPNMUOJ1E8======"},
+    }
+    for _, p := range hex_pairs {
+        assert(HexEncode(str_to_bytes(p.dec)) == p.enc, "Hex Encode")
+        match HexDecode(p.enc) {
+            Ok(got) => { assert(bytes_to_str(got) == p.dec, "Hex Decode") }
+            Err(e) => { assert(false, "Hex Decode err: " + e) }
+        }
+        match HexDecodeNoPad(HexEncodeNoPad(str_to_bytes(p.dec))) {
+            Ok(got2) => { assert(bytes_to_str(got2) == p.dec, "Hex DecodeNoPad") }
+            Err(e) => { assert(false, "Hex DecodeNoPad err: " + e) }
+        }
+    }
+
+    // Full Go TestDecodeCorrupt table (adapted to RFC 4648 Hex alphabet: A->0, M->C)
+    good_hex := []str{"", "00======", "0000====", "00000===", "0000000=", "00000000"}
+    for _, g := range good_hex {
+        match HexDecode(g) {
+            Ok(_) => {}
+            Err(e) => { assert(false, "HexDecode valid failed: " + g + " -> " + e) }
+        }
+    }
+    bad_hex := []str{
+        "!!!!", "x===", "00=0====", "000=0000", "CCCCCCCCC", "CCCCCC",
+        "0=", "00=", "00==", "00===", "0000=", "0000==", "00000=", "00000==",
+        "0=======", "000=====", "000000==",
+        "CO=", "CO", "CO=============", "co======", "C O======", "WXYZ====",
+    }
+    for _, b := range bad_hex {
+        match HexDecode(b) {
+            Ok(_) => { assert(false, "HexDecode should reject corrupt: " + b) }
+            Err(_) => {}
+        }
+    }
+    match HexDecodeNoPad("CO======") {
+        Ok(_) => { assert(false, "HexDecodeNoPad should reject padding") }
+        Err(_) => {}
+    }
+
+    // Go TestNewLineCharacters: embedded \r and \n are ignored in data and padding
+    nl_std := []str{"MZXW6Y\nTB", "MZXW6Y\rTB", "MZXW6Y\r\nTB", "MY=\n=====", "MY===\r\n==="}
+    for idx, inp := range nl_std {
+        match DecodeStrict(inp) {
+            Ok(b) => {
+                if idx < 3 {
+                    assert(bytes_to_str(b) == "fooba", "DecodeStrict newline fooba")
+                } else {
+                    assert(bytes_to_str(b) == "f", "DecodeStrict newline f")
+                }
+            }
+            Err(e) => { assert(false, "DecodeStrict newline err: " + e) }
+        }
+    }
+    match HexDecode("CPNMU\r\nOJ1") {
+        Ok(b) => { assert(bytes_to_str(b) == "fooba", "HexDecode newline") }
+        Err(e) => { assert(false, "HexDecode newline err: " + e) }
+    }
+
+    // Aion differs from Go: legacy Std Decode is lenient on padding/case/spaces (docs/DIFFERENCES_FROM_GO.md)
+    bad_std := []str{"A", "AAA", "AAAAAA", "0189====", "MY==A==="}
+    for _, b := range bad_std {
+        _, ok := Decode(b)
+        assert(!ok, "Std Decode reject invalid")
+    }
+}
