@@ -1,0 +1,104 @@
+package strings
+
+// Selected cases adapted from Go 1.26.5 src/strings/strings_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+// Covers: IndexRune, ContainsRune, ContainsAny, LastIndexAny, Trim, TrimLeft, TrimRight, SplitN, SplitAfter, SplitAfterN, Replace, Map, ToValidUTF8, TestCaseConsistency (short-mode 0..999 rune sweep; live Go parity in src/stdlib_go_test.go).
+// Skipped: TestLines/TestFieldsFunc/TestTrimFunc/TestIndexFunc/TestContainsFunc/TestSpecialCase/TestReadByte/TestReadRune/TestUnreadRuneError/TestTitle/TestRunes (APIs omitted per GO_PORT.md or deferred to later Phase 3), TestRepeatCatchesOverflow (SPEC §4.4 no recover()), TestIndexRandom and full 1.1M-rune TestCaseConsistency sweep (omitted to keep package tests fast; sampled inputs checked in TestStdlibAsGo).
+
+func eq_strs(a []str, b []str, msg str) {
+    assert(len(a) == len(b), msg + " len")
+    var i i64 = 0
+    for i < len(a) {
+        assert(a[i] == b[i], msg + " elem")
+        i++
+    }
+}
+
+func test_go_strings_index_and_contains_rune_any() {
+    assert(IndexRune("", i64('a')) == -1, "IndexRune empty")
+    assert(IndexRune("abc", i64('b')) == 1, "IndexRune ascii")
+    assert(IndexRune("a☺b", 0x263A) == 1, "IndexRune unicode")
+    assert(IndexRune("a☺b", -1) == -1, "IndexRune neg")
+    assert(IndexRune("a☺b", 0xD800) == -1, "IndexRune surrogate")
+    assert(IndexRune("a☺b", 0x110000) == -1, "IndexRune >MaxRune")
+    assert(IndexRune("a\x80b", 0xFFFD) == 1, "IndexRune invalid byte matches RuneError")
+    assert(IndexRune("a\uFFFDb", 0xFFFD) == 1, "IndexRune literal RuneError")
+    assert(IndexRune("abc", 0xFFFD) == -1, "IndexRune missing RuneError")
+
+    assert(ContainsRune("aardvark", 97), "ContainsRune a")
+    assert(!ContainsRune("timeout", 97), "ContainsRune miss")
+    assert(ContainsRune("a☺b", 0x263A), "ContainsRune unicode")
+
+    assert(!ContainsAny("", ""), "ContainsAny empty")
+    assert(!ContainsAny("fail", ""), "ContainsAny empty chars")
+    assert(ContainsAny("failure", "u & i"), "ContainsAny hit")
+    assert(!ContainsAny("foo", "ui"), "ContainsAny miss")
+
+    assert(LastIndexAny("", "") == -1, "LastIndexAny empty")
+    assert(LastIndexAny("abc", "") == -1, "LastIndexAny empty chars")
+    assert(LastIndexAny("chicken", "aeiouy") == 5, "LastIndexAny ascii")
+    assert(LastIndexAny("crwth", "aeiouy") == -1, "LastIndexAny miss")
+    assert(LastIndexAny("a☺b☺c", "☺") == 5, "LastIndexAny unicode")
+}
+
+func test_go_strings_trim_and_splits() {
+    assert(Trim("¡¡¡Hello, Gophers!!!", "!¡") == "Hello, Gophers", "Trim unicode")
+    assert(TrimLeft("¡¡¡Hello, Gophers!!!", "!¡") == "Hello, Gophers!!!", "TrimLeft unicode")
+    assert(TrimRight("¡¡¡Hello, Gophers!!!", "!¡") == "¡¡¡Hello, Gophers", "TrimRight unicode")
+    assert(Trim("abba", "ab") == "", "Trim all")
+    assert(Trim("abc", "") == "abc", "Trim empty cutset")
+
+    eq_strs(SplitN("a,b,c", ",", 0), []str{}, "SplitN 0")
+    eq_strs(SplitN("a,b,c", ",", 1), []str{"a,b,c"}, "SplitN 1")
+    eq_strs(SplitN("a,b,c", ",", 2), []str{"a", "b,c"}, "SplitN 2")
+    eq_strs(SplitN("a,b,c", ",", -1), []str{"a", "b", "c"}, "SplitN -1")
+    eq_strs(SplitN("", ",", 1), []str{""}, "SplitN empty s")
+    eq_strs(SplitN("", "", 1), []str{}, "SplitN empty both")
+    eq_strs(SplitN("a☺b", "", 2), []str{"a", "☺b"}, "SplitN empty sep")
+
+    eq_strs(SplitAfter("a,b,c", ","), []str{"a,", "b,", "c"}, "SplitAfter")
+    eq_strs(SplitAfter("a,b,", ","), []str{"a,", "b,", ""}, "SplitAfter trailing")
+    eq_strs(SplitAfter("", ","), []str{""}, "SplitAfter empty s")
+    eq_strs(SplitAfter("", ""), []str{}, "SplitAfter empty both")
+    eq_strs(SplitAfterN("a,b,c", ",", 2), []str{"a,", "b,c"}, "SplitAfterN 2")
+    eq_strs(SplitAfterN("a,b,c", ",", 0), []str{}, "SplitAfterN 0")
+}
+
+func test_go_strings_replace_map_tovalidutf8() {
+    assert(Replace("oink oink oink", "k", "ky", 2) == "oinky oinky oink", "Replace n=2")
+    assert(Replace("oink oink oink", "oink", "moo", -1) == "moo moo moo", "Replace n=-1")
+    assert(Replace("oink oink oink", "oink", "moo", 0) == "oink oink oink", "Replace n=0")
+    assert(Replace("ab", "", "x", 2) == "xaxb", "Replace empty old n=2")
+    assert(Replace("ab", "", "x", 10) == "xaxbx", "Replace empty old n=10")
+    assert(Replace("", "", "x", 1) == "x", "Replace empty both n=1")
+
+    rot := func(r i64) i64 {
+        if r == i64('x') { return -1 }
+        if r >= i64('a') && r <= i64('z') { return r - 32 }
+        return r
+    }
+    assert(Map(rot, "axb☺") == "AB☺", "Map upper & drop")
+    assert(Map(func(r i64) i64 { return 0x110000 }, "a") == "\uFFFD", "Map invalid rune -> FFFD")
+
+    assert(ToValidUTF8("", "") == "", "ToValidUTF8 empty")
+    assert(ToValidUTF8("abc", "\uFFFD") == "abc", "ToValidUTF8 valid ascii")
+    assert(ToValidUTF8("a\uFFFDb", "X") == "a\uFFFDb", "ToValidUTF8 keeps valid FFFD")
+    assert(ToValidUTF8("a\x80\x81b\xff", "?") == "a?b?", "ToValidUTF8 collapses invalid run")
+    assert(ToValidUTF8("\xff\xfe", "") == "", "ToValidUTF8 empty replacement")
+}
+
+func test_go_strings_case_consistency_short() {
+    // Adapted from Go strings.TestCaseConsistency short mode (runes 0..999)
+    var buf []u8 = make([]u8, 0)
+    var r i64 = 0
+    for r < 1000 {
+        _ = utf8.AppendRune(mut buf, r)
+        r++
+    }
+    s := bytes_to_str(buf)
+    up := ToUpper(s)
+    lo := ToLower(s)
+    assert(utf8.RuneCountInString(up) == 1000, "ToUpper rune count")
+    assert(utf8.RuneCountInString(lo) == 1000, "ToLower rune count")
+    assert(ToUpper(up) == up, "ToUpper idempotent")
+    assert(ToLower(lo) == lo, "ToLower idempotent")
+}

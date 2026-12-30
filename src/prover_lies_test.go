@@ -69,7 +69,7 @@ func main() { print_i64(f(0).x) }`, "struct invariant of Pos failed"},
 			`func f(x i64) i64 requires x >= -1 && x <= -1 { y := (x + 9223372036854775807) + 1 return y + 1 }
 func main() { print_i64(f(-1)) }`, "integer overflow"},
 		{"a wrong shift", "prover_eval.go", "return is(linConst(a.k >> uint(s)))", "return is(linConst(a.k >> uint(s+1)))",
-			`func at(xs []i64) i64 requires len(xs) == 2 { return xs[4 >> 1] }
+			`func at(xs []i64) i64 requires len(xs) == 2 { var v i64 = 4 return xs[v >> 1] }
 func main() { print_i64(at(make_slice_i64(2))) }`, "out of bounds"},
 		{"value: different values taken for one", "prover.go", "return linEqual(a, b)", "return !linEqual(a, b)",
 			`func at(xs []i64, up bool) i64 requires len(xs) == 1 { var i i64 = 1 if up { i = 0 } return xs[i] }

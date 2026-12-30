@@ -1,0 +1,64 @@
+package slices
+
+// Selected cases adapted from Go 1.26.5 src/slices/{slices,sort}_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+// Covers: Equal, Compare, Index, Contains, Sort, IsSorted, BinarySearch, Min, Max, Compact, Delete, Insert, Replace (live Go parity in src/stdlib_go_test.go).
+// Skipped: TestInsertPanics/TestDeletePanics/TestReplacePanics/TestRepeatPanics/TestMinMaxPanics/TestConcat_too_large (SPEC §4.4 no recover()), TestInsertOverlap/TestReplaceOverlap/TestDeleteClearTail/TestDeleteFuncClearTail/TestCompactClearTail/TestCompactFuncClearTail/TestReplaceClearTail/TestReplaceEndClearTail/TestInsertGrowthRate/TestReplaceGrowthRate/TestIssue68488/TestNilness (SPEC §2.2/§5.3 CoW value slices have no shared backing-array aliasing or GC tail-zeroing), TestSortStableFunc/TestDeleteFunc/TestCompactFunc/TestGrow/TestClip/TestRepeat (not added in Batch 3C), TestInference (Go compiler test).
+
+func test_go_slices_ordered_and_mutations() {
+    // Equal, Compare (including NaN), Index, Contains
+    assert(Equal[i64]([]i64{1, 2, 3}, []i64{1, 2, 3}) && !Equal[i64]([]i64{1, 2}, []i64{1, 3}), "Equal i64")
+    assert(!Equal[f64]([]f64{f64_nan()}, []f64{f64_nan()}), "Equal NaN false")
+    assert(Compare[i64]([]i64{1, 2}, []i64{1, 2, 3}) == -1 && Compare[i64]([]i64{1, 3}, []i64{1, 2}) == 1, "Compare i64")
+    assert(Compare[f64]([]f64{f64_nan()}, []f64{f64_nan()}) == 0, "Compare NaN == NaN")
+    assert(Compare[f64]([]f64{f64_nan()}, []f64{0.0}) == -1, "Compare NaN < 0")
+    assert(Index[str]([]str{"a", "b", "c"}, "b") == 1 && Index[str]([]str{"a", "b"}, "z") == -1, "Index str")
+    assert(Contains[i64]([]i64{10, 20}, 20) && !Contains[i64]([]i64{10, 20}, 30), "Contains i64")
+
+    // Sort, IsSorted, BinarySearch (including duplicates and NaN)
+    var xs []i64 = []i64{5, 2, 4, 2, 1, 3}
+    Sort[i64](mut xs)
+    assert(IsSorted[i64](xs) && Equal[i64](xs, []i64{1, 2, 2, 3, 4, 5}), "Sort i64")
+    pos, ok := BinarySearch[i64](xs, 2)
+    assert(ok && pos == 1, "BinarySearch first dup")
+    pos2, ok2 := BinarySearch[i64](xs, 6)
+    assert(!ok2 && pos2 == 6, "BinarySearch past end")
+
+    var fs []f64 = []f64{2.0, f64_nan(), -1.0, 0.0}
+    Sort[f64](mut fs)
+    assert(IsSorted[f64](fs) && f64_is_nan(fs[0]) && fs[1] == -1.0 && fs[3] == 2.0, "Sort f64 NaN")
+    pnan, oknan := BinarySearch[f64](fs, f64_nan())
+    assert(oknan && pnan == 0, "BinarySearch NaN")
+
+    // Min, Max: NaN propagation matches Go; signed-zero ties keep first element (docs/DIFFERENCES_FROM_GO.md)
+    assert(Min[i64]([]i64{3, 1, 4, 1, 5}) == 1 && Max[i64]([]i64{3, 1, 4, 1, 5}) == 5, "Min/Max i64")
+    assert(f64_is_nan(Min[f64]([]f64{1.0, f64_nan(), 2.0})), "Min NaN")
+    assert(f64_is_nan(Max[f64]([]f64{1.0, f64_nan(), 2.0})), "Max NaN")
+    assert(f64_to_bits(Min[f64]([]f64{0.0, -0.0})) == f64_to_bits(0.0), "Min signed-zero keeps first")
+
+    // Compact, Delete, Insert, Replace return new value slices without mutating input (docs/DIFFERENCES_FROM_GO.md)
+    orig := []i64{1, 2, 3}
+    _ = Delete[i64](orig, 0, 1)
+    assert(len(orig) == 3 && orig[0] == 1, "Delete does not mutate caller slice")
+    assert(Equal[i64](Compact[i64]([]i64{0, 1, 1, 2, 3, 5, 8, 8}), []i64{0, 1, 2, 3, 5, 8}), "Compact")
+    assert(Equal[i64](Delete[i64]([]i64{1, 2, 3, 4, 5}, 1, 4), []i64{1, 5}), "Delete")
+    assert(Equal[i64](Insert[i64]([]i64{1, 4}, 1, []i64{2, 3}), []i64{1, 2, 3, 4}), "Insert")
+    assert(Equal[i64](Replace[i64]([]i64{1, 2, 3, 4}, 1, 3, []i64{9, 8, 7}), []i64{1, 9, 8, 7, 4}), "Replace")
+
+    // Perceus RC 0-leak coverage on heap-allocated str and nested [][]i64 elements
+    var ss []str = []str{"cherry", "apple", "banana", "apple"}
+    Sort[str](mut ss)
+    assert(IsSorted[str](ss) && Equal[str](ss, []str{"apple", "apple", "banana", "cherry"}), "Sort str")
+    assert(Min[str](ss) == "apple" && Max[str](ss) == "cherry", "Min/Max str")
+    assert(Equal[str](Compact[str](ss), []str{"apple", "banana", "cherry"}), "Compact str")
+    assert(Equal[str](Delete[str](ss, 1, 3), []str{"apple", "cherry"}), "Delete str")
+    assert(Equal[str](Insert[str]([]str{"a", "d"}, 1, []str{"b", "c"}), []str{"a", "b", "c", "d"}), "Insert str")
+    assert(Equal[str](Replace[str]([]str{"a", "b", "c"}, 1, 2, []str{"x", "y"}), []str{"a", "x", "y", "c"}), "Replace str")
+
+    nested := [][]i64{[]i64{1, 2}, []i64{3}, []i64{4, 5}}
+    nd := Delete[[]i64](nested, 1, 2)
+    assert(len(nd) == 2 && len(nd[1]) == 2 && nd[1][0] == 4, "Delete nested [][]i64")
+    ni := Insert[[]i64](nd, 1, [][]i64{[]i64{9}})
+    assert(len(ni) == 3 && ni[1][0] == 9, "Insert nested [][]i64")
+    nr := Replace[[]i64](ni, 0, 2, [][]i64{[]i64{7, 8}})
+    assert(len(nr) == 2 && nr[0][0] == 7 && nr[1][1] == 5, "Replace nested [][]i64")
+}

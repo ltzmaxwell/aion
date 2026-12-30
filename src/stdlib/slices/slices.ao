@@ -270,6 +270,10 @@ func BinarySearchBy[T](xs []T, cmp func(T) i64) (i64, bool) {
     return lo, lo < len(xs) && cmp(xs[lo]) == 0
 }
 
+func ordered_less[T](a T, b T) bool {
+    return (a != a && b == b) || a < b
+}
+
 // Index returns the first index of target in xs, or -1 if absent.
 func Index[T: comparable](xs []T, target T) i64 {
     var i i64 = 0
@@ -300,4 +304,170 @@ func Equal[T: comparable](a []T, b []T) bool {
         i++
     }
     return true
+}
+
+func Compare[T](s1 []T, s2 []T) i64
+    ensures result >= -1 && result <= 1
+{
+    var n i64 = len(s1)
+    if len(s2) < n {
+        n = len(s2)
+    }
+    var i i64 = 0
+    for i < n {
+        a := s1[i]
+        b := s2[i]
+        if ordered_less[T](a, b) {
+            return -1
+        }
+        if ordered_less[T](b, a) {
+            return 1
+        }
+        i++
+    }
+    if len(s1) < len(s2) {
+        return -1
+    }
+    if len(s1) > len(s2) {
+        return 1
+    }
+    return 0
+}
+
+func Sort[T](mut xs []T) {
+    SortBy[T](mut xs, func(a T, b T) bool { return ordered_less[T](a, b) })
+}
+
+func IsSorted[T](xs []T) bool {
+    var i i64 = 1
+    for i < len(xs) {
+        if ordered_less[T](xs[i], xs[i - 1]) {
+            return false
+        }
+        i++
+    }
+    return true
+}
+
+func BinarySearch[T](xs []T, target T) (i64, bool) {
+    var lo i64 = 0
+    var hi i64 = len(xs)
+    for lo < hi {
+        var mid i64 = lo + (hi - lo) / 2
+        if ordered_less[T](xs[mid], target) {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo < len(xs) && !ordered_less[T](target, xs[lo]) {
+        return lo, true
+    }
+    return lo, false
+}
+
+func Min[T](xs []T) T
+    requires len(xs) > 0
+{
+    var m T = xs[0]
+    var i i64 = 1
+    for i < len(xs) {
+        if m != m {
+            return m
+        }
+        if xs[i] != xs[i] || xs[i] < m {
+            m = xs[i]
+        }
+        i++
+    }
+    return m
+}
+
+func Max[T](xs []T) T
+    requires len(xs) > 0
+{
+    var m T = xs[0]
+    var i i64 = 1
+    for i < len(xs) {
+        if m != m {
+            return m
+        }
+        if xs[i] != xs[i] || xs[i] > m {
+            m = xs[i]
+        }
+        i++
+    }
+    return m
+}
+
+func Compact[T](xs []T) []T {
+    var out []T = make([]T, 0)
+    var i i64 = 0
+    for i < len(xs) {
+        if i == 0 || xs[i] != xs[i - 1] {
+            push(mut out, xs[i])
+        }
+        i++
+    }
+    return out
+}
+
+func Delete[T](xs []T, i i64, j i64) []T
+    requires i >= 0 && i <= j && j <= len(xs)
+{
+    var out []T = make([]T, 0)
+    var k i64 = 0
+    for k < i {
+        push(mut out, xs[k])
+        k++
+    }
+    k = j
+    for k < len(xs) {
+        push(mut out, xs[k])
+        k++
+    }
+    return out
+}
+
+func Insert[T](xs []T, i i64, v []T) []T
+    requires i >= 0 && i <= len(xs)
+{
+    var out []T = make([]T, 0)
+    var k i64 = 0
+    for k < i {
+        push(mut out, xs[k])
+        k++
+    }
+    var m i64 = 0
+    for m < len(v) {
+        push(mut out, v[m])
+        m++
+    }
+    for k < len(xs) {
+        push(mut out, xs[k])
+        k++
+    }
+    return out
+}
+
+func Replace[T](xs []T, i i64, j i64, v []T) []T
+    requires i >= 0 && i <= j && j <= len(xs)
+{
+    var out []T = make([]T, 0)
+    var k i64 = 0
+    for k < i {
+        push(mut out, xs[k])
+        k++
+    }
+    var m i64 = 0
+    for m < len(v) {
+        push(mut out, v[m])
+        m++
+    }
+    k = j
+    for k < len(xs) {
+        push(mut out, xs[k])
+        k++
+    }
+    return out
 }

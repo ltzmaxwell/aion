@@ -1,0 +1,15 @@
+package utf8
+
+// Selected cases adapted from Go 1.26.5 src/unicode/utf8/utf8_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+// Covers: FullRuneInString (all remaining utf8 tests ported in Phase 2; exhaustive 1,114,112-codepoint TestSequencing deferred, TestRuntimeConversion/TestRuneCountNonASCIIAllocation skipped per SPEC §4.2).
+
+func test_go_full_rune_in_string() {
+    assert(!FullRuneInString(""), "empty")
+    assert(FullRuneInString("a"), "ascii")
+    assert(FullRuneInString("世"), "complete 3-byte")
+    assert(!FullRuneInString(bytes_to_str([]u8{u8(0xE4), u8(0xB8)})), "truncated 3-byte")
+    assert(FullRuneInString(bytes_to_str([]u8{u8(0xE0), u8(0x80)})), "invalid overlong prefix returns true immediately")
+    assert(FullRuneInString(bytes_to_str([]u8{u8(0xFF)})), "invalid lead byte returns true")
+    assert(!FullRuneInString(bytes_to_str([]u8{u8(0xF0), u8(0x9F), u8(0x98)})), "truncated 4-byte")
+    assert(FullRuneInString("\U0001F600"), "complete 4-byte")
+}

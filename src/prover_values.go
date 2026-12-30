@@ -1,8 +1,8 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -298,26 +298,24 @@ type valueUse struct {
 	to    *FnDecl // the side that has to state it too
 }
 
-// namesInText finds quoted text, field names with their dot, and names.
-var namesInText = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|\.?[\pL_][\pL\w]*`)
-
 // promiseParts lists the conjuncts of kind with parameters numbered, so that two sides can be
 // compared; plain says that the running program can test one.
 func promiseParts(s *FnDecl, kind string) (claims []Expr, keys []string, plain []bool) {
+	paramMap := make(map[string]string, len(s.Params))
+	for i, prm := range s.Params {
+		if prm.Name != "" {
+			paramMap[prm.Name] = fmt.Sprintf("#%d", i)
+		}
+	}
+	var buf bytes.Buffer
 	for _, ct := range s.Contracts {
 		if ct.Kind != kind && ct.Kind != "preserves" {
 			continue
 		}
 		for _, e := range conjuncts(ct.Expr) {
-			key := namesInText.ReplaceAllStringFunc(formatExprShort(e), func(word string) string {
-				for i, prm := range s.Params {
-					if prm.Name == word {
-						return fmt.Sprintf("#%d", i)
-					}
-				}
-				return word
-			})
-			claims, keys, plain = append(claims, e), append(keys, key), append(plain, ct.Kind != "preserves" && !isSpecOnlyExpr(e))
+			buf.Reset()
+			writeCanonExprParams(&buf, e, paramMap)
+			claims, keys, plain = append(claims, e), append(keys, buf.String()), append(plain, ct.Kind != "preserves" && !isSpecOnlyExpr(e))
 		}
 	}
 	return claims, keys, plain

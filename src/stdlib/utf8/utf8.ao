@@ -368,3 +368,11 @@ func RuneCount(p []u8) i64 {
 func RuneCountInString(s str) i64 {
     return RuneCount(str_to_bytes(s))
 }
+
+func FullRuneInString(s str) bool {
+    var n i64 = len(s)
+    if n > UTF_MAX {
+        n = UTF_MAX
+    }
+    return FullRune(str_to_bytes(str_slice(s, 0, n)))
+}

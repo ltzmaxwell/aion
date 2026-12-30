@@ -1496,16 +1496,42 @@ func (m *monomorphizer) freeFuncName(name string) string {
 	return free
 }
 
+func isUntypedIntLit(e Expr) bool {
+	switch x := e.(type) {
+	case *IntLitExpr:
+		return !x.Unsigned && !x.Typed
+	case *UnaryExpr:
+		return (x.Op == "-" || x.Op == "+") && isUntypedIntLit(x.X)
+	}
+	return false
+}
+
+// genericArgPass orders generic inference: 0=typed, 1=float-lit expr, 2=untyped int lit.
+func genericArgPass(e Expr) int {
+	if isUntypedIntLit(e) {
+		return 2
+	}
+	if isFloatLit(e) {
+		return 1
+	}
+	return 0
+}
+
 func (m *monomorphizer) inferCallTypeArgs(tmpl *FnDecl, args []CallArg, vars map[string]TypeRef) ([]TypeRef, bool) {
 	tpSet := make(map[string]bool, len(tmpl.TypeParams))
 	for _, tp := range tmpl.TypeParams {
 		tpSet[tp] = true
 	}
 	inferred := map[string]TypeRef{}
-	for i := 0; i < len(tmpl.Params) && i < len(args); i++ {
-		if actual, ok := m.inferExprType(args[i].Expr, vars); ok {
-			// The result type of a function that is declared later still has its type arguments.
-			m.unifyType(tmpl.Params[i].Type, m.rewriteType(actual, nil), tpSet, inferred)
+	for pass := 0; pass < 3; pass++ {
+		for i := 0; i < len(tmpl.Params) && i < len(args); i++ {
+			if genericArgPass(args[i].Expr) != pass {
+				continue
+			}
+			if actual, ok := m.inferExprType(args[i].Expr, vars); ok {
+				// The result type of a function that is declared later still has its type arguments.
+				m.unifyType(tmpl.Params[i].Type, m.rewriteType(actual, nil), tpSet, inferred)
+			}
 		}
 	}
 	out := make([]TypeRef, len(tmpl.TypeParams))
@@ -1702,9 +1728,12 @@ func (m *monomorphizer) inferExprType(e Expr, vars map[string]TypeRef) (TypeRef,
 	}
 	switch ex := e.(type) {
 	case *IntLitExpr:
+		if ex.Unsigned {
+			return TypeRef{Name: "u64"}, true
+		}
 		return TypeRef{Name: "i64"}, true
 	case *FloatLitExpr:
-		return TypeRef{Name: "f64"}, true
+		return TypeRef{Name: "f32"}, true
 	case *StrLitExpr:
 		return TypeRef{Name: "str"}, true
 	case *BoolLitExpr:
@@ -1752,12 +1781,20 @@ func (m *monomorphizer) inferExprType(e Expr, vars map[string]TypeRef) (TypeRef,
 		case "==>", "==", "!=", "<", "<=", ">", ">=", "&&", "||":
 			return TypeRef{Name: "bool"}, true
 		}
-		if isLitExpr(ex.Left) {
-			if ty, ok := m.inferExprType(ex.Right, vars); ok {
-				return ty, true
+		lt, lok := m.inferExprType(ex.Left, vars)
+		rt, rok := m.inferExprType(ex.Right, vars)
+		if lok && rok && isNumType(lt.Name) && isNumType(rt.Name) {
+			switch ex.Op {
+			case "+", "-", "*", "/", "%":
+				return TypeRef{Name: arithType(ex.Left, ex.Right, lt.Name, rt.Name)}, true
+			case "&", "|", "^", "<<", ">>":
+				return TypeRef{Name: bitType(ex.Op, ex.Left, ex.Right, lt.Name, rt.Name)}, true
 			}
 		}
-		return m.inferExprType(ex.Left, vars)
+		if isLitExpr(ex.Left) && rok {
+			return rt, true
+		}
+		return lt, lok
 	case *SliceExpr:
 		ty, ok := vars[ex.Base]
 		return ty, ok
@@ -1907,8 +1944,29 @@ func (m *monomorphizer) inferExprType(e Expr, vars map[string]TypeRef) (TypeRef,
 				if ty, ok := m.inferExprType(ex.Args[0].Expr, vars); ok && (ty.Name == "Chan" || ty.Name == "Mutex") {
 					return sliceElemRef(ty), true
 				}
-			case "append", "old", "declassify", "sqrt", "rsqrt", "exp", "log", "cos", "sin", "pow":
+			case "append", "old", "declassify":
 				return m.inferExprType(ex.Args[0].Expr, vars)
+			case "sqrt", "rsqrt", "exp", "log", "cos", "sin":
+				ty, ok := m.inferExprType(ex.Args[0].Expr, vars)
+				if !ok {
+					return TypeRef{}, false
+				}
+				rt, _ := mathBuiltinResultType(ex.Callee, ty.Name)
+				return TypeRef{Name: rt, Span: ex.Span}, true
+			case "pow":
+				if len(ex.Args) != 2 {
+					return TypeRef{}, false
+				}
+				t0, ok0 := m.inferExprType(ex.Args[0].Expr, vars)
+				t1, ok1 := m.inferExprType(ex.Args[1].Expr, vars)
+				if ok0 && t0.Name == "f64" || ok1 && t1.Name == "f64" {
+					return TypeRef{Name: "f64", Span: ex.Span}, true
+				}
+				if !ok0 || !ok1 {
+					return TypeRef{}, false
+				}
+				rt, _ := mathBuiltinResultType(ex.Callee, t0.Name, t1.Name)
+				return TypeRef{Name: rt, Span: ex.Span}, true
 			}
 		}
 	}
@@ -2129,7 +2187,7 @@ func (m *monomorphizer) cloneExpr(e Expr, env map[string]TypeRef) Expr {
 		if env != nil && len(ex.TypeArgs) == 0 {
 			if rep, ok := env[ex.Name]; ok && strings.HasPrefix(rep.Name, "#const:") {
 				if v, err := strconv.ParseInt(strings.TrimPrefix(rep.Name, "#const:"), 10, 64); err == nil {
-					return &IntLitExpr{Val: v, Span: ex.Span}
+					return &IntLitExpr{Val: v, UVal: uint64(v), Typed: true, Span: ex.Span}
 				}
 			}
 		}

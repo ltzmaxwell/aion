@@ -1,7 +1,7 @@
 # Differences from Go
 
 Aion looks like Go on purpose. Where it is spelled the same it should mean the same, or else be refused.
-This page lists the exceptions. `TestDifferencesFromGo` runs every code example below on Go and on Aion.
+This page lists the exceptions. `TestDifferencesFromGo` runs every fenced Go/Aion code pair below; stdlib summary tables are checked by the Go/Aion stdlib tests (`TestStdlibAsGo`, `TestSlicesValueReturnDifference`, `TestBatch3CDifferences`, and `src/stdlib/*/*_test.ao`).
 
 ## Same spelling, other result, no message
 
@@ -115,7 +115,54 @@ x := 0.1
 print_f64(f64(x) * 3.0) // prints 0.30000000447034836
 ```
 
-Write the type: `var x f64 = 0.1`.
+Write the type: `var x f64 = 0.1`. The same default applies when a generic call infers a type parameter from numeric literals containing a float literal without a typed argument (`pick(true, 0.1, 0.2)`, `clamp(0.5, 0, 1)`, `pick(true, 1, 0.5)`, `pick(true, 2 * 0.1, 0.3)` infer `T = f32` in Aion vs `float64` in Go; write `pick[f64](...)`, or supply a typed `f64` argument as in `pick(true, 0.0, y)` or `slices.Fold(xs, 0.0, fn)`).
+
+### Float constants and float-literal arithmetic round in `f64` at each step (SPEC §3.4)
+
+Go computes untyped float constants with arbitrary precision and rounds once at conversion. Aion evaluates float constants and float-literal arithmetic in IEEE-754 `f64`, rounding each literal and step.
+
+```go
+const s = 0.1 + 0.2
+fmt.Print(s == 0.3, " ", 3.14159265358979323846 == 3.141592653589793) // prints true false
+```
+```aion
+const s = 0.1 + 0.2
+if s == 0.3 { print_str("true ") } else { print_str("false ") }
+if 3.14159265358979323846 == 3.141592653589793 { print_str("true") } else { print_str("false") } // prints false true
+```
+
+### A typed integer beside a whole-number float literal computes in `f32` (SPEC §3.4)
+
+In Go, an untyped float constant with no fractional part (such as `2.0`) converts to the type of the integer beside it, so `K / 2.0` is integer division. In Aion, a typed integer (a variable, typed constant, or integer cast) beside an untyped float literal computes in `f32` when the integer fits; write `K / 2` for integer division or `f64(K) / 2.0` for `f64`.
+
+```go
+const K int64 = 7
+var n int16 = 7
+fmt.Print(float64(K / 2.0), " ", float64(n / 2.0)) // prints 3 3
+```
+```aion
+const K i64 = 7
+var n i16 = 7
+print_f64(f64(K / 2.0))
+print_str(" ")
+print_f64(f64(n / 2.0)) // prints 3.5 3.5
+```
+
+### `1 << 63` wraps in `i64` (SPEC §3.3)
+
+Go computes `1 << 63` as the untyped positive constant `9223372036854775808`. When a 64-bit left shift on an untyped constant overflows `i64` (such as `1 << 63`; `-1 << 63` fits and stays untyped), Aion wraps it in `i64`, yielding typed `i64` `-9223372036854775808`. This changes both float and `u64` comparisons; write `u64(1) << 63` or `9223372036854775808.0` for positive $2^{63}$.
+
+```go
+var f float64 = 1.0
+var u uint64 = 0
+fmt.Print(f >= (1 << 63), " ", u >= (1 << 63)) // prints false false
+```
+```aion
+var f f64 = 1.0
+var u u64 = 0
+if f >= (1 << 63) { print_str("true ") } else { print_str("false ") }
+if u >= (1 << 63) { print_str("true") } else { print_str("false") } // prints true true
+```
 
 ### A map is read in the order of its keys (SPEC §2.2)
 
@@ -181,6 +228,16 @@ The same holds for an index: in `xs[i] += f()`, Aion reads `i` before the call, 
 ### `std/html.UnescapeString` on >32-bit numeric character references
 
 `html.UnescapeString("&#4294967361;")` (`2^32 + 65`): Go wraps the 32-bit `rune` accumulator and returns `"A"`; Aion saturates above `0x10FFFF` and returns `U+FFFD` (matching WHATWG HTML5).
+
+### Value-slice mutators, `maps.Keys`/`Values`, signed zero, and math precision
+
+| Call or expression | Go | Aion |
+| :--- | :--- | :--- |
+| `slices.Delete(xs, 0, 1)` (also `Compact`, `Replace`, and `Insert` when spare capacity exists) as a bare statement | mutates `xs`'s backing array in place (`Delete`/`Compact`/`Replace` shift/truncate in place; `Insert` shifts tail up when `cap > len`) | slices are CoW values; returns a new slice and leaves `xs` unchanged (assign `xs = slices.Delete[T](xs, 0, 1)`) |
+| `slices.Min([]float64{0.0, math.Copysign(0, -1)})` and `slices.Max([]float64{math.Copysign(0, -1), 0.0})` | built-in `min`/`max` order `-0.0` below `0.0` | generic `<`/`>` treat `-0.0` and `0.0` as equal so the first wins (use `math.Min`/`math.Max` for signed-zero ordering); unstable `sort.Float64s` / `slices.Sort` also leave the relative bit order of `-0.0` and `0.0` unspecified in both languages |
+| `-0.0` float literal | untyped constant `-0.0` evaluates to `+0.0` (`math.Signbit(-0.0)` is `false`) | preserves IEEE-754 negative zero (SPEC §1.2; `math.Signbit(-0.0)` is `true` in C; `emit-gno` preserves the sign via `1.0 / -0.0 < 0.0`, while `f64_to_bits` / `math.Signbit` are refused in `emit-gno`) |
+| `for k := range maps.Keys(m)` and `for v := range maps.Values(m)` | iterates keys/values (`iter.Seq` yields elements) | `maps.Keys(m)` / `maps.Values(m)` return slices, so single-var `range` yields indices `0, 1, ...` (write `for _, k := range maps.Keys(m)` / `for _, v := range maps.Values(m)`) |
+| `math.Exp`, `Log`, `Sin`, `Cos`, `Pow`, `Expm1`, `Log1p` | pure-Go algorithms (e.g. `Pow` uses repeated squaring on integer exponents, differing by ~`2e-8` from host C `libm` on `Pow(1.000000001, 1e9)`, and amd64 `Log` loses accuracy on subnormals like `5e-324`) | calls platform C `libm`; results may differ from Go beyond 1 ULP rather than matching bit-for-bit or within a fixed global bound |
 
 ## Same spelling, but the program stops
 
