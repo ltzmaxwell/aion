@@ -46,8 +46,13 @@ const (
     JOURNAL_WAL = 1
 
     // Synchronous durability levels for `OpenInDirWithOptions`.
-    // In `JOURNAL_WAL` mode, `SYNC_NORMAL` skips per-commit fsync while
-    // retaining full `F_FULLFSYNC` durability on checkpoints (process-crash safe).
+    // - `SYNC_FULL` fsyncs (`F_FULLFSYNC` on macOS) every commit for full
+    //   power-loss durability.
+    // - `SYNC_NORMAL` in `JOURNAL_WAL` skips per-commit fsync while retaining
+    //   full fsync durability on checkpoints (process-crash safe, but recent
+    //   uncheckpointed commits may be lost on OS crash or hardware power loss).
+    // - `SYNC_NORMAL` in `JOURNAL_DELETE` carries a small risk of database
+    //   corruption on sudden hardware power loss; prefer `SYNC_FULL` for `DELETE`.
     SYNC_FULL = 0
     SYNC_NORMAL = 1
 
@@ -65,7 +70,8 @@ type OpenOptions struct {
 }
 
 // CheckpointInfo reports frame counts from `sqlite3_wal_checkpoint_v2`.
-// Note: `CHECKPOINT_TRUNCATE` reports `(0, 0)` on success because the WAL is truncated.
+// Note: SQLite reports `(0, 0)` on `CHECKPOINT_TRUNCATE` when truncated, and
+// `(-1, -1)` when called on a non-WAL database.
 type CheckpointInfo struct {
     LogFrames i64
     CheckpointedFrames i64

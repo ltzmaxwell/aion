@@ -225,6 +225,21 @@ func TestVerifiedLedgerServiceEndToEnd(t *testing.T) {
 		t.Fatalf("expected 409 idempotency_key_conflict on mismatched retry, got st=%d err=%v body=%s", st, err, string(rawConflict))
 	}
 
+	// Batch transfers MUST reject treasury as either source or destination (prevents supply inflation/burn).
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"from_treasury", `{"batch_id":"b-from-tr","from":"treasury","to":"bob","amount":1,"fee_bps":0,"count":1}`},
+		{"to_treasury", `{"batch_id":"b-to-tr","from":"alice","to":"treasury","amount":1,"fee_bps":0,"count":1}`},
+	} {
+		st, rawBatch, err := ledgerDoJSON(tlsClient, "POST", base+"/transfers/batch", apiToken, tc.body)
+		if err != nil || st != 400 {
+			_ = cmd.Process.Kill()
+			t.Fatalf("expected 400 for batch %s, got st=%d err=%v body=%s", tc.name, st, err, string(rawBatch))
+		}
+	}
+
 	// Verify /audit: total_supply=12000, transfers=1, integrity=ok
 	st, rawAudit, err := ledgerDoJSON(tlsClient, "GET", base+"/audit", apiToken, "")
 	if err != nil || st != 200 {

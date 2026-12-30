@@ -1293,8 +1293,8 @@ static int64_t aion_sqlite_open_dir_common(
     AionCapDir d,
     AionStr rel,
     int readonly,
-    int journal_mode,
-    int sync_mode,
+    int64_t journal_mode,
+    int64_t sync_mode,
     int from_opts
 ) {
     if (d == NULL || d->dir_id == 0) {
@@ -1388,6 +1388,11 @@ static int64_t aion_sqlite_open_dir_common(
         if (!S_ISREG(wst.st_mode) || wst.st_nlink != 1) {
             close(pfd);
             aion_sqlite_set_tls_err("non-regular or symlink SQLite WAL file rejected");
+            return -1;
+        }
+        if (!existing_is_wal && wst.st_size > 0) {
+            close(pfd);
+            aion_sqlite_set_tls_err("refusing to open non-WAL SQLite database beside non-empty -wal file");
             return -1;
         }
     }
@@ -1639,18 +1644,46 @@ static int64_t aion_sqlite_open_dir_ro(AionCapDir d, AionStr rel) {
 }
 
 static int64_t aion_sqlite_open_dir_opts(AionCapDir d, AionStr rel, int64_t journal_mode, int64_t sync_mode) {
-    return aion_sqlite_open_dir_common(d, rel, 0, (int)journal_mode, (int)sync_mode, 1);
+    return aion_sqlite_open_dir_common(d, rel, 0, journal_mode, sync_mode, 1);
 }
 
-// Returns 1 if (d, rel) has an accompanying rollback journal (<leaf>-journal),
-// WAL (<leaf>-wal), or SHM (<leaf>-shm) file, or resolves to the same device+inode
-// as any currently open on-disk SQLite database in this process, preventing
-// SaveToDir from corrupting or clobbering it.
+static int aion_sqlite_has_suffix(const char* s, const char* suffix) {
+    size_t sl = strlen(s);
+    size_t sufl = strlen(suffix);
+    return sl >= sufl && strcmp(s + sl - sufl, suffix) == 0;
+}
+
+static int aion_sqlite_str_has_suffix(AionStr s, const char* suffix) {
+    size_t sufl = strlen(suffix);
+    return s.data != NULL && s.len >= (int64_t)sufl &&
+        memcmp(s.data + (size_t)s.len - sufl, suffix, sufl) == 0;
+}
+
+// Returns 1 if (d, rel) is itself a SQLite companion path (*-journal, *-wal, *-shm),
+// has an accompanying rollback journal (<leaf>-journal), WAL (<leaf>-wal), or
+// SHM (<leaf>-shm) file, or resolves to the same device+inode as any currently
+// open on-disk SQLite database in this process, preventing SaveToDir from
+// corrupting or clobbering it.
 static int64_t aion_sqlite_is_open_target(AionCapDir d, AionStr rel) {
+    // Reject SQLite companion filenames BEFORE dir_resolve_parent, which intentionally
+    // rejects -journal/-wal/-shm leaves and would otherwise return pfd < 0.
+    if (aion_sqlite_str_has_suffix(rel, "-journal") ||
+        aion_sqlite_str_has_suffix(rel, "-wal") ||
+        aion_sqlite_str_has_suffix(rel, "-shm")) {
+        return 1;
+    }
+
     char leaf[256] = "";
     char perr[128] = "";
     int pfd = aion_sqlite_dir_resolve_parent(d, rel, leaf, sizeof(leaf), perr, sizeof(perr));
     if (pfd < 0) return 0;
+
+    if (aion_sqlite_has_suffix(leaf, "-journal") ||
+        aion_sqlite_has_suffix(leaf, "-wal") ||
+        aion_sqlite_has_suffix(leaf, "-shm")) {
+        close(pfd);
+        return 1;
+    }
 
     static const char* const suffixes[3] = { "-journal", "-wal", "-shm" };
     for (int i = 0; i < 3; i++) {
@@ -1871,6 +1904,11 @@ static AionSliceU8 aion_sqlite_serialize(int64_t handle) {
 static int64_t aion_sqlite_checkpoint(int64_t handle, int64_t mode) {
     aion_sqlite_tls_ckpt_log = 0;
     aion_sqlite_tls_ckpt_done = 0;
+    AionSqliteDB* h = aion_sqlite_db_acquire(handle);
+    if (!h) {
+        aion_sqlite_set_tls_err("database is closed");
+        return -1;
+    }
     int ckpt_mode = SQLITE_CHECKPOINT_PASSIVE;
     switch (mode) {
     case 0: ckpt_mode = SQLITE_CHECKPOINT_PASSIVE; break;
@@ -1878,12 +1916,10 @@ static int64_t aion_sqlite_checkpoint(int64_t handle, int64_t mode) {
     case 2: ckpt_mode = SQLITE_CHECKPOINT_RESTART; break;
     case 3: ckpt_mode = SQLITE_CHECKPOINT_TRUNCATE; break;
     default:
-        aion_sqlite_set_tls_err("invalid SQLite checkpoint mode (expected 0=PASSIVE, 1=FULL, 2=RESTART, 3=TRUNCATE)");
-        return -1;
-    }
-    AionSqliteDB* h = aion_sqlite_db_acquire(handle);
-    if (!h) {
-        aion_sqlite_set_tls_err("database is closed");
+        pthread_mutex_lock(&h->mu);
+        aion_sqlite_set_db_err(h, "invalid SQLite checkpoint mode (expected 0=PASSIVE, 1=FULL, 2=RESTART, 3=TRUNCATE)");
+        pthread_mutex_unlock(&h->mu);
+        aion_sqlite_db_release(h);
         return -1;
     }
     pthread_mutex_lock(&h->mu);

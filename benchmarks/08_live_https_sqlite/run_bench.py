@@ -220,6 +220,8 @@ def bench_once(name, server_bin, client_bin, reads, writes, conc, data_root, run
             raise RuntimeError(f"{name} unclean SIGTERM exit (exited={exited} status={exit_status}):\n{srv_out}")
         if not pragmas_line:
             raise RuntimeError(f"{name} did not emit SQLITE_PRAGMAS line:\n{srv_out}")
+        if name == "go" and "GO_SQLITE_VFS fullfsync=1 psow=0" not in srv_out:
+            raise RuntimeError(f"go server did not confirm fullfsync=1 psow=0:\n{srv_out}")
 
     data["peak_rss_mib"] = peak_rss
     data["sqlite_pragmas"] = pragmas_line
@@ -357,15 +359,15 @@ def main():
                     aion_runs.append(res)
                 else:
                     go_runs.append(res)
+            if aion_runs[-1]["sqlite_pragmas"] != go_runs[-1]["sqlite_pragmas"]:
+                raise SystemExit(
+                    f"SQLITE_PRAGMAS mismatch on run {idx}!\n"
+                    f"  Aion: {aion_runs[-1]['sqlite_pragmas']}\n"
+                    f"  Go:   {go_runs[-1]['sqlite_pragmas']}"
+                )
 
         a_sum = summarize_runs(aion_runs)
         g_sum = summarize_runs(go_runs)
-        if a_sum["sqlite_pragmas"] != g_sum["sqlite_pragmas"]:
-            raise SystemExit(
-                f"SQLITE_PRAGMAS mismatch between Aion and Go!\n"
-                f"  Aion: {a_sum['sqlite_pragmas']}\n"
-                f"  Go:   {g_sum['sqlite_pragmas']}"
-            )
 
         summary = {
             "platform": f"{platform.system()} {platform.machine()}",
@@ -407,7 +409,7 @@ def main():
         if "checkpoint_ms" in a_sum:
             print(f"| Final `TRUNCATE` checkpoint (median) | {a_sum['checkpoint_ms']['median']:.2f} ms | {g_sum['checkpoint_ms']['median']:.2f} ms |")
         if "batch_rows_per_sec" in a_sum:
-            print(f"| Batched writes ({args.batches}×{args.batch_size}, median) | {a_sum['batch_rows_per_sec']['median']:.1f} tx/s (p50 {a_sum['batch_p50_ms']['median']:.2f} ms) | {g_sum['batch_rows_per_sec']['median']:.1f} tx/s (p50 {g_sum['batch_p50_ms']['median']:.2f} ms) |")
+            print(f"| Batched writes ({args.batches}×{args.batch_size}, median) | {a_sum['batch_rows_per_sec']['median']:.1f} ({a_sum['batch_rows_per_sec']['min']:.0f}–{a_sum['batch_rows_per_sec']['max']:.0f}) transfers/s (p50 {a_sum['batch_p50_ms']['median']:.2f} ms) | {g_sum['batch_rows_per_sec']['median']:.1f} ({g_sum['batch_rows_per_sec']['min']:.0f}–{g_sum['batch_rows_per_sec']['max']:.0f}) transfers/s (p50 {g_sum['batch_p50_ms']['median']:.2f} ms) |")
         print(f"| Peak RSS (`wait4 ru_maxrss`, median) | {a_sum['peak_rss_mib']['median']:.2f} ({a_sum['peak_rss_mib']['min']:.2f}–{a_sum['peak_rss_mib']['max']:.2f}) MiB | {g_sum['peak_rss_mib']['median']:.2f} ({g_sum['peak_rss_mib']['min']:.2f}–{g_sum['peak_rss_mib']['max']:.2f}) MiB |")
         print(f"| Binary size (excl. shared libs) | {builds['aion_binary_kb']:.1f} KB | {builds['go_binary_kb']:.1f} KB |")
         print(f"| Build: cold / warm / 1-line edit | {builds['aion_dev_cold_ms']:.0f} / {builds['aion_dev_warm_ms']:.0f} / {builds['aion_dev_edit_ms']:.0f} ms (`--dev`) | {builds['go_cold_ms']:.0f} / {builds['go_warm_ms']:.0f} / {builds['go_edit_ms']:.0f} ms (`go build`) |")

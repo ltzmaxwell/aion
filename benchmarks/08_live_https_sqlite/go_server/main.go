@@ -125,6 +125,7 @@ func openSQLite(path, mode string) (*sqliteDB, string, error) {
 		queryInt("PRAGMA synchronous;"),
 		queryInt("PRAGMA wal_autocheckpoint;"),
 	)
+	fmt.Printf("GO_SQLITE_VFS fullfsync=%d psow=0\n", queryInt("PRAGMA fullfsync;"))
 	for _, ddl := range []string{
 		"CREATE TABLE IF NOT EXISTS accounts (name TEXT PRIMARY KEY, balance INTEGER NOT NULL CHECK(balance >= 0))",
 		"CREATE TABLE IF NOT EXISTS transfers (id INTEGER PRIMARY KEY AUTOINCREMENT, idempotency_key TEXT UNIQUE NOT NULL, src TEXT NOT NULL, dst TEXT NOT NULL, amount INTEGER NOT NULL, fee INTEGER NOT NULL)",
@@ -562,7 +563,7 @@ func main() {
 			writeJSON(w, 400, `{"error":"invalid_json"}`)
 			return
 		}
-		if !validIdent(req.BatchID) || !validIdent(req.From) || !validIdent(req.To) || req.From == req.To || req.Count <= 0 || req.Count > 1000 {
+		if !validIdent(req.BatchID) || !validIdent(req.From) || !validIdent(req.To) || req.From == req.To || req.From == "treasury" || req.To == "treasury" || req.Count <= 0 || req.Count > 1000 {
 			writeJSON(w, 400, `{"error":"invalid_batch_params"}`)
 			return
 		}

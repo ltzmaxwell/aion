@@ -512,7 +512,7 @@ func handle_transfer_batch(req http.Request, db_mu Mutex[sqlite.DB]) http.Respon
     if !ok_bid || !ok_from || !ok_to || !ok_amt || !ok_fee || !ok_cnt {
         return json_err(400, "invalid_field_types")
     }
-    if !core.ValidateIdentifier(batch_id) || !core.ValidateIdentifier(from_name) || !core.ValidateIdentifier(to_name) || from_name == to_name || count <= 0 || count > 1000 {
+    if !core.ValidateIdentifier(batch_id) || !core.ValidateIdentifier(from_name) || !core.ValidateIdentifier(to_name) || from_name == to_name || from_name == "treasury" || to_name == "treasury" || count <= 0 || count > 1000 {
         return json_err(400, "invalid_batch_params")
     }
 

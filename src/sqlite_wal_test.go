@@ -46,7 +46,7 @@ func main(os OS) i64 {
     d := os.dir("` + filepath.ToSlash(dataDir) + `")
     io := os.io()
 
-    // 1. Invalid options must fail cleanly.
+    // 1. Invalid and 64-bit-overflowing options must fail cleanly (no 32-bit truncation).
     match sqlite.OpenInDirWithOptions(d, "bad.db", sqlite.OpenOptions{JournalMode: 99, SyncMode: 0}) {
         Ok(db) => {
             db.Close()
@@ -59,6 +59,22 @@ func main(os OS) i64 {
         Ok(db) => {
             db.Close()
             io.println("expected invalid sync mode failure")
+            return 1
+        }
+        Err(_) => {}
+    }
+    match sqlite.OpenInDirWithOptions(d, "bad.db", sqlite.OpenOptions{JournalMode: 4294967297, SyncMode: 0}) {
+        Ok(db) => {
+            db.Close()
+            io.println("expected 64-bit truncated journal mode failure")
+            return 1
+        }
+        Err(_) => {}
+    }
+    match sqlite.OpenInDirWithOptions(d, "bad.db", sqlite.OpenOptions{JournalMode: 1, SyncMode: 4294967297}) {
+        Ok(db) => {
+            db.Close()
+            io.println("expected 64-bit truncated sync mode failure")
             return 1
         }
         Err(_) => {}
@@ -172,14 +188,21 @@ func main(os OS) i64 {
                 }
             }
 
-            // 4. Invalid checkpoint mode rejected; CHECKPOINT_TRUNCATE succeeds.
+            // 4. Invalid checkpoint mode rejected with non-empty message; CHECKPOINT_TRUNCATE succeeds.
             match db.Checkpoint(99) {
                 Ok(_) => {
                     db.Close()
                     io.println("expected invalid ckpt mode")
                     return 1
                 }
-                Err(_) => {}
+                Err(e) => {
+                    if len(e.Msg) == 0 {
+                        db.Close()
+                        io.println("expected non-empty error message for invalid ckpt mode")
+                        return 1
+                    }
+                    io.println("BAD_CKPT_ERR:" + e.Msg)
+                }
             }
             match db.Checkpoint(sqlite.CHECKPOINT_TRUNCATE) {
                 Ok(ci) => {
@@ -375,6 +398,7 @@ func main(os OS) i64 {
 		"FULL_PRAGMAS:journal_mode=wal locking_mode=exclusive synchronous=2 wal_autocheckpoint=1000",
 		"NORM_PRAGMAS:journal_mode=wal locking_mode=exclusive synchronous=1 wal_autocheckpoint=1000",
 		"CONV_PRAGMAS:journal_mode=delete locking_mode=normal synchronous=2",
+		"BAD_CKPT_ERR:invalid SQLite checkpoint mode",
 		"CKPT_TRUNC:0,0",
 		"WAL_ROUNDTRIP_OK",
 	} {
@@ -393,69 +417,26 @@ func main(os OS) i64 {
 		}
 	}
 
-	// Verify CHECKPOINT_TRUNCATE shrinks a non-empty -wal file to 0 bytes on disk.
-	truncProg := filepath.Join(tmp, "trunc_check.ao")
-	truncSrc := `package main
-
-import "std/sqlite"
-
-func empty_vals() []sqlite.Val {
-    var p []sqlite.Val = make([]sqlite.Val, 0)
-    return p
-}
-
-func main(os OS) i64 {
-    d := os.dir("` + filepath.ToSlash(dataDir) + `")
-    io := os.io()
-    opts := sqlite.OpenOptions{JournalMode: sqlite.JOURNAL_WAL, SyncMode: sqlite.SYNC_NORMAL}
-    match sqlite.OpenInDirWithOptions(d, "trunc.db", opts) {
-        Ok(db) => {
-            _ = db.Exec("CREATE TABLE t (x INTEGER, pad TEXT)", empty_vals())
-            var i i64 = 0
-            for i < 20 {
-                _ = db.Exec("INSERT INTO t VALUES (?, ?)", []sqlite.Val{sqlite.Val.Int(i), sqlite.Val.Text("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")})
-                i++
-            }
-            match db.Checkpoint(sqlite.CHECKPOINT_TRUNCATE) {
-                Ok(_) => {}
-                Err(e) => {
-                    db.Close()
-                    io.println("ckpt_err:" + e.Msg)
-                    return 1
-                }
-            }
-            // Keep open briefly? No, check right after checkpoint before close via Go? Wait:
-            // closing in exclusive WAL deletes -wal; we verify -wal size via fs.FileSize while open!
-            db.Close()
-            io.println("TRUNC_OK")
-            return 0
-        }
-        Err(e) => {
-            io.println("open:" + e.Msg)
-            return 1
-        }
-    }
-    return 1
-}
-`
-	if err := os.WriteFile(truncProg, []byte(truncSrc), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	truncBin := filepath.Join(tmp, "trunc_check")
-	if out, err := exec.Command(bin, "build", "-o", truncBin, truncProg).CombinedOutput(); err != nil {
-		t.Fatalf("build trunc_check: %v\n%s", err, string(out))
-	}
-	if out, err := exec.Command(truncBin).CombinedOutput(); err != nil || !strings.Contains(string(out), "TRUNC_OK") {
-		t.Fatalf("trunc_check failed: %v\n%s", err, string(out))
-	}
-
-	// Verify SaveToDir refuses when a leftover -wal companion file exists beside a closed target.
+	// Verify SaveToDir refuses when a leftover -wal companion exists OR when targeting
+	// a SQLite companion filename (*-wal, *-journal, *-shm) directly, AND verify that a
+	// non-WAL database beside a stale non-empty -wal file is refused on open.
 	leftoverDB := filepath.Join(dataDir, "leftover.db")
 	leftoverWal := filepath.Join(dataDir, "leftover.db-wal")
 	if err := os.WriteFile(leftoverDB, []byte("placeholder"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(leftoverWal, []byte("walbytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Copy the converted DELETE-mode wal_full.db and plant a stale non-empty -wal beside it.
+	cleanBytes, err := os.ReadFile(filepath.Join(dataDir, "wal_full.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "stale_nonwal.db"), cleanBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "stale_nonwal.db-wal"), []byte("stale-wal-frames"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	saveProg := filepath.Join(tmp, "save_guard.ao")
@@ -471,21 +452,39 @@ func empty_vals() []sqlite.Val {
 func main(os OS) i64 {
     d := os.dir("` + filepath.ToSlash(dataDir) + `")
     io := os.io()
+    // Stale non-empty -wal beside a non-WAL DB must be refused by both OpenInDir and OpenInDirWithOptions(WAL).
+    match sqlite.OpenInDir(d, "stale_nonwal.db") {
+        Ok(db) => {
+            db.Close()
+            io.println("STALE_WAL_OPEN_IN_DIR_ALLOWED")
+            return 1
+        }
+        Err(_) => {}
+    }
+    match sqlite.OpenInDirWithOptions(d, "stale_nonwal.db", sqlite.OpenOptions{JournalMode: sqlite.JOURNAL_WAL, SyncMode: sqlite.SYNC_FULL}) {
+        Ok(db) => {
+            db.Close()
+            io.println("STALE_WAL_OPEN_OPTS_ALLOWED")
+            return 1
+        }
+        Err(_) => {}
+    }
     match sqlite.OpenMemory() {
         Ok(m) => {
             _ = m.Exec("CREATE TABLE t (x INTEGER)", empty_vals())
-            match m.SaveToDir(d, "leftover.db") {
-                Ok(_) => {
-                    m.Close()
-                    io.println("SHOULD_HAVE_REFUSED")
-                    return 1
-                }
-                Err(_) => {
-                    m.Close()
-                    io.println("SAVE_REFUSED_WAL_OK")
-                    return 0
+            for _, target := range []str{"leftover.db", "any.db-wal", "any.db-journal", "any.db-shm"} {
+                match m.SaveToDir(d, target) {
+                    Ok(_) => {
+                        m.Close()
+                        io.println("SHOULD_HAVE_REFUSED:" + target)
+                        return 1
+                    }
+                    Err(_) => {}
                 }
             }
+            m.Close()
+            io.println("SAVE_REFUSED_WAL_OK")
+            return 0
         }
         Err(_) => {
             return 1
@@ -569,7 +568,13 @@ func main(os OS) i64 {
                     }
                 }
             }
-            // Checkpoint TRUNCATE while still open so parent can assert excl.db-wal is 0 bytes!
+            // Verify excl.db-wal is non-empty BEFORE CHECKPOINT_TRUNCATE, then shrinks to 0 bytes AFTER.
+            wal_before := d.file_size("excl.db-wal")
+            if wal_before <= 0 {
+                db1.Close()
+                io.println("expected non-empty excl.db-wal before checkpoint")
+                return 1
+            }
             match db1.Checkpoint(sqlite.CHECKPOINT_TRUNCATE) {
                 Ok(_) => {}
                 Err(e) => {
@@ -577,6 +582,12 @@ func main(os OS) i64 {
                     io.println("ckpt:" + e.Msg)
                     return 1
                 }
+            }
+            wal_after := d.file_size("excl.db-wal")
+            if wal_after != 0 {
+                db1.Close()
+                io.println("expected excl.db-wal to shrink to 0 bytes after CHECKPOINT_TRUNCATE")
+                return 1
             }
             io.println("READY")
             var waited i64 = 0
@@ -670,11 +681,15 @@ func main(os OS) i64 {
 		t.Fatalf("holder never printed READY")
 	}
 
-	// Assert zero -shm while live WAL connection is open, and -wal shrunk to 0 bytes by CHECKPOINT_TRUNCATE.
+	// Assert zero -shm while live WAL connection is open, and -wal exists at exactly 0 bytes.
 	if _, err := os.Lstat(filepath.Join(dataDir, "excl.db-shm")); !os.IsNotExist(err) {
 		t.Fatalf("unexpected excl.db-shm exists while holder is open")
 	}
-	if wst, err := os.Stat(filepath.Join(dataDir, "excl.db-wal")); err == nil && wst.Size() != 0 {
+	wst, err := os.Stat(filepath.Join(dataDir, "excl.db-wal"))
+	if err != nil {
+		t.Fatalf("expected excl.db-wal to exist while open after CHECKPOINT_TRUNCATE: %v", err)
+	}
+	if wst.Size() != 0 {
 		t.Fatalf("expected excl.db-wal to be truncated to 0 bytes, got %d", wst.Size())
 	}
 
@@ -894,11 +909,14 @@ func TestSqliteWALKill9Recovery(t *testing.T) {
 	tmp := t.TempDir()
 
 	for _, syncCase := range []struct {
-		name     string
-		syncExpr string
+		name          string
+		syncExpr      string
+		reopenJMode   string
+		expectDefault bool
 	}{
-		{"wal_full", "sqlite.SYNC_FULL"},
-		{"wal_normal", "sqlite.SYNC_NORMAL"},
+		{"wal_full", "sqlite.SYNC_FULL", "sqlite.JOURNAL_WAL", false},
+		{"wal_normal", "sqlite.SYNC_NORMAL", "sqlite.JOURNAL_WAL", false},
+		{"wal_crash_to_delete", "sqlite.SYNC_FULL", "sqlite.JOURNAL_DELETE", true},
 	} {
 		t.Run(syncCase.name, func(t *testing.T) {
 			dataDir := filepath.Join(tmp, syncCase.name)
@@ -984,6 +1002,12 @@ func main(os OS) i64 {
 				t.Fatalf("unexpected crash.db-shm after SIGKILL")
 			}
 
+			// Verify crash.db-wal actually exists and is non-empty after SIGKILL before recovery.
+			wst, werr := os.Stat(filepath.Join(dataDir, "crash.db-wal"))
+			if werr != nil || wst.Size() <= 0 {
+				t.Fatalf("expected non-empty crash.db-wal after SIGKILL, err=%v st=%+v", werr, wst)
+			}
+
 			verifySrc := fmt.Sprintf(`package main
 
 import "std/sqlite"
@@ -997,7 +1021,7 @@ func empty_vals() []sqlite.Val {
 func main(os OS) i64 {
     d := os.dir("%s")
     io := os.io()
-    opts := sqlite.OpenOptions{JournalMode: sqlite.JOURNAL_WAL, SyncMode: sqlite.SYNC_FULL}
+    opts := sqlite.OpenOptions{JournalMode: %s, SyncMode: sqlite.SYNC_FULL}
     match sqlite.OpenInDirWithOptions(d, "crash.db", opts) {
         Ok(db) => {
             match db.QueryOne("PRAGMA integrity_check", empty_vals()) {
@@ -1077,7 +1101,7 @@ func main(os OS) i64 {
     }
     return 1
 }
-`, filepath.ToSlash(dataDir))
+`, filepath.ToSlash(dataDir), syncCase.reopenJMode)
 			verifyFile := filepath.Join(tmp, syncCase.name+"_verify.ao")
 			if err := os.WriteFile(verifyFile, []byte(verifySrc), 0o644); err != nil {
 				t.Fatal(err)
@@ -1097,6 +1121,36 @@ func main(os OS) i64 {
 			n, _ := strconv.Atoi(strings.TrimPrefix(s, "RECOVERED_ROWS:"))
 			if n < 50 {
 				t.Fatalf("recovered only %d rows (< 50)", n)
+			}
+			if syncCase.expectDefault {
+				// Confirm default OpenInDir now opens the converted DB cleanly without WAL refusal.
+				defFile := filepath.Join(tmp, syncCase.name+"_def.ao")
+				defSrc := fmt.Sprintf(`package main
+import "std/sqlite"
+func main(os OS) i64 {
+    d := os.dir("%s")
+    match sqlite.OpenInDir(d, "crash.db") {
+        Ok(db) => {
+            db.Close()
+            return 0
+        }
+        Err(_) => {
+            return 1
+        }
+    }
+    return 1
+}
+`, filepath.ToSlash(dataDir))
+				if err := os.WriteFile(defFile, []byte(defSrc), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				defBin := filepath.Join(tmp, syncCase.name+"_def")
+				if out, err := exec.Command(bin, "build", "-o", defBin, defFile).CombinedOutput(); err != nil {
+					t.Fatalf("build def: %v\n%s", err, string(out))
+				}
+				if out, err := exec.Command(defBin).CombinedOutput(); err != nil {
+					t.Fatalf("default OpenInDir after crash->DELETE failed: %v\n%s", err, string(out))
+				}
 			}
 			t.Logf("%s: SIGKILL recovered %d committed rows cleanly (integrity_check=ok)", syncCase.name, n)
 		})

@@ -6,9 +6,9 @@ An apples-to-apples live network + storage benchmark comparing Aion's `case-stud
 
 - **Alternating repeated runs:** Median and `(min–max)` spread across **5 alternating runs** (`aion, go`, `go, aion`, ...), with fresh temp directories per run and parallel TLS 1.3 keep-alive warmup across all 4 client workers before timed reads begin.
 - **SQLite parity & sync disclosure:**
-  - Both servers link the system `libsqlite3` (`3.51.0` on the reference machine below), use a single `Mutex`-serialized connection, prepare statements per query, run `BEGIN IMMEDIATE` + idempotency-key conflict checks + `COMMIT`, and enforce `PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE;`.
-  - Aion's Dir-confined `"aion_dir"` VFS uses `PRAGMA synchronous=FULL`, calls macOS `fcntl(fd, F_FULLFSYNC)` on every file and parent-directory sync, and syncs the parent directory on journal creation and `xDelete`.
-  - Go sets `PRAGMA synchronous=EXTRA; PRAGMA fullfsync=ON;` (which requests parent-dir sync after journal delete and full fsync). Despite `PRAGMA fullfsync=ON`, Go completes durable commits in ~3.1 ms/tx vs Aion's ~16.3 ms/tx on macOS APFS, indicating Apple's system `libsqlite3` issues fewer or lighter disk flush barriers per commit than Aion's explicit `F_FULLFSYNC` calls on every file + directory sync.
+  - Both servers link the system `libsqlite3` (`3.51.0` on the reference machine below), use a single `Mutex`-serialized connection, prepare statements per query, run `BEGIN IMMEDIATE` + idempotency-key conflict checks + `COMMIT`, and enforce matching `PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON; PRAGMA journal_mode=<DELETE|WAL>; PRAGMA synchronous=<FULL|NORMAL>;`.
+  - Aion's Dir-confined `"aion_dir"` VFS calls macOS `fcntl(fd, F_FULLFSYNC)` on every file and parent-directory sync (`device_chars == 0`, i.e., `psow=0`), and syncs the parent directory on journal/WAL creation and `xDelete`.
+  - The current `--sqlite-mode` harness opens Go via `SQLITE_OPEN_URI` with `?psow=0` and `PRAGMA fullfsync=ON; PRAGMA synchronous=FULL` (or `NORMAL` in `wal-normal`), verifying identical live PRAGMAs on every run. *(The earlier 5-run `delete-full` baseline table below was collected when Go set `PRAGMA synchronous=EXTRA; PRAGMA fullfsync=ON;`.)* Even with `PRAGMA fullfsync=ON`, Go completes synced commits ~4× faster than Aion on macOS APFS, likely because Apple's system `libsqlite3` `unix` VFS issues fewer or lighter disk flush barriers per sync than Aion's explicit `F_FULLFSYNC` calls (not syscall-traced; therefore write numbers reflect differing macOS VFS flush behavior rather than identical hardware barriers).
 - **Keep-alive parity:** Aion sets `MaxKeepaliveReq = 100000` (profiling showed the default 100-req limit caused TLS reconnect handshakes every 100 requests during 10k-req reads); Go has no per-connection request cap.
 - **Memory & build measurements:**
   - Peak RSS is measured via OS kernel `os.wait4` (`ru_maxrss`), not polling `ps`.
@@ -47,24 +47,24 @@ Command: `python3 benchmarks/08_live_https_sqlite/run_bench.py --runs 5 --reads 
 - **Where Aion matches Go:**
   1. **Sustained TLS 1.3 + SQLite read QPS (`6,167` vs `6,088 req/s`):** Effectively tied across 5 alternating 10,000-request runs once `MaxKeepaliveReq` is raised from 100 to 100,000 so keep-alive TLS connections are not torn down every 100 requests.
 - **Where Go wins clearly today:**
-  1. **macOS ACID write throughput (`323.3` vs `61.4 req/s`, 5.27× faster):** Aion's `aion_dir` VFS calls `fcntl(fd, F_FULLFSYNC)` on every file sync and parent-directory sync (~5 syncs per rollback-journal commit ≈ 16.3 ms/tx), whereas Go's cgo `libsqlite3` finishes in ~3.1 ms/tx even with `PRAGMA synchronous=EXTRA; PRAGMA fullfsync=ON;`.
+  1. **macOS synced write throughput (`323.3` vs `61.4 req/s` in `delete-full` baseline, `1,004.5` vs `248.1 req/s` in `wal-full`):** Aion's `aion_dir` VFS calls explicit `fcntl(fd, F_FULLFSYNC)` on every file sync and parent-directory sync, whereas Go's cgo `libsqlite3` completes synced commits ~4–5× faster even with `PRAGMA fullfsync=ON` (likely lighter disk-flush barriers in Apple's default `unix` VFS; not syscall-traced).
   2. **Warm & incremental builds (`275 ms` unchanged / `2.49 s` 1-line edit vs `4.90 s` / `5.12 s`):** Go caches compiled package archives and skips unchanged builds in 275 ms, whereas `aionc --dev` currently re-emits and links multi-package stdlib graphs on every invocation (17.8× slower unchanged, 2.06× slower on a 1-line edit).
 
 ## Exclusive WAL Modes (`wal-normal` & `wal-full`, Verified Identical PRAGMAs)
 
-Both servers accept `--sqlite-mode delete-full|wal-full|wal-normal` and print their live SQLite PRAGMAs (`SQLITE_PRAGMAS journal_mode=... locking_mode=... synchronous=... wal_autocheckpoint=...`) on startup; `run_bench.py` fails immediately if the two servers differ. Go opens SQLite via `SQLITE_OPEN_URI` with `?psow=0` and `PRAGMA fullfsync=ON` to match Aion's `aion_dir` VFS (`device_chars == 0`).
+Both servers accept `--sqlite-mode delete-full|wal-full|wal-normal` and print their live SQLite PRAGMAs (`SQLITE_PRAGMAS journal_mode=... locking_mode=... synchronous=... wal_autocheckpoint=...`) on startup; `run_bench.py` verifies exact parity on every run and confirms Go reports `fullfsync=1 psow=0`.
 
 Measured median of 3 alternating runs on Apple Silicon (`apfs`, `concurrency=4`, `wal_autocheckpoint=1000`, crossing multiple auto-checkpoints + timed final `TRUNCATE` checkpoint + separate batched `50` transfers/tx workload):
 
 | Mode & Metric | Aion (`std/https` + `std/sqlite`) | Go (`net/http` + cgo `libsqlite3`) | Comparison |
 | :--- | ---: | ---: | :--- |
 | **`wal-normal`** (5,000 writes) Write QPS | **4,766.5** (4,223–4,947) req/s | **6,464.9** (5,195–6,750) req/s | **Aion 77.6× faster than `delete-full`**; Go 1.36× faster overall |
-| **`wal-normal`** Write p50 / p95 / p99 | **0.49 / 0.97** / 12.98 ms | 0.52 / 0.98 / **2.83** ms | Aion edges Go on p50/p95; Aion p99 reflects `F_FULLFSYNC` on auto-checkpoints |
-| **`wal-normal`** Final `TRUNCATE` checkpoint | 8.06 ms | **1.94 ms** | `F_FULLFSYNC` (Aion) vs `F_BARRIERFSYNC` (Apple `libsqlite3`) |
-| **`wal-normal`** Batched writes (`100×50`) | **131,593.5 tx/s** (p50 **1.35 ms**) | 128,979.7 tx/s (p50 1.53 ms) | **Aion beats Go** (1.02×) at **2.13× lower Peak RSS** (`10.72` vs `22.84 MiB`) |
-| **`wal-full`** (1,000 writes) Write QPS | **248.1** (246.0–248.5) req/s | **1,004.5** (943.3–1,027.0) req/s | **Aion 4.0× faster than `delete-full`**; Go 4.05× faster (`F_FULLFSYNC` vs `F_BARRIERFSYNC`) |
+| **`wal-normal`** Write p50 / p95 / p99 | **0.49 / 0.97** / 12.98 ms | 0.52 / 0.98 / **2.83** ms | ~Tied on p50/p95; Aion p99 reflects `F_FULLFSYNC` on auto-checkpoints |
+| **`wal-normal`** Final `TRUNCATE` checkpoint | 8.06 ms | **1.94 ms** | Explicit `F_FULLFSYNC` (Aion) vs Apple system `libsqlite3` `unix` VFS |
+| **`wal-normal`** Batched writes (`100×50`) | 131,593.5 transfers/s (p50 1.35 ms) | 128,979.7 transfers/s (p50 1.53 ms) | **~Tied** (1.02× over ~38 ms of work) at **2.13× lower Peak RSS** (`10.72` vs `22.84 MiB`) |
+| **`wal-full`** (1,000 writes) Write QPS | **248.1** (246.0–248.5) req/s | **1,004.5** (943.3–1,027.0) req/s | **Aion 4.0× faster than `delete-full`**; Go 4.05× faster |
 | **`wal-full`** Write p50 / p95 / p99 | 15.99 / 19.06 / 28.12 ms | **3.49 / 8.29 / 10.81** ms | 1 `F_FULLFSYNC`/commit on Aion |
-| **`wal-full`** Batched writes (`40×50`) | **12,087.0 tx/s** (p50 15.97 ms) | **64,220.8 tx/s** (p50 3.02 ms) | **2.29× lower Peak RSS** (`9.30` vs `21.27 MiB`) |
+| **`wal-full`** Batched writes (`40×50`) | 12,087.0 transfers/s (p50 15.97 ms) | **64,220.8 transfers/s** (p50 **3.02 ms**) | **2.29× lower Peak RSS** (`9.30` vs `21.27 MiB`) |
 
 ## Reproduce
 
