@@ -841,7 +841,8 @@ func main(os OS) i64 {
 		t.Skip("no C compiler for runtime d->readonly check")
 	}
 	cHarness := filepath.Join(tmp, "ro_runtime.c")
-	cSrc := `#include <stdio.h>
+	cSrc := `#define _GNU_SOURCE
+#include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
