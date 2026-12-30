@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Aion by Example: Persistent Merkle AVL Tree &amp; Proofs (std/avl)</title>
+  <link rel="icon" type="image/png" href="assets/aion-favicon.png">
   <link rel="stylesheet" href="site.css">
 </head>
 <body>
@@ -29,7 +30,7 @@
 <span class="kw">import</span> <span class="st">&quot;std/avl&quot;</span>
 
 <span class="kw">func</span> main() <span class="ty">i64</span> {
-    <span class="kw">var</span> root <span class="ty">Ref</span>[AvlNode] = <span class="kw">nil</span>
+    <span class="kw">var</span> root <span class="ty">Ref</span>[avl.AvlNode] = <span class="kw">nil</span>
     root = avl.Set(root, <span class="st">&quot;r/bank/alice&quot;</span>, <span class="st">&quot;1000&quot;</span>)
     root = avl.Set(root, <span class="st">&quot;r/bank/bob&quot;</span>, <span class="st">&quot;450&quot;</span>)
     root = avl.Set(root, <span class="st">&quot;r/bank/carol&quot;</span>, <span class="st">&quot;250&quot;</span>)
@@ -64,7 +65,7 @@ proof_ok=1 forged=0 steps=2</pre></div>
   </footer>
 </div>
 <script>
-const RAW_CODE = "// Certified `std/avl` implements a persistent self-balancing\n// Merkle AVL tree on Perceus-RC `Ref[AvlNode]`. Every update\n// shares unchanged subtrees, computes a SHA-256 root hash,\n// and generates verifiable cryptographic inclusion proofs.\npackage main\n\nimport \"std/avl\"\n\nfunc main() i64 {\n    var root Ref[AvlNode] = nil\n    root = avl.Set(root, \"r/bank/alice\", \"1000\")\n    root = avl.Set(root, \"r/bank/bob\", \"450\")\n    root = avl.Set(root, \"r/bank/carol\", \"250\")\n    root = avl.Set(root, \"r/boards/posts\", \"7\")\n\n    // Persistent snapshot `v1` stays intact when `v2` updates Alice's balance.\n    v1 := root\n    v2 := avl.Set(v1, \"r/bank/alice\", \"1250\")\n\n    old_a, _ := avl.Get(v1, \"r/bank/alice\")\n    new_a, _ := avl.Get(v2, \"r/bank/alice\")\n\n    // Generate & verify a cryptographic Merkle inclusion proof against v2's root.\n    rhash := avl.TreeHash(v2)\n    steps, _ := avl.Prove(v2, \"r/bank/alice\")\n    ok := avl.VerifyProof(rhash, \"r/bank/alice\", \"1250\", steps)\n    forged := avl.VerifyProof(rhash, \"r/bank/alice\", \"9999\", steps)\n\n    print_str(\"v1=\" + old_a + \" v2=\" + new_a + \" size=\" + i64_to_str(avl.TreeSize(v2)) + \"\\n\")\n    print_str(\"proof_ok=\" + i64_to_str(ok) + \" forged=\" + i64_to_str(forged) + \" steps=\" + i64_to_str(len(steps)) + \"\\n\")\n    return 0\n}\n";
+const RAW_CODE = "// Certified `std/avl` implements a persistent self-balancing\n// Merkle AVL tree on Perceus-RC `Ref[AvlNode]`. Every update\n// shares unchanged subtrees, computes a SHA-256 root hash,\n// and generates verifiable cryptographic inclusion proofs.\npackage main\n\nimport \"std/avl\"\n\nfunc main() i64 {\n    var root Ref[avl.AvlNode] = nil\n    root = avl.Set(root, \"r/bank/alice\", \"1000\")\n    root = avl.Set(root, \"r/bank/bob\", \"450\")\n    root = avl.Set(root, \"r/bank/carol\", \"250\")\n    root = avl.Set(root, \"r/boards/posts\", \"7\")\n\n    // Persistent snapshot `v1` stays intact when `v2` updates Alice's balance.\n    v1 := root\n    v2 := avl.Set(v1, \"r/bank/alice\", \"1250\")\n\n    old_a, _ := avl.Get(v1, \"r/bank/alice\")\n    new_a, _ := avl.Get(v2, \"r/bank/alice\")\n\n    // Generate & verify a cryptographic Merkle inclusion proof against v2's root.\n    rhash := avl.TreeHash(v2)\n    steps, _ := avl.Prove(v2, \"r/bank/alice\")\n    ok := avl.VerifyProof(rhash, \"r/bank/alice\", \"1250\", steps)\n    forged := avl.VerifyProof(rhash, \"r/bank/alice\", \"9999\", steps)\n\n    print_str(\"v1=\" + old_a + \" v2=\" + new_a + \" size=\" + i64_to_str(avl.TreeSize(v2)) + \"\\n\")\n    print_str(\"proof_ok=\" + i64_to_str(ok) + \" forged=\" + i64_to_str(forged) + \" steps=\" + i64_to_str(len(steps)) + \"\\n\")\n    return 0\n}\n";
 document.getElementById("copy-btn").addEventListener("click", function() {
   navigator.clipboard.writeText(RAW_CODE);
   this.textContent = "Copied!";

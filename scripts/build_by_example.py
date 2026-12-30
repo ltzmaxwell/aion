@@ -62,6 +62,8 @@ SECTIONS = [
         ("38_binary_codec.ao", "binary-encoding", "Binary Varint & Amino Codec (std/binary)", {"deps": ["binary"]}),
         ("39_merkle_avl.ao", "merkle-avl-tree", "Persistent Merkle AVL Tree & Proofs (std/avl)", {"deps": ["avl"]}),
         ("13_c_ffi.ao", "c-ffi", "Zero-Overhead C FFI", {"c_src": "examples/c_helper.c"}),
+        ("43_sqlite_dir.ao", "sqlite-dir", "Capability-Isolated On-Disk SQLite (std/sqlite)", {}),
+        ("44_c_abi_export.ao", "c-abi-export", "C ABI Library Export (export \"C\" / --buildmode=c-shared)", {"cert": True}),
     ]),
     ("Boundaries, Determinism & Pure Stdlib", [
         ("10_capabilities.ao", "capabilities", "Capability Tickets & Sandbox (OS / IO / Dir / Rand)", {}),

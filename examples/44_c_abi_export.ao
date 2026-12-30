@@ -1,0 +1,36 @@
+// Export proven Aion functions to C, Go, Python (`ctypes`), or Rust via
+// `export "C" func` and `aionc build --buildmode=c-archive|c-shared`.
+// Building `-o libverified.so` (or `.a`) also emits `libverified.h`.
+// Failed `requires` checks always return a non-zero C status code; `may_abort`
+// only permits traps inside the function body (OOM or stack exhaustion can
+// still terminate the process).
+package main
+
+// Exported fee calculator proven free of overflow for bounded inputs.
+export "C" func calc_settlement_net(amount i64, fee_bps i64) i64
+    requires amount >= 0 && amount <= 1000000000000
+    requires fee_bps >= 0 && fee_bps <= 10000
+    ensures result >= 0 && result <= amount
+{
+    fee := (amount * fee_bps) / 10000
+    return amount - fee
+}
+
+// Exported balance guard verifying non-negative post-transfer balance.
+export "C" func can_debit(balance i64, debit i64) i64
+    requires balance >= 0 && debit >= 0
+    ensures result == 0 || result == 1
+{
+    if balance >= debit {
+        return 1
+    }
+    return 0
+}
+
+func main(os OS) i64 {
+    io := os.io()
+    net := calc_settlement_net(100000, 25)
+    ok := can_debit(net, 50000)
+    _ = io.println("c_abi net=" + i64_to_str(net) + " can_debit=" + i64_to_str(ok))
+    return 0
+}

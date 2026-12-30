@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Aion by Example: Capability Tickets &amp; Sandbox (OS / IO / Dir / Rand)</title>
+  <link rel="icon" type="image/png" href="assets/aion-favicon.png">
   <link rel="stylesheet" href="site.css">
 </head>
 <body>
@@ -18,15 +19,15 @@
   </header>
 
   <div class="example-header">
-    <h2>38. Capability Tickets &amp; Sandbox (OS / IO / Dir / Rand)</h2>
+    <h2>40. Capability Tickets &amp; Sandbox (OS / IO / Dir / Rand)</h2>
     <button class="btn" id="copy-btn">Copy code</button>
   </div>
 
   <table class="annotated">
     <tbody>
       <tr><td class="docs"><p>Capability Tickets enforce side-effect boundaries in function signatures: a function can only reach files (<code>Dir</code>), console (<code>IO</code>), network (<code>Net</code>), clock (<code>Clock</code>), randomness (<code>Rand</code>), or threads (<code>Spawn</code>) if a non-forgeable ticket rooted in <code>main(os OS)</code> is explicitly passed to it.</p></td><td class="code"><pre><span class="kw">package</span> main</pre></td></tr><tr><td class="docs"><p>Reading this signature tells you everything <code>roll_sum</code> can touch: ONLY <code>Rand</code>. It cannot read files, open sockets, or read wall-clock time.</p></td><td class="code"><pre><span class="kw">func</span> roll_sum(r <span class="ty">Rand</span>) <span class="ty">i64</span> {
-    a := r.range(<span class="nm">1</span>, <span class="nm">7</span>)
-    b := r.range(<span class="nm">1</span>, <span class="nm">7</span>)
+    a := r.<span class="kw">range</span>(<span class="nm">1</span>, <span class="nm">7</span>)
+    b := r.<span class="kw">range</span>(<span class="nm">1</span>, <span class="nm">7</span>)
     <span class="kw">return</span> a + b
 }
 
@@ -44,7 +45,7 @@ seeded roll_sum(42) = 8
 01_hello.ao exists = 1</pre></div>
 
   <div class="pager">
-    <div><a href="c-ffi.html">&larr; Zero-Overhead C FFI</a></div>
+    <div><a href="c-abi-export.html">&larr; C ABI Library Export (export &quot;C&quot; / --buildmode=c-shared)</a></div>
     <div><a href="index.html">Index</a></div>
     <div><a href="cow-and-with-mut.html">CoW Value Semantics &amp; Scoped with mut &rarr;</a></div>
   </div>

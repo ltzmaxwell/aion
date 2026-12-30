@@ -93,7 +93,7 @@ aionc check --strict-caps --report ./core && aionc test --strict-caps ./core && 
 # 1. Build the compiler (./bin/aionc, zero external Go dependencies)
 make build
 
-# 2. Run the compiler/runtime test suite + all 52 stdlib test suites in parallel (0 RC leaks enforced)
+# 2. Run the compiler/runtime test suite + all 59 stdlib test suites in parallel (0 RC leaks enforced)
 make test
 
 # 3. Run an example (fast dev compile via --dev, or default -O2)
@@ -127,7 +127,7 @@ bash case-studies/clearing-engine/verify.sh
 # stock z3 --export-smt2 unsat, --export-lean, prove-assist synthesis, and --viper-opt elisions:
 bash case-studies/custody-vault/verify.sh
 
-# Whole-package Tier-2 Silicon verification across 41 of 52 stdlib packages (765 fns, ZERO --viper-fn filtering, incl. std/avl, std/hash, std/bigint, std/net, std/time, std/bytes, std/ws):
+# Whole-package Tier-2 Silicon verification across 47 of 59 stdlib packages (ZERO --viper-fn filtering, incl. std/avl, std/hash, std/bigint, std/net, std/time, std/bytes, std/ws, std/cap):
 bash scripts/verify_stdlib_viper.sh
 
 # Quick Go tests while you work (no real Viper runs, fewer random programs); run `make test-go` before a pull request
@@ -167,7 +167,7 @@ python3 scripts/bench_proof_opt.py
 ./bin/aionc check --strict-caps --viper --viper-mutate --viper-mutate-limit 8 case-studies/clearing-engine/v2_proven_core/clearing  # bounded (~30-60s; omit limit for full exhaustive sweep)
 ./bin/aionc prove-assist --mutate-suggest path/to/file.ao
 
-# Verify all 41 Aion-by-Example lessons
+# Verify all 43 Aion-by-Example lessons
 make examples
 
 # Launch the interactive local web playground (9-chapter Learn Aion guide incl. Showcase A live counterexample + prover)
@@ -179,14 +179,14 @@ make playground
 
 ## Standard Library (`src/stdlib/`)
 
-52 pure-Aion packages (all 52 with `*_test.ao` suites verified for `0 leaks` by `aionc test src/stdlib/...`):
+59 stdlib packages (all 59 with `*_test.ao` suites verified for `0 leaks` by `aionc test src/stdlib/...`; 47 of 59 whole-package Viper Silicon verified via `scripts/verify_stdlib_viper.sh`):
 
 | Category | Packages |
 | :--- | :--- |
-| **Core & Data** | `errors`, `result`, `slices`, `maps`, `sort`, `collections` (Heap, Deque, Set), `avl` (persistent Merkle AVL), `bigint`, `rand`, `simd` (proof-verified safe NEON/SSE2 SIMD) |
+| **Core & Data** | `errors`, `result`, `slices`, `maps`, `sort`, `collections` (Heap, Deque, Set), `avl` (persistent Merkle AVL), `bigint`, `rand`, `simd` (proof-verified safe NEON/SSE2 SIMD), `cap` (capability wrappers) |
 | **Text & Formats** | `strings`, `bytes`, `utf8`, `unicode`, `strconv`, `fmt`, `regexp`, `template`, `mime`, `encoding`, `encoding/json`, `encoding/csv`, `encoding/base32`, `encoding/pem`, `base64`, `hex`, `binary`, `toml`, `proto` |
-| **Systems & I/O** | `os`, `fs`, `path`, `io`, `bufio`, `exec`, `flag`, `log`, `time`, `context`, `sync`, `compress`, `testing` |
-| **Networking & Crypto** | `net` (TCP, UDP, Unix sockets, IP), `http`, `ws`, `url`, `tls` (experimental TLS 1.3), `crypto` (experimental: Ed25519, AES-GCM, X.509, Bech32), `hash` (SHA-256/512, BLAKE3) |
+| **Systems, I/O & Storage** | `os`, `fs`, `path`, `io`, `bufio`, `exec`, `flag`, `log`, `time`, `context`, `sync`, `compress`, `testing`, `sqlite` (capability-isolated in-memory/snapshot & Dir-confined on-disk ACID SQLite3) |
+| **Networking & Crypto** | `net` (TCP, UDP, Unix sockets, IP), `http`, `https` (production TLS 1.3 via OpenSSL 3), `tls/sys` (OpenSSL 3 bindings), `ws`, `url`, `tls` (experimental pure-Aion TLS 1.3), `crypto` (experimental: Ed25519, AES-GCM, X.509, Bech32), `hash` (SHA-256/512, BLAKE3) |
 | **Math & ML** | `math`, `math/bits`, `ml` (pure-Aion tensors) |
 
 ---
@@ -224,7 +224,7 @@ make playground
 | [`docs/CHAOS_SIM.md`](docs/CHAOS_SIM.md) | Built-in deterministic chaos simulator & fault shrinker (`aionc sim`) |
 | [`docs/VERIFIABLE_AI.md`](docs/VERIFIABLE_AI.md) | Deterministic 2-node LLM inference + zero-ZK 1-layer fraud proof |
 | [`SPEC.md`](SPEC.md) · [`SYNTAX.md`](SYNTAX.md) · [`HOW_IT_WORKS.md`](HOW_IT_WORKS.md) | Language specification, syntax reference, and compiler internals |
-| [`ROADMAP.md`](ROADMAP.md) · [`examples/`](examples/README.md) · `editors/vscode/` | Roadmap, 41 live-verified `.ao` lessons, and VS Code extension with Viper CodeLens & Houdini Quick-Fix (`make vscode-install`) |
+| [`ROADMAP.md`](ROADMAP.md) · [`examples/`](examples/README.md) · `editors/vscode/` | Roadmap, 43 live-verified `.ao` lessons, and VS Code extension with Viper CodeLens & Houdini Quick-Fix (`make vscode-install`) |
 
 ---
 
@@ -234,7 +234,7 @@ Aion keeps a small, verifiable **Core Surface** specified in [`SPEC.md`](SPEC.md
 
 | Status | Components |
 | :--- | :--- |
-| **Core** | Core language syntax (`SPEC.md` §1–§8), Perceus RC + `mut`/CoW/`with [mut]`/`Ref[T]`/`region`, checked trapping arithmetic + `wrap_*`, capability tickets (`OS`, `IO`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `Exec`), `requires`/`ensures`/`invariant`/`proof_assert` + `.cert.json` + default proof-guided check elision, standalone native Viper IVL Tier-2 frontend (`emit-vpr`, `viper-setup`, `viper-daemon`, `viper-doctor`, `check --viper`, `verify-cert --viper`, `--viper-mutate`, `--viper-opt`), native C11 backend (`-g` DWARF source-line debugging), core CLI (`check`, `run`, `build`, `test`, `store`, `fmt`, `version`, `verify-cert`, `cert`, `emit-smt`, `emit-vpr`, `emit-gno`, `prove-assist`, `lsp`, `mod init|get|tidy|graph|verify`, `clean`), core pure-Aion stdlib (`std/{errors,result,slices,maps,sort,collections,avl,bigint,rand,simd,strings,bytes,utf8,unicode,strconv,fmt,regexp,template,mime,encoding/*,base64,hex,binary,toml,proto,os,fs,path,io,bufio,exec,flag,log,time,context,sync,compress,testing,net,http,ws,url,hash,math,math/bits}`). |
+| **Core** | Core language syntax (`SPEC.md` §1–§8), Perceus RC + `mut`/CoW/`with [mut]`/`Ref[T]`/`region`, checked trapping arithmetic + `wrap_*`, capability tickets (`OS`, `IO`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `Exec`), `requires`/`ensures`/`invariant`/`proof_assert` + `.cert.json` + default proof-guided check elision, standalone native Viper IVL Tier-2 frontend (`emit-vpr`, `viper-setup`, `viper-daemon`, `viper-doctor`, `check --viper`, `verify-cert --viper`, `--viper-mutate`, `--viper-opt`), native C11 backend (`-g` DWARF source-line debugging, `--asan`/`--tsan`/`--cover`, `export "C"` + `--buildmode=c-archive\|c-shared`, `tools/debug/` GDB/LLDB pretty-printers), core CLI (`check`, `run`, `build`, `test`, `doc`, `audit`, `store`, `fmt`, `version`, `verify-cert`, `cert`, `emit-smt`, `emit-vpr`, `emit-gno`, `prove-assist`, `lsp`, `mod init\|get\|tidy\|graph\|verify`, `clean`), core stdlib (`std/{errors,result,slices,maps,sort,collections,avl,bigint,rand,simd,cap,strings,bytes,utf8,unicode,strconv,fmt,regexp,template,mime,encoding/*,base64,hex,binary,toml,proto,os,fs,path,io,bufio,exec,flag,log,time,context,sync,compress,testing,net,http,https,tls/sys,sqlite,ws,url,hash,math,math/bits}`). |
 | **Pre-Audit Hardened** | `aionc sandbox` & `aionc mcp-sandbox` — 3-layer defense (fail-closed compile-time allowlist, hardened runtime handles, OS kernel confinement via Seatbelt / Linux Landlock+`seccomp-bpf`), **not yet externally security-audited** (see [`docs/SANDBOX.md`](docs/SANDBOX.md)). |
 | **Experimental** | `std/tls` (fail-closed pinned trust anchor & X.509 chain verification enforced, **unaudited**), `std/crypto` (**unaudited**, not side-channel audited), GPU/accelerator & alternate lowering backends (`--target=metal`, `emit-metal`, `emit-mlir`, `emit-cuda`, `emit-ssa`, `@kernel`, `Tensor[...]`, `GPU` capability), `packages/llm` / `packages/nn` / `packages/rl` / `std/ml`, and `aionc sim` (deterministic chaos simulator). |
 

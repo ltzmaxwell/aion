@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: C ABI Library Export (export &quot;C&quot; / --buildmode=c-shared)</title>
+  <link rel="icon" type="image/png" href="assets/aion-favicon.png">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>39. C ABI Library Export (export &quot;C&quot; / --buildmode=c-shared)</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Export proven Aion functions to C, Go, Python (<code>ctypes</code>), or Rust via <code>export &quot;C&quot; func</code> and <code>aionc build --buildmode=c-archive|c-shared</code>. Building <code>-o libverified.so</code> (or <code>.a</code>) also emits <code>libverified.h</code>. Failed <code>requires</code> checks always return a non-zero C status code; <code>may_abort</code> only permits traps inside the function body (OOM or stack exhaustion can still terminate the process).</p></td><td class="code"><pre><span class="kw">package</span> main</pre></td></tr><tr><td class="docs"><p>Exported fee calculator proven free of overflow for bounded inputs.</p></td><td class="code"><pre>export <span class="st">&quot;C&quot;</span> <span class="kw">func</span> calc_settlement_net(amount <span class="ty">i64</span>, fee_bps <span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> amount &gt;= <span class="nm">0</span> &amp;&amp; amount &lt;= <span class="nm">1000000000000</span>
+    <span class="ct">requires</span> fee_bps &gt;= <span class="nm">0</span> &amp;&amp; fee_bps &lt;= <span class="nm">10000</span>
+    <span class="ct">ensures</span> result &gt;= <span class="nm">0</span> &amp;&amp; result &lt;= amount
+{
+    fee := (amount * fee_bps) / <span class="nm">10000</span>
+    <span class="kw">return</span> amount - fee
+}</pre></td></tr><tr><td class="docs"><p>Exported balance guard verifying non-negative post-transfer balance.</p></td><td class="code"><pre>export <span class="st">&quot;C&quot;</span> <span class="kw">func</span> can_debit(balance <span class="ty">i64</span>, debit <span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> balance &gt;= <span class="nm">0</span> &amp;&amp; debit &gt;= <span class="nm">0</span>
+    <span class="ct">ensures</span> result == <span class="nm">0</span> || result == <span class="nm">1</span>
+{
+    <span class="kw">if</span> balance &gt;= debit {
+        <span class="kw">return</span> <span class="nm">1</span>
+    }
+    <span class="kw">return</span> <span class="nm">0</span>
+}
+
+<span class="kw">func</span> main(os <span class="ty">OS</span>) <span class="ty">i64</span> {
+    io := os.io()
+    net := calc_settlement_net(<span class="nm">100000</span>, <span class="nm">25</span>)
+    ok := can_debit(net, <span class="nm">50000</span>)
+    _ = io.println(<span class="st">&quot;c_abi net=&quot;</span> + i64_to_str(net) + <span class="st">&quot; can_debit=&quot;</span> + i64_to_str(ok))
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/44_c_abi_export.ao -o app &amp;&amp; ./app</span>
+c_abi net=99750 can_debit=1</pre></div><div class="terminal"><pre><span class="cmd">$ aionc check --emit-cert out.cert.json examples/44_c_abi_export.ao</span>
+status: &quot;proven&quot;  (7 obligations proven, 0 unknown)
+  [proven] calc_settlement_net:13 (ensures)
+  [proven] can_debit:22 (ensures)
+  [proven] main:32 (requires -&gt; calc_settlement_net)
+  [proven] main:32 (requires -&gt; calc_settlement_net)
+  [proven] main:33 (requires -&gt; can_debit)
+  [proven] calc_settlement_net:10 (nopanic)
+  [proven] can_debit:20 (nopanic)</pre></div>
+
+  <div class="pager">
+    <div><a href="sqlite-dir.html">&larr; Capability-Isolated On-Disk SQLite (std/sqlite)</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="capabilities.html">Capability Tickets &amp; Sandbox (OS / IO / Dir / Rand) &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/44_c_abi_export.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Export proven Aion functions to C, Go, Python (`ctypes`), or Rust via\n// `export \"C\" func` and `aionc build --buildmode=c-archive|c-shared`.\n// Building `-o libverified.so` (or `.a`) also emits `libverified.h`.\n// Failed `requires` checks always return a non-zero C status code; `may_abort`\n// only permits traps inside the function body (OOM or stack exhaustion can\n// still terminate the process).\npackage main\n\n// Exported fee calculator proven free of overflow for bounded inputs.\nexport \"C\" func calc_settlement_net(amount i64, fee_bps i64) i64\n    requires amount >= 0 && amount <= 1000000000000\n    requires fee_bps >= 0 && fee_bps <= 10000\n    ensures result >= 0 && result <= amount\n{\n    fee := (amount * fee_bps) / 10000\n    return amount - fee\n}\n\n// Exported balance guard verifying non-negative post-transfer balance.\nexport \"C\" func can_debit(balance i64, debit i64) i64\n    requires balance >= 0 && debit >= 0\n    ensures result == 0 || result == 1\n{\n    if balance >= debit {\n        return 1\n    }\n    return 0\n}\n\nfunc main(os OS) i64 {\n    io := os.io()\n    net := calc_settlement_net(100000, 25)\n    ok := can_debit(net, 50000)\n    _ = io.println(\"c_abi net=\" + i64_to_str(net) + \" can_debit=\" + i64_to_str(ok))\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>
