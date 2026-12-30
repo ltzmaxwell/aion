@@ -2137,7 +2137,7 @@ func (c *Checker) checkImportedSandboxCaps(fn *FnDecl) *Diagnostic {
 					found = diag
 				}
 			}
-		} else if ce.Callee == "sqlite_open_dir" {
+		} else if ce.Callee == "sqlite_open_dir" || ce.Callee == "sqlite_open_dir_opts" {
 			if diag := c.sandbox.checkCapMethod("Dir", "write_bytes", c.file, ce.Span); diag != nil {
 				found = diag
 			}

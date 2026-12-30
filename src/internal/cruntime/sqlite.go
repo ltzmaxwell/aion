@@ -40,6 +40,7 @@ typedef struct AionSqliteMount {
     char journal[272];
     char wal[272];
     int32_t readonly;
+    int32_t allow_wal;
     mode_t db_mode;
     int32_t refs;
     int32_t closing;
@@ -113,6 +114,8 @@ static inline uint32_t aion_sqlite_next_gen(uint32_t cur) {
 }
 
 AION_GLOBAL _Thread_local char aion_sqlite_tls_err[512] AION_INIT({0});
+AION_GLOBAL _Thread_local int64_t aion_sqlite_tls_ckpt_log AION_INIT(0);
+AION_GLOBAL _Thread_local int64_t aion_sqlite_tls_ckpt_done AION_INIT(0);
 
 static void aion_sqlite_set_tls_err(const char* msg) {
     if (!msg) msg = "sqlite error";
@@ -525,10 +528,14 @@ static int aion_sqlite_vfs_open(sqlite3_vfs* pVfs, const char* zName, sqlite3_fi
     AionSqliteMount* m = NULL;
     const char* target = NULL;
     int kind = 0;
-    if (!aion_sqlite_vfs_parse_path(zName, 0, &m, &target, &kind)) {
+    if (!aion_sqlite_vfs_parse_path(zName, 1, &m, &target, &kind)) {
         return SQLITE_CANTOPEN;
     }
-    if (kind != 1 && kind != 2) {
+    if (kind == 3 && !__atomic_load_n(&m->allow_wal, __ATOMIC_ACQUIRE)) {
+        aion_sqlite_mount_release(m);
+        return SQLITE_CANTOPEN;
+    }
+    if (kind != 1 && kind != 2 && kind != 3) {
         aion_sqlite_mount_release(m);
         return SQLITE_CANTOPEN;
     }
@@ -542,7 +549,7 @@ static int aion_sqlite_vfs_open(sqlite3_vfs* pVfs, const char* zName, sqlite3_fi
     }
 
     int base_flags = (want_rw ? O_RDWR : O_RDONLY) | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
-    mode_t create_mode = (kind == 2) ? (m->db_mode & 0600) : 0600;
+    mode_t create_mode = (kind == 2 || kind == 3) ? (m->db_mode & 0600) : 0600;
     if (create_mode == 0) create_mode = 0600;
 
     int fd = -1;
@@ -593,7 +600,7 @@ static int aion_sqlite_vfs_open(sqlite3_vfs* pVfs, const char* zName, sqlite3_fi
     f->fd = fd;
     f->is_main = (kind == 1) ? 1 : 0;
     f->readonly = want_rw ? 0 : 1;
-    f->dir_needs_sync = (created || (kind == 2 && want_create)) ? 1 : 0;
+    f->dir_needs_sync = (created || ((kind == 2 || kind == 3) && want_create)) ? 1 : 0;
     f->lock_level = SQLITE_LOCK_NONE;
     snprintf(f->leaf, sizeof(f->leaf), "%s", target);
     f->base.pMethods = &aion_sqlite_vfs_io_methods;
@@ -609,7 +616,11 @@ static int aion_sqlite_vfs_delete(sqlite3_vfs* pVfs, const char* zName, int sync
     AionSqliteMount* m = NULL;
     const char* target = NULL;
     int kind = 0;
-    if (!aion_sqlite_vfs_parse_path(zName, 0, &m, &target, &kind)) {
+    if (!aion_sqlite_vfs_parse_path(zName, 1, &m, &target, &kind)) {
+        return SQLITE_IOERR_DELETE;
+    }
+    if (kind == 3 && !__atomic_load_n(&m->allow_wal, __ATOMIC_ACQUIRE)) {
+        aion_sqlite_mount_release(m);
         return SQLITE_IOERR_DELETE;
     }
     if (m->readonly) {
@@ -634,7 +645,7 @@ static int aion_sqlite_vfs_delete(sqlite3_vfs* pVfs, const char* zName, int sync
         return SQLITE_IOERR_DELETE;
     }
     int rc = SQLITE_OK;
-    if (syncDir || kind == 2) {
+    if (syncDir || kind == 2 || kind == 3) {
         if (aion_sqlite_fsync_fd(m->parent_fd) != 0) {
             rc = SQLITE_IOERR_DIR_FSYNC;
         }
@@ -652,8 +663,8 @@ static int aion_sqlite_vfs_access(sqlite3_vfs* pVfs, const char* zName, int flag
     if (!aion_sqlite_vfs_parse_path(zName, 1, &m, &target, &kind)) {
         return SQLITE_OK;
     }
-    // Never advertise WAL files to SQLite (WAL mode is explicitly rejected on open).
-    if (kind == 3) {
+    // Only advertise WAL companion file when this mount explicitly opted into WAL.
+    if (kind == 3 && !__atomic_load_n(&m->allow_wal, __ATOMIC_ACQUIRE)) {
         aion_sqlite_mount_release(m);
         *pResOut = 0;
         return SQLITE_OK;
@@ -1278,7 +1289,14 @@ static int64_t aion_sqlite_open_bytes(AionSliceU8 data) {
     return aion_sqlite_open_common(data->data, data->len, 1);
 }
 
-static int64_t aion_sqlite_open_dir_common(AionCapDir d, AionStr rel, int readonly) {
+static int64_t aion_sqlite_open_dir_common(
+    AionCapDir d,
+    AionStr rel,
+    int readonly,
+    int journal_mode,
+    int sync_mode,
+    int from_opts
+) {
     if (d == NULL || d->dir_id == 0) {
         aion_sqlite_set_tls_err("uninitialized Dir capability");
         return -1;
@@ -1286,6 +1304,14 @@ static int64_t aion_sqlite_open_dir_common(AionCapDir d, AionStr rel, int readon
     if (!readonly && d->readonly) {
         aion_sqlite_set_tls_err("permission denied: cannot open writable SQLite database on read-only Dir");
         return -2;
+    }
+    if (journal_mode != 0 && journal_mode != 1) {
+        aion_sqlite_set_tls_err("invalid SQLite journal mode (expected JOURNAL_DELETE=0 or JOURNAL_WAL=1)");
+        return -1;
+    }
+    if (sync_mode != 0 && sync_mode != 1) {
+        aion_sqlite_set_tls_err("invalid SQLite sync mode (expected SYNC_FULL=0 or SYNC_NORMAL=1)");
+        return -1;
     }
     if (!aion_sqlite_ensure_vfs_registered()) {
         aion_sqlite_set_tls_err("failed to register Dir-confined SQLite VFS");
@@ -1302,8 +1328,11 @@ static int64_t aion_sqlite_open_dir_common(AionCapDir d, AionStr rel, int readon
 
     char journal_name[272];
     snprintf(journal_name, sizeof(journal_name), "%s-journal", leaf);
+    char wal_name[272];
+    snprintf(wal_name, sizeof(wal_name), "%s-wal", leaf);
 
     // Pre-open header & hot-journal checks on existing file without following symlinks.
+    int existing_is_wal = 0;
     int probe_fd = openat(pfd, leaf, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (probe_fd >= 0) {
         struct stat st;
@@ -1317,10 +1346,13 @@ static int64_t aion_sqlite_open_dir_common(AionCapDir d, AionStr rel, int readon
             uint8_t hdr[100];
             ssize_t n = pread(probe_fd, hdr, sizeof(hdr), 0);
             if (n >= 20 && memcmp(hdr, "SQLite format 3\0", 16) == 0 && (hdr[18] == 2 || hdr[19] == 2)) {
-                close(probe_fd);
-                close(pfd);
-                aion_sqlite_set_tls_err("WAL-mode SQLite file is not supported by OpenInDir; checkpoint to rollback journal mode first");
-                return -1;
+                existing_is_wal = 1;
+                if (readonly || !from_opts) {
+                    close(probe_fd);
+                    close(pfd);
+                    aion_sqlite_set_tls_err("WAL-mode SQLite file is not supported by OpenInDir; checkpoint to rollback journal mode first");
+                    return -1;
+                }
             }
         }
         close(probe_fd);
@@ -1338,7 +1370,7 @@ static int64_t aion_sqlite_open_dir_common(AionCapDir d, AionStr rel, int readon
         return -3;
     }
 
-    // Reject pre-planted symlink, hard link, or non-regular file at <leaf>-journal.
+    // Reject pre-planted symlink, hard link, or non-regular file at <leaf>-journal or <leaf>-wal.
     struct stat jst;
     int has_journal = 0;
     if (fstatat(pfd, journal_name, &jst, AT_SYMLINK_NOFOLLOW) == 0) {
@@ -1349,6 +1381,14 @@ static int64_t aion_sqlite_open_dir_common(AionCapDir d, AionStr rel, int readon
         }
         if (jst.st_size > 0) {
             has_journal = 1;
+        }
+    }
+    struct stat wst;
+    if (fstatat(pfd, wal_name, &wst, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (!S_ISREG(wst.st_mode) || wst.st_nlink != 1) {
+            close(pfd);
+            aion_sqlite_set_tls_err("non-regular or symlink SQLite WAL file rejected");
+            return -1;
         }
     }
 
@@ -1363,6 +1403,7 @@ static int64_t aion_sqlite_open_dir_common(AionCapDir d, AionStr rel, int readon
     snprintf(m->journal, sizeof(m->journal), "%s-journal", leaf);
     snprintf(m->wal, sizeof(m->wal), "%s-wal", leaf);
     m->readonly = (readonly || d->readonly) ? 1 : 0;
+    __atomic_store_n(&m->allow_wal, (journal_mode == 1 || (from_opts && existing_is_wal)) ? 1 : 0, __ATOMIC_RELEASE);
     m->db_mode = 0600;
     m->refs = 1;
     m->closing = 0;
@@ -1409,15 +1450,18 @@ static int64_t aion_sqlite_open_dir_common(AionCapDir d, AionStr rel, int readon
         return -1;
     }
 
+    const char* sync_sql = (sync_mode == 1) ? "NORMAL" : "FULL";
+    int64_t want_sync_num = (sync_mode == 1) ? 1 : 2;
     char* errmsg = NULL;
     if (readonly) {
         rc = sqlite3_exec(db, "PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON; PRAGMA query_only = ON;", NULL, NULL, &errmsg);
         if (rc != SQLITE_OK) {
+            int base_rc = rc & 0xFF;
             aion_sqlite_set_tls_err(errmsg ? errmsg : sqlite3_errmsg(db));
             if (errmsg) sqlite3_free(errmsg);
             sqlite3_close_v2(db);
             aion_sqlite_mount_unpublish(m);
-            return (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) ? -4 : -1;
+            return (base_rc == SQLITE_BUSY || base_rc == SQLITE_LOCKED) ? -4 : -1;
         }
         // Probe schema_version so SQLite itself distinguishes live writer lock
         // contention (SQLITE_BUSY -> -4) from an unrecovered hot journal (SQLITE_READONLY).
@@ -1446,14 +1490,100 @@ static int64_t aion_sqlite_open_dir_common(AionCapDir d, AionStr rel, int readon
             aion_sqlite_mount_unpublish(m);
             return -1;
         }
-    } else {
-        rc = sqlite3_exec(db, "PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL; PRAGMA journal_mode = DELETE;", NULL, NULL, &errmsg);
+    } else if (journal_mode == 1) {
+        // Exclusive WAL mode (iVersion=1 VFS, zero -shm, zero mmap/SIGBUS):
+        // Set PRAGMA locking_mode = EXCLUSIVE *before* synchronous or any schema read.
+        char pragmas[320];
+        snprintf(
+            pragmas, sizeof(pragmas),
+            "PRAGMA locking_mode = EXCLUSIVE; PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON; PRAGMA synchronous = %s; PRAGMA wal_autocheckpoint = 1000; PRAGMA journal_mode = WAL;",
+            sync_sql
+        );
+        rc = sqlite3_exec(db, pragmas, NULL, NULL, &errmsg);
         if (rc != SQLITE_OK) {
+            int base_rc = rc & 0xFF;
             aion_sqlite_set_tls_err(errmsg ? errmsg : sqlite3_errmsg(db));
             if (errmsg) sqlite3_free(errmsg);
             sqlite3_close_v2(db);
             aion_sqlite_mount_unpublish(m);
-            return (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) ? -4 : -1;
+            return (base_rc == SQLITE_BUSY || base_rc == SQLITE_LOCKED) ? -4 : -1;
+        }
+        char jmode[64] = "";
+        char lmode[64] = "";
+        int64_t got_sync = -1;
+        if (!aion_sqlite_query_single_text_pragma(db, "PRAGMA journal_mode;", jmode, sizeof(jmode)) ||
+            aion_sqlite_strcasecmp(jmode, "wal") != 0) {
+            char msg[192];
+            snprintf(msg, sizeof(msg), "SQLite failed to enforce journal_mode=wal (got '%s')", jmode);
+            aion_sqlite_set_tls_err(msg);
+            sqlite3_close_v2(db);
+            aion_sqlite_mount_unpublish(m);
+            return -1;
+        }
+        if (!aion_sqlite_query_single_text_pragma(db, "PRAGMA locking_mode;", lmode, sizeof(lmode)) ||
+            aion_sqlite_strcasecmp(lmode, "exclusive") != 0) {
+            char msg[192];
+            snprintf(msg, sizeof(msg), "SQLite failed to enforce locking_mode=exclusive (got '%s')", lmode);
+            aion_sqlite_set_tls_err(msg);
+            sqlite3_close_v2(db);
+            aion_sqlite_mount_unpublish(m);
+            return -1;
+        }
+        if (!aion_sqlite_query_single_i64_pragma(db, "PRAGMA synchronous;", &got_sync) || got_sync != want_sync_num) {
+            char msg[192];
+            snprintf(msg, sizeof(msg), "SQLite failed to enforce synchronous=%s (got %lld)", sync_sql, (long long)got_sync);
+            aion_sqlite_set_tls_err(msg);
+            sqlite3_close_v2(db);
+            aion_sqlite_mount_unpublish(m);
+            return -1;
+        }
+        // Probe schema_version and acquire the whole-file EXCLUSIVE lock immediately
+        // so concurrent openers (same-process, cross-process, or stock sqlite3 CLI)
+        // fail cleanly with ERR_BUSY and no -shm file is ever needed.
+        int64_t sv = 0;
+        if (!aion_sqlite_query_single_i64_pragma(db, "PRAGMA schema_version;", &sv)) {
+            int base_rc = sqlite3_errcode(db) & 0xFF;
+            aion_sqlite_set_tls_err(sqlite3_errmsg(db));
+            sqlite3_close_v2(db);
+            aion_sqlite_mount_unpublish(m);
+            return (base_rc == SQLITE_BUSY || base_rc == SQLITE_LOCKED) ? -4 : -1;
+        }
+        rc = sqlite3_exec(db, "BEGIN EXCLUSIVE; COMMIT;", NULL, NULL, &errmsg);
+        if (rc != SQLITE_OK) {
+            int base_rc = rc & 0xFF;
+            aion_sqlite_set_tls_err(errmsg ? errmsg : sqlite3_errmsg(db));
+            if (errmsg) sqlite3_free(errmsg);
+            sqlite3_close_v2(db);
+            aion_sqlite_mount_unpublish(m);
+            return (base_rc == SQLITE_BUSY || base_rc == SQLITE_LOCKED) ? -4 : -1;
+        }
+    } else {
+        // Rollback-journal DELETE mode. If OpenInDirWithOptions(JOURNAL_DELETE) is opening
+        // an existing WAL database, temporarily enter EXCLUSIVE locking_mode so SQLite
+        // can open/checkpoint the WAL without -shm, switch back to DELETE, then release
+        // EXCLUSIVE locking_mode back to NORMAL.
+        char pragmas[320];
+        if (from_opts && existing_is_wal) {
+            snprintf(
+                pragmas, sizeof(pragmas),
+                "PRAGMA locking_mode = EXCLUSIVE; PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON; PRAGMA synchronous = %s; PRAGMA journal_mode = DELETE;",
+                sync_sql
+            );
+        } else {
+            snprintf(
+                pragmas, sizeof(pragmas),
+                "PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON; PRAGMA synchronous = %s; PRAGMA journal_mode = DELETE;",
+                sync_sql
+            );
+        }
+        rc = sqlite3_exec(db, pragmas, NULL, NULL, &errmsg);
+        if (rc != SQLITE_OK) {
+            int base_rc = rc & 0xFF;
+            aion_sqlite_set_tls_err(errmsg ? errmsg : sqlite3_errmsg(db));
+            if (errmsg) sqlite3_free(errmsg);
+            sqlite3_close_v2(db);
+            aion_sqlite_mount_unpublish(m);
+            return (base_rc == SQLITE_BUSY || base_rc == SQLITE_LOCKED) ? -4 : -1;
         }
         char jmode[64] = "";
         if (!aion_sqlite_query_single_text_pragma(db, "PRAGMA journal_mode;", jmode, sizeof(jmode)) ||
@@ -1464,6 +1594,28 @@ static int64_t aion_sqlite_open_dir_common(AionCapDir d, AionStr rel, int readon
             sqlite3_close_v2(db);
             aion_sqlite_mount_unpublish(m);
             return -1;
+        }
+        if (from_opts && existing_is_wal) {
+            rc = sqlite3_exec(db, "PRAGMA locking_mode = NORMAL; BEGIN IMMEDIATE; COMMIT;", NULL, NULL, &errmsg);
+            if (rc != SQLITE_OK) {
+                int base_rc = rc & 0xFF;
+                aion_sqlite_set_tls_err(errmsg ? errmsg : sqlite3_errmsg(db));
+                if (errmsg) sqlite3_free(errmsg);
+                sqlite3_close_v2(db);
+                aion_sqlite_mount_unpublish(m);
+                return (base_rc == SQLITE_BUSY || base_rc == SQLITE_LOCKED) ? -4 : -1;
+            }
+            char lmode[64] = "";
+            if (!aion_sqlite_query_single_text_pragma(db, "PRAGMA locking_mode;", lmode, sizeof(lmode)) ||
+                aion_sqlite_strcasecmp(lmode, "normal") != 0) {
+                char msg[192];
+                snprintf(msg, sizeof(msg), "SQLite failed to restore locking_mode=normal after WAL conversion (got '%s')", lmode);
+                aion_sqlite_set_tls_err(msg);
+                sqlite3_close_v2(db);
+                aion_sqlite_mount_unpublish(m);
+                return -1;
+            }
+            __atomic_store_n(&m->allow_wal, 0, __ATOMIC_RELEASE);
         }
     }
 
@@ -1479,28 +1631,36 @@ static int64_t aion_sqlite_open_dir_common(AionCapDir d, AionStr rel, int readon
 }
 
 static int64_t aion_sqlite_open_dir(AionCapDir d, AionStr rel) {
-    return aion_sqlite_open_dir_common(d, rel, 0);
+    return aion_sqlite_open_dir_common(d, rel, 0, 0, 0, 0);
 }
 
 static int64_t aion_sqlite_open_dir_ro(AionCapDir d, AionStr rel) {
-    return aion_sqlite_open_dir_common(d, rel, 1);
+    return aion_sqlite_open_dir_common(d, rel, 1, 0, 0, 0);
 }
 
-// Returns 1 if (d, rel) has an accompanying rollback journal (<leaf>-journal)
-// or resolves to the same device+inode as any currently open on-disk SQLite
-// database in this process, preventing SaveToDir from corrupting or clobbering it.
+static int64_t aion_sqlite_open_dir_opts(AionCapDir d, AionStr rel, int64_t journal_mode, int64_t sync_mode) {
+    return aion_sqlite_open_dir_common(d, rel, 0, (int)journal_mode, (int)sync_mode, 1);
+}
+
+// Returns 1 if (d, rel) has an accompanying rollback journal (<leaf>-journal),
+// WAL (<leaf>-wal), or SHM (<leaf>-shm) file, or resolves to the same device+inode
+// as any currently open on-disk SQLite database in this process, preventing
+// SaveToDir from corrupting or clobbering it.
 static int64_t aion_sqlite_is_open_target(AionCapDir d, AionStr rel) {
     char leaf[256] = "";
     char perr[128] = "";
     int pfd = aion_sqlite_dir_resolve_parent(d, rel, leaf, sizeof(leaf), perr, sizeof(perr));
     if (pfd < 0) return 0;
 
-    char journal_name[272];
-    snprintf(journal_name, sizeof(journal_name), "%s-journal", leaf);
-    struct stat jst;
-    if (fstatat(pfd, journal_name, &jst, AT_SYMLINK_NOFOLLOW) == 0) {
-        close(pfd);
-        return 1;
+    static const char* const suffixes[3] = { "-journal", "-wal", "-shm" };
+    for (int i = 0; i < 3; i++) {
+        char comp_name[272];
+        snprintf(comp_name, sizeof(comp_name), "%s%s", leaf, suffixes[i]);
+        struct stat cst;
+        if (fstatat(pfd, comp_name, &cst, AT_SYMLINK_NOFOLLOW) == 0) {
+            close(pfd);
+            return 1;
+        }
     }
 
     struct stat st;
@@ -1694,11 +1854,97 @@ static AionSliceU8 aion_sqlite_serialize(int64_t handle) {
         aion_sqlite_db_release(h);
         return AionSliceU8_new(0);
     }
+    // Normalize WAL format header bytes (18 & 19 == 2) to rollback-journal format (1)
+    // on serialized snapshots so OpenBytes(db.Serialize()) round-trips cleanly.
+    if (sz >= 100 && memcmp(raw, "SQLite format 3\0", 16) == 0 && (raw[18] == 2 || raw[19] == 2)) {
+        raw[18] = 1;
+        raw[19] = 1;
+    }
     AionSliceU8 out = AionSliceU8_new((int64_t)sz);
     memcpy(out->data, raw, (size_t)sz);
     sqlite3_free(raw);
     pthread_mutex_unlock(&h->mu);
     aion_sqlite_db_release(h);
+    return out;
+}
+
+static int64_t aion_sqlite_checkpoint(int64_t handle, int64_t mode) {
+    aion_sqlite_tls_ckpt_log = 0;
+    aion_sqlite_tls_ckpt_done = 0;
+    int ckpt_mode = SQLITE_CHECKPOINT_PASSIVE;
+    switch (mode) {
+    case 0: ckpt_mode = SQLITE_CHECKPOINT_PASSIVE; break;
+    case 1: ckpt_mode = SQLITE_CHECKPOINT_FULL; break;
+    case 2: ckpt_mode = SQLITE_CHECKPOINT_RESTART; break;
+    case 3: ckpt_mode = SQLITE_CHECKPOINT_TRUNCATE; break;
+    default:
+        aion_sqlite_set_tls_err("invalid SQLite checkpoint mode (expected 0=PASSIVE, 1=FULL, 2=RESTART, 3=TRUNCATE)");
+        return -1;
+    }
+    AionSqliteDB* h = aion_sqlite_db_acquire(handle);
+    if (!h) {
+        aion_sqlite_set_tls_err("database is closed");
+        return -1;
+    }
+    pthread_mutex_lock(&h->mu);
+    h->last_busy = 0;
+    int n_log = 0;
+    int n_ckpt = 0;
+    int rc = sqlite3_wal_checkpoint_v2(h->db, "main", ckpt_mode, &n_log, &n_ckpt);
+    aion_sqlite_tls_ckpt_log = (int64_t)n_log;
+    aion_sqlite_tls_ckpt_done = (int64_t)n_ckpt;
+    if (rc != SQLITE_OK) {
+        int base_rc = rc & 0xFF;
+        aion_sqlite_set_db_err(h, sqlite3_errmsg(h->db));
+        if (base_rc == SQLITE_BUSY || base_rc == SQLITE_LOCKED) {
+            h->last_busy = 1;
+            pthread_mutex_unlock(&h->mu);
+            aion_sqlite_db_release(h);
+            return -2;
+        }
+        pthread_mutex_unlock(&h->mu);
+        aion_sqlite_db_release(h);
+        return -1;
+    }
+    pthread_mutex_unlock(&h->mu);
+    aion_sqlite_db_release(h);
+    return 0;
+}
+
+static int64_t aion_sqlite_checkpoint_log(void) {
+    return aion_sqlite_tls_ckpt_log;
+}
+
+static int64_t aion_sqlite_checkpoint_done(void) {
+    return aion_sqlite_tls_ckpt_done;
+}
+
+static AionStr aion_sqlite_pragma_summary(int64_t handle) {
+    AionSqliteDB* h = aion_sqlite_db_acquire(handle);
+    if (!h) return aion_str_lit("");
+    pthread_mutex_lock(&h->mu);
+    sqlite3_set_authorizer(h->db, NULL, NULL);
+    char jmode[32] = "unknown";
+    char lmode[32] = "unknown";
+    int64_t sync_val = -1;
+    int64_t autockpt = -1;
+    (void)aion_sqlite_query_single_text_pragma(h->db, "PRAGMA journal_mode;", jmode, sizeof(jmode));
+    (void)aion_sqlite_query_single_text_pragma(h->db, "PRAGMA locking_mode;", lmode, sizeof(lmode));
+    (void)aion_sqlite_query_single_i64_pragma(h->db, "PRAGMA synchronous;", &sync_val);
+    (void)aion_sqlite_query_single_i64_pragma(h->db, "PRAGMA wal_autocheckpoint;", &autockpt);
+    sqlite3_set_authorizer(h->db, aion_sqlite_authorizer, NULL);
+    pthread_mutex_unlock(&h->mu);
+    aion_sqlite_db_release(h);
+    char buf[256];
+    int n = snprintf(
+        buf, sizeof(buf),
+        "journal_mode=%s locking_mode=%s synchronous=%lld wal_autocheckpoint=%lld",
+        jmode, lmode, (long long)sync_val, (long long)autockpt
+    );
+    if (n <= 0) return aion_str_lit("");
+    if (n >= (int)sizeof(buf)) n = (int)sizeof(buf) - 1;
+    AionStr out = aion_str_alloc((int64_t)n);
+    memcpy((char*)out.data, buf, (size_t)n);
     return out;
 }
 

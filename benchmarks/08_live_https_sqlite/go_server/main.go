@@ -2,8 +2,9 @@
 // `case-studies/verified-ledger-service/server/main.ao` for apples-to-apples
 // benchmarking (`benchmarks/08_live_https_sqlite/`).
 //
-// Uses the system `libsqlite3` via minimal cgo (`PRAGMA synchronous=EXTRA`,
-// `PRAGMA fullfsync=ON`, `journal_mode=DELETE`, `foreign_keys=ON`, `temp_store=MEMORY`),
+// Uses the system `libsqlite3` via minimal cgo (`--sqlite-mode delete-full|wal-full|wal-normal`,
+// `PRAGMA fullfsync=ON`, `psow=0` via `SQLITE_OPEN_URI`, `locking_mode=EXCLUSIVE` in WAL modes,
+// `wal_autocheckpoint=1000`, `foreign_keys=ON`, `temp_store=MEMORY`),
 // single Mutex-serialized connection, TLS 1.3 + HTTP/1.1 keep-alive,
 // and matching JSON REST + idempotency semantics.
 package main
@@ -19,6 +20,9 @@ static int go_sqlite_exec(sqlite3* db, const char* sql) {
 static int go_sqlite_bind_text(sqlite3_stmt* st, int idx, const char* s, int n) {
     return sqlite3_bind_text(st, idx, s, n, SQLITE_TRANSIENT);
 }
+static int go_sqlite_checkpoint_truncate(sqlite3* db, int* nLog, int* nCkpt) {
+    return sqlite3_wal_checkpoint_v2(db, "main", SQLITE_CHECKPOINT_TRUNCATE, nLog, nCkpt);
+}
 */
 import "C"
 
@@ -27,9 +31,11 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -52,27 +58,73 @@ type sqliteDB struct {
 	db *C.sqlite3
 }
 
-func openSQLite(path string) (*sqliteDB, error) {
-	cpath := C.CString(path)
+func openSQLite(path, mode string) (*sqliteDB, string, error) {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, "", err
+	}
+	u := &url.URL{Scheme: "file", Path: filepath.ToSlash(absPath), RawQuery: "psow=0"}
+	cpath := C.CString(u.String())
 	defer C.free(unsafe.Pointer(cpath))
 	var db *C.sqlite3
-	rc := C.sqlite3_open_v2(cpath, &db, C.SQLITE_OPEN_READWRITE|C.SQLITE_OPEN_CREATE|C.SQLITE_OPEN_FULLMUTEX, nil)
+	rc := C.sqlite3_open_v2(cpath, &db, C.SQLITE_OPEN_READWRITE|C.SQLITE_OPEN_CREATE|C.SQLITE_OPEN_FULLMUTEX|C.SQLITE_OPEN_URI, nil)
 	if rc != C.SQLITE_OK || db == nil {
 		if db != nil {
 			C.sqlite3_close_v2(db)
 		}
-		return nil, fmt.Errorf("sqlite3_open_v2 failed: %d", int(rc))
+		return nil, "", fmt.Errorf("sqlite3_open_v2 failed: %d", int(rc))
 	}
 	C.sqlite3_busy_timeout(db, 5000)
-	pragmas := "PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON; PRAGMA synchronous = EXTRA; PRAGMA fullfsync = ON; PRAGMA journal_mode = DELETE;"
+
+	var pragmas string
+	switch mode {
+	case "delete-full":
+		pragmas = "PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON; PRAGMA fullfsync = ON; PRAGMA synchronous = FULL; PRAGMA journal_mode = DELETE;"
+	case "wal-full":
+		pragmas = "PRAGMA locking_mode = EXCLUSIVE; PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON; PRAGMA fullfsync = ON; PRAGMA synchronous = FULL; PRAGMA wal_autocheckpoint = 1000; PRAGMA journal_mode = WAL; BEGIN EXCLUSIVE; COMMIT;"
+	case "wal-normal":
+		pragmas = "PRAGMA locking_mode = EXCLUSIVE; PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON; PRAGMA fullfsync = ON; PRAGMA synchronous = NORMAL; PRAGMA wal_autocheckpoint = 1000; PRAGMA journal_mode = WAL; BEGIN EXCLUSIVE; COMMIT;"
+	default:
+		C.sqlite3_close_v2(db)
+		return nil, "", fmt.Errorf("unknown --sqlite-mode %q", mode)
+	}
 	cprag := C.CString(pragmas)
 	rc = C.go_sqlite_exec(db, cprag)
 	C.free(unsafe.Pointer(cprag))
 	if rc != C.SQLITE_OK {
 		C.sqlite3_close_v2(db)
-		return nil, fmt.Errorf("pragma init failed: %d", int(rc))
+		return nil, "", fmt.Errorf("pragma init failed: %d", int(rc))
 	}
 	s := &sqliteDB{db: db}
+	queryText := func(q string) string {
+		st, err := s.prepare(q)
+		if err != nil {
+			return "unknown"
+		}
+		defer C.sqlite3_finalize(st)
+		if C.sqlite3_step(st) == C.SQLITE_ROW {
+			return C.GoString((*C.char)(unsafe.Pointer(C.sqlite3_column_text(st, 0))))
+		}
+		return "unknown"
+	}
+	queryInt := func(q string) int64 {
+		st, err := s.prepare(q)
+		if err != nil {
+			return -1
+		}
+		defer C.sqlite3_finalize(st)
+		if C.sqlite3_step(st) == C.SQLITE_ROW {
+			return int64(C.sqlite3_column_int64(st, 0))
+		}
+		return -1
+	}
+	summary := fmt.Sprintf(
+		"journal_mode=%s locking_mode=%s synchronous=%d wal_autocheckpoint=%d",
+		queryText("PRAGMA journal_mode;"),
+		queryText("PRAGMA locking_mode;"),
+		queryInt("PRAGMA synchronous;"),
+		queryInt("PRAGMA wal_autocheckpoint;"),
+	)
 	for _, ddl := range []string{
 		"CREATE TABLE IF NOT EXISTS accounts (name TEXT PRIMARY KEY, balance INTEGER NOT NULL CHECK(balance >= 0))",
 		"CREATE TABLE IF NOT EXISTS transfers (id INTEGER PRIMARY KEY AUTOINCREMENT, idempotency_key TEXT UNIQUE NOT NULL, src TEXT NOT NULL, dst TEXT NOT NULL, amount INTEGER NOT NULL, fee INTEGER NOT NULL)",
@@ -81,10 +133,10 @@ func openSQLite(path string) (*sqliteDB, error) {
 	} {
 		if err := s.execSimple(ddl); err != nil {
 			s.close()
-			return nil, err
+			return nil, "", err
 		}
 	}
-	return s, nil
+	return s, summary, nil
 }
 
 func (s *sqliteDB) close() {
@@ -159,6 +211,16 @@ func writeJSON(w http.ResponseWriter, status int, body string) {
 }
 
 func main() {
+	sqliteModeFlag := flag.String("sqlite-mode", "", "SQLite durability mode: delete-full|wal-full|wal-normal")
+	flag.Parse()
+	sqliteMode := strings.TrimSpace(*sqliteModeFlag)
+	if sqliteMode == "" {
+		sqliteMode = strings.TrimSpace(os.Getenv("LEDGER_SQLITE_MODE"))
+	}
+	if sqliteMode == "" {
+		sqliteMode = "delete-full"
+	}
+
 	dataDir := strings.TrimSpace(os.Getenv("LEDGER_DATA_DIR"))
 	if dataDir == "" {
 		dataDir = "."
@@ -182,12 +244,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	store, err := openSQLite(filepath.Join(dataDir, "ledger.db"))
+	store, pragmaSummary, err := openSQLite(filepath.Join(dataDir, "ledger.db"), sqliteMode)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "open sqlite: %v\n", err)
 		os.Exit(1)
 	}
 	defer store.close()
+	fmt.Printf("SQLITE_PRAGMAS %s\n", pragmaSummary)
 
 	checkAuth := func(r *http.Request) bool {
 		h := r.Header.Get("Authorization")
@@ -458,6 +521,127 @@ func main() {
 		}
 		C.sqlite3_finalize(icSt)
 		writeJSON(w, 200, fmt.Sprintf(`{"total_supply":%d,"transfers":%d,"integrity":"%s"}`, tot, cnt, ic))
+	})
+	mux.HandleFunc("/checkpoint", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, 405, `{"error":"method_not_allowed"}`)
+			return
+		}
+		if !checkAuth(r) {
+			writeJSON(w, 401, `{"error":"unauthorized"}`)
+			return
+		}
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		var nLog, nCkpt C.int
+		rc := C.go_sqlite_checkpoint_truncate(store.db, &nLog, &nCkpt)
+		if rc != C.SQLITE_OK {
+			writeJSON(w, 500, `{"error":"checkpoint_failed"}`)
+			return
+		}
+		writeJSON(w, 200, fmt.Sprintf(`{"ok":true,"log_frames":%d,"checkpointed_frames":%d}`, int(nLog), int(nCkpt)))
+	})
+	mux.HandleFunc("/transfers/batch", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, 405, `{"error":"method_not_allowed"}`)
+			return
+		}
+		if !checkAuth(r) {
+			writeJSON(w, 401, `{"error":"unauthorized"}`)
+			return
+		}
+		var req struct {
+			BatchID string `json:"batch_id"`
+			From    string `json:"from"`
+			To      string `json:"to"`
+			Amount  int64  `json:"amount"`
+			FeeBps  int64  `json:"fee_bps"`
+			Count   int64  `json:"count"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, 400, `{"error":"invalid_json"}`)
+			return
+		}
+		if !validIdent(req.BatchID) || !validIdent(req.From) || !validIdent(req.To) || req.From == req.To || req.Count <= 0 || req.Count > 1000 {
+			writeJSON(w, 400, `{"error":"invalid_batch_params"}`)
+			return
+		}
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		if err := store.execSimple("BEGIN IMMEDIATE"); err != nil {
+			writeJSON(w, 500, `{"error":"begin_failed"}`)
+			return
+		}
+		rollback := func() { _ = store.execSimple("ROLLBACK") }
+		srcBal, srcOK, e1 := store.getBalanceLocked(req.From)
+		dstBal, dstOK, e2 := store.getBalanceLocked(req.To)
+		trBal, trOK, e3 := store.getBalanceLocked("treasury")
+		if e1 != nil || e2 != nil || e3 != nil {
+			rollback()
+			writeJSON(w, 500, `{"error":"db_query_failed"}`)
+			return
+		}
+		if !srcOK || !dstOK || !trOK {
+			rollback()
+			writeJSON(w, 404, `{"error":"account_not_found"}`)
+			return
+		}
+		for i := int64(0); i < req.Count; i++ {
+			if req.Amount <= 0 || req.Amount > maxAmount || req.FeeBps < 0 || req.FeeBps > maxFeeBps {
+				rollback()
+				writeJSON(w, 500, `{"error":"batch_write_failed"}`)
+				return
+			}
+			fee := (req.Amount * req.FeeBps) / 10000
+			debit := req.Amount + fee
+			if srcBal < debit || dstBal+req.Amount > maxBalance || trBal+fee > maxBalance {
+				rollback()
+				writeJSON(w, 500, `{"error":"batch_write_failed"}`)
+				return
+			}
+			srcBal -= debit
+			dstBal += req.Amount
+			trBal += fee
+			insTx, ierr := store.prepare("INSERT INTO transfers (idempotency_key, src, dst, amount, fee) VALUES (?, ?, ?, ?, ?)")
+			if ierr != nil {
+				rollback()
+				writeJSON(w, 500, `{"error":"batch_write_failed"}`)
+				return
+			}
+			bindText(insTx, 1, fmt.Sprintf("%s-%d", req.BatchID, i))
+			bindText(insTx, 2, req.From)
+			bindText(insTx, 3, req.To)
+			C.sqlite3_bind_int64(insTx, 4, C.sqlite3_int64(req.Amount))
+			C.sqlite3_bind_int64(insTx, 5, C.sqlite3_int64(fee))
+			rc := C.sqlite3_step(insTx)
+			C.sqlite3_finalize(insTx)
+			if rc != C.SQLITE_DONE {
+				rollback()
+				writeJSON(w, 500, `{"error":"batch_write_failed"}`)
+				return
+			}
+		}
+		upd := func(name string, bal int64) bool {
+			st, err := store.prepare("UPDATE accounts SET balance = ? WHERE name = ?")
+			if err != nil {
+				return false
+			}
+			defer C.sqlite3_finalize(st)
+			C.sqlite3_bind_int64(st, 1, C.sqlite3_int64(bal))
+			bindText(st, 2, name)
+			return C.sqlite3_step(st) == C.SQLITE_DONE
+		}
+		if !upd(req.From, srcBal) || !upd(req.To, dstBal) || !upd("treasury", trBal) {
+			rollback()
+			writeJSON(w, 500, `{"error":"batch_write_failed"}`)
+			return
+		}
+		if err := store.execSimple("COMMIT"); err != nil {
+			rollback()
+			writeJSON(w, 500, `{"error":"commit_failed"}`)
+			return
+		}
+		writeJSON(w, 200, fmt.Sprintf(`{"ok":true,"count":%d}`, req.Count))
 	})
 
 	sigCh := make(chan os.Signal, 1)

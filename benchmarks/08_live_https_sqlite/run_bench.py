@@ -117,7 +117,7 @@ def detect_loaded_versions(aion_bin, go_bin):
     return go_ver, query_sqlite(aion_bin), query_sqlite(go_bin), query_openssl(aion_bin)
 
 
-def bench_once(name, server_bin, client_bin, reads, writes, conc, data_root, run_idx):
+def bench_once(name, server_bin, client_bin, reads, writes, conc, data_root, run_idx, sqlite_mode, batches=0, batch_size=50):
     data_dir = os.path.join(data_root, f"run{run_idx}_{name}")
     os.makedirs(data_dir, exist_ok=True)
     run_timed([client_bin, "-gen-pki", data_dir])
@@ -126,11 +126,12 @@ def bench_once(name, server_bin, client_bin, reads, writes, conc, data_root, run
     env = os.environ.copy()
     env["LEDGER_DATA_DIR"] = data_dir
     env["LEDGER_API_TOKEN"] = token
+    env["LEDGER_SQLITE_MODE"] = sqlite_mode
 
     log_path = os.path.join(data_dir, "server.log")
     log_f = open(log_path, "w+")
     proc = subprocess.Popen(
-        [server_bin],
+        [server_bin, "--sqlite-mode", sqlite_mode],
         cwd=data_dir,
         env=env,
         stdout=log_f,
@@ -140,6 +141,7 @@ def bench_once(name, server_bin, client_bin, reads, writes, conc, data_root, run
     data = None
     primary_err = None
     peak_rss = 0.0
+    pragmas_line = ""
     try:
         port_file = os.path.join(data_dir, "port.txt")
         port = 0
@@ -154,7 +156,7 @@ def bench_once(name, server_bin, client_bin, reads, writes, conc, data_root, run
         if port == 0:
             raise RuntimeError(f"{name} server never wrote port.txt")
 
-        _, client_out = run_timed([
+        client_cmd = [
             client_bin,
             "-port", str(port),
             "-ca", os.path.join(data_dir, "ca.pem"),
@@ -162,7 +164,12 @@ def bench_once(name, server_bin, client_bin, reads, writes, conc, data_root, run
             "-reads", str(reads),
             "-writes", str(writes),
             "-concurrency", str(conc),
-        ])
+        ]
+        if sqlite_mode.startswith("wal-"):
+            client_cmd.append("-checkpoint")
+        if batches > 0:
+            client_cmd.extend(["-batches", str(batches), "-batch-size", str(batch_size)])
+        _, client_out = run_timed(client_cmd)
         data = json.loads(client_out)
     except Exception as exc:
         primary_err = exc
@@ -201,14 +208,21 @@ def bench_once(name, server_bin, client_bin, reads, writes, conc, data_root, run
         log_f.seek(0)
         srv_out = log_f.read()
         log_f.close()
+        for line in srv_out.splitlines():
+            if line.startswith("SQLITE_PRAGMAS "):
+                pragmas_line = line[len("SQLITE_PRAGMAS "):].strip()
+                break
         shutil.rmtree(data_dir, ignore_errors=True)
 
         if primary_err is not None:
             raise RuntimeError(f"{name} failed: {primary_err}\nserver log:\n{srv_out}") from primary_err
         if not exited or not os.WIFEXITED(exit_status) or os.WEXITSTATUS(exit_status) != 0 or "SHUTDOWN_OK" not in srv_out:
             raise RuntimeError(f"{name} unclean SIGTERM exit (exited={exited} status={exit_status}):\n{srv_out}")
+        if not pragmas_line:
+            raise RuntimeError(f"{name} did not emit SQLITE_PRAGMAS line:\n{srv_out}")
 
     data["peak_rss_mib"] = peak_rss
+    data["sqlite_pragmas"] = pragmas_line
     return data
 
 
@@ -266,7 +280,7 @@ def summarize_runs(runs):
             "max": round(max(vals), 2),
         }
 
-    return {
+    out = {
         "read_qps": med_spread([r["read"]["qps"] for r in runs]),
         "read_p50_ms": med_spread([r["read"]["p50_ms"] for r in runs]),
         "read_p95_ms": med_spread([r["read"]["p95_ms"] for r in runs]),
@@ -276,21 +290,36 @@ def summarize_runs(runs):
         "write_p95_ms": med_spread([r["write"]["p95_ms"] for r in runs]),
         "write_p99_ms": med_spread([r["write"]["p99_ms"] for r in runs]),
         "peak_rss_mib": med_spread([r["peak_rss_mib"] for r in runs]),
-        "total_errors": sum(r["read"]["errors"] + r["write"]["errors"] for r in runs),
+        "sqlite_pragmas": runs[-1]["sqlite_pragmas"],
+        "total_errors": sum(r["read"]["errors"] + r["write"]["errors"] + (r["batch"]["errors"] if r.get("batch") else 0) for r in runs),
         "audit": runs[-1]["audit"],
     }
+    if any(r.get("checkpoint_ms") for r in runs):
+        out["checkpoint_ms"] = med_spread([r.get("checkpoint_ms", 0.0) for r in runs])
+    if runs[-1].get("batch"):
+        bs = runs[-1].get("batch_size", 1)
+        out["batch_qps"] = med_spread([r["batch"]["qps"] for r in runs])
+        out["batch_rows_per_sec"] = med_spread([r["batch"]["qps"] * bs for r in runs])
+        out["batch_p50_ms"] = med_spread([r["batch"]["p50_ms"] for r in runs])
+    return out
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--smoke", action="store_true", help="fast parity smoke run")
+    ap.add_argument("--sqlite-mode", choices=["delete-full", "wal-full", "wal-normal"], default="delete-full")
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--reads", type=int, default=10000)
-    ap.add_argument("--writes", type=int, default=200)
+    ap.add_argument("--writes", type=int, default=0, help="defaults to 200 (delete-full) or 5000 (wal-*)")
     ap.add_argument("--concurrency", type=int, default=4)
+    ap.add_argument("--batches", type=int, default=0, help="optional batched-transaction requests")
+    ap.add_argument("--batch-size", type=int, default=50, help="transfers per batched transaction")
     ap.add_argument("--data-dir", default="", help="override temp directory for SQLite files (avoid tmpfs on Linux)")
     ap.add_argument("--json-out", default="")
     args = ap.parse_args()
+
+    if args.writes <= 0:
+        args.writes = 5000 if args.sqlite_mode.startswith("wal-") else 200
 
     if args.smoke:
         args.runs = 1
@@ -320,7 +349,10 @@ def main():
             if idx % 2 == 1:
                 order.reverse()
             for name, bin_path in order:
-                res = bench_once(name, bin_path, client_bin, args.reads, args.writes, args.concurrency, tmp, idx)
+                res = bench_once(
+                    name, bin_path, client_bin, args.reads, args.writes, args.concurrency,
+                    tmp, idx, args.sqlite_mode, args.batches, args.batch_size,
+                )
                 if name == "aion":
                     aion_runs.append(res)
                 else:
@@ -328,9 +360,17 @@ def main():
 
         a_sum = summarize_runs(aion_runs)
         g_sum = summarize_runs(go_runs)
+        if a_sum["sqlite_pragmas"] != g_sum["sqlite_pragmas"]:
+            raise SystemExit(
+                f"SQLITE_PRAGMAS mismatch between Aion and Go!\n"
+                f"  Aion: {a_sum['sqlite_pragmas']}\n"
+                f"  Go:   {g_sum['sqlite_pragmas']}"
+            )
 
         summary = {
             "platform": f"{platform.system()} {platform.machine()}",
+            "sqlite_mode": args.sqlite_mode,
+            "sqlite_pragmas": a_sum["sqlite_pragmas"],
             "go_version": go_ver,
             "aion_sqlite_version": aion_sqlite_ver,
             "go_sqlite_version": go_sqlite_ver,
@@ -340,6 +380,8 @@ def main():
             "reads": args.reads,
             "writes": args.writes,
             "concurrency": args.concurrency,
+            "batches": args.batches,
+            "batch_size": args.batch_size if args.batches > 0 else 0,
             "builds": {k: v for k, v in builds.items() if not k.endswith("_bin")},
             "aion": a_sum,
             "go": g_sum,
@@ -349,18 +391,23 @@ def main():
             with open(args.json_out, "w") as f:
                 json.dump(summary, f, indent=2)
 
-        print(f"=== Live HTTPS (TLS 1.3) + On-Disk SQLite3 Benchmark ({summary['platform']}) ===")
+        print(f"=== Live HTTPS (TLS 1.3) + On-Disk SQLite3 Benchmark ({summary['platform']}, mode={args.sqlite_mode}) ===")
         print(f"Env: {go_ver} | fs={fs_type}")
+        print(f"PRAGMAs (verified identical): {a_sum['sqlite_pragmas']}")
         print(f"Aion libs: sqlite={aion_sqlite_ver} | openssl={aion_openssl_ver}")
         print(f"Go libs:   sqlite={go_sqlite_ver} | tls=Go stdlib crypto/tls")
         print(f"Config: median of {args.runs} alternating runs, reads={args.reads}, writes={args.writes}, concurrency={args.concurrency}")
         print()
-        print("| Metric | Aion (`std/https` + `std/sqlite` `OpenInDir`) | Go (`net/http` + cgo `libsqlite3`) |")
+        print("| Metric | Aion (`std/https` + `std/sqlite`) | Go (`net/http` + cgo `libsqlite3`) |")
         print("| :--- | ---: | ---: |")
         print(f"| Read-heavy QPS (median, min–max) | {a_sum['read_qps']['median']:.1f} ({a_sum['read_qps']['min']:.0f}–{a_sum['read_qps']['max']:.0f}) req/s | {g_sum['read_qps']['median']:.1f} ({g_sum['read_qps']['min']:.0f}–{g_sum['read_qps']['max']:.0f}) req/s |")
         print(f"| Read p50 / p95 / p99 (median) | {a_sum['read_p50_ms']['median']:.2f} / {a_sum['read_p95_ms']['median']:.2f} / {a_sum['read_p99_ms']['median']:.2f} ms | {g_sum['read_p50_ms']['median']:.2f} / {g_sum['read_p95_ms']['median']:.2f} / {g_sum['read_p99_ms']['median']:.2f} ms |")
         print(f"| Write-heavy QPS (median, min–max) | {a_sum['write_qps']['median']:.1f} ({a_sum['write_qps']['min']:.1f}–{a_sum['write_qps']['max']:.1f}) req/s | {g_sum['write_qps']['median']:.1f} ({g_sum['write_qps']['min']:.1f}–{g_sum['write_qps']['max']:.1f}) req/s |")
         print(f"| Write p50 / p95 / p99 (median) | {a_sum['write_p50_ms']['median']:.2f} / {a_sum['write_p95_ms']['median']:.2f} / {a_sum['write_p99_ms']['median']:.2f} ms | {g_sum['write_p50_ms']['median']:.2f} / {g_sum['write_p95_ms']['median']:.2f} / {g_sum['write_p99_ms']['median']:.2f} ms |")
+        if "checkpoint_ms" in a_sum:
+            print(f"| Final `TRUNCATE` checkpoint (median) | {a_sum['checkpoint_ms']['median']:.2f} ms | {g_sum['checkpoint_ms']['median']:.2f} ms |")
+        if "batch_rows_per_sec" in a_sum:
+            print(f"| Batched writes ({args.batches}×{args.batch_size}, median) | {a_sum['batch_rows_per_sec']['median']:.1f} tx/s (p50 {a_sum['batch_p50_ms']['median']:.2f} ms) | {g_sum['batch_rows_per_sec']['median']:.1f} tx/s (p50 {g_sum['batch_p50_ms']['median']:.2f} ms) |")
         print(f"| Peak RSS (`wait4 ru_maxrss`, median) | {a_sum['peak_rss_mib']['median']:.2f} ({a_sum['peak_rss_mib']['min']:.2f}–{a_sum['peak_rss_mib']['max']:.2f}) MiB | {g_sum['peak_rss_mib']['median']:.2f} ({g_sum['peak_rss_mib']['min']:.2f}–{g_sum['peak_rss_mib']['max']:.2f}) MiB |")
         print(f"| Binary size (excl. shared libs) | {builds['aion_binary_kb']:.1f} KB | {builds['go_binary_kb']:.1f} KB |")
         print(f"| Build: cold / warm / 1-line edit | {builds['aion_dev_cold_ms']:.0f} / {builds['aion_dev_warm_ms']:.0f} / {builds['aion_dev_edit_ms']:.0f} ms (`--dev`) | {builds['go_cold_ms']:.0f} / {builds['go_warm_ms']:.0f} / {builds['go_edit_ms']:.0f} ms (`go build`) |")

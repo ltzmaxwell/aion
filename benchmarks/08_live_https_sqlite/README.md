@@ -50,12 +50,32 @@ Command: `python3 benchmarks/08_live_https_sqlite/run_bench.py --runs 5 --reads 
   1. **macOS ACID write throughput (`323.3` vs `61.4 req/s`, 5.27× faster):** Aion's `aion_dir` VFS calls `fcntl(fd, F_FULLFSYNC)` on every file sync and parent-directory sync (~5 syncs per rollback-journal commit ≈ 16.3 ms/tx), whereas Go's cgo `libsqlite3` finishes in ~3.1 ms/tx even with `PRAGMA synchronous=EXTRA; PRAGMA fullfsync=ON;`.
   2. **Warm & incremental builds (`275 ms` unchanged / `2.49 s` 1-line edit vs `4.90 s` / `5.12 s`):** Go caches compiled package archives and skips unchanged builds in 275 ms, whereas `aionc --dev` currently re-emits and links multi-package stdlib graphs on every invocation (17.8× slower unchanged, 2.06× slower on a 1-line edit).
 
+## Exclusive WAL Modes (`wal-normal` & `wal-full`, Verified Identical PRAGMAs)
+
+Both servers accept `--sqlite-mode delete-full|wal-full|wal-normal` and print their live SQLite PRAGMAs (`SQLITE_PRAGMAS journal_mode=... locking_mode=... synchronous=... wal_autocheckpoint=...`) on startup; `run_bench.py` fails immediately if the two servers differ. Go opens SQLite via `SQLITE_OPEN_URI` with `?psow=0` and `PRAGMA fullfsync=ON` to match Aion's `aion_dir` VFS (`device_chars == 0`).
+
+Measured median of 3 alternating runs on Apple Silicon (`apfs`, `concurrency=4`, `wal_autocheckpoint=1000`, crossing multiple auto-checkpoints + timed final `TRUNCATE` checkpoint + separate batched `50` transfers/tx workload):
+
+| Mode & Metric | Aion (`std/https` + `std/sqlite`) | Go (`net/http` + cgo `libsqlite3`) | Comparison |
+| :--- | ---: | ---: | :--- |
+| **`wal-normal`** (5,000 writes) Write QPS | **4,766.5** (4,223–4,947) req/s | **6,464.9** (5,195–6,750) req/s | **Aion 77.6× faster than `delete-full`**; Go 1.36× faster overall |
+| **`wal-normal`** Write p50 / p95 / p99 | **0.49 / 0.97** / 12.98 ms | 0.52 / 0.98 / **2.83** ms | Aion edges Go on p50/p95; Aion p99 reflects `F_FULLFSYNC` on auto-checkpoints |
+| **`wal-normal`** Final `TRUNCATE` checkpoint | 8.06 ms | **1.94 ms** | `F_FULLFSYNC` (Aion) vs `F_BARRIERFSYNC` (Apple `libsqlite3`) |
+| **`wal-normal`** Batched writes (`100×50`) | **131,593.5 tx/s** (p50 **1.35 ms**) | 128,979.7 tx/s (p50 1.53 ms) | **Aion beats Go** (1.02×) at **2.13× lower Peak RSS** (`10.72` vs `22.84 MiB`) |
+| **`wal-full`** (1,000 writes) Write QPS | **248.1** (246.0–248.5) req/s | **1,004.5** (943.3–1,027.0) req/s | **Aion 4.0× faster than `delete-full`**; Go 4.05× faster (`F_FULLFSYNC` vs `F_BARRIERFSYNC`) |
+| **`wal-full`** Write p50 / p95 / p99 | 15.99 / 19.06 / 28.12 ms | **3.49 / 8.29 / 10.81** ms | 1 `F_FULLFSYNC`/commit on Aion |
+| **`wal-full`** Batched writes (`40×50`) | **12,087.0 tx/s** (p50 15.97 ms) | **64,220.8 tx/s** (p50 3.02 ms) | **2.29× lower Peak RSS** (`9.30` vs `21.27 MiB`) |
+
 ## Reproduce
 
 ```bash
 # Quick smoke parity check (~6s)
-python3 benchmarks/08_live_https_sqlite/run_bench.py --smoke
+python3 benchmarks/08_live_https_sqlite/run_bench.py --smoke --sqlite-mode wal-normal
 
-# Full 5-run alternating benchmark (pass --data-dir /path/on/real/disk on Linux to avoid tmpfs)
-python3 benchmarks/08_live_https_sqlite/run_bench.py --runs 5 --reads 10000 --writes 200 --concurrency 4
+# Full 5-run alternating rollback-journal benchmark
+python3 benchmarks/08_live_https_sqlite/run_bench.py --sqlite-mode delete-full --runs 5 --reads 10000 --writes 200 --concurrency 4
+
+# Exclusive WAL benchmarks (5,000 writes + timed TRUNCATE checkpoint + batched transactions)
+python3 benchmarks/08_live_https_sqlite/run_bench.py --sqlite-mode wal-normal --runs 3 --reads 5000 --writes 5000 --concurrency 4 --batches 100 --batch-size 50
+python3 benchmarks/08_live_https_sqlite/run_bench.py --sqlite-mode wal-full --runs 3 --reads 5000 --writes 1000 --concurrency 4 --batches 40 --batch-size 50
 ```
