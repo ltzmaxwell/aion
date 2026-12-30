@@ -129,8 +129,34 @@ func CopyExpr(e Expr) Expr {
 			cp.Args[i] = ac
 		}
 		return &cp
+	case *FnLitExpr:
+		cp := *ex
+		if len(ex.Params) > 0 {
+			cp.Params = make([]Param, len(ex.Params))
+			for i, p := range ex.Params {
+				pc := p
+				pc.Type = CloneTypeRef(p.Type)
+				cp.Params[i] = pc
+			}
+		}
+		cp.RetType = CloneTypeRef(ex.RetType)
+		cp.Contracts = CopyContracts(ex.Contracts)
+		cp.Body = CopyStmts(ex.Body)
+		if len(ex.Captures) > 0 {
+			cp.Captures = make([]CaptureInfo, len(ex.Captures))
+			for i, cap := range ex.Captures {
+				cc := cap
+				cc.Ty = CloneTypeRef(cap.Ty)
+				cp.Captures[i] = cc
+			}
+		}
+		return &cp
 	case *QuantExpr:
 		cp := *ex
+		if ex.VarType != nil {
+			vt := CloneTypeRef(*ex.VarType)
+			cp.VarType = &vt
+		}
 		cp.Collection = CopyExpr(ex.Collection)
 		cp.Where = CopyExpr(ex.Where)
 		cp.Body = CopyExpr(ex.Body)
@@ -170,13 +196,191 @@ func CloneTypeRef(tr TypeRef) TypeRef {
 		out.FnParamNames = append([]string(nil), tr.FnParamNames...)
 	}
 	if len(tr.FnContracts) > 0 {
-		out.FnContracts = append([]Contract(nil), tr.FnContracts...)
+		out.FnContracts = CopyContracts(tr.FnContracts)
 	}
 	if tr.ResourceInv != nil {
 		ri := *tr.ResourceInv
+		ri.Expr = CopyExpr(ri.Expr)
 		out.ResourceInv = &ri
 	}
 	return out
+}
+
+// CopyContracts deep-copies a slice of contracts and their expressions.
+func CopyContracts(cs []Contract) []Contract {
+	if len(cs) == 0 {
+		return nil
+	}
+	out := make([]Contract, len(cs))
+	for i, c := range cs {
+		cp := c
+		cp.Expr = CopyExpr(c.Expr)
+		out[i] = cp
+	}
+	return out
+}
+
+// CopyStmts deep-copies a slice of statements.
+func CopyStmts(stmts []Stmt) []Stmt {
+	if len(stmts) == 0 {
+		return nil
+	}
+	out := make([]Stmt, len(stmts))
+	for i, s := range stmts {
+		out[i] = CopyStmt(s)
+	}
+	return out
+}
+
+// CopyStmt deep-copies a single statement and all nested AST nodes.
+func CopyStmt(st Stmt) Stmt {
+	if st == nil {
+		return nil
+	}
+	switch s := st.(type) {
+	case *BreakStmt:
+		cp := *s
+		return &cp
+	case *ContinueStmt:
+		cp := *s
+		return &cp
+	case *VarDeclStmt:
+		cp := *s
+		if s.Type != nil {
+			ty := CloneTypeRef(*s.Type)
+			cp.Type = &ty
+		}
+		cp.Init = CopyExpr(s.Init)
+		return &cp
+	case *ConstDeclStmt:
+		cp := *s
+		if len(s.Decls) > 0 {
+			cp.Decls = make([]*ConstDecl, len(s.Decls))
+			for i, d := range s.Decls {
+				dc := *d
+				if d.Type != nil {
+					ty := CloneTypeRef(*d.Type)
+					dc.Type = &ty
+				}
+				dc.Init = CopyExpr(d.Init)
+				cp.Decls[i] = &dc
+			}
+		}
+		return &cp
+	case *MultiVarDeclStmt:
+		cp := *s
+		cp.Names = append([]string(nil), s.Names...)
+		cp.NameSpans = append([]Span(nil), s.NameSpans...)
+		cp.Init = CopyExpr(s.Init)
+		return &cp
+	case *AssignStmt:
+		cp := *s
+		cp.Value = CopyExpr(s.Value)
+		return &cp
+	case *MultiAssignStmt:
+		cp := *s
+		cp.Names = append([]string(nil), s.Names...)
+		cp.NameSpans = append([]Span(nil), s.NameSpans...)
+		cp.Init = CopyExpr(s.Init)
+		return &cp
+	case *IndexAssignStmt:
+		cp := *s
+		cp.Index = CopyExpr(s.Index)
+		if len(s.Rest) > 0 {
+			cp.Rest = make([]Expr, len(s.Rest))
+			for i, r := range s.Rest {
+				cp.Rest[i] = CopyExpr(r)
+			}
+		}
+		cp.Value = CopyExpr(s.Value)
+		return &cp
+	case *FieldAssignStmt:
+		cp := *s
+		cp.Value = CopyExpr(s.Value)
+		return &cp
+	case *ReturnStmt:
+		cp := *s
+		cp.Value = CopyExpr(s.Value)
+		if len(s.Values) > 0 {
+			cp.Values = make([]Expr, len(s.Values))
+			for i, v := range s.Values {
+				cp.Values[i] = CopyExpr(v)
+			}
+		}
+		return &cp
+	case *ExprStmt:
+		cp := *s
+		cp.Expr = CopyExpr(s.Expr)
+		return &cp
+	case *IfStmt:
+		cp := *s
+		cp.Cond = CopyExpr(s.Cond)
+		cp.Then = CopyStmts(s.Then)
+		cp.Else = CopyStmts(s.Else)
+		return &cp
+	case *WhileStmt:
+		cp := *s
+		cp.Cond = CopyExpr(s.Cond)
+		cp.Invariants = CopyContracts(s.Invariants)
+		cp.Decreases = CopyContracts(s.Decreases)
+		cp.Body = CopyStmts(s.Body)
+		return &cp
+	case *RegionStmt:
+		cp := *s
+		cp.Body = CopyStmts(s.Body)
+		return &cp
+	case *GhostBlockStmt:
+		cp := *s
+		cp.Body = CopyStmts(s.Body)
+		return &cp
+	case *WithStmt:
+		cp := *s
+		cp.Target = CopyExpr(s.Target)
+		cp.Body = CopyStmts(s.Body)
+		return &cp
+	case *MatchStmt:
+		cp := *s
+		cp.Expr = CopyExpr(s.Expr)
+		if len(s.Arms) > 0 {
+			cp.Arms = make([]MatchArm, len(s.Arms))
+			for i, a := range s.Arms {
+				ac := a
+				if len(a.EnumTypeArgs) > 0 {
+					ac.EnumTypeArgs = make([]TypeRef, len(a.EnumTypeArgs))
+					for j, ta := range a.EnumTypeArgs {
+						ac.EnumTypeArgs[j] = CloneTypeRef(ta)
+					}
+				}
+				ac.Body = CopyStmts(a.Body)
+				cp.Arms[i] = ac
+			}
+		}
+		return &cp
+	case *SwitchStmt:
+		cp := *s
+		cp.Expr = CopyExpr(s.Expr)
+		if len(s.Cases) > 0 {
+			cp.Cases = make([]SwitchCase, len(s.Cases))
+			for i, c := range s.Cases {
+				cc := c
+				if len(c.Values) > 0 {
+					cc.Values = make([]Expr, len(c.Values))
+					for j, v := range c.Values {
+						cc.Values[j] = CopyExpr(v)
+					}
+				}
+				cc.Body = CopyStmts(c.Body)
+				cp.Cases[i] = cc
+			}
+		}
+		return &cp
+	case *DeferStmt:
+		cp := *s
+		cp.Stmt = CopyStmt(s.Stmt)
+		return &cp
+	default:
+		return st
+	}
 }
 
 // DeclaredBy adds the names that st declares for the statements after it.

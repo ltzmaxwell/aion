@@ -117,3 +117,61 @@ func f(x i64) i64 {
 		t.Fatalf("expected 2 free uses of outer x, got %d", len(uses))
 	}
 }
+
+func TestOpAssignAndIncCopyClosureTarget(t *testing.T) {
+	cases := []struct {
+		name string
+		stmt string
+	}{
+		{"op_assign", "xs[S{f: func(x i64) i64 { return x }, n: 0}.n] += 1"},
+		{"inc", "xs[S{f: func(x i64) i64 { return x }, n: 0}.n]++"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := `package main
+type S struct { f func(i64) i64; n i64 }
+func f(mut xs []i64, x i64) i64 {
+    ` + tc.stmt + `
+    return x
+}
+`
+			f, d := ParseFile(tc.name+".ao", src)
+			if d != nil {
+				t.Fatalf("ParseFile failed: %+v", d)
+			}
+			ia, ok := f.Funcs[0].Body[0].(*ast.IndexAssignStmt)
+			if !ok {
+				t.Fatalf("expected *ast.IndexAssignStmt, got %T", f.Funcs[0].Body[0])
+			}
+			var lhsClosures, rhsClosures []*ast.FnLitExpr
+			ast.VisitExpr(ia.Index, func(e ast.Expr) {
+				if fl, ok := e.(*ast.FnLitExpr); ok {
+					lhsClosures = append(lhsClosures, fl)
+				}
+			}, nil)
+			ast.VisitExpr(ia.Value, func(e ast.Expr) {
+				if fl, ok := e.(*ast.FnLitExpr); ok {
+					rhsClosures = append(rhsClosures, fl)
+				}
+			}, nil)
+			if len(lhsClosures) != 1 || len(rhsClosures) != 1 {
+				t.Fatalf("expected 1 closure on each side, got lhs=%d rhs=%d", len(lhsClosures), len(rhsClosures))
+			}
+			if lhsClosures[0] == rhsClosures[0] {
+				t.Fatalf("LHS and RHS share the same *ast.FnLitExpr pointer")
+			}
+			lhsStmts := map[ast.Stmt]bool{}
+			lhsExprs := map[ast.Expr]bool{}
+			ast.VisitStmts(lhsClosures[0].Body, func(e ast.Expr) { lhsExprs[e] = true }, func(s ast.Stmt) { lhsStmts[s] = true })
+			ast.VisitStmts(rhsClosures[0].Body, func(e ast.Expr) {
+				if lhsExprs[e] {
+					t.Fatalf("LHS and RHS closure bodies share Expr pointer %T", e)
+				}
+			}, func(s ast.Stmt) {
+				if lhsStmts[s] {
+					t.Fatalf("LHS and RHS closure bodies share Stmt pointer %T", s)
+				}
+			})
+		})
+	}
+}

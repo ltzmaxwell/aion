@@ -126,9 +126,9 @@ var (
 	copyTexts     = &names.CopyTexts
 )
 
-func sourceNames(s string) string      { return names.SourceNames(s) }
-func messageText(s string) string      { return names.MessageText(s) }
-func withSourceNames[T any](v T) T     { return names.WithSourceNames(v) }
+func sourceNames(s string) string  { return names.SourceNames(s) }
+func messageText(s string) string  { return names.MessageText(s) }
+func withSourceNames[T any](v T) T { return names.WithSourceNames(v) }
 
 // writtenType is t as the source writes it.
 func writtenType(t TypeRef) string {

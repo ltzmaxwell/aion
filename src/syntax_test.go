@@ -9,7 +9,7 @@ import (
 // TestSyntaxMutatingBuiltinSync guards against drift between syntax.IsMutatingBuiltin
 // (used by range loop alias analysis in internal/syntax) and builtinEffect in main.
 func TestSyntaxMutatingBuiltinSync(t *testing.T) {
-	// Check every builtin registered in knownBuiltinNames plus all SIMD builtins.
+	// Check every builtin registered in builtinSigs plus all SIMD builtins.
 	checked := map[string]bool{}
 	check := func(name string) {
 		if checked[name] {

@@ -2089,9 +2089,6 @@ func (m *monomorphizer) cloneStmt(st Stmt, env map[string]TypeRef) Stmt {
 	}
 }
 
-// copyExpr copies e, so that a pass which changes names in place sees each use once.
-func copyExpr(e Expr) Expr { return (&monomorphizer{}).cloneExpr(e, nil) }
-
 func (m *monomorphizer) cloneExpr(e Expr, env map[string]TypeRef) Expr {
 	if e == nil {
 		return nil

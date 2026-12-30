@@ -117,14 +117,14 @@ func IsBuiltinType(name string) bool {
 	}
 	return ast.IsNumType(name) || ast.IsCapType(name) || strings.HasPrefix(name, ResultsName)
 }
-func containerElemKey(t TypeRef) string              { return ast.ContainerElemKey(t) }
-func innerKey(t TypeRef) string                      { return ast.InnerKey(t) }
-func isPureLiteral(e Expr) bool                      { return ast.IsPureLiteral(e) }
-func declaredBy(st Stmt, m map[string]bool)          { ast.DeclaredBy(st, m) }
-func placePath(e Expr) ([]string, bool)              { return ast.PlacePath(e) }
-func cloneTypeRef(tr TypeRef) TypeRef                { return ast.CloneTypeRef(tr) }
-func replaceExprs(v reflect.Value, f func(Expr) Expr) { ast.ReplaceExprs(v, f) }
-func visitExpr(e Expr, f func(Expr), fs func(Stmt))   { ast.VisitExpr(e, f, fs) }
+func containerElemKey(t TypeRef) string                 { return ast.ContainerElemKey(t) }
+func innerKey(t TypeRef) string                         { return ast.InnerKey(t) }
+func isPureLiteral(e Expr) bool                         { return ast.IsPureLiteral(e) }
+func declaredBy(st Stmt, m map[string]bool)             { ast.DeclaredBy(st, m) }
+func placePath(e Expr) ([]string, bool)                 { return ast.PlacePath(e) }
+func cloneTypeRef(tr TypeRef) TypeRef                   { return ast.CloneTypeRef(tr) }
+func replaceExprs(v reflect.Value, f func(Expr) Expr)   { ast.ReplaceExprs(v, f) }
+func visitExpr(e Expr, f func(Expr), fs func(Stmt))     { ast.VisitExpr(e, f, fs) }
 func visitStmts(ss []Stmt, f func(Expr), fs func(Stmt)) { ast.VisitStmts(ss, f, fs) }
 
 // IsMutatingBuiltin reports whether callee is a built-in function that mutates
