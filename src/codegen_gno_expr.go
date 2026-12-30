@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strings"
@@ -19,6 +20,20 @@ func (g *gnogen) expr(e Expr) string {
 		}
 		return fmt.Sprintf("%d", ex.Val)
 	case *FloatLitExpr:
+		if ex.Val <= 0 && math.Signbit(ex.Val) && litIsZeroF32(ex) {
+			if g.opts.ForVerify {
+				g.failf("negative zero or f32-underflowing negative float literal is unsupported in Gno verification mode (use --viper)")
+				return "0.0"
+			}
+			if !g.inSpec {
+				// Go/Gno untyped constant drops the sign bit on -0.0 or f32 underflow; keep it at runtime.
+				g.needHelpers["f64"] = true
+				if ex.Val == 0 {
+					return "(-_aion_f64(0.0))"
+				}
+				return fmt.Sprintf("_aion_f64(%s)", ex.Text)
+			}
+		}
 		return ex.Text
 	case *BoolLitExpr:
 		if ex.Val {
@@ -77,6 +92,10 @@ func (g *gnogen) expr(e Expr) string {
 		if op == "~" {
 			op = "^"
 		}
+		if g.opts.ForVerify && op == "-" && isFloatTy(g.exprValKind(ex.X)) {
+			g.failf("float negation is unsupported in Gno verification mode (use --viper)")
+			return "0.0"
+		}
 		if !g.inSpec && !g.opts.ForVerify && op == "-" {
 			am := g.meaning.Arith[ex]
 			if am == nil {
@@ -90,14 +109,30 @@ func (g *gnogen) expr(e Expr) string {
 				g.needHelpers["neg_"+am.IntType] = true
 				return fmt.Sprintf("_aion_neg_%s(%s)", am.IntType, g.coerceNumeric(ex.X, am.IntType))
 			}
+			if am.IntType == "f32" {
+				g.needHelpers["f32"] = true
+				return fmt.Sprintf("(-_aion_f32(%s))", g.coerceNumeric(ex.X, "f32"))
+			}
+			if am.IntType == "f64" {
+				g.needHelpers["f64"] = true
+				return fmt.Sprintf("(-_aion_f64(%s))", g.coerceNumeric(ex.X, "f64"))
+			}
+			if am.IntType == "flit" {
+				if fl, ok := ex.X.(*FloatLitExpr); ok && !litIsZeroF32(fl) {
+					return fmt.Sprintf("(-(%s))", fl.Text)
+				}
+				g.needHelpers["f64"] = true
+				return fmt.Sprintf("(-_aion_f64(%s))", g.coerceNumeric(ex.X, "f64"))
+			}
 		}
 		if op == "!" && g.isNumCond(ex.X) {
 			return fmt.Sprintf("(!(%s))", g.cond(ex.X))
 		}
-		if _, isBin := ex.X.(*BinaryExpr); isBin {
-			return fmt.Sprintf("(%s(%s))", op, g.expr(ex.X))
+		rhs := g.expr(ex.X)
+		if _, isBin := ex.X.(*BinaryExpr); isBin || (op == "-" && strings.HasPrefix(rhs, "-")) {
+			return fmt.Sprintf("(%s(%s))", op, rhs)
 		}
-		return fmt.Sprintf("(%s%s)", op, g.expr(ex.X))
+		return fmt.Sprintf("(%s%s)", op, rhs)
 	case *BinaryExpr:
 		return g.emitBinary(ex)
 	case *QuantExpr:
@@ -508,6 +543,23 @@ func (g *gnogen) emitBinary(ex *BinaryExpr) string {
 	if (ex.Op == "==" || ex.Op == "!=") && (g.mayBeNil(ex.Left) || g.mayBeNil(ex.Right)) && g.hideNilTest(ex) {
 		return "_aion_nil_test()"
 	}
+	if g.opts.ForVerify && (ex.Op == "+" || ex.Op == "-" || ex.Op == "*" || ex.Op == "/") {
+		if isFloatTy(g.exprValKind(ex.Left)) || isFloatTy(g.exprValKind(ex.Right)) {
+			g.failf("float arithmetic is unsupported in Gno verification mode (use --viper)")
+			return "0.0"
+		}
+	}
+	if g.opts.ForVerify && (ex.Op == "==" || ex.Op == "!=" || ex.Op == "<" || ex.Op == "<=" || ex.Op == ">" || ex.Op == ">=") {
+		lt, rt := g.exprValKind(ex.Left), g.exprValKind(ex.Right)
+		if g.aionIsFlit(ex.Left) && g.aionIsFlit(ex.Right) {
+			g.failf("float literal comparison is unsupported in Gno verification mode (use --viper)")
+			return "false"
+		}
+		if g.inSpec && (isFloatTy(lt) && isIntType(rt) || isIntType(lt) && isFloatTy(rt)) {
+			g.failf("mixed int/float comparison in contract is unsupported in Gno verification mode (use --viper)")
+			return "false"
+		}
+	}
 	if g.inSpec {
 		return fmt.Sprintf("%s %s %s", g.exprParen(ex.Left, ex.Op), ex.Op, g.exprParenRight(ex.Right, ex.Op))
 	}
@@ -570,14 +622,25 @@ func (g *gnogen) emitBinary(ex *BinaryExpr) string {
 		}
 		if (isIntType(lt) || lt == "f32" || lt == "f64" || lt == "flit") &&
 			(isIntType(rt) || rt == "f32" || rt == "f64" || rt == "flit") {
-			ty := unify(lt, rt)
-			if lit, ok := ex.Right.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(lt) && intLitFitsType(lit.Val, lt) {
+			aLt, aRt := lt, rt
+			if g.aionIsFlit(ex.Left) {
+				aLt = "flit"
+			}
+			if g.aionIsFlit(ex.Right) {
+				aRt = "flit"
+			}
+			ty := unify(aLt, aRt)
+			if lit, ok := ex.Right.(*IntLitExpr); ok && !lit.Unsigned && !lit.Typed && isNarrowOrUnsignedInt(lt) && intLitFitsType(lit.Val, lt) {
 				ty = lt
-			} else if lit, ok := ex.Left.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(rt) && intLitFitsType(lit.Val, rt) {
+			} else if lit, ok := ex.Left.(*IntLitExpr); ok && !lit.Unsigned && !lit.Typed && isNarrowOrUnsignedInt(rt) && intLitFitsType(lit.Val, rt) {
 				ty = rt
 			}
 			if ty == "flit" {
 				ty = "f64"
+			}
+			if !g.opts.ForVerify && lt == "flit" && rt == "flit" {
+				g.needHelpers["f64"] = true
+				return fmt.Sprintf("_aion_f64(%s) %s %s", g.exprParen(ex.Left, ex.Op), ex.Op, g.exprParenRight(ex.Right, ex.Op))
 			}
 			if lt != rt && lt != "flit" && rt != "flit" {
 				lStr := g.coerceBinOperand(ex.Left, lt, ty, ex.Op, false)
@@ -652,14 +715,19 @@ func (g *gnogen) emitBinary(ex *BinaryExpr) string {
 				g.needHelpers[opName+"_"+ty] = true
 				return fmt.Sprintf("_aion_%s_%s(%s, %s)", opName, ty, g.coerceNumeric(ex.Left, ty), g.coerceNumeric(ex.Right, ty))
 			}
-			if ty == "f32" || ty == "f64" {
-				return fmt.Sprintf("%s %s %s", g.coerceBinOperand(ex.Left, lt, ty, ex.Op, false), ex.Op, g.coerceBinOperand(ex.Right, rt, ty, ex.Op, true))
+			if ty == "f32" || ty == "f64" || ty == "flit" {
+				opTy := ty
+				if opTy == "flit" {
+					opTy = "f64"
+				}
+				g.needHelpers[opTy] = true
+				return fmt.Sprintf("_aion_%s(%s) %s %s", opTy, g.coerceBinOperand(ex.Left, lt, opTy, ex.Op, false), ex.Op, g.coerceBinOperand(ex.Right, rt, opTy, ex.Op, true))
 			}
 		} else {
 			ty := unify(lt, rt)
-			if lit, ok := ex.Right.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(lt) && intLitFitsType(lit.Val, lt) {
+			if lit, ok := ex.Right.(*IntLitExpr); ok && !lit.Unsigned && !lit.Typed && isNarrowOrUnsignedInt(lt) && intLitFitsType(lit.Val, lt) {
 				ty = lt
-			} else if lit, ok := ex.Left.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(rt) && intLitFitsType(lit.Val, rt) {
+			} else if lit, ok := ex.Left.(*IntLitExpr); ok && !lit.Unsigned && !lit.Typed && isNarrowOrUnsignedInt(rt) && intLitFitsType(lit.Val, rt) {
 				ty = rt
 			}
 			if isIntType(ty) || ty == "f32" || ty == "f64" {
@@ -1439,6 +1507,18 @@ func (g *gnogen) exprType(e Expr) TypeRef {
 		if ex.Op == "!" {
 			return TypeRef{Name: "bool"}
 		}
+		if !g.inSpec && !g.opts.ForVerify && ex.Op == "-" && g.meaning != nil {
+			if am := g.meaning.Arith[ex]; am != nil {
+				if am.IntType == "f32" || am.IntType == "f64" {
+					return TypeRef{Name: am.IntType}
+				}
+				if am.IntType == "flit" {
+					if fl, ok := ex.X.(*FloatLitExpr); !ok || litIsZeroF32(fl) {
+						return TypeRef{Name: "f64"}
+					}
+				}
+			}
+		}
 		return g.exprType(ex.X)
 	case *BinaryExpr:
 		switch ex.Op {
@@ -1447,15 +1527,25 @@ func (g *gnogen) exprType(e Expr) TypeRef {
 		case "<<", ">>", "&", "|", "^":
 			return TypeRef{Name: bitType(ex.Op, ex.Left, ex.Right, g.exprValKind(ex.Left), g.exprValKind(ex.Right))}
 		default:
+			if !g.inSpec && !g.opts.ForVerify && g.meaning != nil {
+				if am := g.meaning.Arith[ex]; am != nil {
+					if am.IntType == "f32" || am.IntType == "f64" {
+						return TypeRef{Name: am.IntType}
+					}
+					if am.IntType == "flit" {
+						return TypeRef{Name: "f64"}
+					}
+				}
+			}
 			lt := g.exprValKind(ex.Left)
 			rt := g.exprValKind(ex.Right)
 			if lt == "str" && rt == "str" {
 				return TypeRef{Name: "str"}
 			}
 			ty := unify(lt, rt)
-			if lit, ok := ex.Right.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(lt) && intLitFitsType(lit.Val, lt) {
+			if lit, ok := ex.Right.(*IntLitExpr); ok && !lit.Unsigned && !lit.Typed && isNarrowOrUnsignedInt(lt) && intLitFitsType(lit.Val, lt) {
 				ty = lt
-			} else if lit, ok := ex.Left.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(rt) && intLitFitsType(lit.Val, rt) {
+			} else if lit, ok := ex.Left.(*IntLitExpr); ok && !lit.Unsigned && !lit.Typed && isNarrowOrUnsignedInt(rt) && intLitFitsType(lit.Val, rt) {
 				ty = rt
 			}
 			if ty == "flit" {
@@ -1558,9 +1648,60 @@ func (g *gnogen) cmpIntFloat(n Expr, ty, op string, f Expr) string {
 	return fmt.Sprintf("_aion_cmp_%s_f64(%s, float64(%s)) %s 0", ty, g.coerceNumeric(n, ty), g.expr(f), op)
 }
 
+// aionIsFlit reports whether e has Aion's untyped float-literal semantic type.
+func (g *gnogen) aionIsFlit(e Expr) bool {
+	switch ex := e.(type) {
+	case *FloatLitExpr:
+		return true
+	case *UnaryExpr:
+		if ex.Op != "-" {
+			return false
+		}
+		if g.meaning != nil {
+			if am := g.meaning.Arith[ex]; am != nil {
+				return am.IntType == "flit"
+			}
+		}
+		return g.aionIsFlit(ex.X)
+	case *BinaryExpr:
+		if ex.Op != "+" && ex.Op != "-" && ex.Op != "*" && ex.Op != "/" {
+			return false
+		}
+		if g.meaning != nil {
+			if am := g.meaning.Arith[ex]; am != nil {
+				return am.IntType == "flit"
+			}
+		}
+		return isFloatLit(ex)
+	}
+	return false
+}
+
+// litIsZeroF32 reports whether a float literal rounds directly to zero in f32.
+func litIsZeroF32(fl *FloatLitExpr) bool {
+	if fl.Val == 0 {
+		return true
+	}
+	if f32, ok := parseFloat32Text(fl.Text); ok {
+		return f32 == 0
+	}
+	return float32(fl.Val) == 0
+}
+
 func (g *gnogen) exprValKind(e Expr) string {
-	if _, ok := e.(*FloatLitExpr); ok {
+	if fl, ok := e.(*FloatLitExpr); ok {
+		if fl.Val <= 0 && math.Signbit(fl.Val) && litIsZeroF32(fl) && !g.inSpec && !g.opts.ForVerify {
+			return "f64"
+		}
 		return "flit"
+	}
+	if ux, ok := e.(*UnaryExpr); ok && !g.inSpec && !g.opts.ForVerify && ux.Op == "-" && g.meaning != nil {
+		if am := g.meaning.Arith[ux]; am != nil && am.IntType == "flit" {
+			if fl, ok := ux.X.(*FloatLitExpr); ok && !litIsZeroF32(fl) {
+				return "flit"
+			}
+			return "f64"
+		}
 	}
 	if il, ok := e.(*IntLitExpr); ok {
 		if il.Unsigned {
@@ -2119,6 +2260,12 @@ func (g *gnogen) emitScalarHelper(buf *bytes.Buffer, h string) {
 	sh := fmt.Sprintf("%q", gnoPanicMsg(CheckShiftRange))
 	// Checked 64-bit signed arithmetic.
 	switch h {
+	case "f32":
+		fmt.Fprintf(buf, "func _aion_f32(a float32) float32 { return a }\n\n")
+		return
+	case "f64":
+		fmt.Fprintf(buf, "func _aion_f64(a float64) float64 { return a }\n\n")
+		return
 	case "add_i64":
 		fmt.Fprintf(buf, "func _aion_add_i64(a, b int64) int64 {\n\tif (b > 0 && a > 9223372036854775807-b) || (b < 0 && a < -9223372036854775808-b) {\n\t\tpanic(%s)\n\t}\n\treturn a + b\n}\n\n", ov)
 		return

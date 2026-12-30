@@ -817,7 +817,12 @@ func (g *vipergen) emitPureBodyExpr(stmts []Stmt) (string, bool) {
 		if s.Value == nil {
 			return "", false
 		}
-		return g.specExpr(s.Value), true
+		rv := g.specExpr(s.Value)
+		if g.curFn != nil && isViperFloatType(g.curFn.RetType.Name) {
+			g.needFloat = true
+			rv = viperToFloat(rv, g.inferSpecExprType(s.Value).Name, g.curFn.RetType.Name)
+		}
+		return rv, true
 	case *VarDeclStmt:
 		if len(rest) == 0 || s.Init == nil {
 			return "", false
@@ -825,10 +830,18 @@ func (g *vipergen) emitPureBodyExpr(stmts []Stmt) (string, bool) {
 		initExpr := g.specExpr(s.Init)
 		vn := viperVarIdent(s.Name)
 		prevTy, hadTy := g.varTypes[s.Name]
+		var declTy TypeRef
 		if s.Type != nil {
-			g.varTypes[s.Name] = *s.Type
+			declTy = *s.Type
 		} else if ty, ok := g.file.ExprTypes[s.Init]; ok {
-			g.varTypes[s.Name] = ty
+			declTy = ty
+		}
+		if declTy.Name != "" {
+			g.varTypes[s.Name] = declTy
+			if isViperFloatType(declTy.Name) {
+				g.needFloat = true
+				initExpr = viperToFloat(initExpr, g.inferSpecExprType(s.Init).Name, declTy.Name)
+			}
 		}
 		prevSub, hadSub := g.quantSubst[s.Name]
 		if g.quantSubst == nil {

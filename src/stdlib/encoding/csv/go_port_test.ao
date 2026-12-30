@@ -1,0 +1,136 @@
+package csv
+
+// Adapted from Go 1.26.5 src/encoding/csv/{reader,writer}_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+// Ported: Simple, CRLF, BareCR, CRLFInQuotedField, RFC4180test, NoEOLTest, Semicolon, MultiLine, BlankLine, LeadingSpace, NoComment,
+// TrailingComma*, CommaFieldTest, TrailingCR, QuotedTrailingCR, QuotedTrailingCRCR, FieldCR, FieldCRCR, FieldCRCRLF, FieldCRCRLFCR,
+// FieldCRCRLFCRCR, MultiFieldCRCRLFCRCR, Bad*Quote/StartLine1, and Writer quoting/leading-space/Unicode-space/\. vectors.
+// Skipped: Comment, LazyQuotes, TrimLeadingSpace, FieldsPerRecord/BadFieldCount, ReuseRecord, UseCRLF, multi-byte Comma, FieldPos (not in API); MultipleCRLF, QuotedFieldMultipleLF, HugeLines, BinaryBlobField, EvenQuotes, OddQuotes, DoubleQuoteWithTrailingCRLF (additional bulk/CRLF cases deferred).
+
+func assert_rows(got []Row, want [][]str, label str) {
+    assert(len(got) == len(want), label + " row count")
+    var i i64 = 0
+    for i < len(want) {
+        assert(len(got[i].Fields) == len(want[i]), label + " field count")
+        var j i64 = 0
+        for j < len(want[i]) {
+            assert(got[i].Fields[j] == want[i][j], label + " field val")
+            j++
+        }
+        i++
+    }
+}
+
+func parse_must(raw str, delim u8, label str) []Row {
+    match ParseAllDelim(raw, delim) {
+        Ok(rows) => { return rows }
+        Err(e) => {
+            assert(false, label + ": " + e.Msg)
+            return make([]Row, 0)
+        }
+    }
+}
+
+func test_go_csv_reader_vectors() {
+    assert_rows(parse_must("a,b,c\n", u8(','), "Simple"), [][]str{[]str{"a", "b", "c"}}, "Simple")
+    assert_rows(parse_must("a,b\r\nc,d\r\n", u8(','), "CRLF"), [][]str{[]str{"a", "b"}, []str{"c", "d"}}, "CRLF")
+    assert_rows(parse_must("a,b\rc,d\r\n", u8(','), "BareCR"), [][]str{[]str{"a", "b\rc", "d"}}, "BareCR")
+    assert_rows(parse_must("A,\"Hello\r\nHi\",B\r\n", u8(','), "CRLFInQuotedField"), [][]str{[]str{"A", "Hello\nHi", "B"}}, "CRLFInQuotedField")
+    assert_rows(parse_must("a,b,c", u8(','), "NoEOL"), [][]str{[]str{"a", "b", "c"}}, "NoEOL")
+    assert_rows(parse_must("a;b;c\n", u8(';'), "Semicolon"), [][]str{[]str{"a", "b", "c"}}, "Semicolon")
+    assert_rows(parse_must("a,b,c\n\nd,e,f\n\n", u8(','), "BlankLine"), [][]str{[]str{"a", "b", "c"}, []str{"d", "e", "f"}}, "BlankLine")
+    assert_rows(parse_must(" a,  b,   c\n", u8(','), "LeadingSpace"), [][]str{[]str{" a", "  b", "   c"}}, "LeadingSpace")
+    assert_rows(parse_must("#1,2,3\na,b,c", u8(','), "NoComment"), [][]str{[]str{"#1", "2", "3"}, []str{"a", "b", "c"}}, "NoComment")
+    assert_rows(parse_must("a,b,c,", u8(','), "TrailingCommaEOF"), [][]str{[]str{"a", "b", "c", ""}}, "TrailingCommaEOF")
+    assert_rows(parse_must("a,b,c,\n", u8(','), "TrailingCommaEOL"), [][]str{[]str{"a", "b", "c", ""}}, "TrailingCommaEOL")
+    assert_rows(parse_must("a,b,c, \n", u8(','), "NotTrailingComma3"), [][]str{[]str{"a", "b", "c", " "}}, "NotTrailingComma3")
+    assert_rows(
+        parse_must("\"two\nline\",\"one line\",\"three\nline\nfield\"", u8(','), "MultiLine"),
+        [][]str{[]str{"two\nline", "one line", "three\nline\nfield"}},
+        "MultiLine",
+    )
+    assert_rows(
+        parse_must("#field1,field2,field3\n\"aaa\",\"bb\nb\",\"ccc\"\n\"a,a\",\"b\"\"bb\",\"ccc\"\nzzz,yyy,xxx\n", u8(','), "RFC4180"),
+        [][]str{
+            []str{"#field1", "field2", "field3"},
+            []str{"aaa", "bb\nb", "ccc"},
+            []str{"a,a", "b\"bb", "ccc"},
+            []str{"zzz", "yyy", "xxx"},
+        },
+        "RFC4180",
+    )
+    assert_rows(
+        parse_must("x,y,z,w\nx,y,z,\nx,y,,\nx,,,\n,,,\n\"x\",\"y\",\"z\",\"w\"\n\"x\",\"y\",\"z\",\"\"\n\"x\",\"y\",\"\",\"\"\n\"x\",\"\",\"\",\"\"\n\"\",\"\",\"\",\"\"\n", u8(','), "CommaFieldTest"),
+        [][]str{
+            []str{"x", "y", "z", "w"},
+            []str{"x", "y", "z", ""},
+            []str{"x", "y", "", ""},
+            []str{"x", "", "", ""},
+            []str{"", "", "", ""},
+            []str{"x", "y", "z", "w"},
+            []str{"x", "y", "z", ""},
+            []str{"x", "y", "", ""},
+            []str{"x", "", "", ""},
+            []str{"", "", "", ""},
+        },
+        "CommaFieldTest",
+    )
+    // Aion differs from Go: ParseAll allows variable field counts per row (like Go FieldsPerRecord=-1; docs/DIFFERENCES_FROM_GO.md)
+    assert_rows(parse_must("a,b,c\nd,e", u8(','), "VariableFieldCount"), [][]str{[]str{"a", "b", "c"}, []str{"d", "e"}}, "VariableFieldCount")
+
+    // Go encoding/csv trailing-CR and embedded-CR cases (TrailingCR .. MultiFieldCRCRLFCRCR)
+    assert_rows(parse_must("field1,field2\r", u8(','), "TrailingCR"), [][]str{[]str{"field1", "field2"}}, "TrailingCR")
+    assert_rows(parse_must("\"field\"\r", u8(','), "QuotedTrailingCR"), [][]str{[]str{"field"}}, "QuotedTrailingCR")
+    assert_rows(parse_must("a\n\r", u8(','), "LFAndTrailingCR"), [][]str{[]str{"a"}}, "LFAndTrailingCR")
+    assert_rows(parse_must("field\rfield\r", u8(','), "FieldCR"), [][]str{[]str{"field\rfield"}}, "FieldCR")
+    assert_rows(parse_must("field\r\rfield\r\r", u8(','), "FieldCRCR"), [][]str{[]str{"field\r\rfield\r"}}, "FieldCRCR")
+    assert_rows(parse_must("field\r\r\nfield\r\r\n", u8(','), "FieldCRCRLF"), [][]str{[]str{"field\r"}, []str{"field\r"}}, "FieldCRCRLF")
+    assert_rows(parse_must("field\r\r\n\rfield\r\r\n\r", u8(','), "FieldCRCRLFCR"), [][]str{[]str{"field\r"}, []str{"\rfield\r"}}, "FieldCRCRLFCR")
+    assert_rows(
+        parse_must("field\r\r\n\r\rfield\r\r\n\r\r", u8(','), "FieldCRCRLFCRCR"),
+        [][]str{[]str{"field\r"}, []str{"\r\rfield\r"}, []str{"\r"}},
+        "FieldCRCRLFCRCR",
+    )
+    assert_rows(
+        parse_must("field1,field2\r\r\n\r\rfield1,field2\r\r\n\r\r,", u8(','), "MultiFieldCRCRLFCRCR"),
+        [][]str{[]str{"field1", "field2\r"}, []str{"\r\rfield1", "field2\r"}, []str{"\r\r", ""}},
+        "MultiFieldCRCRLFCRCR",
+    )
+
+    // Invalid CSV inputs Go rejects (including QuotedTrailingCRCR)
+    bad_inputs := []str{
+        "a\"\"b,c",
+        "a \"word\",\"b\"",
+        "\"a word\",b\"",
+        "\"a \"word\",\"b\"",
+        "a,\"b\nc\"d,e",
+        "\"field\"\r\r",
+    }
+    for _, b := range bad_inputs {
+        match ParseAll(b) {
+            Ok(_) => { assert(false, "ParseAll should reject invalid CSV") }
+            Err(_) => {}
+        }
+    }
+    for _, d := range []u8{u8('\n'), u8('\r'), u8('"')} {
+        match ParseAllDelim("a,b\n", d) {
+            Ok(_) => { assert(false, "ParseAllDelim should reject invalid delim") }
+            Err(_) => {}
+        }
+    }
+}
+
+func test_go_csv_writer_vectors() {
+    assert(WriteAll([]Row{Row{Fields: []str{"abc"}}}) == "abc\n", "Write simple")
+    assert(WriteAll([]Row{Row{Fields: []str{"\"abc\""}}}) == "\"\"\"abc\"\"\"\n", "Write quotes")
+    assert(WriteAll([]Row{Row{Fields: []str{"a\"b"}}}) == "\"a\"\"b\"\n", "Write embedded quote")
+    assert(WriteAll([]Row{Row{Fields: []str{"\"a\"b\""}}}) == "\"\"\"a\"\"b\"\"\"\n", "Write multi quote")
+    assert(WriteAll([]Row{Row{Fields: []str{" abc"}}}) == "\" abc\"\n", "Write leading space quoted")
+    assert(WriteAll([]Row{Row{Fields: []str{"\u00A0abc"}}}) == "\"\u00A0abc\"\n", "Write leading NBSP quoted")
+    assert(WriteAll([]Row{Row{Fields: []str{"\u3000abc"}}}) == "\"\u3000abc\"\n", "Write leading ideographic space quoted")
+    assert(WriteAll([]Row{Row{Fields: []str{"\\."}}}) == "\"\\.\"\n", "Write postgres dot quoted")
+    assert(WriteAll([]Row{Row{Fields: []str{"abc,def"}}}) == "\"abc,def\"\n", "Write comma")
+    assert(WriteAll([]Row{Row{Fields: []str{"abc", "def"}}}) == "abc,def\n", "Write two fields")
+    assert(WriteAll([]Row{Row{Fields: []str{"abc\ndef"}}}) == "\"abc\ndef\"\n", "Write newline")
+    assert(WriteAll([]Row{Row{Fields: []str{"abc\rdef"}}}) == "\"abc\rdef\"\n", "Write CR")
+    assert(WriteAllDelim([]Row{Row{Fields: []str{"a;b", "c"}}}, u8(';')) == "\"a;b\";c\n", "Write custom delim")
+}

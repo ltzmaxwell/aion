@@ -44,10 +44,16 @@ func EncodeBlock(b PemBlock) str {
     var out str = "-----BEGIN " + b.Kind + "-----\n"
     ks := map_keys(b.Headers)
     if len(ks) > 0 {
+        // RFC 1421 & Go encoding/pem: Proc-Type header must come first
+        if map_has(b.Headers, "Proc-Type") {
+            out = out + "Proc-Type: " + map_get(b.Headers, "Proc-Type") + "\n"
+        }
         var i i64 = 0
         for i < len(ks) {
             k := ks[i]
-            out = out + k + ": " + map_get(b.Headers, k) + "\n"
+            if k != "Proc-Type" {
+                out = out + k + ": " + map_get(b.Headers, k) + "\n"
+            }
             i++
         }
         out = out + "\n"
@@ -84,6 +90,43 @@ func trim_cr(s str) str {
     return str_slice(s, 0, len_without_cr(s))
 }
 
+func trim_ascii_ws(s str) str {
+    var lo i64 = 0
+    var hi i64 = len(s)
+    for lo < hi
+        invariant lo >= 0 && hi <= len(s)
+    {
+        b := str_byte(s, lo)
+        if b != 32 && b != 9 && b != 13 && b != 10 {
+            break
+        }
+        lo++
+    }
+    for hi > lo
+        invariant lo >= 0 && hi <= len(s)
+    {
+        b := str_byte(s, hi - 1)
+        if b != 32 && b != 9 && b != 13 && b != 10 {
+            break
+        }
+        hi--
+    }
+    return str_slice(s, lo, hi)
+}
+
+func append_b64_line(mut out []u8, s str) {
+    var i i64 = 0
+    for i < len(s)
+        invariant i >= 0
+    {
+        b := str_byte(s, i)
+        if b != 32 && b != 9 {
+            push(mut out, u8(b))
+        }
+        i++
+    }
+}
+
 // skip_blank_line drops the rest of a line when it has only blanks; other text stays.
 func skip_blank_line(s str) str {
     var i i64 = 0
@@ -109,7 +152,8 @@ func DecodeBlock(raw str) Result[DecodedBlock, errors.Error] {
     }
     var after_begin str = str_slice(raw, bidx + len(begin_marker), len(raw))
     var dash_end i64 = str_find(after_begin, "-----")
-    if dash_end <= 0 {
+    var begin_nl i64 = str_find(after_begin, "\n")
+    if dash_end <= 0 || (begin_nl >= 0 && dash_end > begin_nl) {
         return Result[DecodedBlock, errors.Error].Err(errors.Invalid("malformed PEM BEGIN line"))
     }
     var kind str = str_slice(after_begin, 0, dash_end)
@@ -134,6 +178,8 @@ func DecodeBlock(raw str) Result[DecodedBlock, errors.Error] {
     var hdrs = make(Map[str, str])
     var b64 []u8 = make([]u8, 0)
     var in_hdrs bool = true
+    var saw_blank bool = false
+    var has_hdrs bool = false
     var start i64 = 0
     for start < len(body)
         invariant start >= 0
@@ -153,21 +199,23 @@ func DecodeBlock(raw str) Result[DecodedBlock, errors.Error] {
         if in_hdrs {
             if len(line) == 0 {
                 in_hdrs = false
+                saw_blank = true
                 continue
             }
             var col i64 = str_find(line, ":")
             if col > 0 {
-                var k str = str_slice(line, 0, col)
-                var vs i64 = col + 1
-                if vs < len(line) && str_byte(line, vs) == 32 {
-                    vs++
-                }
-                map_set(mut hdrs, k, str_slice(line, vs, len(line)))
+                var k str = trim_ascii_ws(str_slice(line, 0, col))
+                var v str = trim_ascii_ws(str_slice(line, col + 1, len(line)))
+                map_set(mut hdrs, k, v)
+                has_hdrs = true
                 continue
             }
             in_hdrs = false
         }
-        append_str(mut b64, line)
+        append_b64_line(mut b64, line)
+    }
+    if has_hdrs && !saw_blank && len(b64) == 0 {
+        return Result[DecodedBlock, errors.Error].Err(errors.Invalid("missing blank line after PEM headers"))
     }
     if len(b64) > 9223372036854775807 {
         return Result[DecodedBlock, errors.Error].Err(errors.Overflow("PEM base64 payload too large"))

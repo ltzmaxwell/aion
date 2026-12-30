@@ -275,3 +275,318 @@ func Sub64(x u64, y u64, b u64) (u64, u64) {
     }
     return diff, b1 | b2
 }
+
+func LeadingZeros8(x u8) i64
+    ensures result >= 0
+    ensures result <= 8
+{
+    var z i64 = LeadingZeros64(u64(x)) - 56
+    if z < 0 { return 0 }
+    if z > 8 { return 8 }
+    return z
+}
+
+func LeadingZeros16(x u16) i64
+    ensures result >= 0
+    ensures result <= 16
+{
+    var z i64 = LeadingZeros64(u64(x)) - 48
+    if z < 0 { return 0 }
+    if z > 16 { return 16 }
+    return z
+}
+
+func TrailingZeros8(x u8) i64
+    ensures result >= 0
+    ensures result <= 8
+{
+    if x == u8(0) { return 8 }
+    var z i64 = TrailingZeros64(u64(x))
+    if z < 0 { return 0 }
+    if z > 8 { return 8 }
+    return z
+}
+
+func TrailingZeros16(x u16) i64
+    ensures result >= 0
+    ensures result <= 16
+{
+    if x == u16(0) { return 16 }
+    var z i64 = TrailingZeros64(u64(x))
+    if z < 0 { return 0 }
+    if z > 16 { return 16 }
+    return z
+}
+
+func OnesCount16(x u16) i64
+    ensures result >= 0
+    ensures result <= 16
+{
+    var c i64 = OnesCount64(u64(x))
+    if c < 0 { return 0 }
+    if c > 16 { return 16 }
+    return c
+}
+
+func Len8(x u8) i64
+    ensures result >= 0
+    ensures result <= 8
+{
+    var r i64 = 8 - LeadingZeros8(x)
+    if r < 0 { return 0 }
+    if r > 8 { return 8 }
+    return r
+}
+
+func Len16(x u16) i64
+    ensures result >= 0
+    ensures result <= 16
+{
+    var r i64 = 16 - LeadingZeros16(x)
+    if r < 0 { return 0 }
+    if r > 16 { return 16 }
+    return r
+}
+
+func RotateLeft8(x u8, k i64) u8 {
+    var s i64 = k & 7
+    if s == 0 { return x }
+    var v u64 = u64(x)
+    return u8(((v << u64(s)) | (v >> u64(8 - s))) & u64(0xFF))
+}
+
+func RotateLeft16(x u16, k i64) u16 {
+    var s i64 = k & 15
+    if s == 0 { return x }
+    var v u64 = u64(x)
+    return u16(((v << u64(s)) | (v >> u64(16 - s))) & u64(0xFFFF))
+}
+
+func Reverse16(x u16) u16 {
+    var v u64 = u64(x)
+    var out u64 = u64(0)
+    var i i64 = 0
+    for i < 16 {
+        out = (out << u64(1)) | (v & u64(1))
+        v = v >> u64(1)
+        i = i + 1
+    }
+    return u16(out)
+}
+
+func Reverse32(x u32) u32 {
+    var v u64 = u64(x)
+    var out u64 = u64(0)
+    var i i64 = 0
+    for i < 32 {
+        out = (out << u64(1)) | (v & u64(1))
+        v = v >> u64(1)
+        i = i + 1
+    }
+    return u32(out)
+}
+
+func ReverseBytes16(x u16) u16 {
+    var v u64 = u64(x)
+    return u16(((v & u64(0xFF)) << u64(8)) | ((v >> u64(8)) & u64(0xFF)))
+}
+
+func Add32(x u32, y u32, carry u32) (u32, u32) {
+    var sum64 u64 = u64(x) + u64(y) + u64(carry)
+    return u32(sum64 & u64(0xFFFFFFFF)), u32(sum64 >> u64(32))
+}
+
+func Sub32(x u32, y u32, b u32) (u32, u32) {
+    var d1 u64 = u64(wrap_sub(i64(u64(x)), i64(u64(y)))) & u64(0xFFFFFFFF)
+    var b1 u32 = u32(0)
+    if x < y { b1 = u32(1) }
+    var diff u64 = u64(wrap_sub(i64(d1), i64(u64(b)))) & u64(0xFFFFFFFF)
+    var b2 u32 = u32(0)
+    if d1 < u64(b) { b2 = u32(1) }
+    return u32(diff), b1 | b2
+}
+
+func Mul32(x u32, y u32) (u32, u32) {
+    var p u64 = u64(x) * u64(y)
+    return u32(p >> u64(32)), u32(p & u64(0xFFFFFFFF))
+}
+
+func Mul64(x u64, y u64) (u64, u64) {
+    var mask32 u64 = u64(0xFFFFFFFF)
+    var x0 u64 = u64(u32(x & mask32))
+    var x1 u64 = u64(u32(x >> u64(32)))
+    var y0 u64 = u64(u32(y & mask32))
+    var y1 u64 = u64(u32(y >> u64(32)))
+    var w0 u64 = x0 * y0
+    var t u64 = (x1 * y0) + u64(u32(w0 >> u64(32)))
+    var w1 u64 = u64(u32(t & mask32))
+    var w2 u64 = u64(u32(t >> u64(32)))
+    w1 = w1 + (x0 * y1)
+    var hi u64 = (x1 * y1) + w2 + u64(u32(w1 >> u64(32)))
+    var lo u64 = ((w1 & mask32) << u64(32)) | (w0 & mask32)
+    return hi, lo
+}
+
+func Div32(hi u32, lo u32, y u32) (u32, u32)
+    requires y != u32(0)
+    requires hi < y
+{
+    var z u64 = (u64(hi) << u64(32)) | u64(lo)
+    var y64 u64 = u64(y)
+    return u32(z / y64), u32(z % y64)
+}
+
+func Rem32(hi u32, lo u32, y u32) u32
+    requires y != u32(0)
+{
+    var z u64 = (u64(hi % y) << u64(32)) | u64(lo)
+    return u32(z % u64(y))
+}
+
+// leading_zeros64_nonzero returns LeadingZeros64(y) in [0, 63] for y != 0.
+func leading_zeros64_nonzero(y u64) i64
+    requires y != u64(0)
+    ensures result >= 0
+    ensures result <= 63
+{
+    var s i64 = 0
+    var v u64 = y
+    if v < u64(4294967296) {
+        s = s + 32
+        v = v * u64(4294967296)
+    }
+    if v < u64(281474976710656) {
+        s = s + 16
+        v = v * u64(65536)
+    }
+    if v < u64(72057594037927936) {
+        s = s + 8
+        v = v * u64(256)
+    }
+    if v < u64(1152921504606846976) {
+        s = s + 4
+        v = v * u64(16)
+    }
+    if v < u64(4611686018427387904) {
+        s = s + 2
+        v = v * u64(4)
+    }
+    if v < u64(9223372036854775808) {
+        s = s + 1
+    }
+    return s
+}
+
+// normalize64_top shifts non-zero y left until bit 63 is set.
+func normalize64_top(y u64) u64
+    requires y != u64(0)
+{
+    var v u64 = y
+    if v < u64(4294967296) {
+        v = v * u64(4294967296)
+    }
+    if v < u64(281474976710656) {
+        v = v * u64(65536)
+    }
+    if v < u64(72057594037927936) {
+        v = v * u64(256)
+    }
+    if v < u64(1152921504606846976) {
+        v = v * u64(16)
+    }
+    if v < u64(4611686018427387904) {
+        v = v * u64(4)
+    }
+    if v < u64(9223372036854775808) {
+        v = v * u64(2)
+    }
+    return v
+}
+
+// normalize64_hi returns the upper 32 bits of normalize64_top(y) in [1, 2^32-1].
+func normalize64_hi(y u64) i64
+    requires y != u64(0)
+    ensures result >= 1
+    ensures result <= 4294967295
+{
+    var v u64 = y
+    if v < u64(4294967296) {
+        v = v * u64(4294967296)
+    }
+    if v < u64(281474976710656) {
+        v = v * u64(65536)
+    }
+    if v < u64(72057594037927936) {
+        v = v * u64(256)
+    }
+    if v < u64(1152921504606846976) {
+        v = v * u64(16)
+    }
+    if v < u64(4611686018427387904) {
+        v = v * u64(4)
+    }
+    if v < u64(9223372036854775808) {
+        v = v * u64(2)
+    }
+    var hi i64 = i64(v / u64(4294967296))
+    if hi >= 1 && hi <= 4294967295 {
+        return hi
+    }
+    assert(false, "normalize64_hi out of range")
+}
+
+// Div64 returns quotient and remainder of (hi, lo) / y (Knuth base-2^32 algorithm).
+func Div64(hi u64, lo u64, y u64) (u64, u64)
+    requires y != u64(0)
+    requires hi < y
+{
+    if hi == u64(0) {
+        return lo / y, lo % y
+    }
+    var two32 u64 = u64(4294967296)
+    var mask32 u64 = u64(0xFFFFFFFF)
+    var s i64 = leading_zeros64_nonzero(y)
+    var yn u64 = normalize64_top(y)
+    var yn1 u64 = u64(normalize64_hi(y))
+    var yn0 u64 = yn % two32
+    var lo_hi u64 = u64(0)
+    if s > 0 {
+        lo_hi = lo >> u64(64 - s)
+    }
+    var un32 u64 = (hi << u64(s)) | lo_hi
+    var un10 u64 = lo << u64(s)
+    var un1 u64 = u64(u32(un10 >> u64(32)))
+    var un0 u64 = u64(u32(un10 & mask32))
+    var q1 u64 = un32 / yn1
+    var rhat u64 = u64(wrap_sub(i64(un32), wrap_mul(i64(q1), i64(yn1))))
+    for q1 >= two32 || (rhat < two32 && (q1 * yn0) > ((two32 * rhat) + un1)) {
+        q1 = u64(wrap_sub(i64(q1), 1))
+        rhat = u64(wrap_add(i64(rhat), i64(yn1)))
+        if rhat >= two32 {
+            break
+        }
+    }
+    var un21 u64 = u64(wrap_sub(wrap_add(wrap_mul(i64(un32), i64(two32)), i64(un1)), wrap_mul(i64(q1), i64(yn))))
+    var q0 u64 = un21 / yn1
+    rhat = u64(wrap_sub(i64(un21), wrap_mul(i64(q0), i64(yn1))))
+    for q0 >= two32 || (rhat < two32 && (q0 * yn0) > ((two32 * rhat) + un0)) {
+        q0 = u64(wrap_sub(i64(q0), 1))
+        rhat = u64(wrap_add(i64(rhat), i64(yn1)))
+        if rhat >= two32 {
+            break
+        }
+    }
+    var rem_shifted u64 = u64(wrap_sub(wrap_add(wrap_mul(i64(un21), i64(two32)), i64(un0)), wrap_mul(i64(q0), i64(yn))))
+    return u64(wrap_add(wrap_mul(i64(q1), i64(two32)), i64(q0))), rem_shifted >> u64(s)
+}
+
+func Rem64(hi u64, lo u64, y u64) u64
+    requires y != u64(0)
+{
+    var r0 u64 = hi % y
+    if r0 >= y {
+        assert(false, "hi % y < y for y != 0")
+    }
+    _, r := Div64(r0, lo, y)
+    return r
+}

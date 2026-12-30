@@ -93,7 +93,7 @@ aionc check --strict-caps --report ./core && aionc test --strict-caps ./core && 
 # 1. Build the compiler (./bin/aionc, zero external Go dependencies)
 make build
 
-# 2. Run the compiler/runtime test suite + all 56 stdlib test suites in parallel (0 RC leaks enforced)
+# 2. Run the compiler/runtime test suite + all 59 stdlib test suites in parallel (0 RC leaks enforced)
 make test
 
 # 3. Run an example (fast dev compile via --dev, or default -O2)
@@ -127,7 +127,7 @@ bash case-studies/clearing-engine/verify.sh
 # stock z3 --export-smt2 unsat, --export-lean, prove-assist synthesis, and --viper-opt elisions:
 bash case-studies/custody-vault/verify.sh
 
-# Whole-package Tier-2 Silicon verification across 47 of 56 stdlib packages (ZERO --viper-fn filtering, incl. std/avl, std/hash, std/bigint, std/net, std/time, std/bytes, std/ws, std/cap):
+# Whole-package Tier-2 Silicon verification across 47 of 59 stdlib packages (ZERO --viper-fn filtering, incl. std/avl, std/hash, std/bigint, std/net, std/time, std/bytes, std/ws, std/cap):
 bash scripts/verify_stdlib_viper.sh
 
 # Quick Go tests while you work (no real Viper runs, fewer random programs); run `make test-go` before a pull request
@@ -179,7 +179,7 @@ make playground
 
 ## Standard Library (`src/stdlib/`)
 
-56 stdlib packages (all 56 with `*_test.ao` suites verified for `0 leaks` by `aionc test src/stdlib/...`; 47 of 56 whole-package Viper Silicon verified via `scripts/verify_stdlib_viper.sh`):
+59 stdlib packages (all 59 with `*_test.ao` suites verified for `0 leaks` by `aionc test src/stdlib/...`; 47 of 59 whole-package Viper Silicon verified via `scripts/verify_stdlib_viper.sh`):
 
 | Category | Packages |
 | :--- | :--- |

@@ -328,15 +328,9 @@ func (l *kLower) binary(x *BinaryExpr) *kExpr {
 		if a.Ty == "bool" || b.Ty == "bool" {
 			l.refuse(sp, "%s needs two numbers", x.Op)
 		}
-		ty := unify(a.Ty, b.Ty)
-		// A plain literal takes the narrower type of the other side, as in the C back end.
-		if lit, ok := x.Right.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(a.Ty) && intLitFitsType(lit.Val, a.Ty) {
-			ty = a.Ty
-		} else if lit, ok := x.Left.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(b.Ty) && intLitFitsType(lit.Val, b.Ty) {
-			ty = b.Ty
-		}
+		ty := resolveBinArithType(x.Op, x.Left, x.Right, a.Ty, b.Ty)
 		if ty == kFloatConst {
-			return l.foldFloat(x, a.F, b.F)
+			return l.foldFloat(x, l.floatVal(a, sp), l.floatVal(b, sp))
 		}
 		if x.Op == "%" && isFloatTy(ty) {
 			l.refuse(sp, "%% needs integers")
@@ -394,6 +388,24 @@ func (l *kLower) floatKeeps(v *kExpr, ty string) bool {
 		return floatHolds(wrapInt(n, v.Ty), ty)
 	}
 	return intBits(v.Ty) <= 16 || intBits(v.Ty) == 32 && ty == "f64"
+}
+
+func (l *kLower) floatVal(e *kExpr, sp Span) float64 {
+	switch e.Op {
+	case "float":
+		return e.F
+	case "int":
+		if e.Ty == "u64" {
+			return float64(e.I)
+		}
+		return float64(int64(e.I))
+	case "neg":
+		if len(e.A) == 1 {
+			return -l.floatVal(e.A[0], sp)
+		}
+	}
+	l.refuse(sp, "internal: unexpected kernel float-constant node %q", e.Op)
+	return 0
 }
 
 func (l *kLower) foldFloat(x *BinaryExpr, a, b float64) *kExpr {

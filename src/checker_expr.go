@@ -1777,16 +1777,20 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "file_read_bytes":
 			return TypeRef{Name: "Slice", DType: "i64", Span: ex.Span}, nil
-		case "rsqrt", "sqrt", "exp", "log", "cos", "sin":
-			if len(argTypes) == 1 {
-				return argTypes[0], nil
+		case "rsqrt", "sqrt", "exp", "log", "cos", "sin", "pow":
+			names := make([]string, len(argTypes))
+			for i, t := range argTypes {
+				names[i] = t.Name
 			}
-			return TypeRef{Name: "f32", Span: ex.Span}, nil
-		case "pow":
-			if len(argTypes) == 2 {
-				return argTypes[0], nil
+			rt, _ := mathBuiltinResultType(ex.Callee, names...)
+			if !c.lenient {
+				for i, t := range argTypes {
+					if msg := c.numberLoss(args[i].Expr, t.Name, rt); msg != "" {
+						return TypeRef{}, c.typeErr(args[i].Span, "%s", msg)
+					}
+				}
 			}
-			return TypeRef{Name: "f32", Span: ex.Span}, nil
+			return TypeRef{Name: rt, Span: ex.Span}, nil
 		case "f32", "f64", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64":
 			return TypeRef{Name: ex.Callee, Span: ex.Span}, nil
 		case "f32_from_bits":

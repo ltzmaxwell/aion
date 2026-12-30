@@ -439,3 +439,295 @@ func EqualFold(a str, b str) bool {
     }
     return i == len(a) && j == len(b)
 }
+
+func rune_in_str(r i64, chars str) bool {
+    var j i64 = 0
+    for j < len(chars)
+        invariant j >= 0
+    {
+        c, cw := utf8.DecodeRuneInStringAt(chars, j)
+        if c == r {
+            return true
+        }
+        if cw <= 0 || cw > len(chars) - j {
+            break
+        }
+        j = j + cw
+    }
+    return false
+}
+
+func IndexRune(s str, r i64) i64 {
+    if r >= 0 && r < 128 {
+        return IndexByte(s, u8(r))
+    }
+    if r != 0xFFFD && !utf8.ValidRune(r) {
+        return -1
+    }
+    var i i64 = 0
+    for i < len(s)
+        invariant i >= 0
+    {
+        dr, w := utf8.DecodeRuneInStringAt(s, i)
+        if dr == r {
+            return i
+        }
+        if w <= 0 || w > len(s) - i {
+            break
+        }
+        i = i + w
+    }
+    return -1
+}
+
+func ContainsRune(s str, r i64) bool {
+    return IndexRune(s, r) >= 0
+}
+
+func ContainsAny(s str, chars str) bool {
+    return IndexAny(s, chars) >= 0
+}
+
+func LastIndexAny(s str, chars str) i64 {
+    if len(chars) == 0 {
+        return -1
+    }
+    var hi i64 = len(s)
+    for hi > 0
+        invariant hi <= len(s)
+    {
+        r, w := utf8.DecodeLastRuneInStringAt(s, hi)
+        if w <= 0 || w > hi {
+            break
+        }
+        hi = hi - w
+        if rune_in_str(r, chars) {
+            return hi
+        }
+    }
+    return -1
+}
+
+func TrimLeft(s str, cutset str) str {
+    if len(s) == 0 || len(cutset) == 0 {
+        return s
+    }
+    var lo i64 = 0
+    for lo < len(s)
+        invariant lo >= 0
+    {
+        r, w := utf8.DecodeRuneInStringAt(s, lo)
+        if w <= 0 || w > len(s) - lo || !rune_in_str(r, cutset) {
+            break
+        }
+        lo = lo + w
+    }
+    return str_slice(s, lo, len(s))
+}
+
+func TrimRight(s str, cutset str) str {
+    if len(s) == 0 || len(cutset) == 0 {
+        return s
+    }
+    var hi i64 = len(s)
+    for hi > 0
+        invariant hi <= len(s)
+    {
+        r, w := utf8.DecodeLastRuneInStringAt(s, hi)
+        if w <= 0 || w > hi || !rune_in_str(r, cutset) {
+            break
+        }
+        hi = hi - w
+    }
+    return str_slice(s, 0, hi)
+}
+
+func Trim(s str, cutset str) str {
+    return TrimRight(TrimLeft(s, cutset), cutset)
+}
+
+func explode_n(s str, n i64) []str {
+    if n == 0 || len(s) == 0 {
+        return make([]str, 0)
+    }
+    if n < 0 {
+        return explode(s)
+    }
+    var parts []str = make([]str, 0)
+    var i i64 = 0
+    var count i64 = 0
+    for i < len(s)
+        invariant i >= 0
+        invariant count >= 0
+    {
+        if count >= n - 1 {
+            push(mut parts, str_slice(s, i, len(s)))
+            return parts
+        }
+        _, w := utf8.DecodeRuneInStringAt(s, i)
+        if w <= 0 || w > len(s) - i {
+            break
+        }
+        push(mut parts, str_slice(s, i, i + w))
+        i = i + w
+        count = count + 1
+    }
+    return parts
+}
+
+func gen_split(s str, sep str, keep_sep bool, n i64) []str {
+    if n == 0 {
+        return make([]str, 0)
+    }
+    if len(sep) == 0 {
+        return explode_n(s, n)
+    }
+    var parts []str = make([]str, 0)
+    var start i64 = 0
+    var i i64 = 0
+    var count i64 = 0
+    for i < len(s)
+        invariant i >= 0
+        invariant start >= 0
+        invariant count >= 0
+    {
+        if n > 0 && count >= n - 1 {
+            break
+        }
+        if matches_at(s, sep, i) {
+            if keep_sep {
+                push(mut parts, str_slice(s, start, i + len(sep)))
+            } else {
+                push(mut parts, str_slice(s, start, i))
+            }
+            i = i + len(sep)
+            start = i
+            if count < 9223372036854775807 {
+                count = count + 1
+            }
+        } else {
+            i++
+        }
+    }
+    push(mut parts, str_slice(s, start, len(s)))
+    return parts
+}
+
+func SplitN(s str, sep str, n i64) []str {
+    return gen_split(s, sep, false, n)
+}
+
+func SplitAfter(s str, sep str) []str {
+    return gen_split(s, sep, true, -1)
+}
+
+func SplitAfterN(s str, sep str, n i64) []str {
+    return gen_split(s, sep, true, n)
+}
+
+func Replace(s str, old str, rep str, n i64) str {
+    if old == rep || n == 0 {
+        return s
+    }
+    if n < 0 {
+        return ReplaceAll(s, old, rep)
+    }
+    var out []u8 = make([]u8, 0)
+    var done i64 = 0
+    if len(old) == 0 {
+        var i i64 = 0
+        for done < n
+            invariant i >= 0
+            invariant done >= 0
+        {
+            append_str(mut out, rep)
+            done = done + 1
+            if i >= len(s) {
+                return bytes_to_str(out)
+            }
+            _, w := utf8.DecodeRuneInStringAt(s, i)
+            if w <= 0 || w > len(s) - i {
+                break
+            }
+            append_str(mut out, str_slice(s, i, i + w))
+            i = i + w
+        }
+        if i < len(s) {
+            append_str(mut out, str_slice(s, i, len(s)))
+        }
+        return bytes_to_str(out)
+    }
+    var start i64 = 0
+    var i i64 = 0
+    for i < len(s) && done < n
+        invariant i >= 0
+        invariant start >= 0
+        invariant done >= 0
+    {
+        if matches_at(s, old, i) {
+            append_str(mut out, str_slice(s, start, i))
+            append_str(mut out, rep)
+            i = i + len(old)
+            start = i
+            done = done + 1
+        } else {
+            i++
+        }
+    }
+    if start < len(s) {
+        append_str(mut out, str_slice(s, start, len(s)))
+    }
+    return bytes_to_str(out)
+}
+
+func Map(mapping func(i64) i64, s str) str {
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < len(s)
+        invariant i >= 0
+    {
+        r, w := utf8.DecodeRuneInStringAt(s, i)
+        if w <= 0 || w > len(s) - i {
+            break
+        }
+        mr := mapping(r)
+        if mr >= 0 {
+            _ = utf8.AppendRune(mut out, mr)
+        }
+        i = i + w
+    }
+    return bytes_to_str(out)
+}
+
+func ToValidUTF8(s str, replacement str) str {
+    var out []u8 = make([]u8, 0)
+    var invalid bool = false
+    var i i64 = 0
+    for i < len(s)
+        invariant i >= 0
+    {
+        b := str_byte(s, i)
+        if b < 128 {
+            push(mut out, u8(b))
+            invalid = false
+            i++
+            continue
+        }
+        r, w := utf8.DecodeRuneInStringAt(s, i)
+        if r == 0xFFFD && w == 1 {
+            if !invalid {
+                append_str(mut out, replacement)
+                invalid = true
+            }
+            i++
+            continue
+        }
+        invalid = false
+        if w <= 0 || w > len(s) - i {
+            break
+        }
+        append_str(mut out, str_slice(s, i, i + w))
+        i = i + w
+    }
+    return bytes_to_str(out)
+}

@@ -490,6 +490,14 @@ func (r span) within(o span) bool { return r.lo.Cmp(o.lo) >= 0 && r.hi.Cmp(o.hi)
 // e may be nil when the expression is not known.
 func (c *Checker) numberLoss(e Expr, got, want string) string {
 	if want == "f32" && isFloatLit(e) {
+		if fl, ok := e.(*FloatLitExpr); ok {
+			if f32, parsed := parseFloat32Text(fl.Text); parsed {
+				if !math.IsInf(fl.Val, 0) && math.IsInf(float64(f32), 0) {
+					return fmt.Sprintf("%s is too large for f32", floatText(fl.Val))
+				}
+				return ""
+			}
+		}
 		if v := floatLiteral(e); !math.IsInf(v, 0) && math.IsInf(float64(float32(v)), 0) {
 			return fmt.Sprintf("%s is too large for f32", floatText(v))
 		}
@@ -545,6 +553,14 @@ func (c *Checker) isWrapCall(ce *CallExpr) bool {
 func (c *Checker) mixLoss(ex *BinaryExpr, l, r string) string {
 	if isFloatLit(ex.Left) && isFloatLit(ex.Right) {
 		return "" // its type comes from where the result goes
+	}
+	if isFloatLit(ex) {
+		if isFloatMixIntLit(ex.Left) {
+			return c.numberLoss(ex.Left, l, "f64")
+		}
+		if isFloatMixIntLit(ex.Right) {
+			return c.numberLoss(ex.Right, r, "f64")
+		}
 	}
 	at := arithType(ex.Left, ex.Right, l, r)
 	switch ex.Op {

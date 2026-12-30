@@ -1,0 +1,59 @@
+package base64
+
+// Selected cases adapted from Go 1.26.5 src/encoding/base64/base64_test.go (Copyright The Go Authors, BSD-3-Clause; see src/stdlib/GO_TESTS_LICENSE).
+// Covers: EncodeNoPad, DecodeNoPad, URLEncode, URLEncodeNoPad, URLDecode, URLDecodeNoPad (matching Go's default non-Strict decoders).
+// Skipped: TestEncoder/TestDecoder/TestDecoderBuffering/TestDecoderIssue* (streaming io.Reader/io.Writer wrappers not in API), TestDecodeBounds (SPEC §4.4 recover).
+
+func test_go_base64_raw_and_url() {
+    // RFC 4648 Section 10 unpadded standard
+    assert(EncodeNoPad(str_to_bytes("")) == "", "RawStd empty")
+    assert(EncodeNoPad(str_to_bytes("f")) == "Zg", "RawStd f")
+    assert(EncodeNoPad(str_to_bytes("fo")) == "Zm8", "RawStd fo")
+    assert(EncodeNoPad(str_to_bytes("foo")) == "Zm9v", "RawStd foo")
+    assert(EncodeNoPad(str_to_bytes("foob")) == "Zm9vYg", "RawStd foob")
+    assert(EncodeNoPad(str_to_bytes("fooba")) == "Zm9vYmE", "RawStd fooba")
+    assert(EncodeNoPad(str_to_bytes("foobar")) == "Zm9vYmFy", "RawStd foobar")
+
+    for _, s := range []str{"", "f", "fo", "foo", "foob", "fooba", "foobar"} {
+        match DecodeNoPad(EncodeNoPad(str_to_bytes(s))) {
+            Ok(b) => { assert(bytes_to_str(b) == s, "DecodeNoPad roundtrip") }
+            Err(e) => { assert(false, "DecodeNoPad err: " + e) }
+        }
+    }
+    match DecodeNoPad("Zg==") {
+        Ok(_) => { assert(false, "DecodeNoPad rejects padding") }
+        Err(_) => {}
+    }
+    match DecodeNoPad("A") {
+        Ok(_) => { assert(false, "DecodeNoPad rejects len%4==1") }
+        Err(_) => {}
+    }
+
+    // URL alphabet: bytes producing '+' (62 -> '-') and '/' (63 -> '_')
+    raw3 := []u8{u8(0xFB), u8(0xFF), u8(0xBF)}
+    assert(Encode(raw3) == "+/+/", "Std has +/")
+    assert(URLEncode(raw3) == "-_-_", "URLEncode -_-_")
+    assert(URLEncode([]u8{u8(0xFB), u8(0xEF)}) == "--8=", "URLEncode padded")
+    assert(URLEncodeNoPad([]u8{u8(0xFB), u8(0xEF)}) == "--8", "URLEncodeNoPad")
+
+    match URLDecode("--8=") {
+        Ok(b) => { assert(len(b) == 2 && b[0] == u8(0xFB) && b[1] == u8(0xEF), "URLDecode padded") }
+        Err(e) => { assert(false, "URLDecode err: " + e) }
+    }
+    match URLDecodeNoPad("--8") {
+        Ok(b) => { assert(len(b) == 2 && b[0] == u8(0xFB) && b[1] == u8(0xEF), "URLDecodeNoPad") }
+        Err(e) => { assert(false, "URLDecodeNoPad err: " + e) }
+    }
+    // Matches Go default (non-Strict) URLEncoding: unused trailing bits in "Zh==" decode to "f"
+    match URLDecode("Zh==") {
+        Ok(b) => { assert(bytes_to_str(b) == "f", "URLDecode non-strict Zh==") }
+        Err(e) => { assert(false, "URLDecode Zh== err: " + e) }
+    }
+    // URLDecode rejects Std '+' and '/' and bad padding
+    for _, bad := range []str{"+/+/", "--8", "--8==", "A==="} {
+        match URLDecode(bad) {
+            Ok(_) => { assert(false, "URLDecode should reject: " + bad) }
+            Err(_) => {}
+        }
+    }
+}

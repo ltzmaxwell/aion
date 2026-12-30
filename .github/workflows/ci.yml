@@ -186,7 +186,7 @@ jobs:
           bash scripts/showcase_custody.sh --out-dir /tmp/viper-ci/showcase-gnosight
 
       - name: Ask every tool about every rule of SPEC.md
-        run: go test -C src -count=1 -timeout 15m -run 'TestRuleTable$' .
+        run: go test -C src -count=1 -timeout 15m -run 'TestRuleTable$|TestViperNegZeroNotIdenticalToPosZero' .
 
       - name: Stop native ViperServer daemon
         if: always()

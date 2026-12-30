@@ -1623,16 +1623,9 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		return "f32"
 	case "f64_from_bits", "str_to_f64", "f64_nan", "f64_inf":
 		return "f64"
-	case "sqrt", "rsqrt", "exp", "log", "cos", "sin":
-		if len(argTys) > 0 && argTys[0] == "f64" {
-			return "f64"
-		}
-		return "f32"
-	case "pow":
-		if (len(argTys) > 0 && argTys[0] == "f64") || (len(argTys) > 1 && argTys[1] == "f64") {
-			return "f64"
-		}
-		return "f32"
+	case "sqrt", "rsqrt", "exp", "log", "cos", "sin", "pow":
+		rt, _ := mathBuiltinResultType(ex.Callee, argTys...)
+		return rt
 	}
 
 	if spec, ok := sqliteBuiltins[ex.Callee]; ok {

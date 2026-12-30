@@ -1377,7 +1377,7 @@ func (g *gnogen) mixedCases(s *SwitchStmt, ty string) bool {
 	for _, c := range s.Cases {
 		for _, v := range c.Values {
 			kind := g.exprValKind(v)
-			if !isNumTy(ty) || !isNumTy(kind) || kind == ty || isFloatTy(ty) && kind == "flit" {
+			if !isNumTy(ty) || !isNumTy(kind) || kind == ty || isFloatTy(ty) && (kind == "flit" || g.aionIsFlit(v)) {
 				continue
 			}
 			if lit, ok := v.(*IntLitExpr); ok && !lit.Unsigned && (isIntType(ty) && intLitFitsType(lit.Val, ty) || f64Holds(v, kind) && ty == "f64") {
@@ -1510,6 +1510,9 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				}
 			} else {
 				initTy := g.exprType(s.Init)
+				if g.aionIsFlit(s.Init) {
+					initTy = TypeRef{Name: "f32"}
+				}
 				if initTy.Name != "" {
 					g.varTypes[s.Name] = initTy
 					if initTy.Name == "Map" {
@@ -1780,16 +1783,22 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 			g.openBreak(buf, ind, bodies)
 			var swTy TypeRef
 			var tag *IdentExpr
+			var flitSubj Expr
 			if s.Expr != nil {
-				swTy = g.exprType(s.Expr)
-				if g.mixedCases(s, swTy.Name) {
-					// Go converts a case value to the type of the subject; == does not.
-					g.tmpSeq++
-					tag = &IdentExpr{Name: fmt.Sprintf("_sw%d", g.tmpSeq), Span: s.Span}
-					fmt.Fprintf(buf, "%sswitch %s := %s(%s); {\n", ind, tag.Name, g.gnoType(swTy, false), g.expr(s.Expr))
-					g.varTypes[tag.Name] = swTy
+				if g.aionIsFlit(s.Expr) {
+					flitSubj = s.Expr
+					fmt.Fprintf(buf, "%sswitch {\n", ind)
 				} else {
-					fmt.Fprintf(buf, "%sswitch %s {\n", ind, gnoHeader(g.expr(s.Expr)))
+					swTy = g.exprType(s.Expr)
+					if g.mixedCases(s, swTy.Name) {
+						// Go converts a case value to the type of the subject; == does not.
+						g.tmpSeq++
+						tag = &IdentExpr{Name: fmt.Sprintf("_sw%d", g.tmpSeq), Span: s.Span}
+						fmt.Fprintf(buf, "%sswitch %s := %s(%s); {\n", ind, tag.Name, g.gnoType(swTy, false), g.expr(s.Expr))
+						g.varTypes[tag.Name] = swTy
+					} else {
+						fmt.Fprintf(buf, "%sswitch %s {\n", ind, gnoHeader(g.expr(s.Expr)))
+					}
 				}
 			} else {
 				fmt.Fprintf(buf, "%sswitch {\n", ind)
@@ -1800,7 +1809,9 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				} else {
 					var vs []string
 					for _, v := range c.Values {
-						if tag != nil {
+						if flitSubj != nil {
+							vs = append(vs, g.expr(&BinaryExpr{Op: "==", Left: flitSubj, Right: v, Span: v.exprSpan()}))
+						} else if tag != nil {
 							vs = append(vs, g.expr(&BinaryExpr{Op: "==", Left: tag, Right: v, Span: v.exprSpan()}))
 						} else if s.Expr != nil && swTy.Name != "" {
 							vs = append(vs, g.coerceExpr(v, swTy))
