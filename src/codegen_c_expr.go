@@ -860,6 +860,9 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		}
 		return g.hoistTemp(fmt.Sprintf("%s_new(%s)", mutexCType(mut), initExpr), mut), mut
 	}
+	if c, t, ok := g.emitSqliteBuiltinCall(ex, argv); ok {
+		return c, t
+	}
 	switch ex.Callee {
 	case "new":
 		vc, vt := unary()

@@ -24,6 +24,7 @@ Core commands (SPEC.md):
   run          Compile to C11 and execute with zero-GC Perceus RC (--dev, --no-proof-opt, --report-elided, --strict-caps)
   build        Compile to a native executable or C library (-o <out>, --buildmode=c-archive|c-shared, --dev, -g, --c-src <file.c>, --no-proof-opt, --atomic-rc)
   test         Run *_test.ao suites in parallel and enforce 0 Perceus RC leaks (-j N, --release, -v, --json)
+  doc          Generate package documentation from AST, doc comments, and contracts (--format=md|text, --all)
   fmt          Format .ao files into canonical style (-w, --check, -d)
   version      Print aionc version, spec, commit, and platform (--json)
   verify-cert  Verify a content-addressed .cert.json against source (--min-obligations N, --pubkey, --offline, --dep-cert)
@@ -104,6 +105,7 @@ var commandArgs = map[string]argSpec{
 	"cert keygen":          {"", "-o", 0, false},
 	"cert export-gnosight": {"-h --help --allow-unsigned", "--pkg-path --scope --pubkey -o --out", 1, false},
 	"init":                 {"-h --help", "-m --module", 1, false},
+	"doc":                  {"--all", "--format", 1, false},
 	"store":                {"--json", "", 2, false},
 	"clean":                {"", "", 1, false},
 	"expand":               {"--json", "", 1, false},
@@ -150,7 +152,7 @@ func checkArgs(cmd string, args []string) error {
 			if n, err := strconv.Atoi(args[i]); (a == "-j" || a == "--jobs") && (err != nil || n < 1) {
 				return fmt.Errorf("aionc %s: %s needs a number above 0, got %q", name, a, args[i])
 			}
-		case slices.Contains(strings.Fields(spec.flags), a), name == "test" && strings.HasPrefix(a, "--timeout="), name == "build" && strings.HasPrefix(a, "--buildmode="):
+		case slices.Contains(strings.Fields(spec.flags), a), name == "test" && strings.HasPrefix(a, "--timeout="), name == "doc" && strings.HasPrefix(a, "--format="), name == "build" && strings.HasPrefix(a, "--buildmode="):
 		case strings.HasPrefix(a, "-") && a != "-":
 			return fmt.Errorf("aionc %s: unknown option %q (see `aionc help`)", name, a)
 		default:
@@ -202,6 +204,9 @@ func main() {
 	}
 	if cmd == "fmt" {
 		os.Exit(runFmtCLI(os.Args[2:]))
+	}
+	if cmd == "doc" {
+		os.Exit(runDocCLI(os.Args[2:]))
 	}
 	if cmd == "init" {
 		os.Exit(runInitCLI(os.Args[2:]))

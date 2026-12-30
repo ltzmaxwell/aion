@@ -19,11 +19,11 @@ jobs:
           go-version: "1.24"
           cache: false
 
-      - name: Install Z3 & OpenSSL dev headers (Ubuntu)
+      - name: Install Z3, OpenSSL & SQLite3 dev headers (Ubuntu)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y z3 libssl-dev
+          sudo apt-get install -y z3 libssl-dev libsqlite3-dev
           z3 --version
 
       - name: Install Z3 & OpenSSL 3 (macOS)

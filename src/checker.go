@@ -736,6 +736,10 @@ func (c *Checker) checkBuiltinArgs(ex *CallExpr, types []TypeRef) *Diagnostic {
 	case "proof_assert", "unfold", "fold", "chan_select", "unchanged", "has", "owns", "reads", "ownsAll", "readsAll", "ite":
 		return nil
 	}
+	if isSqliteBuiltin(name) {
+		_, err := c.checkSqliteBuiltinCall(ex, types)
+		return err
+	}
 	sig, ok := builtinSigs[name]
 	if !ok {
 		if c.lenient {
@@ -939,7 +943,7 @@ func isPureBuiltin(name string) bool {
 // `Chan[T]` or `Mutex[T]` handles. Allowed in `--strict-caps` / sandbox mode (no ambient
 // OS authority), disallowed in `@pure` / `@kernel`.
 func isObjectCapBuiltin(name string) bool {
-	if strings.HasPrefix(name, "make_chan:") || strings.HasPrefix(name, "make_mutex:") {
+	if strings.HasPrefix(name, "make_chan:") || strings.HasPrefix(name, "make_mutex:") || isSqliteBuiltin(name) {
 		return true
 	}
 	switch name {

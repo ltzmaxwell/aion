@@ -57,17 +57,8 @@ func hostSDKPath() string {
 // stdPkgKey returns a sanitized cache key (e.g. "std_http", "std_encoding_json") if filePath
 // lies under the Aion stdlib directory, or "" otherwise.
 func stdPkgKey(filePath string) string {
-	if filePath == "" {
-		return ""
-	}
-	sl := filepath.ToSlash(filePath)
-	idx := strings.Index(sl, "/stdlib/")
-	var rel string
-	if idx >= 0 {
-		rel = sl[idx+len("/stdlib/"):]
-	} else if strings.HasPrefix(sl, "stdlib/") {
-		rel = strings.TrimPrefix(sl, "stdlib/")
-	} else {
+	rel, ok := canonicalStdlibRel(filePath)
+	if !ok {
 		return ""
 	}
 	dir := filepath.ToSlash(filepath.Dir(rel))
@@ -123,12 +114,13 @@ func (g *cgen) reachableFrom(seeds []string, includeStructRules bool, stdAllowed
 			} else if dot := strings.IndexByte(c.Callee, '.'); dot > 0 {
 				suffix := c.Callee[dot:]
 				for fname, cand := range g.funcs {
+					if cand.Recv == nil || !strings.HasSuffix(fname, suffix) {
+						continue
+					}
 					if stdAllowed != nil && !stdAllowed(cand) {
 						continue
 					}
-					if cand.Recv != nil && strings.HasSuffix(fname, suffix) {
-						visit(fname)
-					}
+					visit(fname)
 				}
 			}
 		}
@@ -343,7 +335,7 @@ func fnUsesOnlyStdTypes(fn *FnDecl, typeIsStd func(TypeRef) bool) bool {
 	return true
 }
 
-func emitRuntimePrelude(cfg CompilerConfig, singleThreaded, hasStructInvs, needCrypto, needTLS, needGPU, needSimd bool) string {
+func emitRuntimePrelude(cfg CompilerConfig, singleThreaded, hasStructInvs, needCrypto, needTLS, needSqlite, needGPU, needSimd bool) string {
 	var head bytes.Buffer
 	if cfg.SimMode {
 		head.WriteString("#define AION_SIM_MODE 1\n")
@@ -368,6 +360,9 @@ func emitRuntimePrelude(cfg CompilerConfig, singleThreaded, hasStructInvs, needC
 	}
 	if needTLS {
 		head.WriteString(aionCTlsOpenSSLRuntime)
+	}
+	if needSqlite {
+		head.WriteString(aionCSqliteRuntime)
 	}
 	if needGPU {
 		head.WriteString(aionCGPURuntime)
@@ -1039,7 +1034,7 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 		return false, nil, err
 	}
 
-	needCrypto, needTLS, needGPU, needSimd := false, false, false, false
+	needCrypto, needTLS, needSqlite, needGPU, needSimd := false, false, fileUsesSqlite(f), false, false
 	checkRuntimeNeeds := func(s string) {
 		if strings.Contains(s, "aion_ed25519_") || strings.Contains(s, "aion_csprng_bytes") {
 			needCrypto = true
@@ -1058,6 +1053,14 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 		checkRuntimeNeeds(b)
 	}
 	checkRuntimeNeeds(userBody)
+	if needSqlite && cfg.SimMode {
+		return false, nil, fmt.Errorf("std/sqlite is not supported in --sim mode")
+	}
+	if needSqlite {
+		if !slices.Contains(linkFlags, "-lsqlite3") {
+			linkFlags = append(append([]string{}, linkFlags...), "-lsqlite3")
+		}
+	}
 
 	if needTLS {
 		if cfg.SimMode {
@@ -1081,7 +1084,7 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 		}
 	}
 
-	runtimePrelude := emitRuntimePrelude(cfg, singleThreaded, hasStructInvs, needCrypto, needTLS, needGPU, needSimd)
+	runtimePrelude := emitRuntimePrelude(cfg, singleThreaded, hasStructInvs, needCrypto, needTLS, needSqlite, needGPU, needSimd)
 	profileHash := computeRuntimeProfileHash(cc, flags, cfg, runtimePrelude)
 
 	// Substitute actual profile hash stamp into every TU body.

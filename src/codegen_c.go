@@ -223,6 +223,12 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 		flags = append(flags, "-DAION_USE_METAL=1")
 		linkFlags = append(linkFlags, "-framework", "Metal", "-framework", "Foundation")
 	}
+	if fileUsesSqlite(f) {
+		if cfg.SimMode {
+			return fmt.Errorf("std/sqlite is not supported in --sim mode")
+		}
+		linkFlags = append(linkFlags, "-lsqlite3")
+	}
 	if strings.Contains(body, "aion_tls_sys_") {
 		if cfg.SimMode {
 			return fmt.Errorf("std/tls/sys (OpenSSL) is not supported in deterministic --sim mode")
@@ -746,14 +752,21 @@ func genCSplitInternal(f *File, libPrefix string, isCLib bool, isShared bool) (s
 	}
 	tailBytes := slices.Insert(out.Bytes(), eqAt, g.eqFns.Bytes()...)
 	needCrypto := bytes.Contains(tailBytes, []byte("aion_ed25519_")) || bytes.Contains(tailBytes, []byte("aion_csprng_bytes"))
+	needSqlite := fileUsesSqlite(f)
 	needTLS := bytes.Contains(tailBytes, []byte("aion_tls_sys_"))
 	needGPU := cfg.TargetMetal || bytes.Contains(tailBytes, []byte("aion_cap_gpu_")) || bytes.Contains(tailBytes, []byte("aion_cap_os_gpu("))
 	needSimd := bytes.Contains(tailBytes, []byte("aion_simd_")) || bytes.Contains(tailBytes, []byte("AionU8x")) || bytes.Contains(tailBytes, []byte("AionF32x4")) || bytes.Contains(tailBytes, []byte("AionI32x4"))
+	if needSqlite && cfg.SimMode {
+		return "", "", "", fmt.Errorf("std/sqlite is not supported in --sim mode")
+	}
 	if needTLS && cfg.SimMode {
 		return "", "", "", fmt.Errorf("std/tls/sys (OpenSSL) is not supported in deterministic --sim mode")
 	}
 	if needCrypto {
 		head.WriteString(aionCCryptoRuntime)
+	}
+	if needSqlite {
+		head.WriteString(aionCSqliteRuntime)
 	}
 	if needTLS {
 		head.WriteString(aionCTlsOpenSSLRuntime)
