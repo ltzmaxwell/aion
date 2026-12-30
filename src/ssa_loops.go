@@ -358,9 +358,13 @@ func (s *loopScan) expr(e Expr) {
 	}
 }
 
-// nodeName turns *main.MatchStmt into "match".
+// nodeName turns *ast.MatchStmt (or *main.MatchStmt) into "match".
 func nodeName(n any) string {
-	t := strings.TrimPrefix(fmt.Sprintf("%T", n), "*main.")
+	t := fmt.Sprintf("%T", n)
+	if dot := strings.LastIndexByte(t, '.'); dot >= 0 {
+		t = t[dot+1:]
+	}
+	t = strings.TrimPrefix(t, "*")
 	return strings.ToLower(strings.TrimSuffix(strings.TrimSuffix(t, "Stmt"), "Expr"))
 }
 

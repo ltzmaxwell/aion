@@ -241,3 +241,12 @@ func TestFileUsesSqliteNestedASTNodes(t *testing.T) {
 		})
 	}
 }
+
+func TestNodeNameStripsPackagePrefix(t *testing.T) {
+	if got := nodeName(&MatchStmt{}); got != "match" {
+		t.Fatalf("nodeName(&MatchStmt{}) = %q, want %q", got, "match")
+	}
+	if got := nodeName(&CallExpr{}); got != "call" {
+		t.Fatalf("nodeName(&CallExpr{}) = %q, want %q", got, "call")
+	}
+}
