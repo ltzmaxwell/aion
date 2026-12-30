@@ -175,7 +175,7 @@ func (c *Checker) checkCExportSafeContractExpr(owner string, kind string, e Expr
 			}
 			bad = c.errAt(x.Span, "E216_C_EXPORT_CONTRACT", fmt.Sprintf("export \"C\" %s `%s` cannot call %q on C ingress (only allocation-free expressions, len, and str_byte are permitted)", owner, kind, x.Callee))
 		default:
-			bad = c.errAt(sub.exprSpan(), "E216_C_EXPORT_CONTRACT", fmt.Sprintf("export \"C\" %s `%s` uses unsupported expression %T on C ingress (must be allocation-free)", owner, kind, sub))
+			bad = c.errAt(sub.ExprSpan(), "E216_C_EXPORT_CONTRACT", fmt.Sprintf("export \"C\" %s `%s` uses unsupported expression %T on C ingress (must be allocation-free)", owner, kind, sub))
 		}
 	}, nil)
 	return bad

@@ -694,8 +694,10 @@ func TestR3DiagnosticFiles(t *testing.T) {
 }
 
 func TestR3BuildDiagnostic(t *testing.T) {
-	one := &File{Path: "a.ao", Funcs: []*FnDecl{{Name: "main", File: "a.ao"}}}
-	two := &File{Path: "a.ao", Funcs: []*FnDecl{{Name: "main", File: "a.ao"}, {Name: "lib.f", File: "lib/b.ao"}}}
+	one := newFile("a.ao", "")
+	one.Funcs = []*FnDecl{{Name: "main", File: "a.ao"}}
+	two := newFile("a.ao", "")
+	two.Funcs = []*FnDecl{{Name: "main", File: "a.ao"}, {Name: "lib.f", File: "lib/b.ao"}}
 	for _, tc := range []struct {
 		f    *File
 		err  string

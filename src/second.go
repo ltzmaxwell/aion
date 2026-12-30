@@ -107,8 +107,8 @@ func inlineSpots(f *File) map[fnPlace]bool {
 				for _, ct := range fl.Contracts {
 					add(ct.Span)
 				}
-				visitStmts(fl.Body, func(e Expr) { add(e.exprSpan()) }, func(s Stmt) {
-					add(s.stmtSpan())
+				visitStmts(fl.Body, func(e Expr) { add(e.ExprSpan()) }, func(s Stmt) {
+					add(s.StmtSpan())
 					if w, ok := s.(*WhileStmt); ok {
 						for _, inv := range w.Invariants {
 							add(inv.Span)
@@ -245,7 +245,7 @@ func removedByBuiltin(f *File, obs []Obligation, v *ViperInfo) removedChecks {
 		ruleAt := map[any]Span{fn: fn.Span}
 		visitStmts(fn.Body, func(e Expr) {
 			if ruleNodes[e] > 0 {
-				ruleAt[e] = e.exprSpan()
+				ruleAt[e] = e.ExprSpan()
 			}
 			if m == nil {
 				return
@@ -270,7 +270,7 @@ func removedByBuiltin(f *File, obs []Obligation, v *ViperInfo) removedChecks {
 			}
 		}, func(s Stmt) {
 			if ruleNodes[s] > 0 {
-				ruleAt[s] = s.stmtSpan()
+				ruleAt[s] = s.StmtSpan()
 			}
 			if m == nil {
 				return

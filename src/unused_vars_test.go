@@ -36,16 +36,16 @@ func useEverything(src string) string {
 	use := func(names []Span, next []Stmt, ghost bool) {
 		for _, at := range names {
 			name, ok := unused[at]
-			if !ok || rangeNames.MatchString(lines[at.Line-1][:at.Col-1]) || len(next) == 0 || next[0].stmtSpan().Line < at.Line {
+			if !ok || rangeNames.MatchString(lines[at.Line-1][:at.Col-1]) || len(next) == 0 || next[0].StmtSpan().Line < at.Line {
 				continue
 			}
 			put := "_ = " + name + " "
 			if ghost {
 				put = "ghost { " + put + "} "
 			}
-			to := next[0].stmtSpan()
+			to := next[0].StmtSpan()
 			visitExprs(next[:1], func(e Expr) { // the span of `a[…]--` may be on its last line
-				if sp := e.exprSpan(); sp.Line > at.Line && sp.Line < to.Line {
+				if sp := e.ExprSpan(); sp.Line > at.Line && sp.Line < to.Line {
 					to = Span{Line: sp.Line, Col: 1 + len(lines[sp.Line-1]) - len(strings.TrimLeft(lines[sp.Line-1], " \t"))}
 				}
 			})

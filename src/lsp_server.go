@@ -418,7 +418,7 @@ func (s *LSPServer) publishDiagnostics(doc *LSPDoc, always bool) {
 		merged, checkDiag = s.checkDocCertFreeWithFile(doc)
 		if checkDiag != nil {
 			// Only surface diagnostics belonging to this file (or when file matches/is dir)
-			for _, d := range checkDiag.each() {
+			for _, d := range checkDiag.Each() {
 				if d.File == "" || filepath.Clean(d.File) == filepath.Clean(docPath) || filepath.Clean(d.File) == filepath.Dir(docPath) {
 					diags = append(diags, compilerDiagToLSP(docLines, &d))
 				}
@@ -452,7 +452,7 @@ func (s *LSPServer) publishDiagnostics(doc *LSPDoc, always bool) {
 }
 
 func compilerDiagToLSP(lines []string, cd *Diagnostic) LSPDiagnostic {
-	d := cd.withSourceNames()
+	d := cd.WithSourceNames()
 	msg := d.Message + exampleText(d.Counterexample)
 	if d.SuggestedEdit != "" {
 		msg += "\nHint: " + d.SuggestedEdit
@@ -2356,7 +2356,7 @@ func (s *LSPServer) handleExecuteCommand(raw json.RawMessage) map[string]any {
 	if cd != nil {
 		if s.diagOn {
 			var diags []LSPDiagnostic
-			for _, d := range cd.each() {
+			for _, d := range cd.Each() {
 				diags = append(diags, compilerDiagToLSP(doc.Lines, &d))
 			}
 			_ = s.tr.WriteNotification("textDocument/publishDiagnostics", LSPPublishDiagnosticsParams{

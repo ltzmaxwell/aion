@@ -109,7 +109,7 @@ func lowerKernel(fn *FnDecl) (k *kernelIR, refusal string) {
 	}
 	for _, st := range body[loopAt+1:] {
 		if r, ok := st.(*ReturnStmt); !ok || r.Value != nil || len(r.Values) > 0 {
-			l.refuse(st.stmtSpan(), "nothing may follow the loop")
+			l.refuse(st.StmtSpan(), "nothing may follow the loop")
 		}
 	}
 	l.scopes = append(l.scopes, map[string]*kVar{})
@@ -188,7 +188,7 @@ func (l *kLower) scoped(stmts []Stmt) []*kStmt {
 }
 
 func (l *kLower) stmt(st Stmt) *kStmt {
-	sp := st.stmtSpan()
+	sp := st.StmtSpan()
 	switch s := st.(type) {
 	case *VarDeclStmt:
 		x := l.expr(s.Init)
@@ -246,7 +246,7 @@ func (l *kLower) stmt(st Stmt) *kStmt {
 func (l *kLower) cond(e Expr) *kExpr {
 	c := l.expr(e)
 	if c.Ty != "bool" {
-		l.refuse(e.exprSpan(), "the condition is not a bool")
+		l.refuse(e.ExprSpan(), "the condition is not a bool")
 	}
 	return c
 }
@@ -255,7 +255,7 @@ func (l *kLower) expr(e Expr) *kExpr {
 	if e == nil {
 		panic(kRefusal("a value is missing"))
 	}
-	sp := e.exprSpan()
+	sp := e.ExprSpan()
 	switch x := e.(type) {
 	case *IntLitExpr:
 		if x.Unsigned {

@@ -837,7 +837,7 @@ func seen(t TestCtx) { _ = aion_test_ctx_seen(t.name) }
 	}
 	var body []Stmt
 	for i, st := range harnessMain.Body {
-		body = append(body, call("aion_test_begin", i, st.stmtSpan()), st, call("aion_test_end", i, st.stmtSpan()))
+		body = append(body, call("aion_test_begin", i, st.StmtSpan()), st, call("aion_test_end", i, st.StmtSpan()))
 	}
 	harnessMain.Body = body
 

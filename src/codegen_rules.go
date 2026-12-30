@@ -240,9 +240,9 @@ func (g *cgen) checkedValue(e Expr, c, t string) string {
 		ptr = "&" + g.plainTemp(c, t)
 	}
 	if deep {
-		g.preCheck(g.deepRuleCheck(ptr, t, ruleKey{node: e}, e.exprSpan()))
+		g.preCheck(g.deepRuleCheck(ptr, t, ruleKey{node: e}, e.ExprSpan()))
 	} else {
-		g.preCheck(g.ownRule(ptr, t, ruleKey{node: e}, e.exprSpan()))
+		g.preCheck(g.ownRule(ptr, t, ruleKey{node: e}, e.ExprSpan()))
 	}
 	return c
 }
@@ -260,9 +260,9 @@ func (g *cgen) mutUse(e Expr, ptr, ty string) string {
 	own, deep := g.wholeUse(e, ty)
 	switch {
 	case deep:
-		return g.deepRuleCheck(ptr, ty, ruleKey{node: e}, e.exprSpan())
+		return g.deepRuleCheck(ptr, ty, ruleKey{node: e}, e.ExprSpan())
 	case own:
-		return g.ownRule(ptr, ty, ruleKey{node: e}, e.exprSpan())
+		return g.ownRule(ptr, ty, ruleKey{node: e}, e.ExprSpan())
 	}
 	return ""
 }
@@ -412,7 +412,7 @@ func (g *cgen) refRules(st Stmt, indent string) {
 		if v == nil || !strings.HasPrefix(v.ty, "ref:") {
 			continue
 		}
-		if line := g.ownRule(v.ref(), "struct:"+strings.TrimPrefix(v.ty, "ref:"), ruleKey{node: st, name: n}, st.stmtSpan()); line != "" {
+		if line := g.ownRule(v.ref(), "struct:"+strings.TrimPrefix(v.ty, "ref:"), ruleKey{node: st, name: n}, st.StmtSpan()); line != "" {
 			fmt.Fprintf(g.buf, "%s%s\n", indent, line)
 		}
 	}
@@ -461,7 +461,7 @@ func (g *cgen) lentToC(e Expr, ptr, ty string) string {
 		g.lent = append(g.lent, fmt.Sprintf("if (AION_UNLIKELY(%s != NULL && !%s(%s))) aion_fail(AION_MSG_INVALID_ENUM_TAG);", p, enumValidFn(ty), p))
 	}
 	if needRule {
-		g.lent = append(g.lent, g.deepRuleCheck(p, ty, ruleKey{node: e, name: "C"}, e.exprSpan()))
+		g.lent = append(g.lent, g.deepRuleCheck(p, ty, ruleKey{node: e, name: "C"}, e.ExprSpan()))
 	}
 	return p
 }

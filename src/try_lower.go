@@ -691,9 +691,9 @@ func (h *tryHoister) forceTempIfComplex(e Expr, pre *[]Stmt) Expr {
 	*pre = append(*pre, &VarDeclStmt{
 		Name: nm,
 		Init: e,
-		Span: e.exprSpan(),
+		Span: e.ExprSpan(),
 	})
-	id := &IdentExpr{Name: nm, Span: e.exprSpan()}
+	id := &IdentExpr{Name: nm, Span: e.ExprSpan()}
 	h.recordExprType(id, e)
 	return id
 }
@@ -784,7 +784,7 @@ func (h *tryHoister) hoistSub(e Expr, pre *[]Stmt) Expr {
 		x.X = h.hoistSub(x.X, pre)
 		return x
 	case *BinaryExpr:
-		first, second := x.inOrder()
+		first, second := x.InOrder()
 		*first = h.hoistSub(*first, pre)
 		if exprHasTryOrCoalesce(*second) {
 			*first = h.forceTempIfComplex(*first, pre)

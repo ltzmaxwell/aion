@@ -1492,7 +1492,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				continue
 			}
 		}
-		g.markLine(buf, "fn", fnFile, st.stmtSpan(), "stmt", fnName)
+		g.markLine(buf, "fn", fnFile, st.StmtSpan(), "stmt", fnName)
 		switch s := st.(type) {
 		case *VarDeclStmt:
 			if s.Type != nil {
@@ -1810,9 +1810,9 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 					var vs []string
 					for _, v := range c.Values {
 						if flitSubj != nil {
-							vs = append(vs, g.expr(&BinaryExpr{Op: "==", Left: flitSubj, Right: v, Span: v.exprSpan()}))
+							vs = append(vs, g.expr(&BinaryExpr{Op: "==", Left: flitSubj, Right: v, Span: v.ExprSpan()}))
 						} else if tag != nil {
-							vs = append(vs, g.expr(&BinaryExpr{Op: "==", Left: tag, Right: v, Span: v.exprSpan()}))
+							vs = append(vs, g.expr(&BinaryExpr{Op: "==", Left: tag, Right: v, Span: v.ExprSpan()}))
 						} else if s.Expr != nil && swTy.Name != "" {
 							vs = append(vs, g.coerceExpr(v, swTy))
 						} else {

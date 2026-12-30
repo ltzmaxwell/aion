@@ -26,7 +26,7 @@ func (c *Checker) methodAsValue(ex *FieldExpr, recv TypeRef) (none TypeRef, d *D
 		return c.typeHint(fmt.Sprintf("write a closure that calls it: `func(…) { x.%s(…) }`", ex.Field), ex.Span, format, args...)
 	}
 	fn := c.resolveMethodByRecvType(recv, ex.Field)
-	if im := c.ifaces[recv.Name].method(ex.Field); im != nil {
+	if im := c.ifaces[recv.Name].Method(ex.Field); im != nil {
 		mv.params, mv.ret, mv.rets = im.Params, im.RetType, im.RetTypes
 	} else if fn != nil && fn.Recv != nil && len(fn.Params) > 0 {
 		if err := c.checkFnVisible(fn, ex.Span); err != nil {

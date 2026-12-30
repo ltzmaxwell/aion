@@ -244,7 +244,7 @@ func (p *prover) walkStmt(st Stmt) bool {
 	case *WhileStmt:
 		return p.walkLoop(s)
 	default:
-		p.notModelled(st.stmtSpan(), "this statement is not understood by the prover", "write it in a simpler form")
+		p.notModelled(st.StmtSpan(), "this statement is not understood by the prover", "write it in a simpler form")
 		p.forget(&effects{all: true})
 		p.env = map[string]lin{}
 	}

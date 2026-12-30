@@ -347,7 +347,7 @@ func (g *vipergen) holdExpr(buf *bytes.Buffer, ind, prefix string, e Expr) Expr 
 	v, ty := g.evalExpr(buf, ind, e)
 	tmp := g.snapshotExprVal(buf, ind, prefix, v, ty)
 	g.scopes[len(g.scopes)-1][tmp] = viperVarEntry{aionName: tmp, vName: tmp, ty: ty, isRef: ty.Name == "Ref", refType: ty.DType, isTemp: true}
-	return &IdentExpr{Name: tmp, Span: e.exprSpan()}
+	return &IdentExpr{Name: tmp, Span: e.ExprSpan()}
 }
 
 // freezeIndexes evaluates only the index expressions of a place, in source order. The place

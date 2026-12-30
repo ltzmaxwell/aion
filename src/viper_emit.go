@@ -2093,7 +2093,7 @@ func (g *vipergen) emitSpecRuntimeSafety(buf *bytes.Buffer, expr Expr, keyword, 
 	}()
 	specInCtx := func(e Expr) string {
 		if g.inOld {
-			return g.specExpr(&CallExpr{Callee: "old", Args: []CallArg{{Expr: e}}, Span: e.exprSpan()})
+			return g.specExpr(&CallExpr{Callee: "old", Args: []CallArg{{Expr: e}}, Span: e.ExprSpan()})
 		}
 		return g.specExpr(e)
 	}

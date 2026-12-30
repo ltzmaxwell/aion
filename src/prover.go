@@ -1696,14 +1696,6 @@ func (p *prover) structDeclOf(t TypeRef) (*StructDecl, bool) {
 	return sd, ok
 }
 
-func isIntType(name string) bool {
-	switch name {
-	case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64":
-		return true
-	}
-	return false
-}
-
 func addIntTypeBounds(bx box, facts *[]cons, varName, tyName string) {
 	switch tyName {
 	case "i8":

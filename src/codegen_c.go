@@ -1475,7 +1475,7 @@ func (g *cgen) ifaceUpcastsTo(sub, sup *InterfaceDecl) bool {
 		if !isPublic(m.Name) && sub.Pkg != sup.Pkg {
 			return false
 		}
-		sm := sub.method(m.Name)
+		sm := sub.Method(m.Name)
 		if sm == nil || len(sm.Params) != len(m.Params) {
 			return false
 		}

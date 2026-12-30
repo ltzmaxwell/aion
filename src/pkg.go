@@ -265,7 +265,7 @@ func loadPackage(dir string) (*File, string, *Diagnostic) {
 		return nil, "", diagAt(dir, Span{}, "E307_PKG_INVALID", "package directory has no .ao files")
 	}
 	name := filepath.Base(filepath.Clean(dir))
-	pkg := &File{Path: dir, Package: name}
+	pkg := newFile(dir, name)
 	h := sha256.New()
 	seenImp := map[string]bool{}
 	for _, p := range paths {

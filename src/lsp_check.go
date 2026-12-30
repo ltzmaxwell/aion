@@ -128,7 +128,7 @@ func mergePackage(into, dep *File, imp Import) *Diagnostic {
 
 // parsePackageTexts parses a package given as path -> text.
 func parsePackageTexts(path, name string, texts map[string]string) (*File, *Diagnostic) {
-	pkg := &File{Path: path, Package: name}
+	pkg := newFile(path, name)
 	paths := make([]string, 0, len(texts))
 	for p := range texts {
 		paths = append(paths, p)

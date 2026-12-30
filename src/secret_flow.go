@@ -76,7 +76,7 @@ func (c *Checker) anyStructHasSecret() bool {
 }
 
 // secretMark is the `@secret ` in front of result i, or "".
-func (fn *FnDecl) secretMark(i int) string {
+func secretMark(fn *FnDecl, i int) string {
 	if i < len(fn.RetSecret) && fn.RetSecret[i] {
 		return "@secret "
 	}
@@ -552,7 +552,7 @@ func (sf *secretFlow) sinks(e Expr, pc bool) *Diagnostic {
 			bty = sf.types[x.Base]
 		}
 		if bty.Name == "Array" && sf.secret(x.Index) {
-			return sf.leak(x.Index.exprSpan(), "declassify the index or avoid secret-dependent indexing into stack arrays",
+			return sf.leak(x.Index.ExprSpan(), "declassify the index or avoid secret-dependent indexing into stack arrays",
 				"cannot index fixed-size array with `@secret` value (timing and bounds-error side channel)")
 		}
 		return each(x.Rest...)
@@ -577,7 +577,7 @@ func (sf *secretFlow) sinks(e Expr, pc bool) *Diagnostic {
 					return sf.leak(x.Span, fmt.Sprintf("annotate field `%s` with `@secret` or pass through `sha256_hex`/`ed25519_sign`/`declassify`", name),
 						"cannot smuggle `@secret` value into non-secret field `%s.%s`", x.TypeName, name)
 				}
-			} else if d := sf.publicAlias(fld.Value, sf.typeOf(fld.Value), fld.Value.exprSpan(), name); d != nil {
+			} else if d := sf.publicAlias(fld.Value, sf.typeOf(fld.Value), fld.Value.ExprSpan(), name); d != nil {
 				return d
 			}
 		}
@@ -773,7 +773,7 @@ func (sf *secretFlow) stmt(st Stmt, pc bool) *Diagnostic {
 			} else if callee := sf.c.funcs[ce.Callee]; callee != nil {
 				rets = callee.RetTypes
 			} else if recv, meth, dotted := strings.Cut(ce.Callee, "."); dotted {
-				if im := sf.c.ifaces[sf.types[recv].Name].method(meth); im != nil {
+				if im := sf.c.ifaces[sf.types[recv].Name].Method(meth); im != nil {
 					rets = im.RetTypes
 				}
 			}
@@ -830,7 +830,7 @@ func (sf *secretFlow) stmt(st Stmt, pc bool) *Diagnostic {
 		}
 	case *IndexAssignStmt:
 		if sf.types[s.Base].Name == "Array" && sf.secret(s.Index) {
-			return sf.leak(s.Index.exprSpan(), "declassify the index or avoid secret-dependent indexing into stack arrays",
+			return sf.leak(s.Index.ExprSpan(), "declassify the index or avoid secret-dependent indexing into stack arrays",
 				"cannot index fixed-size array with `@secret` value (timing and bounds-error side channel)")
 		}
 		secret := pc
@@ -910,7 +910,7 @@ func (sf *secretFlow) stmt(st Stmt, pc bool) *Diagnostic {
 				// A public shared object stays public inside a secret branch, so writing to it is refused.
 				share := arm.Binding != "" && arm.Binding != "_" && sf.publicShare(s.Expr, ty)
 				if share && sf.secret(s.Expr) {
-					return sf.publicAlias(s.Expr, ty, s.Expr.exprSpan(), arm.Binding)
+					return sf.publicAlias(s.Expr, ty, s.Expr.ExprSpan(), arm.Binding)
 				}
 				sf.declare(arm.Binding, ty, pc && !share)
 				return sf.stmts(arm.Body, pc)

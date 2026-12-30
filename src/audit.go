@@ -258,7 +258,7 @@ func runAudit(target string, opts AuditOpts) (*AuditReport, int, string) {
 		return nil, 2, fmt.Sprintf("aionc audit: dependency error: %v", depErr)
 	}
 	if depDiag != nil {
-		return nil, 2, fmt.Sprintf("aionc audit: %s", depDiag.withSourceNames().Message)
+		return nil, 2, fmt.Sprintf("aionc audit: %s", depDiag.WithSourceNames().Message)
 	}
 
 	u, loadDiag, loadErr := loadUnit(target, depCerts)
@@ -266,7 +266,7 @@ func runAudit(target string, opts AuditOpts) (*AuditReport, int, string) {
 		return nil, 2, fmt.Sprintf("aionc audit: %v", loadErr)
 	}
 	if loadDiag != nil {
-		return nil, 2, fmt.Sprintf("aionc audit: %s", loadDiag.withSourceNames().Message)
+		return nil, 2, fmt.Sprintf("aionc audit: %s", loadDiag.WithSourceNames().Message)
 	}
 
 	f := u.File
@@ -281,7 +281,7 @@ func runAudit(target string, opts AuditOpts) (*AuditReport, int, string) {
 	// Always check with strictCaps=false first so we can still collect the full audit report
 	// even when --strict-caps finds a policy violation.
 	if cd := checkAndLowerEx(f, false); cd != nil {
-		return nil, 2, fmt.Sprintf("aionc audit: %s", cd.withSourceNames().Message)
+		return nil, 2, fmt.Sprintf("aionc audit: %s", cd.WithSourceNames().Message)
 	}
 
 	// Separately evaluate --strict-caps on a clean load so strict-caps violations become policy violations.
@@ -292,17 +292,17 @@ func runAudit(target string, opts AuditOpts) (*AuditReport, int, string) {
 			return nil, 2, fmt.Sprintf("aionc audit: strict-caps reload failed: %v", e1)
 		}
 		if d1 != nil {
-			return nil, 2, fmt.Sprintf("aionc audit: strict-caps reload failed: %s", d1.withSourceNames().Message)
+			return nil, 2, fmt.Sprintf("aionc audit: strict-caps reload failed: %s", d1.WithSourceNames().Message)
 		}
 		if sd := checkAndLowerEx(uStrict.File, true); sd != nil {
-			strictCapsViolation = fmt.Sprintf("strict-caps: [%s] %s", sd.ErrorCode, sd.withSourceNames().Message)
+			strictCapsViolation = fmt.Sprintf("strict-caps: [%s] %s", sd.ErrorCode, sd.WithSourceNames().Message)
 		}
 	}
 
 	// Tier-1 prover + check elision analysis (exact same pass as `build`).
 	obs, _, proveDiag := proveFileCtxWithCache(context.Background(), f, nil, true)
 	if proveDiag != nil {
-		return nil, 2, fmt.Sprintf("aionc audit: prover failed: %s", proveDiag.withSourceNames().Message)
+		return nil, 2, fmt.Sprintf("aionc audit: prover failed: %s", proveDiag.WithSourceNames().Message)
 	}
 
 	// Optional Tier-2 Viper Silicon verification (canonical discharge path matching `check --viper`).
@@ -312,7 +312,7 @@ func runAudit(target string, opts AuditOpts) (*AuditReport, int, string) {
 	if opts.Viper {
 		vObs, vInfo, vEmit, vDiag := runViperVerify(f, *vpCfg)
 		if vDiag != nil {
-			return nil, 2, fmt.Sprintf("aionc audit: viper failed: %s", vDiag.withSourceNames().Message)
+			return nil, 2, fmt.Sprintf("aionc audit: viper failed: %s", vDiag.WithSourceNames().Message)
 		}
 		if vInfo == nil || !vInfo.Available {
 			return nil, 2, "aionc audit: viper requested (--viper) but Viper solver is unavailable"

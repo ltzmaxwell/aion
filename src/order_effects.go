@@ -287,7 +287,7 @@ func (o *orderer) parts(e Expr) []part {
 	var ps []part
 	add := func(x *Expr) {
 		if *x != nil {
-			ps = append(ps, part{expr: x, fixed: o.constant(*x), span: (*x).exprSpan()})
+			ps = append(ps, part{expr: x, fixed: o.constant(*x), span: (*x).ExprSpan()})
 		}
 	}
 	base := func(nm *string, sp Span, fixed bool) {
@@ -295,7 +295,7 @@ func (o *orderer) parts(e Expr) []part {
 			ps = append(ps, part{name: nm, fixed: fixed || !o.mutable(head(*nm)), span: sp})
 		}
 	}
-	place := func(x *Expr) { ps = append(ps, part{expr: x, fixed: true, place: true, span: (*x).exprSpan()}) }
+	place := func(x *Expr) { ps = append(ps, part{expr: x, fixed: true, place: true, span: (*x).ExprSpan()}) }
 	// indexes adds the index expressions inside a place, outermost variable first.
 	var indexes func(e Expr)
 	indexes = func(e Expr) {
@@ -314,7 +314,7 @@ func (o *orderer) parts(e Expr) []part {
 	}
 	switch x := e.(type) {
 	case *BinaryExpr:
-		first, second := x.inOrder()
+		first, second := x.InOrder()
 		add(first)
 		add(second)
 	case *UnaryExpr:
@@ -449,7 +449,7 @@ func (o *orderer) lentParam(x *CallExpr, i int) bool {
 	}
 	member := strings.TrimPrefix(strings.TrimPrefix(x.Callee, h), ".")
 	if v.ty != nil {
-		if m := o.ifaces[v.ty.Name].method(member); m != nil {
+		if m := o.ifaces[v.ty.Name].Method(member); m != nil {
 			return i < len(m.Params) && m.Params[i].Type.Scoped
 		}
 		if v.ty.Name == "Func" && member == "" {
@@ -815,7 +815,7 @@ func (o *orderer) stmt(st Stmt, out *[]Stmt) {
 			if *e != nil {
 				o.lits(*e)
 				fresh()
-				ps = append(ps, part{expr: e, fixed: o.constant(*e), span: (*e).exprSpan()})
+				ps = append(ps, part{expr: e, fixed: o.constant(*e), span: (*e).ExprSpan()})
 			}
 		}
 		if dest != nil {
@@ -879,7 +879,7 @@ func (o *orderer) stmt(st Stmt, out *[]Stmt) {
 		if o.needs(s.Cond) {
 			// The condition becomes `if !cond { break }` at the top of the body.
 			cond := o.lift(s.Cond, &pre)
-			sp := s.Cond.exprSpan()
+			sp := s.Cond.ExprSpan()
 			pre = append(pre, &IfStmt{Cond: &UnaryExpr{Op: "!", X: cond, Span: sp}, Then: []Stmt{&BreakStmt{Span: sp}}, Span: sp})
 			s.Cond = &BoolLitExpr{Val: true, Span: sp}
 		}
@@ -967,10 +967,10 @@ func (o *orderer) switchChain(s *SwitchStmt, out *[]Stmt) Stmt {
 					cp := *id
 					left = &cp
 				}
-				v = &BinaryExpr{Op: "==", Left: left, Right: v, Span: v.exprSpan()}
+				v = &BinaryExpr{Op: "==", Left: left, Right: v, Span: v.ExprSpan()}
 			}
 			if cond != nil {
-				v = &BinaryExpr{Op: "||", Left: cond, Right: v, Span: v.exprSpan()}
+				v = &BinaryExpr{Op: "||", Left: cond, Right: v, Span: v.ExprSpan()}
 			}
 			cond = v
 		}

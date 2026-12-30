@@ -565,8 +565,8 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 // failedStage is the answer for code with errors; `more` holds the errors after the first.
 func failedStage(stage string, d *Diagnostic) map[string]any {
 	r := map[string]any{"ok": false, "stage": stage, "diagnostic": d}
-	if len(d.more) > 0 {
-		r["more"] = d.more
+	if len(d.More) > 0 {
+		r["more"] = d.More
 	}
 	return r
 }

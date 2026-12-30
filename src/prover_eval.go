@@ -635,7 +635,7 @@ func meet(a, b ival) ival {
 func (p *prover) eval(e Expr) symVal {
 	if p.np != nil && e != nil {
 		p.reach(e)
-		p.npAt = e.exprSpan()
+		p.npAt = e.ExprSpan()
 	}
 	switch x := e.(type) {
 	case nil:

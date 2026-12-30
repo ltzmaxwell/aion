@@ -162,7 +162,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 		if g.isErasedGhostStmt(st) {
 			continue
 		}
-		if sp := st.stmtSpan(); sp.Line > 0 {
+		if sp := st.StmtSpan(); sp.Line > 0 {
 			g.curStmtSpan = sp
 			if g.fn != nil {
 				g.emitLineDirective(buf, g.fn.File, sp.Line)

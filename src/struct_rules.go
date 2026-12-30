@@ -121,7 +121,7 @@ func uncheckedRuleParts(f *File) []string {
 			file = f.Path
 		}
 		for _, pt := range rp.partsOf(sd).spec {
-			sp := pt.expr.exprSpan()
+			sp := pt.expr.ExprSpan()
 			if sp.Line == 0 {
 				sp = pt.span
 			}

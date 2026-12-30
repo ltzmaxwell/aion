@@ -154,7 +154,7 @@ func (c *Checker) checkBody(body []Stmt) *Diagnostic {
 		if err == nil {
 			continue
 		}
-		bad = append(bad, err.each()...)
+		bad = append(bad, err.Each()...)
 		*c = clean
 		for _, vi := range c.vars {
 			vi.lockedMut, vi.lockedRead = false, false // a `with` that failed inside
@@ -838,7 +838,7 @@ func (c *Checker) checkIfaceSatisfiedMode(e Expr, concrete TypeRef, ifaceName st
 			}
 		}
 		for _, m := range id.Methods {
-			sm := sub.method(m.Name)
+			sm := sub.Method(m.Name)
 			// A private method counts only for an interface of the same package.
 			if !isPublic(m.Name) && (sm == nil || sub.Pkg != id.Pkg) {
 				if err := c.checkIfaceMethodVisible(id, m.Name, sp); err != nil {
@@ -1384,7 +1384,7 @@ func (c *Checker) builtinMultiRetTypes(ce *CallExpr) ([]TypeRef, bool) {
 func (c *Checker) ifaceMethod(ce *CallExpr) *IfaceMethod {
 	recv, meth, _ := strings.Cut(ce.Callee, ".")
 	if vi := c.vars[recv]; vi != nil {
-		return c.ifaces[vi.ty.Name].method(meth)
+		return c.ifaces[vi.ty.Name].Method(meth)
 	}
 	return nil
 }
@@ -2590,7 +2590,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				if err != nil {
 					return err
 				}
-				if _, err := c.binaryType(&BinaryExpr{Op: "==", Left: s.Expr, Right: v, Span: v.exprSpan()}, scrut, vty); err != nil {
+				if _, err := c.binaryType(&BinaryExpr{Op: "==", Left: s.Expr, Right: v, Span: v.ExprSpan()}, scrut, vty); err != nil {
 					return err
 				}
 				if err := c.checkCaseOnce(v, seen); err != nil {
@@ -2613,7 +2613,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		var bad []Diagnostic
 		for _, body := range [][]Stmt{s.Then, s.Else} {
 			if err := c.checkScopedBlock(body, nil); err != nil {
-				bad = append(bad, err.each()...)
+				bad = append(bad, err.Each()...)
 			}
 		}
 		return joinDiags(bad)
@@ -2867,9 +2867,9 @@ func (c *Checker) checkCaseOnce(v Expr, seen map[string]Span) *Diagnostic {
 		key = strconv.FormatBool(val.bval)
 	}
 	if prev, dup := seen[key]; dup {
-		return c.typeErr(v.exprSpan(), "duplicate case %s (first at line %d), which can never run", key, prev.Line)
+		return c.typeErr(v.ExprSpan(), "duplicate case %s (first at line %d), which can never run", key, prev.Line)
 	}
-	seen[key] = v.exprSpan()
+	seen[key] = v.ExprSpan()
 	return nil
 }
 

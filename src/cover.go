@@ -179,7 +179,7 @@ func (cc *coverCollector) walkStmts(file, fnName string, stmts []Stmt, ghostVars
 		if st == nil || cc.isSkippedStmt(st, ghostVars) {
 			continue
 		}
-		if sp := st.stmtSpan(); sp.Line > 0 {
+		if sp := st.StmtSpan(); sp.Line > 0 {
 			cc.add(file, fnName, sp.Line)
 		}
 		switch s := st.(type) {

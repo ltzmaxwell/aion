@@ -1185,7 +1185,7 @@ func (w *copyWalker) varMayHold(name string) bool {
 // lent: argument i of a call of the variable of type ty, or of its member, is for a `scoped` parameter.
 func (w *copyWalker) lent(ty TypeRef, member string, i int) bool {
 	if member != "" {
-		if m := w.c.ifaces[ty.Name].method(member); m != nil {
+		if m := w.c.ifaces[ty.Name].Method(member); m != nil {
 			return i < len(m.Params) && m.Params[i].Type.Scoped
 		}
 		sd := w.c.structs[ty.Name]

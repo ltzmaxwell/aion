@@ -143,7 +143,7 @@ func (c *Checker) recordIfaceRefinements(f *File, got TypeRef, id *InterfaceDecl
 	}
 	if sub := c.ifaces[sn]; sub != nil {
 		for _, m := range id.Methods {
-			sm := sub.method(m.Name)
+			sm := sub.Method(m.Name)
 			if sm == nil {
 				continue
 			}

@@ -321,7 +321,7 @@ func (c *Checker) checkCond(e Expr, where string) *Diagnostic {
 	if err != nil || ty.Name == "bool" {
 		return err
 	}
-	return c.typeHint(boolHint(ty.Name), e.exprSpan(), "%s must be a bool, not %s", where, formatTypeRefShort(ty))
+	return c.typeHint(boolHint(ty.Name), e.ExprSpan(), "%s must be a bool, not %s", where, formatTypeRefShort(ty))
 }
 
 // checkIndexValue accepts any integer as an index or slice bound.
@@ -333,7 +333,7 @@ func (c *Checker) checkIndexValue(e Expr) *Diagnostic {
 	if err != nil || isIntType(ty.Name) {
 		return err
 	}
-	return c.typeErr(e.exprSpan(), "an index must be an integer, not %s", formatTypeRefShort(ty))
+	return c.typeErr(e.ExprSpan(), "an index must be an integer, not %s", formatTypeRefShort(ty))
 }
 
 // specMap reports a map where contracts and ghost code may write m[k].
@@ -434,7 +434,7 @@ func (c *Checker) unaryType(ex *UnaryExpr, ty TypeRef) (TypeRef, *Diagnostic) {
 // orderStrings writes `a < b` of two strings as `str_cmp(a, b) < 0`, which every output knows.
 func (c *Checker) orderStrings(ex *BinaryExpr) {
 	call := &CallExpr{Callee: "str_cmp", Span: ex.Span, EndSpan: ex.Span, Args: []CallArg{
-		{Expr: ex.Left, Span: ex.Left.exprSpan()}, {Expr: ex.Right, Span: ex.Right.exprSpan()}}}
+		{Expr: ex.Left, Span: ex.Left.ExprSpan()}, {Expr: ex.Right, Span: ex.Right.ExprSpan()}}}
 	ex.Left, ex.Right = call, &IntLitExpr{Span: ex.Span}
 	if c.exprTypes != nil {
 		c.exprTypes[ex.Left] = TypeRef{Name: "i64", Span: ex.Span}
@@ -1447,7 +1447,7 @@ func (c *Checker) collectLocalTypesBestEffort(fn *FnDecl) map[string]TypeRef {
 						if rty, ok2 := localTypes[ce.Callee[:dot]]; ok2 {
 							if mfn := c.resolveMethodByRecvType(rty, ce.Callee[dot+1:]); mfn != nil {
 								rets = mfn.RetTypes
-							} else if im := c.ifaces[rty.Name].method(ce.Callee[dot+1:]); im != nil {
+							} else if im := c.ifaces[rty.Name].Method(ce.Callee[dot+1:]); im != nil {
 								rets = im.RetTypes
 							}
 						}
@@ -1835,7 +1835,7 @@ func checkFileRaw(f *File, strictCaps bool) *Diagnostic {
 		c.inFile(fn.File)
 		clean := *c
 		if err := c.checkFn(fn); err != nil {
-			bad = append(bad, err.each()...)
+			bad = append(bad, err.Each()...)
 			*c = clean
 		}
 	}

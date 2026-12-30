@@ -713,7 +713,7 @@ func (v *renameView) sameProgram(after *renameView, scope []*LSPDoc, edits map[s
 			continue
 		}
 		if b := v.s.checkDocCertFree(d); b == nil || b.ErrorCode != e.ErrorCode || b.Span.Line != e.Span.Line {
-			return fmt.Sprintf("the result would not compile: %s: %s", v.place(d, e.Span), e.withSourceNames().Message)
+			return fmt.Sprintf("the result would not compile: %s: %s", v.place(d, e.Span), e.WithSourceNames().Message)
 		}
 	}
 	return ""

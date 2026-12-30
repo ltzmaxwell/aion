@@ -303,7 +303,7 @@ func (l *meaningLowerer) wholeUseNeedsRule(e Expr, ty string) bool {
 
 func (l *meaningLowerer) lowerWholeUseRule(e Expr, ty string) {
 	if l.wholeUseNeedsRule(e, ty) {
-		l.lowerRuleCheck(ruleKey{node: e}, e.exprSpan())
+		l.lowerRuleCheck(ruleKey{node: e}, e.ExprSpan())
 	}
 }
 
@@ -372,7 +372,7 @@ func (l *meaningLowerer) lowerRefAfterRules(st Stmt) {
 			continue
 		}
 		if l.cg.ruledStruct("struct:"+strings.TrimPrefix(v.ty, "ref:")) != nil {
-			l.lowerRuleCheck(ruleKey{node: st, name: n}, st.stmtSpan())
+			l.lowerRuleCheck(ruleKey{node: st, name: n}, st.StmtSpan())
 		}
 	}
 }
@@ -1382,7 +1382,7 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 				for i, a := range ex.Args {
 					if a.Mode == ModeMut {
 						if i < len(argTys) && l.cg.holdsRule(argTys[i]) {
-							l.lowerRuleCheck(ruleKey{node: a.Expr, name: "C"}, a.Expr.exprSpan())
+							l.lowerRuleCheck(ruleKey{node: a.Expr, name: "C"}, a.Expr.ExprSpan())
 						}
 						l.lowerMutAround(a.Expr, ex, ex.Span)
 					}
@@ -1395,7 +1395,7 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 			for i, a := range ex.Args {
 				if i < len(fn.Params) && fn.Params[i].Mode == ModeMut {
 					l.lowerWholeUseRule(a.Expr, argTys[i])
-					l.lowerMutAround(a.Expr, a.Expr, a.Expr.exprSpan())
+					l.lowerMutAround(a.Expr, a.Expr, a.Expr.ExprSpan())
 				}
 			}
 		}
@@ -1755,7 +1755,7 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 					for i, a := range ex.Args {
 						if i+1 < len(mfn.Params) && mfn.Params[i+1].Mode == ModeMut {
 							l.lowerWholeUseRule(a.Expr, argTys[i])
-							l.lowerMutAround(a.Expr, a.Expr, a.Expr.exprSpan())
+							l.lowerMutAround(a.Expr, a.Expr, a.Expr.ExprSpan())
 						}
 					}
 					return l.cg.valTy(mfn.RetType)

@@ -461,7 +461,7 @@ func (p *prover) refRules(st Stmt) {
 		}
 		if sd := p.structs[v.ty.DType]; sd != nil && len(sd.Invariants) > 0 {
 			ty := TypeRef{Name: sd.Name}
-			p.checkRule(ruleKey{node: st, name: n}, p.readPlace(v.key, ty), st.stmtSpan(), "after this write", ruleProven)
+			p.checkRule(ruleKey{node: st, name: n}, p.readPlace(v.key, ty), st.StmtSpan(), "after this write", ruleProven)
 			p.flush()
 		}
 	}

@@ -24,7 +24,7 @@ func extractASTNodeTypes(t *testing.T, astGoPath string) (exprTypes, stmtTypes [
 			continue
 		}
 		method := fn.Name.Name
-		if method != "exprSpan" && method != "stmtSpan" {
+		if method != "ExprSpan" && method != "StmtSpan" {
 			continue
 		}
 		star, ok := fn.Recv.List[0].Type.(*ast.StarExpr)
@@ -36,7 +36,7 @@ func extractASTNodeTypes(t *testing.T, astGoPath string) (exprTypes, stmtTypes [
 			continue
 		}
 		name := "*" + ident.Name
-		if method == "exprSpan" {
+		if method == "ExprSpan" {
 			exprSet[name] = true
 		} else {
 			stmtSet[name] = true
@@ -134,7 +134,7 @@ func assertSwitchCoversAll(t *testing.T, label string, handled map[string]bool, 
 // explicitly handle every Expr and Stmt node declared in ast.go so newly
 // added AST nodes cannot be silently skipped.
 func TestASTWalkerExhaustiveness(t *testing.T) {
-	exprTypes, stmtTypes := extractASTNodeTypes(t, filepath.Join(".", "ast.go"))
+	exprTypes, stmtTypes := extractASTNodeTypes(t, filepath.Join(".", "internal", "ast", "ast.go"))
 
 	type walkerCheck struct {
 		file      string
@@ -145,8 +145,8 @@ func TestASTWalkerExhaustiveness(t *testing.T) {
 		want      []string
 	}
 	checks := []walkerCheck{
-		{file: "ast.go", recv: "", fn: "exprParts", switchIdx: 0, kind: "Expr", want: exprTypes},
-		{file: "ast.go", recv: "", fn: "stmtExprs", switchIdx: 0, kind: "Stmt", want: stmtTypes},
+		{file: filepath.Join("internal", "ast", "ast.go"), recv: "", fn: "ExprParts", switchIdx: 0, kind: "Expr", want: exprTypes},
+		{file: filepath.Join("internal", "ast", "ast.go"), recv: "", fn: "StmtExprs", switchIdx: 0, kind: "Stmt", want: stmtTypes},
 		{file: "viper_walk.go", recv: "astWalk", fn: "oneExpr", switchIdx: 0, kind: "Expr", want: exprTypes},
 		{file: "viper_walk.go", recv: "astWalk", fn: "stmts", switchIdx: 0, kind: "Stmt", want: stmtTypes},
 		{file: "sqlite_builtins.go", recv: "", fn: "fileUsesSqlite", switchIdx: 0, kind: "Expr", want: exprTypes},
@@ -231,14 +231,22 @@ func TestFileUsesSqliteNestedASTNodes(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &File{
-				Funcs: []*FnDecl{
-					{Name: "probe", File: sqliteFile, Body: tc.body},
-				},
+			f := newFile("", "")
+			f.Funcs = []*FnDecl{
+				{Name: "probe", File: sqliteFile, Body: tc.body},
 			}
 			if got := fileUsesSqlite(f); got != tc.want {
 				t.Fatalf("fileUsesSqlite(%s) = %v, want %v", tc.name, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestNodeNameStripsPackagePrefix(t *testing.T) {
+	if got := nodeName(&MatchStmt{}); got != "match" {
+		t.Fatalf("nodeName(&MatchStmt{}) = %q, want %q", got, "match")
+	}
+	if got := nodeName(&CallExpr{}); got != "call" {
+		t.Fatalf("nodeName(&CallExpr{}) = %q, want %q", got, "call")
 	}
 }

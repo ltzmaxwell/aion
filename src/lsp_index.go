@@ -2558,68 +2558,6 @@ func elemTypeOfIndexable(bt TypeRef) TypeRef {
 	return TypeRef{}
 }
 
-func mapValTypeFromDType(mapDType string) TypeRef {
-	idx := strings.IndexByte(mapDType, ':')
-	if idx < 0 {
-		return TypeRef{Name: "i64"}
-	}
-	valSpec := mapDType[idx+1:]
-	if strings.HasPrefix(valSpec, "Ref:") {
-		return TypeRef{Name: "Ref", DType: strings.TrimPrefix(valSpec, "Ref:")}
-	}
-	if strings.HasPrefix(valSpec, "Slice:") {
-		return TypeRef{Name: "Slice", DType: strings.TrimPrefix(valSpec, "Slice:")}
-	}
-	return TypeRef{Name: valSpec}
-}
-
-func formatTypeRef(ty TypeRef) string {
-	if ty.Name == "" {
-		return ""
-	}
-	switch ty.Name {
-	case "Array":
-		return formatArrayTypeRef(ty, formatTypeRef)
-	case "Slice":
-		if strings.HasPrefix(ty.DType, "Ref:") {
-			return "[]Ref[" + strings.TrimPrefix(ty.DType, "Ref:") + "]"
-		}
-		return "[]" + ty.DType
-	case "Ref":
-		return "Ref[" + ty.DType + "]"
-	case "Map":
-		if idx := strings.IndexByte(ty.DType, ':'); idx >= 0 {
-			kt := ty.DType[:idx]
-			vt := formatTypeRef(mapValTypeFromDType(ty.DType))
-			return fmt.Sprintf("Map[%s, %s]", kt, vt)
-		}
-		return "Map[" + ty.DType + "]"
-	case "Func":
-		var ps []string
-		for _, p := range ty.FnParams {
-			ps = append(ps, formatTypeRef(p))
-		}
-		prefix := "func"
-		if ty.Scoped {
-			prefix = "scoped func"
-		}
-		ret := ""
-		if ty.FnRet != nil && ty.FnRet.Name != "" {
-			ret = " " + formatTypeRef(*ty.FnRet)
-		}
-		return fmt.Sprintf("%s(%s)%s", prefix, strings.Join(ps, ", "), ret)
-	default:
-		if len(ty.TypeArgs) > 0 {
-			args := make([]string, len(ty.TypeArgs))
-			for i, a := range ty.TypeArgs {
-				args[i] = formatTypeRef(a)
-			}
-			return fmt.Sprintf("%s[%s]", ty.Name, strings.Join(args, ", "))
-		}
-		return ty.Name
-	}
-}
-
 func formatParam(p Param) string {
 	var parts []string
 	if p.Mode != "" && p.Mode != ModeValue {
@@ -2692,12 +2630,12 @@ func formatFnSig(fn *FnDecl) string {
 	if len(fn.RetTypes) > 0 {
 		var rs []string
 		for i, r := range fn.RetTypes {
-			rs = append(rs, fn.secretMark(i)+formatTypeRef(r))
+			rs = append(rs, secretMark(fn, i)+formatTypeRef(r))
 		}
 		fmt.Fprintf(&sb, " (%s)", strings.Join(rs, ", "))
 	} else if fn.RetType.Name != "" {
 		sb.WriteByte(' ')
-		sb.WriteString(fn.secretMark(0) + formatTypeRef(fn.RetType))
+		sb.WriteString(secretMark(fn, 0) + formatTypeRef(fn.RetType))
 	}
 	return sb.String()
 }
@@ -2823,99 +2761,6 @@ func formatConstSig(cd *ConstDecl) string {
 		val = " = " + ex.Text
 	}
 	return fmt.Sprintf("const %s%s%s", cd.Name, ty, val)
-}
-
-// opLevel orders the binary operators as the parser does: a higher level binds tighter.
-func opLevel(op string) int {
-	for i, ops := range []string{"==>", "||", "&&", "== != < <= > >=", "|", "^", "&", "<< >>", "+ -", "* / %"} {
-		if slices.Contains(strings.Fields(ops), op) {
-			return i + 1
-		}
-	}
-	return 0
-}
-
-// formatExprShort writes e on one line, with the parentheses needed to read it back as e.
-func formatExprShort(e Expr) string {
-	if e == nil {
-		return ""
-	}
-	in := func(x Expr, level int, parentOp string, isRight bool) string { // an operand that must bind at least as tightly as level
-		s := formatExprShort(x)
-		_, quant := x.(*QuantExpr)
-		if b, ok := x.(*BinaryExpr); ok && (opLevel(b.Op) < level || precConflict(parentOp, b.Op, isRight)) || quant {
-			return "(" + s + ")"
-		}
-		return s
-	}
-	const tight = 11
-	switch x := e.(type) {
-	case *IntLitExpr:
-		if x.Unsigned {
-			return fmt.Sprintf("%d", x.UVal)
-		}
-		if x.Typed {
-			return fmt.Sprintf("i64(%d)", x.Val)
-		}
-		return fmt.Sprintf("%d", x.Val)
-	case *FloatLitExpr:
-		return x.Text
-	case *StrLitExpr:
-		return fmt.Sprintf("%q", x.Val)
-	case *BoolLitExpr:
-		return fmt.Sprintf("%v", x.Val)
-	case *NilLitExpr:
-		return "nil"
-	case *IdentExpr:
-		return x.Name
-	case *UnaryExpr:
-		if s := in(x.X, tight, "", false); x.Op != "-" || !strings.HasPrefix(s, "-") {
-			return x.Op + s
-		}
-		return "-(" + formatExprShort(x.X) + ")"
-	case *BinaryExpr:
-		l, r := opLevel(x.Op), opLevel(x.Op)+1
-		if x.Op == "==>" { // groups to the right
-			l, r = r, l
-		}
-		return fmt.Sprintf("%s %s %s", in(x.Left, l, x.Op, false), x.Op, in(x.Right, r, x.Op, true))
-	case *FieldExpr:
-		return in(x.X, tight, "", false) + "." + x.Field
-	case *CallExpr:
-		var args []string
-		for _, a := range x.Args {
-			args = append(args, formatExprShort(a.Expr))
-		}
-		return fmt.Sprintf("%s(%s)", x.Callee, strings.Join(args, ", "))
-	case *IndexExpr:
-		base := x.Base
-		if x.BaseExpr != nil {
-			base = in(x.BaseExpr, tight, "", false)
-		}
-		at := []string{formatExprShort(x.Index)}
-		for _, i := range x.Rest {
-			at = append(at, formatExprShort(i))
-		}
-		return fmt.Sprintf("%s[%s]", base, strings.Join(at, ", "))
-	case *SliceExpr:
-		return fmt.Sprintf("%s[%s:%s]", x.Base, formatExprShort(x.Lo), formatExprShort(x.Hi))
-	case *QuantExpr:
-		s := x.Kind + " " + x.KeyVar
-		if x.ValVar != "" {
-			s += ", " + x.ValVar
-		}
-		if x.Collection != nil {
-			s += " in " + formatExprShort(x.Collection)
-		} else if x.VarType != nil {
-			s += ": " + formatTypeRef(*x.VarType)
-		}
-		if x.Where != nil {
-			s += " where " + formatExprShort(x.Where)
-		}
-		return s + ": " + formatExprShort(x.Body)
-	default:
-		return "..."
-	}
 }
 
 // unwrapTryType unwraps the success/value payload type `T` from prelude or `std/result`

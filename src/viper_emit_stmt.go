@@ -378,7 +378,7 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 		_, _ = g.evalExpr(buf, ind, s.Expr)
 
 	default:
-		g.refuse(st.stmtSpan(), fmt.Sprintf("statement form %T", st))
+		g.refuse(st.StmtSpan(), fmt.Sprintf("statement form %T", st))
 	}
 }
 

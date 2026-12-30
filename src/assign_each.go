@@ -33,7 +33,7 @@ func (p *Parser) moreValues(first Expr, want int) ([]Expr, *Diagnostic) {
 		vals = append(vals, v)
 	}
 	if len(vals) > 1 && len(vals) != want {
-		return nil, p.fail(first.exprSpan(), "E200_TYPE_ERROR", fmt.Sprintf("%d variables but %d values", want, len(vals)))
+		return nil, p.fail(first.ExprSpan(), "E200_TYPE_ERROR", fmt.Sprintf("%d variables but %d values", want, len(vals)))
 	}
 	return vals, nil
 }
@@ -63,15 +63,15 @@ func (p *Parser) assignEach(targets, vals []Expr) (Stmt, *Diagnostic) {
 	var ways [][]string
 	for _, t := range targets {
 		if !isTarget(t) {
-			return nil, p.fail(t.exprSpan(), "E001_PARSE_ERROR", "invalid assignment target")
+			return nil, p.fail(t.ExprSpan(), "E001_PARSE_ERROR", "invalid assignment target")
 		}
 		way := steps(t)
 		if len(way) == 0 {
-			return nil, p.fail(t.exprSpan(), "E001_PARSE_ERROR", "only a variable, or a field or element of one, can be assigned to")
+			return nil, p.fail(t.ExprSpan(), "E001_PARSE_ERROR", "only a variable, or a field or element of one, can be assigned to")
 		}
 		for i, w := range ways {
 			if last := w[len(w)-1]; last != "_" && slices.Contains(way[:len(way)-1], last) {
-				return nil, p.fail(t.exprSpan(), "E200_TYPE_ERROR", fmt.Sprintf(
+				return nil, p.fail(t.ExprSpan(), "E200_TYPE_ERROR", fmt.Sprintf(
 					"`%s` may change which place `%s` is; write two assignments, one below the other", claimOf(targets[i]), claimOf(t)))
 			}
 		}
@@ -97,10 +97,10 @@ func (p *Parser) assignEach(targets, vals []Expr) (Stmt, *Diagnostic) {
 		}
 	}
 	if len(vals) == 1 {
-		several := &MultiVarDeclStmt{OneUse: true, Init: vals[0], Span: vals[0].exprSpan()}
+		several := &MultiVarDeclStmt{OneUse: true, Init: vals[0], Span: vals[0].ExprSpan()}
 		vals = nil
 		for i, t := range targets {
-			sp := t.exprSpan()
+			sp := t.ExprSpan()
 			name := p.tempName(claimOf(t), sp, len(p.pending)+i)
 			several.Names, several.NameSpans = append(several.Names, name), append(several.NameSpans, sp)
 			vals = append(vals, &IdentExpr{Name: name, Span: sp})
@@ -114,7 +114,7 @@ func (p *Parser) assignEach(targets, vals []Expr) (Stmt, *Diagnostic) {
 	var st Stmt
 	for i, t := range targets {
 		var err *Diagnostic
-		if st, err = p.makeAssign(t, vals[i], t.exprSpan()); err != nil {
+		if st, err = p.makeAssign(t, vals[i], t.ExprSpan()); err != nil {
 			return nil, err
 		}
 		if i < len(targets)-1 {

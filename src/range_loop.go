@@ -54,7 +54,7 @@ func (p *Parser) parseRange(forSpan Span) (Stmt, *Diagnostic) {
 	if len(vars) > 0 && vars[0].Text != "_" {
 		index, shown = vars[0].Text, vars[0].Text
 	}
-	sp := src.exprSpan()
+	sp := src.ExprSpan()
 	hidden := func(name, shown string) string { // messages show it as `shown`
 		name = p.unusedName(fmt.Sprintf("%s%s%d", name, shadowMark, forSpan.Line*1000+forSpan.Col))
 		internalNames.Store(name, shown)
@@ -236,7 +236,7 @@ func (c *Checker) checkRange(s *VarDeclStmt) *Diagnostic {
 // body has just changed (`xs[j] = v`), but a new slice (`xs = ys`) does not change the loop:
 // for that, and for an expression, the loop keeps the slice it started with.
 func (p *Parser) rangeSource(src Expr, body []Stmt, vars []string, copyName string) (Expr, *Diagnostic) {
-	sp := src.exprSpan()
+	sp := src.ExprSpan()
 	if path, ok := placePath(src); ok {
 		elems, whole := false, false
 		if !slices.Contains(vars, path[0]) {

@@ -450,7 +450,7 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			}
 			return fmt.Sprintf("((%s) %s (%s))", lc, ex.Op, rc), "bool"
 		}
-		first, second := ex.inOrder()
+		first, second := ex.InOrder()
 		defer g.pinExprs(*first, *second)()
 		lc, lt := g.expr(ex.Left)
 		rc, rt := g.expr(ex.Right)
@@ -1721,7 +1721,7 @@ func (g *cgen) ifaceCallC(recvName, ty string, im IfaceMethod, ex *CallExpr) (st
 func (g *cgen) ifaceMethodOf(ce *CallExpr) (string, *IfaceMethod) {
 	recv, meth, dotted := strings.Cut(ce.Callee, ".")
 	if ty, ok := g.lookupOpt(recv); dotted && ok && strings.HasPrefix(ty, "iface:") {
-		return ty, g.ifaces[strings.TrimPrefix(ty, "iface:")].method(meth)
+		return ty, g.ifaces[strings.TrimPrefix(ty, "iface:")].Method(meth)
 	}
 	return "", nil
 }
@@ -1918,7 +1918,7 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallA
 				mp := fmt.Sprintf("_mp_%d", g.tempSeq)
 				g.tempSeq++
 				fmt.Fprintf(&body, "%s* %s = %s; ", cType(pt), mp, addr)
-				checks = append(checks, g.aroundChecks(ruleKey{node: a.Expr}, a.Expr.exprSpan(), near)...)
+				checks = append(checks, g.aroundChecks(ruleKey{node: a.Expr}, a.Expr.ExprSpan(), near)...)
 				mutPtrs = append(mutPtrs, mp)
 				cargs = append(cargs, mp)
 				continue
@@ -1957,7 +1957,7 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallA
 				mp := fmt.Sprintf("_mp_%d", g.tempSeq)
 				g.tempSeq++
 				fmt.Fprintf(&body, "%s %s = %s; %s ", cType(pt), mp, addr, g.mutUse(a.Expr, mp, wantStruct))
-				checks = append(checks, g.aroundChecks(ruleKey{node: a.Expr}, a.Expr.exprSpan(), near)...)
+				checks = append(checks, g.aroundChecks(ruleKey{node: a.Expr}, a.Expr.ExprSpan(), near)...)
 				mutPtrs = append(mutPtrs, mp)
 				cargs = append(cargs, mp)
 				continue

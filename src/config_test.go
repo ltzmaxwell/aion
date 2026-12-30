@@ -10,7 +10,7 @@ import (
 )
 
 func TestConfigIsolationAndCacheSalt(t *testing.T) {
-	f1 := &File{Path: "a.ao"}
+	f1 := newFile("a.ao", "")
 	f1.setCfg(CompilerConfig{NoProofOpt: false, DevBuild: true})
 	f2 := *f1 // shallow copy
 	f2.mutateCfg(func(c *CompilerConfig) {
