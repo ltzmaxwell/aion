@@ -444,8 +444,6 @@ func (g *cgen) wideBinary(op, lc, lt, rc, rt string) (string, string, bool) {
 	return "", "", false
 }
 
-func isWideOrInt(t string) bool { return t == "wide" || isIntType(t) }
-
 func (g *cgen) fromWide(c, want string) string {
 	lo, hi := map[string]string{"i8": "INT8_MIN", "i16": "INT16_MIN", "i32": "INT32_MIN", "i64": "INT64_MIN"}[want], strings.ToUpper(strings.NewReplacer("i", "int", "u", "uint").Replace(want))+"_MAX"
 	if lo == "" {

@@ -1,7 +1,7 @@
 # Inventory of Runtime Stops and Non-Stop Semantics Across Aion Tools (ADR 0001)
 
 - **Step 1 baseline commit:** `edac240` (`fix/prep-shared-meaning` on top of `origin/main` `e646a9a`)
-- **Final status (Steps 1–6 complete):** Every core stop in §1 is defined once in `checkKindTable` (`src/internal/ir/meaning.go`) and lowered post-`checkFile` via `checkAndLower` (`src/meaning_lower.go`) into `f.Meaning`. C, the built-in prover/`proof_opt`/`nopanic`, Gno, SMT-LIB2, Lean 4, and Viper all consume `f.Meaning` (and reject unlowered trees). Every previously untested reachable language stop has a row in `eval/rules/*.rules` and `docs/RULE_TABLE.md`, with **0 `differs`** across all 7 tools.
+- **Final status (Steps 1–6 complete):** Every core stop in §1 is defined once in `checkKindTable` (`src/internal/ir/meaning.go`) and lowered post-`checkFile` via `checkAndLower` (`src/internal/checker/meaning_lower.go`) into `f.Meaning`. C, the built-in prover/`proof_opt`/`nopanic`, Gno, SMT-LIB2, Lean 4, and Viper all consume `f.Meaning` (and reject unlowered trees). Every previously untested reachable language stop has a row in `eval/rules/*.rules` and `docs/RULE_TABLE.md`, with **0 `differs`** across all 7 tools.
 - **Note on source references:** File paths below (and any cited line numbers) are verified against `src/` by `src/doc_drift_test.go`. Symbol names are cited instead of brittle line numbers so references stay valid across refactors.
 - **Tools inventoried:**
   - **C (`run`)**: `codegen_c.go`, `codegen_c_stmt.go`, `codegen_c_expr.go`, `codegen_rules.go`, `codegen_closures.go`, `internal/cruntime/header.go`, `internal/cruntime/sys.go`, `internal/cruntime/threads.go`, `internal/cruntime/simd.go`, `internal/cruntime/caps.go`, `internal/cruntime/sandbox_os.go`, `internal/ir/caps.go`
@@ -138,7 +138,7 @@ All remaining `aion_fail` / `exit` calls live in domain-specific runtime modules
 
 At Step 1 (`edac240`), the rule table recorded **11 Gno `differs` rows** plus 3 conservative `part` rows in Viper/SMT/Lean (`remainder` on `MIN % -1 == 0`, `rule-exact-arithmetic` on Lean). All of them are now resolved (**0 `differs` across all 7 tools**):
 
-- **Step 2 (`8503467`, `f3b698c`):** Added `checkKindTable` (`internal/ir/meaning.go`), `checkAndLower` (`meaning_lower.go`), and switched C (`codegen_c.go`, `codegen_c_stmt.go`, `codegen_c_expr.go`, `codegen_rules.go`, `codegen_closures.go`, `internal/cruntime/sys.go`, `internal/cruntime/simd.go`) to read `f.Meaning` and emit `AION_MSG_*` macros from the table.
+- **Step 2 (`8503467`, `f3b698c`):** Added `checkKindTable` (`internal/ir/meaning.go`), `checkAndLower` (`internal/checker/meaning_lower.go`), and switched C (`codegen_c.go`, `codegen_c_stmt.go`, `codegen_c_expr.go`, `codegen_rules.go`, `codegen_closures.go`, `internal/cruntime/sys.go`, `internal/cruntime/simd.go`) to read `f.Meaning` and emit `AION_MSG_*` macros from the table.
 - **Step 3 (`11262b2`):** Switched the built-in prover, `proof_opt.go`, and `nopanic.go` to read lowered `CheckNode`s and `ArithMeaning`/`IndexMeaning`/`CastMeaning`, deleting `SyncFromElisions` and all 9 legacy `Safe*` maps.
 - **Step 4 (`2248415`):** Switched Gno codegen to `f.Meaning` and `gnoPanicMsg` (`checkKindTable`), eliminating all 11 Gno `differs`:
   - `string-index-negative`, `ref-val-method-nil`, `ref-mut-method-nil`, `nil-interface-call` (`_aion_str_byte`, `_aion_ref_*`, `_aion_iface_*`);

@@ -73,7 +73,6 @@ func isSeqType(name string) bool {
 func isFloatType(name string) bool { return name == "f32" || name == "f64" }
 
 // scalarType reports the types whose values enter the linear integer core.
-func scalarType(name string) bool { return isIntType(name) || name == "bool" }
 
 // builtinRetType covers bodies the checker did not annotate (imported packages).
 func builtinRetType(ce *CallExpr, arg func(int) TypeRef) TypeRef {

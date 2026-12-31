@@ -483,10 +483,8 @@ func notNilNames(fn *FnDecl) map[string]bool {
 		params[p.Name] = p.Mode != ModeMut
 	}
 	own := map[string]int{}
-	r := &nameResolver{scopes: []map[string]*localName{{}}}
-	r.stmts(fn.Body)
-	for _, local := range r.all {
-		own[*local.refs[0]]++
+	for _, refs := range localRefsInStmts(fn.Body) {
+		own[*refs[0]]++
 	}
 	for name := range out {
 		if !params[name] || own[name] > 0 {

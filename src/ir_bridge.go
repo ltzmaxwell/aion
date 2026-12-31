@@ -310,3 +310,33 @@ func f64Holds(e Expr, ty string) bool            { return ir.F64Holds(e, ty) }
 func flipCmp(op string) string                   { return ir.FlipCmp(op) }
 func runtimeDecls(stmts []Stmt) map[string]bool  { return ir.RuntimeDecls(stmts) }
 func forEachExpr(stmts []Stmt, f func(Expr))     { ir.ForEachExpr(stmts, f) }
+
+var (
+	cABIReservedNames     = ir.CABIReservedNames
+	cABIReservedTypeNames = ir.CABIReservedTypeNames
+	sqliteBuiltins        = ir.SqliteBuiltins
+)
+
+type sqliteBuiltinSpec = ir.SqliteBuiltinSpec
+
+func isSqliteBuiltin(name string) bool           { return ir.IsSqliteBuiltin(name) }
+func sqliteTypeRef(kind string, sp Span) TypeRef { return ir.SqliteTypeRef(kind, sp) }
+func fileUsesSqlite(f *File) bool                { return ir.FileUsesSqlite(f, isStdSqliteFile) }
+
+func isCABIReservedTypeName(name string) bool   { return ir.IsCABIReservedTypeName(name) }
+func isCABIPrim(name string) bool               { return ir.IsCABIPrim(name) }
+func cExportsInFile(f *File) []*FnDecl          { return ir.CExportsInFile(f) }
+func hasUnconditionalNopanic(fn *FnDecl) bool   { return ir.HasUnconditionalNopanic(fn) }
+func isProofStmtCall(callee string) bool        { return ir.IsProofStmtCall(callee) }
+func isMutHandleParam(p Param, ty string) bool  { return ir.IsMutHandleParam(p, ty) }
+func isStructPtr(ty string) bool                { return ir.IsStructPtr(ty) }
+func keySliceTy(kt string) string               { return ir.KeySliceTy(kt) }
+func isWideOrInt(t string) bool                 { return ir.IsWideOrInt(t) }
+func scalarType(name string) bool               { return ir.ScalarType(name) }
+func isNopanic(ct Contract) bool                { return ir.IsNopanic(ct) }
+func conjuncts(e Expr) []Expr                   { return ir.Conjuncts(e) }
+func walkExprCalls(e Expr, f func(*CallExpr))   { ir.WalkExprCalls(e, f) }
+func walkCalls(stmts []Stmt, f func(*CallExpr)) { ir.WalkCalls(stmts, f) }
+func walkRuntimeCalls(stmts []Stmt, funcs map[string]*FnDecl, f func(*CallExpr)) {
+	ir.WalkRuntimeCalls(stmts, funcs, f)
+}

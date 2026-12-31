@@ -30,14 +30,12 @@ func (g *gnogen) ghostNamesOf(fn *FnDecl) map[*string]bool {
 	})
 	names := map[*string]bool{}
 	if len(decls) > 0 {
-		r := &nameResolver{}
-		r.fn(fn)
-		for _, local := range r.all {
+		for _, refs := range localRefsInFn(fn) {
 			ghost := false
-			for _, p := range local.refs {
+			for _, p := range refs {
 				ghost = ghost || decls[p]
 			}
-			for _, p := range local.refs {
+			for _, p := range refs {
 				if ghost {
 					names[p] = true
 				}

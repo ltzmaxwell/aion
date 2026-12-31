@@ -1256,11 +1256,9 @@ func (g *gnogen) readNames(body []Stmt) map[*string]bool {
 			read[&s.Base] = true
 		}
 	})
-	r := &nameResolver{scopes: []map[string]*localName{{}}}
-	r.stmts(body)
-	for _, local := range r.all {
-		if slices.ContainsFunc(local.refs, func(use *string) bool { return read[use] }) {
-			read[local.refs[0]] = true
+	for _, refs := range localRefsInStmts(body) {
+		if slices.ContainsFunc(refs, func(use *string) bool { return read[use] }) {
+			read[refs[0]] = true
 		}
 	}
 	return read

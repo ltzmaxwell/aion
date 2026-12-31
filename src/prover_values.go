@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"strings"
 )
@@ -242,29 +241,6 @@ func (p *prover) hiddenCallee(x *CallExpr) *FnDecl {
 	fn := typeSig(ty)
 	fn.Name = x.Callee
 	return fn
-}
-
-// promiseParts lists the conjuncts of kind with parameters numbered, so that two sides can be
-// compared; plain says that the running program can test one.
-func promiseParts(s *FnDecl, kind string) (claims []Expr, keys []string, plain []bool) {
-	paramMap := make(map[string]string, len(s.Params))
-	for i, prm := range s.Params {
-		if prm.Name != "" {
-			paramMap[prm.Name] = fmt.Sprintf("#%d", i)
-		}
-	}
-	var buf bytes.Buffer
-	for _, ct := range s.Contracts {
-		if ct.Kind != kind && ct.Kind != "preserves" {
-			continue
-		}
-		for _, e := range conjuncts(ct.Expr) {
-			buf.Reset()
-			writeCanonExprParams(&buf, e, paramMap)
-			claims, keys, plain = append(claims, e), append(keys, buf.String()), append(plain, ct.Kind != "preserves" && !isSpecOnlyExpr(e))
-		}
-	}
-	return claims, keys, plain
 }
 
 // follows reports whether the other side's promises imply the claim, by whole numbers alone.

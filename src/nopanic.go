@@ -22,8 +22,6 @@ type stopWalk struct {
 	ends     *endWalk // set when the walk looks for ways to run forever instead
 }
 
-func isNopanic(ct Contract) bool { return ct.Kind == "nopanic" || ct.Kind == "nopanic_if" }
-
 func hasNopanic(fn *FnDecl) bool {
 	for _, ct := range fn.Contracts {
 		if isNopanic(ct) {
@@ -96,13 +94,6 @@ func (p *prover) beginStops() {
 	if p.np.given != nil && p.clauseChecked(p.np.given, p.fn) {
 		know(p.np.given)
 	}
-}
-
-func conjuncts(e Expr) []Expr {
-	if b, ok := e.(*BinaryExpr); ok && b.Op == "&&" {
-		return append(conjuncts(b.Left), conjuncts(b.Right)...)
-	}
-	return []Expr{e}
 }
 
 // nilTest reads `is_nil(x)`, `x == nil` and their opposites; holds is the outcome that means nil.
