@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **Host Hardware** | Apple M5 (10 cores, 24 GB unified memory) |
 | **OS / Arch** | `Darwin 25.6.0 (arm64)` |
-| **Aion Compiler** | `aionc` (`v0.1.0-dev`; `01`–`05` at `88f0479`, `06_simd_scan` at M81/M82, `07_json_derive_try` at M88; C11 backend `Apple clang 21.0.0 -O2 -std=c11 -ffp-contract=off`) |
+| **Aion Compiler** | `aionc` (`v0.1.0-dev`; `01_clearing_p99` re-run at Phase 5B with `--proof-opt` trace-line & `total_fees` bounds, `02`–`05` at `88f0479`, `06_simd_scan` at M81/M82, `07_json_derive_try` at M88; C11 backend `Apple clang 21.0.0 -O2 -std=c11 -ffp-contract=off`) |
 | **Go** | `go1.26.5 darwin/arm64` (`go build`) |
 | **Rust** | `rustc 1.100.1 (20ddd0171 2026-11-25)` (`-C opt-level=3`, safe Rust, zero `unsafe`) |
 | **C11** | `Apple clang 21.0.0` (`-O2 -std=c11 -ffp-contract=off`) |
@@ -153,7 +153,7 @@ python3 scripts/bench_compare.py --smoke           # Fast CI parity check (~15s)
    - Process baseline Peak RSS is **`1,392–1,696 KB`** — **lower than Rust (`1,568–1,712 KB`)**, **~3–5.45× lower than Go (`4.0–9.2 MB`)**, and within ~50–150 KB of C11 (`1,344–1,552 KB`).
    - On heap-heavy workloads (`02_tree_arena`, `01_clearing_p99`, `07_json_derive_try`), Aion uses **5.1× less** (`2,064 KB` vs `10,432 KB`), **2.16× less** (`4,672 KB` vs `10,096 KB`), and **5.45× less** (`1,696 KB` vs `9,248 KB`) Peak RSS than Go, with `0` Perceus leaks verified at exit.
    - Native binaries are **50.2–102.0 KB** (~24–48× smaller than Go, ~4.4–9× smaller than Rust; ~25 KB on Linux x86_64 CI).
-4. **Competitive HTTP/parsing & zero-boilerplate auditable `@derive(Json)`:** On `03_http_parse`, Aion (`38.57 ms`) beats Go (`46.89 ms`) by **22%** and stays within 4% of Rust (`37.07 ms`). On `07_json_derive_try`, `@derive(Json)` + `invariant` + `?` achieves full RFC 8259 round-trip & validation in **84 LOC** (vs 213–305 LOC hand-written in C11/Rust/Go) with **109 checks elided**. Cold `--no-cache` compile times (`118–165 ms` on single-file benchmarks) are in the same ballpark as `go build` (`102–110 ms`) and `rustc` (`108–162 ms`), and warm M81 PCH / incremental builds cut real recompiles further (`152 ms` `--dev`, `68 ms` warm 5-pkg test run).
+4. **Competitive HTTP/parsing & zero-boilerplate auditable `@derive(Json)`:** On `03_http_parse`, Aion (`38.57 ms`) beats Go (`46.89 ms`) by **22%** and stays within 4% of Rust (`37.07 ms`). On `07_json_derive_try`, `@derive(Json)` + `invariant` + `?` achieves full RFC 8259 round-trip & validation in **84 LOC** (vs 213–305 LOC hand-written in C11/Rust/Go) with **109 checks elided**. Cold `--no-cache` compile times on `02`–`05` (`118–165 ms`) are in the same ballpark as `go build` (`102–110 ms`) and `rustc` (`108–162 ms`), and warm M81 PCH / incremental builds cut real recompiles further (`152 ms` `--dev`, `68 ms` warm 5-pkg test run).
 5. **Compile-time guarantees none of Go/Rust/C11 provide natively:** Static arithmetic contract proofs (`requires`/`ensures`/`invariant`, **329 runtime checks elided** across the 7 workloads), content-addressed `.cert.json` certificates, capability-isolated signatures (`OS`/`IO`/`Net`/`FS` with zero ambient authority), and CI-enforced security gates (`aionc audit --strict-caps --require-proven --forbid-extern --forbid-caps`).
 
 ### Where Rust, C11, and Go Still Win Today (Known Bottlenecks)

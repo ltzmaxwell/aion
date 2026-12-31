@@ -277,6 +277,79 @@ func main() i64 {
 			t.Fatalf("box.g = b converts struct to interface; MUST keep aion_trace_set_line(48LL):\n%s", ifaceBody)
 		}
 	})
+
+	// 7. Trace-line soundness for mut-param exit rule checks (both returning & void functions)
+	// and interface boxing via VarDeclStmt, AssignStmt, and ReturnStmt.
+	t.Run("trace_line_kept_for_mut_param_exit_rule_and_iface_boxing", func(t *testing.T) {
+		src := `package main
+type Pos struct {
+    x i64
+} invariant (p) p.x > 0
+
+type Greeter interface {
+    greet() i64
+}
+
+type Bot struct {
+    v i64
+}
+
+func (b Bot) greet() i64 {
+    return b.v
+}
+
+func set_ret(mut p Pos, x i64) i64 {
+    p.x = x
+    return 0
+}
+
+func set_void(mut p Pos, x i64) {
+    p.x = x
+}
+
+func box_ret(b Bot) Greeter {
+    return b
+}
+
+func box_var_assign(b Bot) i64 {
+    var g Greeter = b
+    g = b
+    return g.greet()
+}
+
+func main() i64 {
+    var p Pos = Pos{x: 1}
+    _ = set_ret(mut p, 2)
+    set_void(mut p, 3)
+    var g Greeter = box_ret(Bot{v: 4})
+    return g.greet() + box_var_assign(Bot{v: 5})
+}
+`
+		f, diag := checkAndProveSource(t, src)
+		if diag != nil {
+			t.Fatalf("unexpected diag: %+v", diag)
+		}
+		csrc, err := genC(f)
+		if err != nil {
+			t.Fatalf("genC failed: %v", err)
+		}
+		retBody := extractCFunction(csrc, "aion_fn_set_ret")
+		if !strings.Contains(retBody, "aion_trace_push(") || !strings.Contains(retBody, "aion_trace_set_line(19LL)") || !strings.Contains(retBody, "aion_trace_set_line(20LL)") {
+			t.Fatalf("set_ret MUST push trace frame and keep line 19 (p.x = x) & line 20 (return 0 exit rule):\n%s", retBody)
+		}
+		voidBody := extractCFunction(csrc, "aion_fn_set_void")
+		if !strings.Contains(voidBody, "aion_trace_push(") || !strings.Contains(voidBody, "aion_trace_set_line(24LL)") {
+			t.Fatalf("set_void MUST push trace frame and keep line 24 (p.x = x before void exit rule):\n%s", voidBody)
+		}
+		boxRetBody := extractCFunction(csrc, "aion_fn_box_ret")
+		if !strings.Contains(boxRetBody, "aion_trace_push(") || !strings.Contains(boxRetBody, "aion_trace_set_line(28LL)") {
+			t.Fatalf("box_ret MUST push trace frame and keep line 28 (interface boxing on return):\n%s", boxRetBody)
+		}
+		boxAssignBody := extractCFunction(csrc, "aion_fn_box_var_assign")
+		if !strings.Contains(boxAssignBody, "aion_trace_set_line(32LL)") || !strings.Contains(boxAssignBody, "aion_trace_set_line(33LL)") {
+			t.Fatalf("box_var_assign MUST keep line 32 (var g Greeter = b) and line 33 (g = b):\n%s", boxAssignBody)
+		}
+	})
 }
 
 func checkAndProveSource(t *testing.T, src string) (*File, *Diagnostic) {

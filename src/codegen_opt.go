@@ -195,6 +195,56 @@ func (g *cgen) fnHasRuntimeEnsures(fn *FnDecl) bool {
 	return !g.allEnsuresProven(fn)
 }
 
+func (g *cgen) fnHasRuntimeExitRules(fn *FnDecl) bool {
+	if fn == nil || g.rules == nil {
+		return false
+	}
+	fr := g.rules.fns[fn]
+	if fr == nil {
+		return false
+	}
+	for _, p := range fn.Params {
+		if p.Mode != ModeMut || p.Ghost || !fr.vars[p.Name].written {
+			continue
+		}
+		if g.ruledStruct(g.valTy(p.Type)) == nil {
+			continue
+		}
+		chk := g.meaning.RuleLink[ruleKey{node: fn, name: p.Name}]
+		if chk == nil || !chk.IsProven() {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *cgen) mutParamHasRuntimeRule(fn *FnDecl, name string) bool {
+	if fn == nil || g.rules == nil {
+		return false
+	}
+	for _, p := range fn.Params {
+		if p.Name == name && p.Mode == ModeMut && !p.Ghost {
+			return g.ruledStruct(g.valTy(p.Type)) != nil
+		}
+	}
+	return false
+}
+
+func (g *cgen) fnRetHasIface(fn *FnDecl) bool {
+	if fn == nil {
+		return false
+	}
+	if fn.RetType.Name != "" && strings.HasPrefix(g.valTy(fn.RetType), "iface:") {
+		return true
+	}
+	for _, rt := range fn.RetTypes {
+		if strings.HasPrefix(g.valTy(rt), "iface:") {
+			return true
+		}
+	}
+	return false
+}
+
 // stmtNeedsTraceLine returns true if aion_trace_set_line(line) must be emitted before st
 // so that any trap/panic inside st reports the exact source line.
 func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
@@ -211,10 +261,24 @@ func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
 		if s.Ghost {
 			return false
 		}
+		if s.Type != nil && strings.HasPrefix(g.valTy(*s.Type), "iface:") {
+			return true
+		}
 		return s.Init != nil && g.exprCanTrapOrCall(s.Init)
 	case *AssignStmt:
 		if g.isGhostVar(s.Name) {
 			return false
+		}
+		if bt, ok := g.lookupOpt(s.Name); ok {
+			if strings.HasPrefix(bt, "iface:") {
+				return true
+			}
+		} else if g.fn != nil {
+			for _, p := range g.fn.Params {
+				if p.Name == s.Name && strings.HasPrefix(g.valTy(p.Type), "iface:") {
+					return true
+				}
+			}
 		}
 		return g.exprCanTrapOrCall(s.Value)
 	case *FieldAssignStmt:
@@ -227,6 +291,9 @@ func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
 					return true
 				}
 			}
+		}
+		if g.mutParamHasRuntimeRule(g.fn, s.Base) {
+			return true
 		}
 		if v := g.find(s.Base); v == nil || v.okVar != "" {
 			return true
@@ -288,7 +355,7 @@ func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
 		}
 		return false
 	case *ReturnStmt:
-		if g.fnHasRuntimeEnsures(g.fn) {
+		if g.fnHasRuntimeEnsures(g.fn) || g.fnHasRuntimeExitRules(g.fn) || g.fnRetHasIface(g.fn) {
 			return true
 		}
 		if s.Value != nil && g.exprCanTrapOrCall(s.Value) {
@@ -333,7 +400,7 @@ func (g *cgen) fnNeedsTrace(fn *FnDecl) bool {
 		return true
 	}
 	fm := g.meaning.Fns[fn]
-	if g.fnHasRuntimeRequires(fn) || g.fnHasRuntimeEnsures(fn) || (fm != nil && fm.CallDepthCheck != nil) {
+	if g.fnHasRuntimeRequires(fn) || g.fnHasRuntimeEnsures(fn) || g.fnHasRuntimeExitRules(fn) || g.fnRetHasIface(fn) || (fm != nil && fm.CallDepthCheck != nil) {
 		return true
 	}
 	return g.stmtsNeedTrace(fn.Body)
