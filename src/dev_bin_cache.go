@@ -207,26 +207,29 @@ func strictToolchainFingerprint() (string, bool) {
 	if err != nil || ccResolved == "" {
 		ccResolved = cc
 	}
-	if realCC, rerr := filepath.EvalSymlinks(ccResolved); rerr == nil && realCC != "" {
-		ccResolved = realCC
-	}
+	// Run --version on the unresolved path (matching computeRuntimeProfileHash) so a
+	// clang -> ccache symlink reports the underlying compiler's version rather than ccache's.
 	verOut, err := exec.Command(ccResolved, "--version").CombinedOutput()
 	if err != nil {
 		return "", false
 	}
-	st, err := os.Stat(ccResolved)
+	realCC := ccResolved
+	if r, rerr := filepath.EvalSymlinks(ccResolved); rerr == nil && r != "" {
+		realCC = r
+	}
+	st, err := os.Stat(realCC)
 	if err != nil {
 		return "", false
 	}
 	h := sha256.New()
 	h.Write([]byte(devBinCacheSchema + "-tc\x00"))
 	h.Write([]byte(runtime.GOOS + "/" + runtime.GOARCH + "\x00"))
-	h.Write([]byte(ccResolved + "\x00"))
+	h.Write([]byte(ccResolved + "\x00" + realCC + "\x00"))
 	h.Write(verOut)
 	h.Write([]byte{0})
 	fmt.Fprintf(h, "%d:%d\x00", st.Size(), st.ModTime().UnixNano())
 	if st.Size() > 0 && st.Size() < 65536 {
-		raw, rerr := os.ReadFile(ccResolved)
+		raw, rerr := os.ReadFile(realCC)
 		if rerr != nil {
 			return "", false
 		}
@@ -292,6 +295,21 @@ func extraLibsFingerprint(usesSqlite, usesTLS bool) (string, bool) {
 						h.Write([]byte(fileFingerprint(p) + "\x00"))
 					}
 				}
+			}
+		}
+		// Also probe standard system OpenSSL locations (e.g. Linux /usr without explicit -I/-L).
+		for _, sysP := range []string{
+			"/usr/include/openssl/ssl.h",
+			"/usr/include/openssl/opensslv.h",
+			"/usr/lib/x86_64-linux-gnu/libssl.so",
+			"/usr/lib/x86_64-linux-gnu/libcrypto.so",
+			"/usr/lib/aarch64-linux-gnu/libssl.so",
+			"/usr/lib/aarch64-linux-gnu/libcrypto.so",
+			"/usr/lib64/libssl.so",
+			"/usr/lib64/libcrypto.so",
+		} {
+			if _, err := os.Stat(sysP); err == nil {
+				h.Write([]byte(fileFingerprint(sysP) + "\x00"))
 			}
 		}
 	}

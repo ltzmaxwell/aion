@@ -69,25 +69,55 @@ func main(o OS) i64 {
 		return strings.TrimSpace(string(out))
 	}
 
-	// 1. Cold build populates devbin/ cache and produces "15".
+	clearLowerCaches := func() {
+		_ = os.RemoveAll(filepath.Join(cacheDir, "obj"))
+		_ = os.RemoveAll(filepath.Join(cacheDir, "pch"))
+		if bins, _ := filepath.Glob(filepath.Join(cacheDir, "*.bin")); len(bins) > 0 {
+			for _, b := range bins {
+				_ = os.Remove(b)
+			}
+		}
+	}
+	hasLowerCaches := func() bool {
+		if _, err := os.Stat(filepath.Join(cacheDir, "obj")); err == nil {
+			return true
+		}
+		if _, err := os.Stat(filepath.Join(cacheDir, "pch")); err == nil {
+			return true
+		}
+		if bins, _ := filepath.Glob(filepath.Join(cacheDir, "*.bin")); len(bins) > 0 {
+			return true
+		}
+		return false
+	}
+
+	// 1. Cold build populates devbin/ cache (and lower C/obj caches) and produces "15".
 	if out, err := runBuild(nil); err != nil {
 		t.Fatalf("cold build failed: %v\n%s", err, out)
 	}
 	if got := runApp(); got != "15" {
 		t.Fatalf("expected 15, got %q", got)
 	}
+	if !hasLowerCaches() {
+		t.Fatalf("expected cold build to populate lower C/obj cache under %s", cacheDir)
+	}
 	manifests, err := filepath.Glob(filepath.Join(cacheDir, "devbin", "*.json"))
 	if err != nil || len(manifests) != 1 {
 		t.Fatalf("expected 1 devbin manifest, got %v (err=%v)", manifests, err)
 	}
 
-	// 2. Warm unchanged build hits cache cleanly (even if outBin is removed first).
+	// 2. Warm unchanged build MUST hit devbin cache directly without invoking C compiler/linker:
+	// remove lower C/obj/pch caches first; a true devbin hit restores outBin without recreating any of them.
 	_ = os.Remove(outBin)
+	clearLowerCaches()
 	if out, err := runBuild(nil); err != nil {
 		t.Fatalf("warm build failed: %v\n%s", err, out)
 	}
 	if got := runApp(); got != "15" {
 		t.Fatalf("warm hit expected 15, got %q", got)
+	}
+	if hasLowerCaches() {
+		t.Fatalf("expected warm unchanged build to hit devbin cache without rebuilding lower C/obj/pch caches")
 	}
 
 	// 3. Corrupting cached binary MUST fail SHA-256 verification and rebuild cleanly.
@@ -151,13 +181,30 @@ func main() i64 {
 		t.Fatalf("expected distinct devbin manifest for CPATH change, got %d vs %d", len(manifests2), len(manifests))
 	}
 
-	// 7. Modifying replaced module's aion.mod (e.g. adding caps strict when rep violates it) MUST invalidate cache.
+	// 7. Editing replaced package source AND editing replaced module's aion.mod MUST invalidate cache.
 	writeFile(filepath.Join(repDir, "rep.ao"), "package rep\nfunc Bonus() i64 { return 9 }\n")
 	if out, err := runBuild(nil); err != nil {
 		t.Fatalf("build after editing replaced pkg failed: %v\n%s", err, out)
 	}
 	if got := runApp(); got != "21" {
 		t.Fatalf("expected 21 after replaced pkg edit, got %q", got)
+	}
+	// Now edit ONLY repDir/aion.mod (e.g. adding caps strict): cache MUST miss and invoke full build.
+	writeFile(filepath.Join(repDir, "aion.mod"), "module example.com/rep\ncaps strict\n")
+	clearLowerCaches()
+	if out, err := runBuild(nil); err != nil {
+		t.Fatalf("build after editing replaced aion.mod failed: %v\n%s", err, out)
+	}
+	if !hasLowerCaches() {
+		t.Fatalf("expected editing replaced module's aion.mod to invalidate devbin cache (recreating lower C/obj caches)")
+	}
+	// Subsequent build with unchanged repDir/aion.mod MUST hit devbin cache without rebuilding lower caches.
+	clearLowerCaches()
+	if out, err := runBuild(nil); err != nil {
+		t.Fatalf("warm build after rep aion.mod edit failed: %v\n%s", err, out)
+	}
+	if hasLowerCaches() {
+		t.Fatalf("expected warm devbin cache hit after rep aion.mod settled (lower caches should not be recreated)")
 	}
 
 	// 8. Deleting .aion/certs auto-certs MUST miss and regenerate .aion/certs.

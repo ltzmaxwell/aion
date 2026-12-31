@@ -30,6 +30,9 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 	case *IntLitExpr, *FloatLitExpr, *BoolLitExpr, *NilLitExpr, *StrLitExpr:
 		return false
 	case *IdentExpr:
+		if g.ruleMayStop(ex) {
+			return true
+		}
 		if v := g.find(ex.Name); v != nil && v.okVar != "" {
 			return true
 		}
@@ -92,7 +95,7 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 		}
 		return true
 	case *FieldExpr:
-		if g.exprCanTrapOrCall(ex.X) {
+		if g.ruleMayStop(ex) || g.exprCanTrapOrCall(ex.X) {
 			return true
 		}
 		if id, ok := ex.X.(*IdentExpr); ok {
@@ -117,11 +120,33 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 		return true
 	case *StructLitExpr:
 		sd := g.structs[ex.TypeName]
-		if sd == nil || (g.rules != nil && len(g.rules.partsOf(sd).run) > 0) {
+		if sd == nil || g.ruleMayStop(ex) || g.litNeedsRule(ex, sd, nil) {
 			return true
 		}
-		for _, fld := range ex.Fields {
+		provided := make(map[string]bool, len(ex.Fields))
+		for i, fld := range ex.Fields {
 			if g.exprCanTrapOrCall(fld.Value) {
+				return true
+			}
+			fname := fld.Name
+			if fname == "" && i < len(sd.Fields) {
+				fname = sd.Fields[i].Name
+			}
+			if fname != "" {
+				provided[fname] = true
+				if strings.HasPrefix(g.fieldValTy(sd.Name, fname), "iface:") {
+					return true
+				}
+			}
+		}
+		// Omitted fields that allocate (slice/map/chan/mutex), require interface conversion, or
+		// contain nested structs/arrays may trap on OOM or rule checks.
+		for _, sf := range sd.Fields {
+			if provided[sf.Name] {
+				continue
+			}
+			ft := g.valTy(sf.Type)
+			if !isZeroNonTrappingScalarTy(ft) {
 				return true
 			}
 		}
@@ -139,6 +164,14 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 	default:
 		return true
 	}
+}
+
+func isZeroNonTrappingScalarTy(ft string) bool {
+	switch ft {
+	case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "str":
+		return true
+	}
+	return false
 }
 
 func (g *cgen) fnHasRuntimeRequires(fn *FnDecl) bool {
@@ -200,6 +233,10 @@ func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
 		}
 		bt, ok := g.lookupOpt(s.Base)
 		if !ok || (!strings.HasPrefix(bt, "struct:") && !strings.HasPrefix(bt, "structptr:")) {
+			return true
+		}
+		sn := strings.TrimPrefix(strings.TrimPrefix(bt, "structptr:"), "struct:")
+		if strings.HasPrefix(g.fieldValTy(sn, s.Field), "iface:") {
 			return true
 		}
 		return g.exprCanTrapOrCall(s.Value)

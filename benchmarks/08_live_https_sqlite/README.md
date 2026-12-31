@@ -33,9 +33,9 @@ Command: `python3 benchmarks/08_live_https_sqlite/run_bench.py --runs 5 --reads 
 | Write latency p50 / p95 / p99 (median) | 64.04 / 71.01 / 72.70 ms | **11.78 / 19.05 / 23.73** ms | **Go is 5.4× lower p50** |
 | Peak RSS (`wait4 ru_maxrss`, median) | **9.05** (9.00–9.14) MiB | 21.38 (20.86–21.75) MiB | **Aion uses 2.36× less RAM** (0 leaks on `SIGTERM`) |
 | Binary size (excl. shared libs) | **482.9 KB** | 8,905.4 KB | **Aion executable is 18.4× smaller** (links system OpenSSL + `libsqlite3`) |
-| Build: cold cache | **10,861 ms** (`--dev`) / 13,919 ms (rel) | 12,888 ms (`go build`) | Aion `--dev` cold 1.19× faster; release 1.08× slower |
-| Build: warm unchanged | 4,900 ms (`--dev`) | **275 ms** (`go build`) | **Go is 17.8× faster** |
-| Build: warm 1-line edit | 5,124 ms (`--dev`) | **2,486 ms** (`go build`) | **Go is 2.06× faster** |
+| Build (single-sample): cold cache | 8,530 ms (`--dev`) / 10,260 ms (rel) | **8,000 ms** (`go build`) | Comparable cold build (`--dev` 1.07× slower; release 1.28× slower) |
+| Build (single-sample): warm unchanged | **60 ms** (`--dev`) | 131 ms (`go build`) | **Aion is ~2× faster** (fail-closed loader-manifest binary cache; range `60–125 ms` vs `131–275 ms`) |
+| Build (single-sample): warm 1-line edit | 3,860 ms (`--dev`) | **1,700 ms** (`go build`) | **Go is ~2.3× faster** |
 | Audit (`total_supply`, `integrity`) | `11000000, ok` | `11000000, ok` | Exact supply conservation + integrity verified (0 errors) |
 
 ## Honest Analysis (Wins & Losses)

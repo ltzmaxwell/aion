@@ -197,6 +197,86 @@ func main() i64 {
 			t.Fatalf("expected trapping IndexAssignStmt to keep aion_trace_set_line(19LL):\n%s", trapBody)
 		}
 	})
+
+	// 6. Trace-line soundness for nested ruled structs, omitted allocating/ruled struct fields,
+	// and interface-typed fields (all can trap at runtime and MUST keep aion_trace_set_line).
+	t.Run("trace_line_kept_for_nested_rule_omitted_alloc_and_iface_field", func(t *testing.T) {
+		src := `package main
+type Pos struct {
+    x i64
+} invariant (p) p.x > 0
+
+type Holder struct {
+    p Pos
+    n i64
+}
+
+type WithSlice struct {
+    xs []i64
+    n i64
+}
+
+type Greeter interface {
+    greet() i64
+}
+
+type Bot struct {
+    v i64
+}
+
+func (b Bot) greet() i64 {
+    return b.v
+}
+
+type IfaceBox struct {
+    g Greeter
+}
+
+func assign_mutated_ruled(x i64) i64 {
+    var p Pos = Pos{x: 1}
+    var h Holder = Holder{p: Pos{x: 1}, n: 0}
+    p.x = x
+    h.p = p
+    return h.n
+}
+
+func omitted_alloc_field() i64 {
+    var w WithSlice = WithSlice{n: 3}
+    return w.n
+}
+
+func assign_iface_field() i64 {
+    var b Bot = Bot{v: 4}
+    var box IfaceBox = IfaceBox{g: b}
+    box.g = b
+    return box.g.greet()
+}
+
+func main() i64 {
+    return assign_mutated_ruled(2) + omitted_alloc_field() + assign_iface_field()
+}
+`
+		f, diag := checkAndProveSource(t, src)
+		if diag != nil {
+			t.Fatalf("unexpected diag: %+v", diag)
+		}
+		csrc, err := genC(f)
+		if err != nil {
+			t.Fatalf("genC failed: %v", err)
+		}
+		assignBody := extractCFunction(csrc, "aion_fn_assign_mutated_ruled")
+		if !strings.Contains(assignBody, "aion_trace_set_line(36LL)") {
+			t.Fatalf("h.p = p checks Pos rule on whole use of mutated p; MUST keep aion_trace_set_line(36LL):\n%s", assignBody)
+		}
+		omitBody := extractCFunction(csrc, "aion_fn_omitted_alloc_field")
+		if !strings.Contains(omitBody, "aion_trace_set_line(41LL)") {
+			t.Fatalf("WithSlice{n: 3} allocates omitted slice field; MUST keep aion_trace_set_line(41LL):\n%s", omitBody)
+		}
+		ifaceBody := extractCFunction(csrc, "aion_fn_assign_iface_field")
+		if !strings.Contains(ifaceBody, "aion_trace_set_line(48LL)") {
+			t.Fatalf("box.g = b converts struct to interface; MUST keep aion_trace_set_line(48LL):\n%s", ifaceBody)
+		}
+	})
 }
 
 func checkAndProveSource(t *testing.T, src string) (*File, *Diagnostic) {
