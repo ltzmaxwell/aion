@@ -4,6 +4,8 @@ package ml
 // std/ml: Pure-Aion 2D Tensor & Linear Algebra library built on `[]f32` + `struct` + contracts.
 // Zero compiler ML syntax required — compiles cleanly under `--strict-caps` with 0 RC leaks.
 
+const MAX_DIM = 2147483647
+
 type Tensor struct {
     Rows i64
     Cols i64
@@ -11,13 +13,13 @@ type Tensor struct {
 }
 
 func FlatIndex(r i64, c i64, cols i64) i64
-    requires r >= 0 && c >= 0 && cols > 0 && c < cols
+    requires r >= 0 && c >= 0 && cols > 0 && c < cols && r <= MAX_DIM && cols <= MAX_DIM
 {
     return r * cols + c
 }
 
 func Zeros(rows i64, cols i64) Tensor
-    requires rows > 0 && cols > 0
+    requires rows > 0 && cols > 0 && rows <= MAX_DIM && cols <= MAX_DIM
 {
     n := rows * cols
     var d []f32 = make([]f32, n)
@@ -25,7 +27,7 @@ func Zeros(rows i64, cols i64) Tensor
 }
 
 func FromSlice(rows i64, cols i64, data []f32) Tensor
-    requires rows > 0 && cols > 0 && len(data) == rows * cols
+    requires rows > 0 && cols > 0 && rows <= MAX_DIM && cols <= MAX_DIM && len(data) == rows * cols
 {
     return Tensor{Rows: rows, Cols: cols, Data: data}
 }
@@ -38,7 +40,7 @@ func Numel(t Tensor) i64
 }
 
 func Get(t Tensor, r i64, c i64) f32
-    requires r >= 0 && c >= 0
+    requires r >= 0 && c >= 0 && t.Rows > 0 && t.Cols > 0 && t.Rows <= MAX_DIM && t.Cols <= MAX_DIM && len(t.Data) == t.Rows * t.Cols
 {
     if r >= t.Rows || c >= t.Cols {
         return 0.0
@@ -47,7 +49,7 @@ func Get(t Tensor, r i64, c i64) f32
 }
 
 func Set(mut t Tensor, r i64, c i64, v f32)
-    requires r >= 0 && c >= 0
+    requires r >= 0 && c >= 0 && t.Rows > 0 && t.Cols > 0 && t.Rows <= MAX_DIM && t.Cols <= MAX_DIM && len(t.Data) == t.Rows * t.Cols
 {
     if r < t.Rows && c < t.Cols {
         idx := r * t.Cols + c
@@ -122,14 +124,13 @@ func Dot(a []f32, b []f32) f32
     return acc
 }
 
-func Matmul(a Tensor, b Tensor) Tensor {
+func Matmul(a Tensor, b Tensor) Tensor
+    requires a.Rows > 0 && a.Cols > 0 && b.Rows > 0 && b.Cols > 0 && a.Rows <= MAX_DIM && a.Cols <= MAX_DIM && b.Cols <= MAX_DIM && a.Cols == b.Rows && len(a.Data) == a.Rows * a.Cols && len(b.Data) == b.Rows * b.Cols
+{
     m := a.Rows
     k := a.Cols
     n := b.Cols
     assert(k == b.Rows, "matmul: a.cols must equal b.rows")
-    if m <= 0 || k <= 0 || n <= 0 {
-        return Zeros(1, 1)
-    }
     var out []f32 = make([]f32, m * n)
     var i i64 = 0
     while i < m
@@ -156,7 +157,7 @@ func Matmul(a Tensor, b Tensor) Tensor {
 }
 
 func SoftmaxRow(t Tensor, r i64) []f32
-    requires r >= 0
+    requires r >= 0 && t.Rows > 0 && t.Cols > 0 && t.Rows <= MAX_DIM && t.Cols <= MAX_DIM && len(t.Data) == t.Rows * t.Cols
 {
     n := t.Cols
     if r >= t.Rows || n <= 0 {
