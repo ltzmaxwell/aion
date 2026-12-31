@@ -2239,3 +2239,7 @@ func (c *Checker) declareInBlock(name string, sp Span) *Diagnostic {
 	cur[name] = sp
 	return nil
 }
+
+func (c *Checker) typeHasZero(ty TypeRef) bool {
+	return typeRefHasZero(c.structs, c.enums, ty, nil)
+}

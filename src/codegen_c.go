@@ -42,60 +42,55 @@ type ctrlTarget struct {
 
 // cgen lowers checked Aion to C11.
 type cgen struct {
-	mainPath, root string            // main source file; folder its traces are relative to
-	traceFiles     map[string]string // absolute source path -> name in traces
-	sandbox        *SandboxPolicy    // the unit's sandbox policy, nil outside sandbox mode
-	cfg            CompilerConfig    // per-invocation compiler/codegen flags
-	structs        map[string]*StructDecl
-	keyCmps        map[string]bool // structs with a written key order, see keyCmp
-	eqs            map[string]bool // structs with a written `==`, see structEq
-	eqFns          bytes.Buffer    // the C functions for it
-	enums          map[string]*EnumDecl
-	ifaces         map[string]*InterfaceDecl
-	ifaceList      []*InterfaceDecl
-	funcs          map[string]*FnDecl
-	buf            *bytes.Buffer
-	fn             *FnDecl
-	scopes         []*cscope
-	usePre         bool
-	inEnsures      bool
-	traceActive    bool
-	curStmtSpan    Span
-	err            error
-	stmtPre        bytes.Buffer
-	stmtTemps      []rcTemp
-	tempSeq        int
-	breakTargets   []*ctrlTarget
-	contTargets    []*ctrlTarget
-	defers         []deferSite
-	deferList      bool // some defer is in a loop: registrations go on a run-time list
-	deferOpen      int  // defers before this index may be registered at the current point
-	inDefer        bool
-	closID         map[*FnLitExpr]int
-	cnames         map[string]int   // times each name was declared in the C function being emitted
-	paramVars      map[string]*cvar // parameters of the function being emitted
-	alwaysGhost    map[string]bool
+	TypeEnv
+	mainPath, root  string            // main source file; folder its traces are relative to
+	traceFiles      map[string]string // absolute source path -> name in traces
+	sandbox         *SandboxPolicy    // the unit's sandbox policy, nil outside sandbox mode
+	cfg             CompilerConfig    // per-invocation compiler/codegen flags
+	keyCmps         map[string]bool   // structs with a written key order, see keyCmp
+	eqs             map[string]bool   // structs with a written `==`, see structEq
+	eqFns           bytes.Buffer      // the C functions for it
+	ifaceList       []*InterfaceDecl
+	buf             *bytes.Buffer
+	fn              *FnDecl
+	scopes          []*cscope
+	usePre          bool
+	inEnsures       bool
+	traceActive     bool
+	curStmtSpan     Span
+	err             error
+	stmtPre         bytes.Buffer
+	stmtTemps       []rcTemp
+	tempSeq         int
+	breakTargets    []*ctrlTarget
+	contTargets     []*ctrlTarget
+	defers          []deferSite
+	deferList       bool // some defer is in a loop: registrations go on a run-time list
+	deferOpen       int  // defers before this index may be registered at the current point
+	inDefer         bool
+	closID          map[*FnLitExpr]int
+	cnames          map[string]int   // times each name was declared in the C function being emitted
+	paramVars       map[string]*cvar // parameters of the function being emitted
+	alwaysGhost     map[string]bool
 	refCaptured     map[string]bool // variables a closure of this function holds by reference
 	localNames      map[string]bool // every parameter and local of the function
 	pins            map[Expr]cval   // operands already evaluated in source order
 	usesConcurrency bool            // true if unit uses Spawn/Chan/Mutex/threads
 	cowKnownUnique  map[string]bool // slice vars provably unique (rc==1, non-null, non-mmap) at current point
 	pureRefReaders  map[string]bool // free functions provably read-only over Ref[T] (Phase 4b)
-	fxMemo         map[Expr]cfx    // per function
-	ioFns          map[string]bool // functions that do I/O, locking or an unknown call
-	wrFns          map[string]bool // functions that may change memory reached through a Ref
-	preSnapshotRCs []rcTemp
-	elisions       *ProofElisions
-	meaning        *Meaning
-	rules          *rulePlan
-	fnRules        *fnRules        // plan of the function being emitted; nil where no rule is checked
-	cover          *coverCollector // Track 8a statement-line coverage instrumentation
-	multiTU        bool            // Track 4A-lite: external linkage for Aion functions across .o TUs
-	deepRule       map[string]bool // memo of holdsRule
-	lent           []string        // checks to run after the C call being emitted
-	arounds        *[]around       // when set, collects the structs a `mut` place goes through
-	inRequires     bool
-	cabiSafePre    bool // true when emitting non-aborting C ABI ingress `requires` checks
+	fxMemo          map[Expr]cfx    // per function
+	ioFns           map[string]bool // functions that do I/O, locking or an unknown call
+	wrFns           map[string]bool // functions that may change memory reached through a Ref
+	preSnapshotRCs  []rcTemp
+	elisions        *ProofElisions
+	meaning         *Meaning
+	fnRules         *fnRules        // plan of the function being emitted; nil where no rule is checked
+	cover           *coverCollector // Track 8a statement-line coverage instrumentation
+	multiTU         bool            // Track 4A-lite: external linkage for Aion functions across .o TUs
+	lent            []string        // checks to run after the C call being emitted
+	arounds         *[]around       // when set, collects the structs a `mut` place goes through
+	inRequires      bool
+	cabiSafePre     bool // true when emitting non-aborting C ABI ingress `requires` checks
 }
 
 func (g *cgen) exprUsesGhost(e Expr) bool {
@@ -427,15 +422,17 @@ func genCSplitInternal(f *File, libPrefix string, isCLib bool, isShared bool) (s
 		cfg.ForceAtomicRC = true
 	}
 	g := &cgen{
-		structs:  make(map[string]*StructDecl),
-		enums:    make(map[string]*EnumDecl),
-		ifaces:    make(map[string]*InterfaceDecl),
-		ifaceList: f.Interfaces,
-		funcs:    make(map[string]*FnDecl),
-		elisions: f.Elisions,
-		meaning:  m,
+		TypeEnv: TypeEnv{
+			structs: make(map[string]*StructDecl),
+			enums:   make(map[string]*EnumDecl),
+			ifaces:  make(map[string]*InterfaceDecl),
+			funcs:   make(map[string]*FnDecl),
+			rules:   rulesOf(f),
+		},
+		ifaceList:       f.Interfaces,
+		elisions:        f.Elisions,
+		meaning:         m,
 		mainPath:        f.Path,
-		rules:           rulesOf(f),
 		sandbox:         f.Sandbox,
 		cfg:             cfg,
 		usesConcurrency: unitUsesConcurrency(f),
@@ -1075,100 +1072,6 @@ func valTy(t TypeRef) string {
 	return t.Name
 }
 
-func (g *cgen) sliceValTyFromDType(dt string) string {
-	switch {
-	case strings.HasPrefix(dt, "Slice:"):
-		return "slice:" + g.sliceValTyFromDType(strings.TrimPrefix(dt, "Slice:"))
-	case strings.HasPrefix(dt, "Array:"):
-		return "slice:" + g.elemValTyFromKey(dt)
-	case strings.HasPrefix(dt, "Ref:"):
-		return "slice:ref:" + strings.TrimPrefix(dt, "Ref:")
-	case strings.HasPrefix(dt, "Chan:"):
-		return "slice:chan:" + strings.TrimPrefix(dt, "Chan:")
-	case strings.HasPrefix(dt, "Mutex:"):
-		return "slice:mutex:" + strings.TrimPrefix(dt, "Mutex:")
-	case strings.HasPrefix(dt, "Map:"):
-		return "slice:map:" + strings.TrimPrefix(dt, "Map:")
-	default:
-		return "slice:" + dt
-	}
-}
-
-func (g *cgen) sliceValTyOfElem(elemValTy string) string {
-	switch {
-	case strings.HasPrefix(elemValTy, "struct:"):
-		return "slice:" + strings.TrimPrefix(elemValTy, "struct:")
-	case strings.HasPrefix(elemValTy, "enum:"):
-		return "slice:" + strings.TrimPrefix(elemValTy, "enum:")
-	case strings.HasPrefix(elemValTy, "iface:"):
-		return "slice:" + strings.TrimPrefix(elemValTy, "iface:")
-	default:
-		return "slice:" + elemValTy
-	}
-}
-
-func (g *cgen) valTy(t TypeRef) string {
-	if isCapType(t.Name) {
-		return "cap:" + t.Name
-	}
-	if t.Name == "Func" {
-		return g.fnValTyOf(t)
-	}
-	if t.Name == "Ref" {
-		return "ref:" + t.DType
-	}
-	if t.Name == "Array" {
-		var elemTy string
-		if len(t.Inner) == 1 && t.Inner[0] != nil {
-			elemTy = g.valTy(*t.Inner[0])
-		} else if _, ek, ok := arrayDTypeParts(t.DType); ok {
-			elemTy = g.elemValTyFromKey(ek)
-		} else {
-			elemTy = "i64"
-		}
-		return fmt.Sprintf("arr:%d:%s", t.ArrayLen, elemTy)
-	}
-	if t.Name == "Slice" {
-		if len(t.Inner) == 1 && t.Inner[0] != nil {
-			in := *t.Inner[0]
-			if in.Name == "Func" {
-				return "slice:" + g.fnValTyOf(in)
-			}
-			if in.Name == "Slice" || in.Name == "Array" {
-				return "slice:" + g.valTy(in)
-			}
-		}
-		return g.sliceValTyFromDType(g.containerKey(t))
-	}
-	if t.Name == "Map" {
-		return "map:" + g.containerKey(t)
-	}
-	if t.Name == "IdMap" {
-		return "idmap"
-	}
-	if t.Name == weakCell {
-		return "weak"
-	}
-	if t.Name == "Chan" {
-		return "chan:" + g.containerKey(t)
-	}
-	if t.Name == "Mutex" {
-		return "mutex:" + g.containerKey(t)
-	}
-	if t.Name != "" {
-		if _, ok := g.structs[t.Name]; ok {
-			return "struct:" + t.Name
-		}
-		if _, ok := g.enums[t.Name]; ok {
-			return "enum:" + t.Name
-		}
-		if _, ok := g.ifaces[t.Name]; ok {
-			return "iface:" + t.Name
-		}
-	}
-	return valTy(t)
-}
-
 func (g *cgen) structHasRCSeen(name string, seen map[string]bool) bool {
 	if seen[name] {
 		return false
@@ -1226,27 +1129,6 @@ func (g *cgen) isManagedRC(ty string) bool {
 		return g.arrHasRCSeen(ty, map[string]bool{})
 	}
 	return false
-}
-
-func (g *cgen) sliceElemValTy(sliceTy string) string {
-	dt := strings.TrimPrefix(sliceTy, "slice:")
-	if strings.HasPrefix(dt, "slice:") || strings.HasPrefix(dt, "arr:") || strings.HasPrefix(dt, "map:") || strings.HasPrefix(dt, "fn:") || strings.HasPrefix(dt, "ref:") || strings.HasPrefix(dt, "chan:") || strings.HasPrefix(dt, "mutex:") {
-		return dt
-	}
-	switch dt {
-	case "u8", "i8", "i16", "i32", "i64", "u16", "u32", "u64", "f32", "f64", "bool", "str", "u8x16", "u8x32", "f32x4", "i32x4":
-		return dt
-	}
-	if _, ok := g.structs[dt]; ok {
-		return "struct:" + dt
-	}
-	if _, ok := g.enums[dt]; ok {
-		return "enum:" + dt
-	}
-	if _, ok := g.ifaces[dt]; ok {
-		return "iface:" + dt
-	}
-	return dt
 }
 
 func (g *cgen) rcInc(expr, ty string) string {
@@ -1428,16 +1310,6 @@ func (g *cgen) resolveCall(ce *CallExpr) (*FnDecl, []CallArg, bool) {
 		}
 	}
 	return nil, nil, false
-}
-
-func (g *cgen) findIfaceMethod(structName, methName string) *FnDecl {
-	if fn, ok := g.funcs[structName+"."+methName]; ok {
-		return fn
-	}
-	if fn, ok := g.funcs["Ref_"+structName+"."+methName]; ok {
-		return fn
-	}
-	return nil
 }
 
 func (g *cgen) implementsIface(structName string, id *InterfaceDecl) bool {
@@ -1901,25 +1773,6 @@ func (g *cgen) emitEnumHelpers(out *bytes.Buffer, ed *EnumDecl) {
 		}
 	}
 	fmt.Fprintf(out, "%s(AionSlice_%s, AionEnum_%s, ((AionEnum_%s){0}), aion_enum_%s_inc(_e), aion_enum_%s_dec(_e))\n\n", g.sliceMacro("slice:"+ed.Name), ed.Name, ed.Name, ed.Name, ed.Name, ed.Name)
-}
-
-func (g *cgen) paramValTy(p Param) string {
-	ty := g.valTy(p.Type)
-	if p.Mode == ModeMut && strings.HasPrefix(ty, "struct:") {
-		return "structptr:" + strings.TrimPrefix(ty, "struct:")
-	}
-	return ty
-}
-
-func (g *cgen) fieldValTy(structName, field string) string {
-	if sd, ok := g.structs[structName]; ok {
-		for _, fld := range sd.Fields {
-			if fld.Name == field {
-				return g.valTy(fld.Type)
-			}
-		}
-	}
-	return "i64"
 }
 
 func cType(ty string) string {

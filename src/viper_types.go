@@ -951,3 +951,7 @@ func (g *vipergen) emitSeqSetHelpers(buf *bytes.Buffer) {
 		fmt.Fprintf(buf, "  ensures forall _k: Int :: { result[_k] } 0 <= _k && _k < |s| && _k != idx ==> result[_k] == s[_k]\n\n")
 	}
 }
+
+func (g *vipergen) typeHasZero(ty TypeRef) bool {
+	return typeRefHasZero(g.structs, g.enums, ty, nil)
+}

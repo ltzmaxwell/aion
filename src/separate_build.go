@@ -92,78 +92,6 @@ func canSeparateBuild(f *File, cc string, storeRoot string) bool {
 	return true
 }
 
-// reachableFrom computes the transitive set of reachable functions starting from seeds,
-// scoped to the functions, structs, and interfaces present on g.
-func (g *cgen) reachableFrom(seeds []string, includeStructRules bool, stdAllowed func(*FnDecl) bool) map[string]bool {
-	reach := map[string]bool{}
-	var visit func(name string)
-	visit = func(name string) {
-		fn, ok := g.funcs[name]
-		if !ok || reach[name] || fn.Ghost {
-			return
-		}
-		reach[name] = true
-		if fn.ExternABI != "" {
-			return
-		}
-		onCall := func(c *CallExpr) {
-			if callee, ok := g.funcs[c.Callee]; ok {
-				if !callee.Ghost {
-					visit(c.Callee)
-				}
-			} else if dot := strings.IndexByte(c.Callee, '.'); dot > 0 {
-				suffix := c.Callee[dot:]
-				for fname, cand := range g.funcs {
-					if cand.Recv == nil || !strings.HasSuffix(fname, suffix) {
-						continue
-					}
-					if stdAllowed != nil && !stdAllowed(cand) {
-						continue
-					}
-					visit(fname)
-				}
-			}
-		}
-		walkRuntimeCalls(fn.Body, g.funcs, onCall)
-		for _, ct := range fn.Contracts {
-			walkExprCalls(ct.Expr, onCall)
-		}
-		walkIdentRefs(fn.Body, func(idName string) {
-			if _, isFn := g.funcs[idName]; isFn {
-				visit(idName)
-			}
-		})
-	}
-	for _, s := range seeds {
-		visit(s)
-	}
-	if includeStructRules {
-		for _, sd := range g.structs {
-			for _, pt := range g.rules.partsOf(sd).run {
-				visitExpr(pt.expr, func(e Expr) {
-					if ce, ok := e.(*CallExpr); ok {
-						visit(ce.Callee)
-					} else {
-						visit(exprBaseName(e))
-					}
-				}, nil)
-			}
-		}
-	}
-	for _, id := range g.ifaces {
-		for _, sd := range g.structs {
-			if g.implementsIface(sd.Name, id) {
-				for _, m := range id.Methods {
-					if mfn := g.findIfaceMethod(sd.Name, m.Name); mfn != nil {
-						visit(mfn.Name)
-					}
-				}
-			}
-		}
-	}
-	return reach
-}
-
 // computeStdOnlyTypes computes the closed set of concrete structs, enums, and interfaces
 // that belong strictly to stdlib (or built-in prelude) and never reference any user type.
 func computeStdOnlyTypes(f *File) (map[string]bool, map[string]bool, map[string]bool, func(TypeRef) bool) {
@@ -427,15 +355,17 @@ func genCTUBody(
 		el = f.Elisions
 	}
 	g := &cgen{
-		structs:         make(map[string]*StructDecl, len(structs)),
-		enums:           make(map[string]*EnumDecl, len(enums)),
-		ifaces:          make(map[string]*InterfaceDecl, len(ifaces)),
+		TypeEnv: TypeEnv{
+			structs: make(map[string]*StructDecl, len(structs)),
+			enums:   make(map[string]*EnumDecl, len(enums)),
+			ifaces:  make(map[string]*InterfaceDecl, len(ifaces)),
+			funcs:   make(map[string]*FnDecl, len(f.Funcs)),
+			rules:   rulesOf(f),
+		},
 		ifaceList:       ifaces,
-		funcs:           make(map[string]*FnDecl, len(f.Funcs)),
 		elisions:        el,
 		meaning:         m,
 		mainPath:        f.Path,
-		rules:           rulesOf(f),
 		sandbox:         nil,
 		cfg:             cfg,
 		usesConcurrency: useConcurrency,
@@ -834,14 +764,16 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 
 	// Build a planning cgen to determine whole-program reachability and runtime feature flags.
 	planG := &cgen{
-		structs:         make(map[string]*StructDecl),
-		enums:           make(map[string]*EnumDecl),
-		ifaces:          make(map[string]*InterfaceDecl),
+		TypeEnv: TypeEnv{
+			structs: make(map[string]*StructDecl),
+			enums:   make(map[string]*EnumDecl),
+			ifaces:  make(map[string]*InterfaceDecl),
+			funcs:   make(map[string]*FnDecl),
+			rules:   rulesOf(f),
+		},
 		ifaceList:       f.Interfaces,
-		funcs:           make(map[string]*FnDecl),
 		meaning:         m,
 		mainPath:        f.Path,
-		rules:           rulesOf(f),
 		cfg:             cfg,
 		usesConcurrency: unitUsesConcurrency(f),
 		pureRefReaders:  computePureRefReaders(f),
@@ -933,14 +865,16 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 
 	// Build a std-only cgen for computing per-std-package transitive reachability strictly inside stdlib.
 	stdPlanG := &cgen{
-		structs:         make(map[string]*StructDecl, len(stdStructs)),
-		enums:           make(map[string]*EnumDecl, len(stdEnums)),
-		ifaces:          make(map[string]*InterfaceDecl, len(stdIfaces)),
+		TypeEnv: TypeEnv{
+			structs: make(map[string]*StructDecl, len(stdStructs)),
+			enums:   make(map[string]*EnumDecl, len(stdEnums)),
+			ifaces:  make(map[string]*InterfaceDecl, len(stdIfaces)),
+			funcs:   planG.funcs,
+			rules:   rulesOf(f),
+		},
 		ifaceList:       stdIfaces,
-		funcs:           planG.funcs,
 		meaning:         m,
 		mainPath:        f.Path,
-		rules:           rulesOf(f),
 		cfg:             cfg,
 		usesConcurrency: planG.usesConcurrency,
 		pureRefReaders:  planG.pureRefReaders,

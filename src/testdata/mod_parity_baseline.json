@@ -1,0 +1,121 @@
+{
+  "baseline_commit": "32d18d76",
+  "positive": {
+    "gno_c_viper_core": {
+      "c_sha256": "42f5b3a68f44c96cd9b040df211d16bfce8ccd7fe94b3867163414253d46bc13",
+      "gno_sha256": "1b7e1f477db08c11a813894f3660bbf2eab41b6297401c132d6f920dbe6ae00e",
+      "viper_sha256": "a15cc54a4ba29642c44a89ccad10af23c97aab60b72b0a4d7899b6dcf80afc9e",
+      "elisions": {
+        "bounds_elided": 1,
+        "bounds_kept": 0,
+        "overflow_elided": 2,
+        "overflow_kept": 5,
+        "divmod_elided": 0,
+        "divmod_kept": 0,
+        "invariants_elided": 2,
+        "invariants_kept": 2,
+        "postcond_kept": 2,
+        "struct_rules_elided": 1
+      },
+      "meaning_elided": 6,
+      "meaning_kept": 4,
+      "proven_count": 8,
+      "unknown_count": 3,
+      "hidden_promises": 0
+    },
+    "ledger_core": {
+      "viper_sha256": "e44943dc65c33e71f312b06188ee839d1f99764294f36a2507d5799f91d70a64",
+      "elisions": {
+        "bounds_elided": 0,
+        "bounds_kept": 0,
+        "overflow_elided": 0,
+        "overflow_kept": 0,
+        "divmod_elided": 0,
+        "divmod_kept": 0,
+        "invariants_elided": 0,
+        "invariants_kept": 0
+      },
+      "meaning_elided": 20,
+      "meaning_kept": 0,
+      "proven_count": 39,
+      "unknown_count": 0,
+      "hidden_promises": 0
+    },
+    "loop_invariants": {
+      "c_sha256": "270fbd9ec84d0f79984de6eaca215ae131ae30006b86343e4f20f210a44ad755",
+      "viper_sha256": "597e62162de219bfbccfe0b32d1b4bdf8c4b819c37eb1c9f4ba7e9663df97930",
+      "elisions": {
+        "bounds_elided": 0,
+        "bounds_kept": 0,
+        "overflow_elided": 2,
+        "overflow_kept": 1,
+        "divmod_elided": 0,
+        "divmod_kept": 0,
+        "invariants_elided": 6,
+        "invariants_kept": 0,
+        "postcond_kept": 2
+      },
+      "meaning_elided": 8,
+      "meaning_kept": 1,
+      "proven_count": 10,
+      "unknown_count": 0,
+      "hidden_promises": 0
+    },
+    "range_cap_cabi": {
+      "c_sha256": "43c9fcc62c671dd8175a35c4b253b7ceebca3991c47b4f501f1cdd4f798e0d1b",
+      "viper_sha256": "eafce4b8139b4d302698d1f4043f5ec83d7025a066fabface5fa511808f57aef",
+      "elisions": {
+        "bounds_elided": 1,
+        "bounds_kept": 0,
+        "overflow_elided": 5,
+        "overflow_kept": 4,
+        "divmod_elided": 0,
+        "divmod_kept": 0,
+        "invariants_elided": 0,
+        "invariants_kept": 0,
+        "postcond_kept": 2
+      },
+      "meaning_elided": 6,
+      "meaning_kept": 2,
+      "proven_count": 6,
+      "unknown_count": 0,
+      "hidden_promises": 2
+    }
+  },
+  "negative": {
+    "cap_forge": {
+      "error_code": "E107_CAPABILITY_FORGE",
+      "line": 3,
+      "col": 17,
+      "message": "cannot zero-initialize zero[Dir]() of capability-bearing type \"Dir\": zero initialization would forge a capability ticket",
+      "suggested_edit": "pass a legitimately obtained capability ticket instead of zero-initializing"
+    },
+    "generic_bound_refinement": {
+      "error_code": "E301_CONTRACT_VIOLATION",
+      "line": 20,
+      "col": 12,
+      "message": "generic bound Checker on run.T: method \"Strict.Check\" has stricter requires (x \u003e= 10) than Checker.Check",
+      "suggested_edit": "weaken the requires of Strict.Check so every caller satisfying Checker.Check is accepted"
+    },
+    "mut_alias": {
+      "error_code": "E102_MUT_ALIAS",
+      "line": 8,
+      "col": 18,
+      "message": "cannot pass overlapping mutable/move borrow `mut xs` in the same call (first borrow at col 10)",
+      "suggested_edit": "pass distinct variables or non-overlapping fields instead of xs"
+    },
+    "prover_struct_rule_refusal": {
+      "error_code": "E301_CONTRACT_VIOLATION",
+      "line": 8,
+      "col": 12,
+      "message": "the struct invariant of Positive is always false for this literal",
+      "suggested_edit": "give the fields of Positive values that satisfy its invariant"
+    },
+    "type_mismatch": {
+      "error_code": "E200_TYPE_ERROR",
+      "line": 3,
+      "col": 5,
+      "message": "type mismatch in declaration of \"x\": cannot assign str to i64"
+    }
+  }
+}
