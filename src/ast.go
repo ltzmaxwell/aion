@@ -141,20 +141,20 @@ func isSpecOnlyExpr(e Expr) bool { return ast.IsSpecOnlyExpr(e) }
 func exprHasGhostRef(e Expr, funcs map[string]*FnDecl, ghostVars map[string]bool) bool {
 	return ast.ExprHasGhostRef(e, funcs, ghostVars)
 }
-func exprHasOld(e Expr) bool                          { return ast.ExprHasOld(e) }
-func visitExpr(e Expr, f func(Expr), fs func(Stmt))   { ast.VisitExpr(e, f, fs) }
-func visitOwnExpr(e Expr, f func(Expr))               { ast.VisitOwnExpr(e, f) }
-func exprParts(e Expr, sub func(Expr))                { ast.ExprParts(e, sub) }
-func visitStmts(stmts []Stmt, f func(Expr), fs func(Stmt)) { ast.VisitStmts(stmts, f, fs) }
+func exprHasOld(e Expr) bool                                { return ast.ExprHasOld(e) }
+func visitExpr(e Expr, f func(Expr), fs func(Stmt))         { ast.VisitExpr(e, f, fs) }
+func visitOwnExpr(e Expr, f func(Expr))                     { ast.VisitOwnExpr(e, f) }
+func exprParts(e Expr, sub func(Expr))                      { ast.ExprParts(e, sub) }
+func visitStmts(stmts []Stmt, f func(Expr), fs func(Stmt))  { ast.VisitStmts(stmts, f, fs) }
 func stmtExprs(stmts []Stmt, sub func(Expr), fs func(Stmt)) { ast.StmtExprs(stmts, sub, fs) }
-func exprBaseName(e Expr) string                      { return ast.ExprBaseName(e) }
-func isIntType(name string) bool                      { return ast.IsIntType(name) }
-func isNumType(name string) bool                      { return ast.IsNumType(name) }
-func arrayDTypeParts(dt string) (string, string, bool) { return ast.ArrayDTypeParts(dt) }
-func parseArrayDType(dt string) (int64, string, bool) { return ast.ParseArrayDType(dt) }
-func containerElemKey(t TypeRef) string               { return ast.ContainerElemKey(t) }
-func innerKey(t TypeRef) string                       { return ast.InnerKey(t) }
-func parseContainerElemKey(key string, sp Span) TypeRef { return ast.ParseContainerElemKey(key, sp) }
+func exprBaseName(e Expr) string                            { return ast.ExprBaseName(e) }
+func isIntType(name string) bool                            { return ast.IsIntType(name) }
+func isNumType(name string) bool                            { return ast.IsNumType(name) }
+func arrayDTypeParts(dt string) (string, string, bool)      { return ast.ArrayDTypeParts(dt) }
+func parseArrayDType(dt string) (int64, string, bool)       { return ast.ParseArrayDType(dt) }
+func containerElemKey(t TypeRef) string                     { return ast.ContainerElemKey(t) }
+func innerKey(t TypeRef) string                             { return ast.InnerKey(t) }
+func parseContainerElemKey(key string, sp Span) TypeRef     { return ast.ParseContainerElemKey(key, sp) }
 func formatArrayTypeRef(t TypeRef, fmtElem func(TypeRef) string) string {
 	return ast.FormatArrayTypeRef(t, fmtElem)
 }
@@ -180,8 +180,8 @@ func floatHolds(n *big.Int, typ string) bool    { return ast.FloatHolds(n, typ) 
 func mathBuiltinResultType(name string, argTypes ...string) (string, bool) {
 	return ast.MathBuiltinResultType(name, argTypes...)
 }
-func unify(a, b string) string                      { return ast.Unify(a, b) }
-func arithType(l, r Expr, lt, rt string) string     { return ast.ArithType(l, r, lt, rt) }
+func unify(a, b string) string                  { return ast.Unify(a, b) }
+func arithType(l, r Expr, lt, rt string) string { return ast.ArithType(l, r, lt, rt) }
 func bitType(op string, l, r Expr, lt, rt string) string {
 	return ast.BitType(op, l, r, lt, rt)
 }

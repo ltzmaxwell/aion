@@ -17,10 +17,10 @@ import (
 type SandboxPolicy = sandbox.Policy
 type limitedBuffer = sandbox.LimitedBuffer
 
-func defaultSandboxPolicy() *SandboxPolicy         { return sandbox.DefaultPolicy() }
-func canonicalDirRoot(dir string) (string, error)  { return sandbox.CanonicalDirRoot(dir) }
-func canonicalNetAllow(e string) (string, error)   { return sandbox.CanonicalNetAllow(e) }
-func cEscapeString(s string) string                { return sandbox.CEscapeString(s) }
+func defaultSandboxPolicy() *SandboxPolicy        { return sandbox.DefaultPolicy() }
+func canonicalDirRoot(dir string) (string, error) { return sandbox.CanonicalDirRoot(dir) }
+func canonicalNetAllow(e string) (string, error)  { return sandbox.CanonicalNetAllow(e) }
+func cEscapeString(s string) string               { return sandbox.CEscapeString(s) }
 func prepareSandboxExec(policy *SandboxPolicy, tmpDir, binPath string, runArgs []string) (*exec.Cmd, string, error) {
 	return sandbox.PrepareExec(policy, tmpDir, binPath, runArgs)
 }
@@ -42,7 +42,6 @@ type SandboxResult struct {
 	Diagnostic    *Diagnostic        `json:"diagnostic,omitempty"`
 	Error         string             `json:"error,omitempty"`
 }
-
 
 // sandboxBuildFloor is the least time a sandboxed build gets; a variable so tests can shrink it.
 var sandboxBuildFloor = 60 * time.Second
@@ -291,7 +290,6 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 	res.ExitCode = 0
 	return res
 }
-
 
 // readSandboxStdin reads `aionc sandbox -` input, capped like MCP source code.
 func readSandboxStdin(r io.Reader) ([]byte, error) {

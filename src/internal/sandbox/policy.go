@@ -440,7 +440,6 @@ func (p *Policy) CDefines() string {
 	return b.String()
 }
 
-
 type LimitedBuffer struct {
 	Buf       bytes.Buffer
 	Limit     int64
@@ -463,7 +462,6 @@ func (lb *LimitedBuffer) Write(p []byte) (int, error) {
 	}
 	return lb.Buf.Write(p)
 }
-
 
 // parsePolicyFlag parses shared policy flags for both `aionc sandbox` and `aionc mcp-sandbox`.
 // Returns (extraArgsConsumed, matched, err).
@@ -624,4 +622,3 @@ func (p *Policy) ParsePolicyFlag(args []string, i int) (int, bool, error) {
 	}
 	return 0, false, nil
 }
-
