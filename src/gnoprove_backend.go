@@ -40,23 +40,6 @@ type GnoproveConfig struct {
 	BackendExplicit bool
 }
 
-// GnoproveMutantOutcome records one single-site mutant mapped back to its `.ao` location.
-type gnoproveJSONDiag struct {
-	Kind      string   `json:"kind"`
-	Category  string   `json:"category,omitempty"`
-	Rule      string   `json:"rule,omitempty"`
-	File      string   `json:"file"`
-	Line      int      `json:"line"`
-	Col       int      `json:"col"`
-	Func      string   `json:"func"`
-	Message   string   `json:"message"`
-	Generated string   `json:"generated,omitempty"`
-	Hint      string   `json:"hint,omitempty"`
-	Where     string   `json:"where,omitempty"`
-	Cex       string   `json:"counterexample,omitempty"`
-	Trace     []string `json:"trace,omitempty"`
-}
-
 type gnoproveJSONReport struct {
 	Version     string             `json:"version"`
 	Input       string             `json:"input"`
@@ -341,7 +324,7 @@ func runGnoproveMutate(f *File, cfg GnoproveConfig) (*GnoproveMutateInfo, *Diagn
 			rep.Outcomes[i].File = f.Path
 		}
 		if rep.Outcomes[i].Reason != "" {
-			rep.Outcomes[i].Reason = sm.rewriteGnoRefsInText(rep.Outcomes[i].Reason)
+			rep.Outcomes[i].Reason = sm.RewriteGnoRefsInText(rep.Outcomes[i].Reason)
 		}
 	}
 	return &rep, nil
@@ -526,10 +509,10 @@ func runGnoproveBatch(f *File, cfg GnoproveConfig) ([]Obligation, *GnoproveInfo,
 					where = d.Cex
 				}
 				hint := adaptHintToAion(d.Hint)
-				msgClean := sm.rewriteGnoRefsInText(d.Message)
+				msgClean := sm.RewriteGnoRefsInText(d.Message)
 				var mappedTrace []string
 				for _, tr := range d.Trace {
-					mappedTrace = append(mappedTrace, sm.rewriteGnoRefsInText(tr))
+					mappedTrace = append(mappedTrace, sm.RewriteGnoRefsInText(tr))
 				}
 				info.Diagnostics = append(info.Diagnostics, GnoproveMappedDiag{
 					Kind:     d.Kind,
@@ -587,7 +570,7 @@ func runGnoproveBatch(f *File, cfg GnoproveConfig) ([]Obligation, *GnoproveInfo,
 					}
 				}
 			}
-			msgs = append(msgs, sm.rewriteGnoRefsInText(comb))
+			msgs = append(msgs, sm.RewriteGnoRefsInText(comb))
 		}
 		if parsedJSON && rep.Dropped > 0 && len(msgs) == 0 {
 			msgs = append(msgs, fmt.Sprintf("gnoprove dropped %d function(s) (verdict=%s)", rep.Dropped, rep.Verdict))
