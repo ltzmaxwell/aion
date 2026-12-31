@@ -42,3 +42,34 @@ func SolverEnv() []string {
 	}
 	return append(env, "PATH="+extraPath)
 }
+
+// ToolchainEnvVars lists every environment variable that can influence C compilation,
+// linking, stdlib resolution, or cache behavior.
+var ToolchainEnvVars = []string{
+	"CC",
+	"AION_STDLIB",
+	"AION_PKG_CACHE",
+	"AION_OPENSSL_PREFIX",
+	"AION_NO_SEPARATE_BUILD",
+	"PATH",
+	"PKG_CONFIG_PATH",
+	"SDKROOT",
+	"DEVELOPER_DIR",
+	"MACOSX_DEPLOYMENT_TARGET",
+	"CPATH",
+	"C_INCLUDE_PATH",
+	"LIBRARY_PATH",
+	"COMPILER_PATH",
+	"CCC_OVERRIDE_OPTIONS",
+}
+
+func WriteToolchainEnvHash(h interface{ Write([]byte) (int, error) }) {
+	for _, k := range ToolchainEnvVars {
+		v, set := os.LookupEnv(k)
+		if set {
+			_, _ = h.Write([]byte(k + "=1:" + v + "\x00"))
+		} else {
+			_, _ = h.Write([]byte(k + "=0\x00"))
+		}
+	}
+}
