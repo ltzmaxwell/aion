@@ -5,8 +5,10 @@ import (
 	"strings"
 )
 
-// TypeEnv provides read-only type-string mapping, enum/zero inspection, and struct-rule
+// TypeEnv provides type-string mapping, enum/zero inspection, and struct-rule
 // queries shared by meaning lowering and C codegen without coupling lowering to *cgen.
+// Note: holdsRule lazily memoizes results into deepRule, so each TypeEnv instance
+// is intended for single-goroutine use (not safe to share concurrently).
 type TypeEnv struct {
 	structs  map[string]*StructDecl
 	enums    map[string]*EnumDecl

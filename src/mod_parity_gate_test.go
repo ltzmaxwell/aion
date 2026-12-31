@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -12,14 +13,15 @@ import (
 )
 
 type modParityPositive struct {
-	CSha256       string            `json:"c_sha256,omitempty"`
-	GnoSha256     string            `json:"gno_sha256,omitempty"`
-	ViperSha256   string            `json:"viper_sha256,omitempty"`
-	Elisions      ProofElisionStats `json:"elisions"`
-	MeaningElided int               `json:"meaning_elided"`
-	MeaningKept   int               `json:"meaning_kept"`
-	ProvenCount   int               `json:"proven_count"`
-	UnknownCount  int               `json:"unknown_count"`
+	CSha256        string            `json:"c_sha256,omitempty"`
+	GnoSha256      string            `json:"gno_sha256,omitempty"`
+	ViperSha256    string            `json:"viper_sha256,omitempty"`
+	Elisions       ProofElisionStats `json:"elisions"`
+	MeaningElided  int               `json:"meaning_elided"`
+	MeaningKept    int               `json:"meaning_kept"`
+	ProvenCount    int               `json:"proven_count"`
+	UnknownCount   int               `json:"unknown_count"`
+	HiddenPromises int               `json:"hidden_promises"`
 }
 
 func countMeaningChecks(f *File) (elided, kept int) {
@@ -42,9 +44,11 @@ func countMeaningChecks(f *File) (elided, kept int) {
 }
 
 type modParityNegative struct {
-	ErrorCode string `json:"error_code"`
-	Line      int    `json:"line"`
-	Message   string `json:"message"`
+	ErrorCode     string `json:"error_code"`
+	Line          int    `json:"line"`
+	Col           int    `json:"col"`
+	Message       string `json:"message"`
+	SuggestedEdit string `json:"suggested_edit,omitempty"`
 }
 
 type modParityBaseline struct {
@@ -89,6 +93,7 @@ func runParityPositiveSnippet(t *testing.T, src string, wantGno bool) modParityP
 			out.UnknownCount++
 		}
 	}
+	out.HiddenPromises = len(f.HiddenPromises)
 	out.MeaningElided, out.MeaningKept = countMeaningChecks(f)
 	cSrc, err := genC(f)
 	if err != nil {
@@ -136,6 +141,7 @@ func runParityPositivePath(t *testing.T, repoRoot, relPath string, wantC bool) m
 			out.UnknownCount++
 		}
 	}
+	out.HiddenPromises = len(u.File.HiddenPromises)
 	out.MeaningElided, out.MeaningKept = countMeaningChecks(u.File)
 	if wantC {
 		cSrc, err := genC(u.File)
@@ -158,24 +164,31 @@ func runParityPositivePath(t *testing.T, repoRoot, relPath string, wantC bool) m
 	return out
 }
 
+func diagToParityNeg(d *Diagnostic) modParityNegative {
+	dn := d.WithSourceNames()
+	return modParityNegative{
+		ErrorCode:     dn.ErrorCode,
+		Line:          dn.Span.Line,
+		Col:           dn.Span.Col,
+		Message:       messageText(dn.Message),
+		SuggestedEdit: messageText(dn.SuggestedEdit),
+	}
+}
+
 func runParityNegativeSnippet(t *testing.T, src string, strictCaps bool) modParityNegative {
 	t.Helper()
 	f, pd := parseFile("neg.ao", src)
 	if pd != nil {
-		d := pd.WithSourceNames()
-		return modParityNegative{ErrorCode: d.ErrorCode, Line: d.Span.Line, Message: messageText(d.Message)}
+		return diagToParityNeg(pd)
 	}
 	if d := lowerUnit(f); d != nil {
-		dn := d.WithSourceNames()
-		return modParityNegative{ErrorCode: dn.ErrorCode, Line: dn.Span.Line, Message: messageText(dn.Message)}
+		return diagToParityNeg(d)
 	}
 	if d := checkAndLowerEx(f, strictCaps); d != nil {
-		dn := d.WithSourceNames()
-		return modParityNegative{ErrorCode: dn.ErrorCode, Line: dn.Span.Line, Message: messageText(dn.Message)}
+		return diagToParityNeg(d)
 	}
 	if _, d := proveFile(f); d != nil {
-		dn := d.WithSourceNames()
-		return modParityNegative{ErrorCode: dn.ErrorCode, Line: dn.Span.Line, Message: messageText(dn.Message)}
+		return diagToParityNeg(d)
 	}
 	t.Fatalf("expected negative program to be rejected, but it succeeded")
 	return modParityNegative{}
@@ -242,10 +255,50 @@ func main() i64 {
 }
 `
 
+	const rangeAndCapSrc = `package main
+
+export "C" func add_checked(a i64, b i64) i64
+    requires a >= 0 && a <= 1000
+    requires b >= 0 && b <= 1000
+    ensures result == a + b
+{
+    return a + b
+}
+
+func add_one(x i64) i64
+    requires x >= 0 && x <= 1000
+    ensures result == x + 1
+{
+    return x + 1
+}
+
+func sum_range(xs []i64) i64
+    requires len(xs) <= 100
+{
+    var total i64 = 0
+    for i, v := range xs {
+        if v > 0 && v < 1000 && total < 1000000 {
+            total = total + v + i
+        }
+    }
+    return total
+}
+
+func main(os OS) i64 {
+    io := os.io()
+    var f func(i64) i64 = add_one
+    var xs []i64 = []i64{1, 2, 3}
+    res := sum_range(xs) + add_checked(4, 5) + f(1)
+    io.println(i64_to_str(res))
+    return 0
+}
+`
+
 	got := modParityBaseline{
 		BaselineCommit: "32d18d76",
 		Positive: map[string]modParityPositive{
 			"gno_c_viper_core": runParityPositiveSnippet(t, gnoCoreSrc, true),
+			"range_cap_cabi":   runParityPositiveSnippet(t, rangeAndCapSrc, false),
 			"ledger_core":      runParityPositivePath(t, repoRoot, "case-studies/verified-ledger-service/core", false),
 			"loop_invariants":  runParityPositivePath(t, repoRoot, "examples/08_loop_invariants.ao", true),
 		},
@@ -310,6 +363,9 @@ func bad() Positive
 
 	baselinePath := filepath.Join("testdata", "mod_parity_baseline.json")
 	if os.Getenv("UPDATE_MOD_PARITY") == "1" {
+		if out, err := exec.Command("git", "rev-parse", "--short=8", "HEAD").Output(); err == nil {
+			got.BaselineCommit = strings.TrimSpace(string(out))
+		}
 		raw, err := json.MarshalIndent(got, "", "  ")
 		if err != nil {
 			t.Fatal(err)
