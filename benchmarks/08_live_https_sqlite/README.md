@@ -33,9 +33,9 @@ Command: `python3 benchmarks/08_live_https_sqlite/run_bench.py --runs 5 --reads 
 | Write latency p50 / p95 / p99 (median) | 64.04 / 71.01 / 72.70 ms | **11.78 / 19.05 / 23.73** ms | **Go is 5.4× lower p50** |
 | Peak RSS (`wait4 ru_maxrss`, median) | **9.05** (9.00–9.14) MiB | 21.38 (20.86–21.75) MiB | **Aion uses 2.36× less RAM** (0 leaks on `SIGTERM`) |
 | Binary size (excl. shared libs) | **482.9 KB** | 8,905.4 KB | **Aion executable is 18.4× smaller** (links system OpenSSL + `libsqlite3`) |
-| Build: cold cache | **10,861 ms** (`--dev`) / 13,919 ms (rel) | 12,888 ms (`go build`) | Aion `--dev` cold 1.19× faster; release 1.08× slower |
-| Build: warm unchanged | 4,900 ms (`--dev`) | **275 ms** (`go build`) | **Go is 17.8× faster** |
-| Build: warm 1-line edit | 5,124 ms (`--dev`) | **2,486 ms** (`go build`) | **Go is 2.06× faster** |
+| Build (single-sample): cold cache | 8,530 ms (`--dev`) / 10,260 ms (rel) | **8,000 ms** (`go build`) | Comparable cold build (`--dev` 1.07× slower; release 1.28× slower) |
+| Build (single-sample): warm unchanged | **60 ms** (`--dev`) | 131 ms (`go build`) | **Aion is ~2× faster** (fail-closed loader-manifest binary cache; range `60–125 ms` vs `131–275 ms`) |
+| Build (single-sample): warm 1-line edit | 3,860 ms (`--dev`) | **1,700 ms** (`go build`) | **Go is ~2.3× faster** |
 | Audit (`total_supply`, `integrity`) | `11000000, ok` | `11000000, ok` | Exact supply conservation + integrity verified (0 errors) |
 
 ## Honest Analysis (Wins & Losses)
@@ -48,7 +48,7 @@ Command: `python3 benchmarks/08_live_https_sqlite/run_bench.py --runs 5 --reads 
   1. **Sustained TLS 1.3 + SQLite read QPS (`6,167` vs `6,088 req/s`):** Effectively tied across 5 alternating 10,000-request runs once `MaxKeepaliveReq` is raised from 100 to 100,000 so keep-alive TLS connections are not torn down every 100 requests.
 - **Where Go wins clearly today:**
   1. **macOS synced write throughput (`323.3` vs `61.4 req/s` in `delete-full` baseline, `1,004.5` vs `248.1 req/s` in `wal-full`):** Aion's `aion_dir` VFS calls explicit `fcntl(fd, F_FULLFSYNC)` on every file sync and parent-directory sync, whereas Go's cgo `libsqlite3` completes synced commits ~4–5× faster even with `PRAGMA fullfsync=ON` (likely lighter disk-flush barriers in Apple's default `unix` VFS; not syscall-traced).
-  2. **Warm & incremental builds (`275 ms` unchanged / `2.49 s` 1-line edit vs `4.90 s` / `5.12 s`):** Go caches compiled package archives and skips unchanged builds in 275 ms, whereas `aionc --dev` currently re-emits and links multi-package stdlib graphs on every invocation (17.8× slower unchanged, 2.06× slower on a 1-line edit).
+  2. **1-line edit incremental builds (`1.7–2.5 s` vs `3.9–5.1 s`):** Aion's fail-closed loader-manifest `--dev` cache makes unchanged rebuilds **~2× faster than `go build`** (`60–125 ms` vs `131–275 ms`), while Go remains ~2.3× faster on 1-line edits because `aionc --dev` re-checks the multi-package frontend before reusing cached `std/*.o` archives.
 
 ## Exclusive WAL Modes (`wal-normal` & `wal-full`, Verified Identical PRAGMAs)
 

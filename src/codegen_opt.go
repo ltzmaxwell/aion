@@ -30,6 +30,9 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 	case *IntLitExpr, *FloatLitExpr, *BoolLitExpr, *NilLitExpr, *StrLitExpr:
 		return false
 	case *IdentExpr:
+		if g.ruleMayStop(ex) {
+			return true
+		}
 		if v := g.find(ex.Name); v != nil && v.okVar != "" {
 			return true
 		}
@@ -79,14 +82,20 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 		if im == nil || im.Check == nil || !im.Check.IsProven() {
 			return true
 		}
-		if ex.BaseExpr == nil && ex.Base != "" {
-			if ty, ok := g.lookupOpt(ex.Base); ok && (strings.HasPrefix(ty, "slice:") || ty == "str") {
+		baseName := ex.Base
+		if baseName == "" {
+			if id, ok := ex.BaseExpr.(*IdentExpr); ok {
+				baseName = id.Name
+			}
+		}
+		if baseName != "" {
+			if ty, ok := g.lookupOpt(baseName); ok && (strings.HasPrefix(ty, "slice:") || ty == "str") {
 				return false
 			}
 		}
 		return true
 	case *FieldExpr:
-		if g.exprCanTrapOrCall(ex.X) {
+		if g.ruleMayStop(ex) || g.exprCanTrapOrCall(ex.X) {
 			return true
 		}
 		if id, ok := ex.X.(*IdentExpr); ok {
@@ -95,12 +104,53 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 			}
 		}
 		// Value-struct field read on a proven-safe slice index (e.g. `receipts[k].fee`) cannot trap.
-		if ix, ok := ex.X.(*IndexExpr); ok && ix.BaseExpr == nil && ix.Base != "" {
-			if ty, found := g.lookupOpt(ix.Base); found && strings.HasPrefix(ty, "slice:struct:") {
-				return false
+		if ix, ok := ex.X.(*IndexExpr); ok {
+			baseName := ix.Base
+			if baseName == "" {
+				if id, ok := ix.BaseExpr.(*IdentExpr); ok {
+					baseName = id.Name
+				}
+			}
+			if baseName != "" {
+				if ty, found := g.lookupOpt(baseName); found && strings.HasPrefix(ty, "slice:") && strings.HasPrefix(g.sliceElemValTy(ty), "struct:") {
+					return false
+				}
 			}
 		}
 		return true
+	case *StructLitExpr:
+		sd := g.structs[ex.TypeName]
+		if sd == nil || g.ruleMayStop(ex) || g.litNeedsRule(ex, sd, nil) {
+			return true
+		}
+		provided := make(map[string]bool, len(ex.Fields))
+		for i, fld := range ex.Fields {
+			if g.exprCanTrapOrCall(fld.Value) {
+				return true
+			}
+			fname := fld.Name
+			if fname == "" && i < len(sd.Fields) {
+				fname = sd.Fields[i].Name
+			}
+			if fname != "" {
+				provided[fname] = true
+				if strings.HasPrefix(g.fieldValTy(sd.Name, fname), "iface:") {
+					return true
+				}
+			}
+		}
+		// Omitted fields that allocate (slice/map/chan/mutex), require interface conversion, or
+		// contain nested structs/arrays may trap on OOM or rule checks.
+		for _, sf := range sd.Fields {
+			if provided[sf.Name] {
+				continue
+			}
+			ft := g.valTy(sf.Type)
+			if !isZeroNonTrappingScalarTy(ft) {
+				return true
+			}
+		}
+		return false
 	case *CallExpr:
 		if !g.isPurePrimitiveCall(ex.Callee, len(ex.Args)) {
 			return true
@@ -114,6 +164,14 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 	default:
 		return true
 	}
+}
+
+func isZeroNonTrappingScalarTy(ft string) bool {
+	switch ft {
+	case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "str":
+		return true
+	}
+	return false
 }
 
 func (g *cgen) fnHasRuntimeRequires(fn *FnDecl) bool {
@@ -137,6 +195,56 @@ func (g *cgen) fnHasRuntimeEnsures(fn *FnDecl) bool {
 	return !g.allEnsuresProven(fn)
 }
 
+func (g *cgen) fnHasRuntimeExitRules(fn *FnDecl) bool {
+	if fn == nil || g.rules == nil {
+		return false
+	}
+	fr := g.rules.fns[fn]
+	if fr == nil {
+		return false
+	}
+	for _, p := range fn.Params {
+		if p.Mode != ModeMut || p.Ghost || !fr.vars[p.Name].written {
+			continue
+		}
+		if g.ruledStruct(g.valTy(p.Type)) == nil {
+			continue
+		}
+		chk := g.meaning.RuleLink[ruleKey{node: fn, name: p.Name}]
+		if chk == nil || !chk.IsProven() {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *cgen) mutParamHasRuntimeRule(fn *FnDecl, name string) bool {
+	if fn == nil || g.rules == nil {
+		return false
+	}
+	for _, p := range fn.Params {
+		if p.Name == name && p.Mode == ModeMut && !p.Ghost {
+			return g.ruledStruct(g.valTy(p.Type)) != nil
+		}
+	}
+	return false
+}
+
+func (g *cgen) fnRetHasIface(fn *FnDecl) bool {
+	if fn == nil {
+		return false
+	}
+	if fn.RetType.Name != "" && strings.HasPrefix(g.valTy(fn.RetType), "iface:") {
+		return true
+	}
+	for _, rt := range fn.RetTypes {
+		if strings.HasPrefix(g.valTy(rt), "iface:") {
+			return true
+		}
+	}
+	return false
+}
+
 // stmtNeedsTraceLine returns true if aion_trace_set_line(line) must be emitted before st
 // so that any trap/panic inside st reports the exact source line.
 func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
@@ -153,12 +261,83 @@ func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
 		if s.Ghost {
 			return false
 		}
+		if s.Type != nil && strings.HasPrefix(g.valTy(*s.Type), "iface:") {
+			return true
+		}
 		return s.Init != nil && g.exprCanTrapOrCall(s.Init)
 	case *AssignStmt:
 		if g.isGhostVar(s.Name) {
 			return false
 		}
+		if bt, ok := g.lookupOpt(s.Name); ok {
+			if strings.HasPrefix(bt, "iface:") {
+				return true
+			}
+		} else if g.fn != nil {
+			for _, p := range g.fn.Params {
+				if p.Name == s.Name && strings.HasPrefix(g.valTy(p.Type), "iface:") {
+					return true
+				}
+			}
+		}
 		return g.exprCanTrapOrCall(s.Value)
+	case *FieldAssignStmt:
+		if g.isGhostVar(s.Base) {
+			return false
+		}
+		if g.fnRules != nil {
+			for _, rn := range g.fnRules.after[s] {
+				if rv := g.find(rn); rv != nil && strings.HasPrefix(rv.ty, "ref:") {
+					return true
+				}
+			}
+		}
+		if g.mutParamHasRuntimeRule(g.fn, s.Base) {
+			return true
+		}
+		if v := g.find(s.Base); v == nil || v.okVar != "" {
+			return true
+		}
+		bt, ok := g.lookupOpt(s.Base)
+		if !ok || (!strings.HasPrefix(bt, "struct:") && !strings.HasPrefix(bt, "structptr:")) {
+			return true
+		}
+		sn := strings.TrimPrefix(strings.TrimPrefix(bt, "structptr:"), "struct:")
+		if strings.HasPrefix(g.fieldValTy(sn, s.Field), "iface:") {
+			return true
+		}
+		return g.exprCanTrapOrCall(s.Value)
+	case *IndexAssignStmt:
+		if len(s.Rest) > 0 {
+			return true
+		}
+		if v := g.find(s.Base); v == nil || v.okVar != "" {
+			return true
+		}
+		bt, ok := g.lookupOpt(s.Base)
+		if !ok || !strings.HasPrefix(bt, "slice:") {
+			return true
+		}
+		im := g.meaning.Indexes[s]
+		if im == nil || im.Check == nil || !im.Check.IsProven() {
+			return true
+		}
+		// Only omit trace line when CoW copy is elided (guaranteed no heap allocation/OOM trap).
+		if g.cfg.NoProofOpt || !g.cowKnownUnique[s.Base] {
+			return true
+		}
+		// Conservatively keep trace line if element type is a struct with runtime invariants or interface.
+		et := g.sliceElemValTy(bt)
+		if strings.HasPrefix(et, "iface:") {
+			return true
+		}
+		if strings.HasPrefix(et, "struct:") {
+			sn := strings.TrimPrefix(et, "struct:")
+			if sd := g.structs[sn]; sd == nil || (g.rules != nil && len(g.rules.partsOf(sd).run) > 0) {
+				return true
+			}
+		}
+		return g.exprCanTrapOrCall(s.Index) || g.exprCanTrapOrCall(s.Value)
 	case *IfStmt:
 		return g.exprCanTrapOrCall(s.Cond)
 	case *WhileStmt:
@@ -176,7 +355,7 @@ func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
 		}
 		return false
 	case *ReturnStmt:
-		if g.fnHasRuntimeEnsures(g.fn) {
+		if g.fnHasRuntimeEnsures(g.fn) || g.fnHasRuntimeExitRules(g.fn) || g.fnRetHasIface(g.fn) {
 			return true
 		}
 		if s.Value != nil && g.exprCanTrapOrCall(s.Value) {
@@ -221,7 +400,7 @@ func (g *cgen) fnNeedsTrace(fn *FnDecl) bool {
 		return true
 	}
 	fm := g.meaning.Fns[fn]
-	if g.fnHasRuntimeRequires(fn) || g.fnHasRuntimeEnsures(fn) || (fm != nil && fm.CallDepthCheck != nil) {
+	if g.fnHasRuntimeRequires(fn) || g.fnHasRuntimeEnsures(fn) || g.fnHasRuntimeExitRules(fn) || g.fnRetHasIface(fn) || (fm != nil && fm.CallDepthCheck != nil) {
 		return true
 	}
 	return g.stmtsNeedTrace(fn.Body)

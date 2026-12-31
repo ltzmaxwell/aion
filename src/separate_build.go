@@ -399,6 +399,7 @@ func computeRuntimeProfileHash(cc string, flags []string, cfg CompilerConfig, ru
 	}
 	h.Write([]byte(strings.Join(flags, " ") + "\x00"))
 	h.Write([]byte(cfg.CacheSalt() + "\x00"))
+	writeToolchainEnvHash(h)
 	h.Write([]byte(runtimePrelude))
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }

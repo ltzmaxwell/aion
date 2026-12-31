@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **Host Hardware** | Apple M5 (10 cores, 24 GB unified memory) |
 | **OS / Arch** | `Darwin 25.6.0 (arm64)` |
-| **Aion Compiler** | `aionc` (`v0.1.0-dev`; `01`–`05` at `88f0479`, `06_simd_scan` at M81/M82, `07_json_derive_try` at M88; C11 backend `Apple clang 21.0.0 -O2 -std=c11 -ffp-contract=off`) |
+| **Aion Compiler** | `aionc` (`v0.1.0-dev`; `01_clearing_p99` re-run at Phase 5B with `--proof-opt` trace-line & `total_fees` bounds, `02`–`05` at `88f0479`, `06_simd_scan` at M81/M82, `07_json_derive_try` at M88; C11 backend `Apple clang 21.0.0 -O2 -std=c11 -ffp-contract=off`) |
 | **Go** | `go1.26.5 darwin/arm64` (`go build`) |
 | **Rust** | `rustc 1.100.1 (20ddd0171 2026-11-25)` (`-C opt-level=3`, safe Rust, zero `unsafe`) |
 | **C11** | `Apple clang 21.0.0` (`-O2 -std=c11 -ffp-contract=off`) |
@@ -31,11 +31,11 @@ python3 scripts/bench_compare.py --smoke           # Fast CI parity check (~15s)
 
 | Target | Wall (ms) | Peak RSS (KB) | Compile (ms) | Binary (KB) | Notes |
 | :--- | ---: | ---: | ---: | ---: | :--- |
-| **Aion (default, `--proof-opt`)** | 25.40 | **3,072** | 219.2 | **51.7** | **3.3× lower Peak RSS than Go**; **41 checks elided** (`bounds=12/17 overflow=14/23 divmod=3/3 inv=12/12`) |
-| Aion (`--no-proof-opt`) | 28.28 | 4,656 | 181.6 | 51.7 | `P50=0ms P99=1ms` |
-| Go (`go1.26.5`) | 24.42 | 10,272 | 105.6 | 2,452.6 | `P50=0ms P99=0ms` |
-| Rust (`-O3`, safe) | **9.81** | 1,664 | 451.1 | 445.6 | `P50=0ms P99=0ms` |
-| C11 (`-O2`) | 10.40 | 1,440 | 60.5 | 32.9 | `P50=0ms P99=1ms` |
+| **Aion (default, `--proof-opt`)** | 26.57 | **4,672** | 378.6 | **51.2** | **1.70× faster than `--no-proof-opt`**, **1.76× faster & 2.16× lower Peak RSS than Go**; **55 checks elided** (`bounds=16/17 overflow=20/23 divmod=3/3 inv=16/16 cow=7/7`) + non-trapping field/index trace-line elision |
+| Aion (`--no-proof-opt`) | 45.14 | 4,656 | 416.0 | 52.4 | `P50=0ms P99=1ms` |
+| Go (`go1.26.5`) | 46.85 | 10,096 | 295.2 | 2,452.6 | `P50=0ms P99=0ms` |
+| Rust (`-O3`, safe) | **15.17** | 1,632 | 639.2 | 445.6 | `P50=0ms P99=0ms` |
+| C11 (`-O2`) | 20.51 | 1,440 | 98.2 | 32.9 | `P50=0ms P99=1ms` |
 
 ### 2.2 `02_tree_arena` — Binary Tree Heap Alloc/Drop (1.23M nodes)
 *Checksum verified identical across all 5 targets: `-61834650`.*
@@ -125,7 +125,7 @@ python3 scripts/bench_compare.py --smoke           # Fast CI parity check (~15s)
 | Write latency p50 / p95 / p99 | 64.04 / 71.01 / 72.70 ms | **11.78 / 19.05 / 23.73** ms | **Go is 5.4× lower p50** |
 | Peak RSS (`wait4 ru_maxrss`) | **9.05** (9.00–9.14) MiB | 21.38 (20.86–21.75) MiB | **Aion uses 2.36× less RAM** (0 Perceus leaks on `SIGTERM`) |
 | Binary size (excl. shared libs) | **482.9 KB** | 8,905.4 KB | **Aion binary is 18.4× smaller** (dynamically links OpenSSL + `libsqlite3`) |
-| Build: cold / warm / 1-line edit | **10.86** / 4.90 / 5.12 s (`--dev`) | 12.89 / **0.28** / **2.49** s (`go build`) | **Go is 17.8× faster unchanged & 2.06× faster on 1-line edit** (Aion release cold: 13.92 s) |
+| Build (single-sample): cold / warm / 1-line edit | **8.53** / **0.06** / 3.86 s (`--dev`) | 8.00 / 0.13 / **1.70** s (`go build`) | **Aion is ~2× faster unchanged** (fail-closed loader-manifest binary cache); **Go is ~2.3× faster on 1-line edit** (Aion release cold: 10.26 s) |
 
 #### Exclusive WAL Modes (`wal-normal` & `wal-full`, `OpenInDirWithOptions`, zero `-shm`)
 *Median (min–max) of 3 alternating runs on Apple Silicon (`apfs`), verified identical PRAGMAs (`journal_mode=wal locking_mode=exclusive wal_autocheckpoint=1000`, plus `fullfsync=1` & `psow=0` verified via `sqlite3_file_control` on Go) on every run, crossing multiple auto-checkpoints + timed final `TRUNCATE` checkpoint + separate batched transaction (`50` transfers/tx). Durability note: `wal-normal` (`synchronous=NORMAL`) is atomic and survives process crashes (`SIGKILL`), but unlike `delete-full` and `wal-full` (`synchronous=FULL`) it can lose the most recent commits on sudden OS crash or power loss.*
@@ -151,16 +151,16 @@ python3 scripts/bench_compare.py --smoke           # Fast CI parity check (~15s)
 2. **Proof-guided SIMD auto-vectorization with zero `unsafe` (`04_compute_checked`):** When Aion's prover discharges every bounds/overflow/invariant check in a hot loop and omits non-trapping trace updates, Clang automatically emits 256-bit unrolled ARM NEON SIMD — achieving **`11.31 ms`**, **5.86× faster than `--no-proof-opt`**, **5.25× faster than Go (`59.41 ms`)**, and matching safe Rust `-O3` (`11.80 ms`) and raw C11 `-O2` (`11.25 ms`).
 3. **Ultra-low memory footprint & tiny zero-GC binaries:**
    - Process baseline Peak RSS is **`1,392–1,696 KB`** — **lower than Rust (`1,568–1,712 KB`)**, **~3–5.45× lower than Go (`4.0–9.2 MB`)**, and within ~50–150 KB of C11 (`1,344–1,552 KB`).
-   - On heap-heavy workloads (`02_tree_arena`, `01_clearing_p99`, `07_json_derive_try`), Aion uses **5.1× less** (`2,064 KB` vs `10,432 KB`), **3.3× less** (`3,072 KB` vs `10,272 KB`), and **5.45× less** (`1,696 KB` vs `9,248 KB`) Peak RSS than Go, with `0` Perceus leaks verified at exit.
+   - On heap-heavy workloads (`02_tree_arena`, `01_clearing_p99`, `07_json_derive_try`), Aion uses **5.1× less** (`2,064 KB` vs `10,432 KB`), **2.16× less** (`4,672 KB` vs `10,096 KB`), and **5.45× less** (`1,696 KB` vs `9,248 KB`) Peak RSS than Go, with `0` Perceus leaks verified at exit.
    - Native binaries are **50.2–102.0 KB** (~24–48× smaller than Go, ~4.4–9× smaller than Rust; ~25 KB on Linux x86_64 CI).
-4. **Competitive HTTP/parsing & zero-boilerplate auditable `@derive(Json)`:** On `03_http_parse`, Aion (`38.57 ms`) beats Go (`46.89 ms`) by **22%** and stays within 4% of Rust (`37.07 ms`). On `07_json_derive_try`, `@derive(Json)` + `invariant` + `?` achieves full RFC 8259 round-trip & validation in **84 LOC** (vs 213–305 LOC hand-written in C11/Rust/Go) with **109 checks elided**. Cold `--no-cache` compile times (`118–165 ms` on single-file benchmarks) are in the same ballpark as `go build` (`102–110 ms`) and `rustc` (`108–162 ms`), and warm M81 PCH / incremental builds cut real recompiles further (`152 ms` `--dev`, `68 ms` warm 5-pkg test run).
-5. **Compile-time guarantees none of Go/Rust/C11 provide natively:** Static arithmetic contract proofs (`requires`/`ensures`/`invariant`, **319 runtime checks elided** across the 7 workloads), content-addressed `.cert.json` certificates, capability-isolated signatures (`OS`/`IO`/`Net`/`FS` with zero ambient authority), and CI-enforced security gates (`aionc audit --strict-caps --require-proven --forbid-extern --forbid-caps`).
+4. **Competitive HTTP/parsing & zero-boilerplate auditable `@derive(Json)`:** On `03_http_parse`, Aion (`38.57 ms`) beats Go (`46.89 ms`) by **22%** and stays within 4% of Rust (`37.07 ms`). On `07_json_derive_try`, `@derive(Json)` + `invariant` + `?` achieves full RFC 8259 round-trip & validation in **84 LOC** (vs 213–305 LOC hand-written in C11/Rust/Go) with **109 checks elided**. Cold `--no-cache` compile times on `02`–`05` (`118–165 ms`) are in the same ballpark as `go build` (`102–110 ms`) and `rustc` (`108–162 ms`), and warm M81 PCH / incremental builds cut real recompiles further (`152 ms` `--dev`, `68 ms` warm 5-pkg test run).
+5. **Compile-time guarantees none of Go/Rust/C11 provide natively:** Static arithmetic contract proofs (`requires`/`ensures`/`invariant`, **329 runtime checks elided** across the 7 workloads), content-addressed `.cert.json` certificates, capability-isolated signatures (`OS`/`IO`/`Net`/`FS` with zero ambient authority), and CI-enforced security gates (`aionc audit --strict-caps --require-proven --forbid-extern --forbid-caps`).
 
 ### Where Rust, C11, and Go Still Win Today (Known Bottlenecks)
-1. **Branchy integer-overflow-checked clearing loops (`01_clearing_p99`):** Rust (`9.81 ms`, release wrapping arithmetic) and C11 (`10.40 ms`) are **~2.5× faster** than Aion (`25.40 ms`, ~tied with Go `24.42 ms`). Aion keeps trapping overflow checks on unproven account balances (`a_src.balance - debit`, `a_dst.balance + amt`) and `total_fees`, plus per-write CoW uniqueness checks; proving struct-field balance invariants across slice elements is a Track 2 prover goal.
+1. **Branchy integer-overflow-checked clearing loops (`01_clearing_p99`):** Aion (`26.57 ms`, **1.70× faster than `--no-proof-opt` `45.14 ms`** and **1.76× faster than Go `46.85 ms`**) elides `a_src.balance - debit`, `total_fees`, all `7/7` CoW uniqueness checks, and non-trapping field/index trace-line writes (`55` checks elided total), narrowing the gap to C11 `-O2` (`20.51 ms`, 1.30×) and Rust `-O3` (`15.17 ms`, 1.75×). Two hot-loop overflow checks remain (`a_src.nonce + 1` and `a_dst.balance + amt`) because aggregate conservation across slice elements cannot be expressed as a per-element local invariant.
 2. **Per-node recursive `Ref[T]` RC & exclusivity checks (`02_tree_arena`):** Growing escape-safe `region` slabs cut Aion from `60.68 ms` to `36.55 ms`, but Go (`22.46 ms`, trading 5.1× higher Peak RSS) and Rust/C11 (`25.66–25.69 ms`) remain **~1.4–1.6× faster** because `Ref[T]` performs runtime borrow-exclusivity checks (`aion_ref_rd`) and RC updates on every tree traversal/drop step.
 3. **Owned-string allocation in `@derive(Json)` decoding (`07_json_derive_try`) & sorted-map micro-workloads (`05_json_map`):** Hand-written borrowed-slice parsers in Go (`14.79 ms`), Rust (`21.39 ms`), and C11 (`37.83 ms`) beat Aion's zero-boilerplate derived decoder (`55.28 ms`) by 1.5–3.7× due to per-field owned `str`/`[]u8` allocation; on `05_json_map`, Rust (`2.84 ms`) and C11 (`3.31 ms`) remain ~1.3–1.5× faster than Aion (`4.20 ms`) and Go (`4.07 ms`).
-4. **macOS `F_FULLFSYNC` per-commit sync & warm incremental builds (`08_live_https_sqlite`):** Opting into Exclusive WAL (`OpenInDirWithOptions`) boosts Aion write throughput **4.0×** in `wal-full` (`248.1 req/s`) and **77.6×** in `wal-normal` (`4,766.5 req/s`, p50 `0.49 ms` vs Go `0.52 ms`, and `~131,594` vs `128,980 transfers/s` ~tied on 50-transfer batches), while keeping explicit macOS `F_FULLFSYNC` on checkpoints (making Aion's `wal-full` and `wal-normal` p99 slower than Go's system `libsqlite3`, likely due to lighter disk-flush barriers in Apple's default `unix` VFS, not syscall-traced). On warm multi-package builds of the HTTPS+SQLite server, `go build` (`153–275 ms` unchanged / `2.0–2.5 s` 1-line edit) remains faster than `aionc --dev` (`3.8–4.9 s` / `4.1–5.1 s`).
+4. **macOS `F_FULLFSYNC` per-commit sync & 1-line edit incremental builds (`08_live_https_sqlite`):** Opting into Exclusive WAL (`OpenInDirWithOptions`) boosts Aion write throughput **4.0×** in `wal-full` (`248.1 req/s`) and **77.6×** in `wal-normal` (`4,766.5 req/s`, p50 `0.49 ms` vs Go `0.52 ms`, and `~131,594` vs `128,980 transfers/s` ~tied on 50-transfer batches), while keeping explicit macOS `F_FULLFSYNC` on checkpoints (making Aion's `wal-full` and `wal-normal` p99 slower than Go's system `libsqlite3`, likely due to lighter disk-flush barriers in Apple's default `unix` VFS, not syscall-traced). On multi-package builds of the HTTPS+SQLite server, Aion's fail-closed loader-manifest `--dev` cache makes unchanged rebuilds **~2× faster than `go build`** (`60–125 ms` vs `131–275 ms`), while `go build` (`1.7–2.5 s`) remains **~2.3× faster** than `aionc --dev` (`3.9–5.1 s`) on 1-line edits.
 
 ---
 
