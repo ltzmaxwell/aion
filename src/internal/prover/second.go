@@ -1,4 +1,4 @@
-package main
+package prover
 
 import (
 	"fmt"
@@ -268,7 +268,7 @@ func removedByBuiltin(f *File, obs []Obligation, v *ViperInfo) removedChecks {
 			}
 			if w, ok := s.(*WhileStmt); ok {
 				for i := range w.Invariants {
-					if pair, found := m.InvLink[invKey{w, i}]; found && pair[0] != nil && pair[1] != nil && pair[0].State == elisionProven && pair[1].State == elisionProven {
+					if pair, found := m.InvLink[invKey{Stmt: w, Idx: i}]; found && pair[0] != nil && pair[1] != nil && pair[0].State == elisionProven && pair[1].State == elisionProven {
 						check(w, i, "invariant")
 					}
 				}

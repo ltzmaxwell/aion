@@ -1,8 +1,6 @@
 package main
 
 import (
-	"math"
-	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -206,19 +204,8 @@ func main() i64 { return run_case(args_len()) }
 }
 
 // An empty divisor interval (rlo >= 1, rhi == 0) in an unreachable branch must not panic proof_opt.
+// (Direct white-box bigLinRange unit check lives in internal/prover/prover_test.go.)
 func TestProofOptEmptyDivisorRangeNoPanic(t *testing.T) {
-	bb := map[string]bigIval{
-		"a": {lo: big.NewInt(0), hi: big.NewInt(10)},
-		"b": {lo: big.NewInt(1), hi: big.NewInt(0)},
-	}
-	vt := map[string]string{"a": "i64", "b": "i64"}
-	divAtom := registerNIAAtom("div", linVar("a"), linVar("b"))
-	modAtom := registerNIAAtom("mod", linVar("a"), linVar("b"))
-	bigLinRange(linVar(divAtom), bb, vt)
-	_, mhi, _, hiInf := bigLinRange(linVar(modAtom), bb, vt)
-	if !hiInf && mhi.Sign() < 0 {
-		t.Fatalf("mod on empty divisor interval produced negative upper bound %v", mhi)
-	}
 	src := `package main
 func f(a i64, b i64) i64 {
     if a >= 0 && b >= 1 && b <= 0 {
@@ -504,24 +491,5 @@ func main() i64 {
 	bin := filepath.Join(dir, "prog")
 	if _, errOut, rc := runAionc(t, dir, "build", "--dep-cert", certPath, "-o", bin, mainPath); rc != 0 {
 		t.Fatalf("build main importing file_pread: rc=%d %s", rc, errOut)
-	}
-}
-
-// box.rng and box.refutes must not depend on Go's randomized map iteration order
-// when intermediate partial sums cross MinInt64/MaxInt64 (e.g. a + b - 1 with a=MinInt64, b=1).
-func TestBoxRngOrderIndependent(t *testing.T) {
-	bx := box{
-		"a": {lo: math.MinInt64, hi: math.MinInt64},
-		"b": {lo: 1, hi: 1},
-	}
-	L := lin{c: map[string]int64{"a": 1, "b": 1}, k: -1}
-	for i := 0; i < 200; i++ {
-		lo, hi, loInf, hiInf := bx.rng(L)
-		if loInf || hiInf || lo != math.MinInt64 || hi != math.MinInt64 {
-			t.Fatalf("iter %d: rng=(%d,%d,%v,%v), want (MinInt64,MinInt64,false,false)", i, lo, hi, loInf, hiInf)
-		}
-		if !bx.refutes(cons{L: L, op: ">="}) {
-			t.Fatalf("iter %d: box.refutes failed on a+b-1 >= 0", i)
-		}
 	}
 }

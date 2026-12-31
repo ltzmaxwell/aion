@@ -1,4 +1,4 @@
-package main
+package prover
 
 import (
 	"fmt"
@@ -1475,7 +1475,9 @@ func (p *prover) bindArg(env map[string]lin, name string, v symVal) {
 	}
 }
 
-func sameType(a, b TypeRef) bool { return a.Name == b.Name && a.DType == b.DType && a.ArrayLen == b.ArrayLen }
+func sameType(a, b TypeRef) bool {
+	return a.Name == b.Name && a.DType == b.DType && a.ArrayLen == b.ArrayLen
+}
 
 // userCall checks the callee's requires, applies its writes, and uses its checked ensures.
 func (p *prover) userCall(x *CallExpr, fn *FnDecl, vals []symVal) symVal {

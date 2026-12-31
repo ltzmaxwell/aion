@@ -1036,7 +1036,7 @@ func main() {
 					fmt.Printf("prover=%s status=%s builtin=%d z3=%d unknown=%d z3_status=%s\n",
 						pi.Builtin, c.Status, pi.ObligationsBuiltin, pi.ObligationsZ3, pi.ObligationsUnknown, z3State)
 				}
-				for _, l := range append(trustLines(c), removed.lines()...) {
+				for _, l := range append(trustLines(c), removed.Lines()...) {
 					fmt.Println(l)
 				}
 			}

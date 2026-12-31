@@ -657,16 +657,6 @@ func (g *cgen) placeEffects(e Expr) cfx {
 	return out
 }
 
-func hasIndex(e Expr) bool {
-	switch ex := e.(type) {
-	case *IndexExpr:
-		return true
-	case *FieldExpr:
-		return hasIndex(ex.X)
-	}
-	return false
-}
-
 // pinCallArgs also finishes every read of shared memory before the call locks its Ref arguments.
 // recv, when set, is a receiver evaluated before the arguments.
 func (g *cgen) pinCallArgs(recv Expr, fn *FnDecl, args []CallArg) func() {

@@ -988,18 +988,6 @@ func computeRecursiveFns(f *File) map[string]bool {
 	return rec
 }
 
-func fnFirstDecreases(fn *FnDecl) Expr {
-	if fn == nil {
-		return nil
-	}
-	for _, ct := range fn.Contracts {
-		if ct.Kind == "decreases" && ct.Expr != nil {
-			return ct.Expr
-		}
-	}
-	return nil
-}
-
 // computeTerminationInfo detects whether any kept function or loop uses a `decreases`
 // clause (which activates Viper's TerminationPlugin) and computes the set of non-recursive,
 // loop-free helper methods that trivially terminate (emitting empty `decreases` so recursive

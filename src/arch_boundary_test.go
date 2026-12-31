@@ -88,6 +88,19 @@ func TestArchitecturePackageBoundaries(t *testing.T) {
 			"aionc/internal/sandbox":  true,
 			"aionc/internal/syntax":   true,
 		},
+		"aionc/internal/prover": {
+			"aionc/internal/ast":      true,
+			"aionc/internal/cert":     true,
+			"aionc/internal/checker":  true,
+			"aionc/internal/diag":     true,
+			"aionc/internal/incstore": true,
+			"aionc/internal/ir":       true,
+			"aionc/internal/names":    true,
+			"aionc/internal/syntax":   true,
+			"aionc/internal/toolutil": true,
+			"aionc/internal/viperrun": true,
+			"aionc/proofcheck":        true,
+		},
 		"aionc/proofcheck": {},
 		"aionc/go2ao":      {},
 	}
@@ -204,10 +217,9 @@ func TestArchitecturePackageBoundaries(t *testing.T) {
 	}
 
 	// Soundness guard: only approved prover files may call File.MarkProved(...).
-	// Updated from src/prover.go to src/internal/prover/ in PR 6D.
 	allowedMarkProved := map[string]bool{
-		"internal/ir/file.go": true, // definition
-		"prover.go":           true,
+		"internal/ir/file.go":       true, // definition
+		"internal/prover/prover.go": true,
 	}
 	err = filepath.WalkDir(".", func(p string, d os.DirEntry, werr error) error {
 		if werr != nil {

@@ -32,27 +32,6 @@ var viperReserved = map[string]bool{
 	"strLt": true, "strEmpty": true, "fZero": true, "fNegZero": true,
 }
 
-func viperSanitizeRaw(s string) string {
-	if s == "" {
-		return "anon"
-	}
-	var b strings.Builder
-	b.Grow(len(s) + 4)
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' {
-			b.WriteByte(ch)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	out := b.String()
-	if out == "" || (out[0] >= '0' && out[0] <= '9') {
-		out = "n_" + out
-	}
-	return out
-}
-
 // viperVarIdent turns an Aion local variable or parameter name into a safe Viper identifier
 // that can never collide with Viper keywords or top-level function/ADT/field namespaces.
 func viperVarIdent(name string) string {
@@ -135,10 +114,6 @@ func viperHeapField(structName, fieldName string) string {
 
 func viperRefInvName(structName string) string {
 	return "RefInv_" + viperSanitizeRaw(structName)
-}
-
-func viperStructInvFn(structName string) string {
-	return "__aion_inv_" + viperSanitizeRaw(structName)
 }
 
 func viperIfaceType(ifaceName string) string {
@@ -342,50 +317,6 @@ func viperIsWideningIntCast(src, dst string) bool {
 
 // parseElemKeyToTypeRef parses an internal Aion DType key (e.g. "u8", "Ref:Node", "Slice:i64", "Map:str:i64")
 // back into a structured TypeRef.
-func parseElemKeyToTypeRef(key string) TypeRef {
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return TypeRef{Name: "i64"}
-	}
-	if strings.HasPrefix(key, "Ref:") {
-		inner := parseElemKeyToTypeRef(strings.TrimPrefix(key, "Ref:"))
-		return TypeRef{Name: "Ref", DType: strings.TrimPrefix(key, "Ref:"), Inner: []*TypeRef{&inner}}
-	}
-	if strings.HasPrefix(key, "Slice:") {
-		inner := parseElemKeyToTypeRef(strings.TrimPrefix(key, "Slice:"))
-		return TypeRef{Name: "Slice", DType: strings.TrimPrefix(key, "Slice:"), Inner: []*TypeRef{&inner}}
-	}
-	if strings.HasPrefix(key, "Map:") {
-		rest := strings.TrimPrefix(key, "Map:")
-		k, v := splitMapKeyVal(rest)
-		kt := parseElemKeyToTypeRef(k)
-		vt := parseElemKeyToTypeRef(v)
-		return TypeRef{Name: "Map", DType: rest, Inner: []*TypeRef{&kt, &vt}}
-	}
-	if strings.HasPrefix(key, "Chan:") {
-		rest := strings.TrimPrefix(key, "Chan:")
-		inner := parseElemKeyToTypeRef(rest)
-		return TypeRef{Name: "Chan", DType: rest, Inner: []*TypeRef{&inner}}
-	}
-	if strings.HasPrefix(key, "Mutex:") {
-		rest := strings.TrimPrefix(key, "Mutex:")
-		inner := parseElemKeyToTypeRef(rest)
-		return TypeRef{Name: "Mutex", DType: rest, Inner: []*TypeRef{&inner}}
-	}
-	return TypeRef{Name: key}
-}
-
-func splitMapKeyVal(dtype string) (string, string) {
-	if dtype == "" {
-		return "str", "i64"
-	}
-	// Handle nested Map/Slice/Ref in value part: key is always a comparable primitive/struct/str.
-	idx := strings.IndexByte(dtype, ':')
-	if idx < 0 {
-		return "str", "i64"
-	}
-	return dtype[:idx], dtype[idx+1:]
-}
 
 func (g *vipergen) sliceElemTypeRef(t TypeRef) TypeRef {
 	if len(t.Inner) >= 1 && t.Inner[0] != nil {

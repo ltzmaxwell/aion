@@ -1,4 +1,4 @@
-package main
+package prover
 
 import (
 	"fmt"
@@ -20,7 +20,7 @@ func (p *prover) keepsClauses(x *CallExpr, fn *FnDecl, vals []symVal, pre map[st
 		if _, ok := constraints(ct.Expr, pre); ok {
 			continue
 		}
-		k := callClause{fn.Name, claimOf(ct.Expr), x.Span.Line, x.Span.Col}
+		k := callClause{Callee: fn.Name, Claim: claimOf(ct.Expr), Line: x.Span.Line, Col: x.Span.Col}
 		before, seen := p.np.ends.out.Kept[k]
 		p.np.ends.out.Kept[k] = (before || !seen) && (p.dead() || p.needUnproven(ct.Expr, fn, vals, pre) == "")
 	}
@@ -35,10 +35,10 @@ func settleUnread(obs []Obligation, ends []fnEnd) (settled []Obligation, open []
 	for _, o := range obs {
 		if o.Formula == notLinear {
 			switch {
-			case kept[o.Fn][callClause{o.Callee, o.Claim, o.Line, o.Col}]:
+			case kept[o.Fn][callClause{Callee: o.Callee, Claim: o.Claim, Line: o.Line, Col: o.Col}]:
 				o.Formula, o.Status = "each part holds at this call", "proven"
 			case o.Kind == "requires":
-				open = append(open, UnprovenCall{o.Fn, o.Line, o.Callee, o.Claim})
+				open = append(open, UnprovenCall{Fn: o.Fn, Line: o.Line, Callee: o.Callee, Claim: o.Claim})
 				continue
 			default: // a `preserves` is not tested at run time
 				o.Formula = "outside the built-in prover (requires --viper)"
@@ -190,7 +190,7 @@ func (p *prover) judgeEnds(fn *FnDecl, rec *recursion) (fnEnd, *Diagnostic) {
 		if rec.together(fn, to) {
 			w.gap(sp, fmt.Sprintf("this promise calls %q, which calls this function again", sourceNames(to.Name)))
 		}
-		w.out.Calls = append(w.out.Calls, endCall{to, sp})
+		w.out.Calls = append(w.out.Calls, endCall{Fn: to, Sp: sp})
 	})
 	w.ruleCalls(p, fn)
 	slices.SortStableFunc(w.out.Gaps, func(a, b endGap) int { return a.Span.Line - b.Span.Line })
@@ -216,7 +216,7 @@ func clausesOf(cts []Contract) (out []Expr) {
 }
 
 func (w *endWalk) gap(sp Span, why string, clauses ...Expr) {
-	w.out.Gaps = append(w.out.Gaps, endGap{sp, sourceNames(why), clauses})
+	w.out.Gaps = append(w.out.Gaps, endGap{Span: sp, Why: sourceNames(why), Clauses: clauses})
 }
 
 // ruleCalls adds the functions that a struct's rule may run wherever such a struct is made or changed.
@@ -227,7 +227,7 @@ func (w *endWalk) ruleCalls(p *prover, fn *FnDecl) {
 	if !p.rules.InRule[fn.Name] {
 		for _, to := range p.rules.All {
 			if p.rules.InRule[to.Name] && !to.Ghost {
-				w.out.Calls = append(w.out.Calls, endCall{to, fn.Span})
+				w.out.Calls = append(w.out.Calls, endCall{Fn: to, Sp: fn.Span})
 			}
 		}
 		return
@@ -426,7 +426,7 @@ func (p *prover) endCallee(x *CallExpr, fn *FnDecl, pre map[string]lin) {
 			return
 		}
 	}
-	w.out.Calls = append(w.out.Calls, endCall{fn, x.Span})
+	w.out.Calls = append(w.out.Calls, endCall{Fn: fn, Sp: x.Span})
 	if !w.rec.together(p.fn, fn) || p.dead() {
 		return
 	}
@@ -545,7 +545,7 @@ func endsOf(f *File) (always []string, not []UnshownEnd) {
 	open := map[*FnDecl]*UnshownEnd{}
 	for _, e := range f.Ends {
 		if len(e.Gaps) > 0 {
-			open[e.Fn] = &UnshownEnd{e.Fn.Name, e.Gaps[0].Span.Line, e.Gaps[0].Why}
+			open[e.Fn] = &UnshownEnd{Fn: e.Fn.Name, Line: e.Gaps[0].Span.Line, Why: e.Gaps[0].Why}
 		}
 	}
 	for changed := true; changed; {
@@ -564,7 +564,7 @@ func endsOf(f *File) (always []string, not []UnshownEnd) {
 				default:
 					continue
 				}
-				open[e.Fn] = &UnshownEnd{e.Fn.Name, c.Sp.Line, why}
+				open[e.Fn] = &UnshownEnd{Fn: e.Fn.Name, Line: c.Sp.Line, Why: why}
 				changed = true
 			}
 		}

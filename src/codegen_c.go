@@ -1892,47 +1892,6 @@ func (g *cgen) emitLineDirective(buf *bytes.Buffer, file string, line int) {
 }
 
 // collectFnGhostVars records all ghost parameter and `ghost var` names in fn.
-func collectFnGhostVars(fn *FnDecl) map[string]bool {
-	out := map[string]bool{}
-	if fn == nil {
-		return out
-	}
-	for _, p := range fn.Params {
-		if p.Ghost || fn.Ghost {
-			out[p.Name] = true
-		}
-	}
-	var walk func([]Stmt)
-	walk = func(ss []Stmt) {
-		for _, st := range ss {
-			switch s := st.(type) {
-			case *VarDeclStmt:
-				if s.Ghost {
-					out[s.Name] = true
-				}
-			case *IfStmt:
-				walk(s.Then)
-				walk(s.Else)
-			case *WhileStmt:
-				walk(s.Body)
-			case *RegionStmt:
-				walk(s.Body)
-			case *WithStmt:
-				walk(s.Body)
-			case *MatchStmt:
-				for _, arm := range s.Arms {
-					walk(arm.Body)
-				}
-			case *SwitchStmt:
-				for _, sc := range s.Cases {
-					walk(sc.Body)
-				}
-			}
-		}
-	}
-	walk(fn.Body)
-	return out
-}
 
 // stopAtEnd ends a body that promises a result but can run past its last statement.
 // The checker refuses such bodies; this keeps a miss from returning an invented zero.

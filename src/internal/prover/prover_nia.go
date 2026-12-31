@@ -1,4 +1,4 @@
-package main
+package prover
 
 import (
 	"crypto/sha256"
