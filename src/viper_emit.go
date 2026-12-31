@@ -1098,7 +1098,7 @@ func (g *vipergen) computeTerminationInfo(f *File) {
 				return
 			}
 			if dot := strings.IndexByte(c.Callee, '.'); dot > 0 {
-				if _, isEnum := g.enums[c.Callee[:dot]]; isEnum {
+				if _, _, isVar := g.enumVariantCall(c.Callee); isVar {
 					return
 				}
 				hasUnknownCall[fn.Name] = true
@@ -1168,13 +1168,32 @@ func (g *vipergen) bodyTerminates(fn *FnDecl, active map[string]bool) bool {
 			return
 		}
 		if dot := strings.IndexByte(c.Callee, '.'); dot > 0 {
-			_, isEnum := g.enums[c.Callee[:dot]]
-			ok = isEnum
+			_, _, ok = g.enumVariantCall(c.Callee)
 			return
 		}
 		ok = isViperTerminatingBuiltin(c.Callee) || isPureBuiltin(c.Callee)
 	}}.stmts(fn.Body)
 	return ok
+}
+
+// enumVariantCall returns the enum declaration and matching variant if callee is
+// an enum variant constructor `Enum.Variant` (and NOT a method declared on that enum).
+func (g *vipergen) enumVariantCall(callee string) (*EnumDecl, EnumVariant, bool) {
+	dot := strings.IndexByte(callee, '.')
+	if dot <= 0 {
+		return nil, EnumVariant{}, false
+	}
+	ed, ok := g.enums[callee[:dot]]
+	if !ok || ed == nil {
+		return nil, EnumVariant{}, false
+	}
+	vname := callee[dot+1:]
+	for _, v := range ed.Variants {
+		if v.Name == vname {
+			return ed, v, true
+		}
+	}
+	return nil, EnumVariant{}, false
 }
 
 func isViperTerminatingBuiltin(name string) bool {
@@ -2444,33 +2463,13 @@ func (g *vipergen) valueTypeBoundsClausesOpts(t TypeRef, expr string, seen map[s
 				}
 				return out
 			}
-			for _, fld := range elemSD.Fields {
-				fe := fmt.Sprintf("%s[__ti].%s", expr, viperADTField(elemSD.Name, fld.Name))
-				if wp := viperIntWidthPred(fld.Type.Name); wp != "" {
-					out = append(out, fmt.Sprintf("(forall __ti: Int :: { %s } 0 <= __ti && __ti < |%s| ==> %s(%s))", fe, expr, wp, fe))
-				} else if fld.Type.Name == "str" {
-					out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int :: { %s[__tj] } 0 <= __ti && __ti < |%s| && 0 <= __tj && __tj < |%s| ==> inU8(%s[__tj]))", fe, expr, fe, fe))
-				} else if fld.Type.Name == "Slice" {
-					if wp := viperIntWidthPred(fld.Type.DType); wp != "" {
-						out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int :: { %s[__tj] } 0 <= __ti && __ti < |%s| && 0 <= __tj && __tj < |%s| ==> %s(%s[__tj]))", fe, expr, fe, wp, fe))
-					} else if fld.Type.DType == "str" {
-						out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int, __tk: Int :: { %s[__tj][__tk] } 0 <= __ti && __ti < |%s| && 0 <= __tj && __tj < |%s| && 0 <= __tk && __tk < |%s[__tj]| ==> inU8(%s[__tj][__tk]))", fe, expr, fe, fe, fe))
-					}
-				}
-			}
+			elem := fmt.Sprintf("%s[__ti]", expr)
+			guard := fmt.Sprintf("0 <= __ti && __ti < |%s|", expr)
+			out = append(out, g.quantifiedTypeBounds("__ti: Int", elem, guard, TypeRef{Name: elemSD.Name}, elem, seen, includeInvs, 0)...)
 		} else if elemED, ok := g.enums[t.DType]; ok {
-			for _, v := range elemED.Variants {
-				if !v.HasType {
-					continue
-				}
-				ctor := viperEnumCtor(elemED.Name, v.Name)
-				pe := fmt.Sprintf("%s[__ti].%s", expr, viperEnumPayload(elemED.Name, v.Name))
-				if wp := viperIntWidthPred(v.Type.Name); wp != "" {
-					out = append(out, fmt.Sprintf("(forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| && %s[__ti].is%s ==> %s(%s))", expr, expr, expr, ctor, wp, pe))
-				} else if v.Type.Name == "str" {
-					out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int :: { %s[__tj] } 0 <= __ti && __ti < |%s| && %s[__ti].is%s && 0 <= __tj && __tj < |%s| ==> inU8(%s[__tj]))", pe, expr, expr, ctor, pe, pe))
-				}
-			}
+			elem := fmt.Sprintf("%s[__ti]", expr)
+			guard := fmt.Sprintf("0 <= __ti && __ti < |%s|", expr)
+			out = append(out, g.quantifiedTypeBounds("__ti: Int", elem, guard, TypeRef{Name: elemED.Name}, elem, seen, includeInvs, 0)...)
 		}
 		return out
 	}
@@ -2482,18 +2481,9 @@ func (g *vipergen) valueTypeBoundsClausesOpts(t TypeRef, expr string, seen map[s
 		} else if vTy.Name == "str" {
 			out = append(out, fmt.Sprintf("(forall __mk: %s, __tj: Int :: { %s[__mk][__tj] } (__mk in domain(%s)) && 0 <= __tj && __tj < |%s[__mk]| ==> inU8(%s[__mk][__tj]))", vk, expr, expr, expr, expr))
 		} else if elemED, ok := g.enums[vTy.Name]; ok {
-			for _, v := range elemED.Variants {
-				if !v.HasType {
-					continue
-				}
-				ctor := viperEnumCtor(elemED.Name, v.Name)
-				pe := fmt.Sprintf("%s[__mk].%s", expr, viperEnumPayload(elemED.Name, v.Name))
-				if wp := viperIntWidthPred(v.Type.Name); wp != "" {
-					out = append(out, fmt.Sprintf("(forall __mk: %s :: { %s[__mk] } (__mk in domain(%s)) && %s[__mk].is%s ==> %s(%s))", vk, expr, expr, expr, ctor, wp, pe))
-				} else if v.Type.Name == "str" {
-					out = append(out, fmt.Sprintf("(forall __mk: %s, __tj: Int :: { %s[__tj] } (__mk in domain(%s)) && %s[__mk].is%s && 0 <= __tj && __tj < |%s| ==> inU8(%s[__tj]))", vk, pe, expr, expr, ctor, pe, pe))
-				}
-			}
+			elem := fmt.Sprintf("%s[__mk]", expr)
+			guard := fmt.Sprintf("(__mk in domain(%s))", expr)
+			out = append(out, g.quantifiedTypeBounds("__mk: "+vk, elem, guard, TypeRef{Name: elemED.Name}, elem, seen, includeInvs, 0)...)
 		} else if elemSD, ok := g.structs[vTy.Name]; ok {
 			if g.isRecursiveStruct(elemSD.Name) {
 				out = append(out, fmt.Sprintf("(forall __mk: %s :: { %s[__mk] } (__mk in domain(%s)) ==> wf_%s(%s[__mk]))", vk, expr, expr, viperTypeIdent(elemSD.Name), expr))
@@ -2502,15 +2492,9 @@ func (g *vipergen) valueTypeBoundsClausesOpts(t TypeRef, expr string, seen map[s
 				}
 				return out
 			}
-			for _, fld := range elemSD.Fields {
-				fe := fmt.Sprintf("%s[__mk].%s", expr, viperADTField(elemSD.Name, fld.Name))
-				if wp := viperIntWidthPred(fld.Type.Name); wp != "" {
-					out = append(out, fmt.Sprintf("(forall __mk: %s :: { %s } (__mk in domain(%s)) ==> %s(%s))", vk, fe, expr, wp, fe))
-				}
-			}
-			if includeInvs && len(elemSD.Invariants) > 0 {
-				out = append(out, fmt.Sprintf("(forall __mk: %s :: { %s[__mk] } (__mk in domain(%s)) ==> %s(%s[__mk]))", vk, expr, expr, viperStructInvFn(elemSD.Name), expr))
-			}
+			elem := fmt.Sprintf("%s[__mk]", expr)
+			guard := fmt.Sprintf("(__mk in domain(%s))", expr)
+			out = append(out, g.quantifiedTypeBounds("__mk: "+vk, elem, guard, TypeRef{Name: elemSD.Name}, elem, seen, includeInvs, 0)...)
 		}
 		return out
 	}
@@ -2561,6 +2545,88 @@ func (g *vipergen) valueTypeBoundsClausesOpts(t TypeRef, expr string, seen map[s
 			for _, sub := range g.valueTypeBoundsClausesOpts(v.Type, pe, seen, includeInvs) {
 				out = append(out, fmt.Sprintf("(%s.is%s ==> %s)", expr, ctor, sub))
 			}
+		}
+	}
+	return out
+}
+
+// quantifiedTypeBounds recursively emits Viper value-type bound clauses for `elem` of type `t`
+// inside an outer quantifier (`qVars`, trigger `trig`, antecedent `guard`), uniformly covering
+// ints, strings, slices, maps, structs, and enums (including nested payloads like `[]Enum` with
+// struct or `[]str` or nested-enum variants).
+func (g *vipergen) quantifiedTypeBounds(qVars, trig, guard string, t TypeRef, elem string, seen map[string]bool, includeInvs bool, depth int) []string {
+	if depth > 4 {
+		return nil
+	}
+	var out []string
+	if wp := viperIntWidthPred(t.Name); wp != "" {
+		out = append(out, fmt.Sprintf("(forall %s :: { %s } %s ==> %s(%s))", qVars, trig, guard, wp, elem))
+		return out
+	}
+	if t.Name == "str" {
+		iv := fmt.Sprintf("__tq%d", depth)
+		out = append(out, fmt.Sprintf("(forall %s, %s: Int :: { %s[%s] } %s && 0 <= %s && %s < |%s| ==> inU8(%s[%s]))",
+			qVars, iv, elem, iv, guard, iv, iv, elem, elem, iv))
+		return out
+	}
+	if t.Name == "Slice" {
+		iv := fmt.Sprintf("__tq%d", depth)
+		subElem := fmt.Sprintf("%s[%s]", elem, iv)
+		subVars := fmt.Sprintf("%s, %s: Int", qVars, iv)
+		subGuard := fmt.Sprintf("%s && 0 <= %s && %s < |%s|", guard, iv, iv, elem)
+		elemTy := TypeRef{Name: t.DType}
+		if strings.HasPrefix(t.DType, "Slice:") {
+			elemTy = TypeRef{Name: "Slice", DType: strings.TrimPrefix(t.DType, "Slice:")}
+		} else if strings.HasPrefix(t.DType, "Map:") {
+			elemTy = TypeRef{Name: "Map", DType: strings.TrimPrefix(t.DType, "Map:")}
+		}
+		return g.quantifiedTypeBounds(subVars, subElem, subGuard, elemTy, subElem, seen, includeInvs, depth+1)
+	}
+	if t.Name == "Map" {
+		kTy, vTy := g.mapKeyValTypeRefs(t)
+		vk := g.viperType(kTy)
+		kv := fmt.Sprintf("__tm%d", depth)
+		subElem := fmt.Sprintf("%s[%s]", elem, kv)
+		subVars := fmt.Sprintf("%s, %s: %s", qVars, kv, vk)
+		subGuard := fmt.Sprintf("%s && (%s in domain(%s))", guard, kv, elem)
+		return g.quantifiedTypeBounds(subVars, subElem, subGuard, vTy, subElem, seen, includeInvs, depth+1)
+	}
+	if sd, ok := g.structs[t.Name]; ok {
+		if g.isRecursiveStruct(sd.Name) {
+			out = append(out, fmt.Sprintf("(forall %s :: { %s } %s ==> wf_%s(%s))", qVars, trig, guard, viperTypeIdent(sd.Name), elem))
+			if includeInvs && len(sd.Invariants) > 0 {
+				out = append(out, fmt.Sprintf("(forall %s :: { %s } %s ==> %s(%s))", qVars, trig, guard, viperStructInvFn(sd.Name), elem))
+			}
+			return out
+		}
+		if seen["S:"+sd.Name] {
+			return out
+		}
+		seen["S:"+sd.Name] = true
+		defer delete(seen, "S:"+sd.Name)
+		for _, fld := range sd.Fields {
+			fe := fmt.Sprintf("%s.%s", elem, viperADTField(sd.Name, fld.Name))
+			out = append(out, g.quantifiedTypeBounds(qVars, trig, guard, fld.Type, fe, seen, includeInvs, depth+1)...)
+		}
+		if includeInvs && len(sd.Invariants) > 0 {
+			out = append(out, fmt.Sprintf("(forall %s :: { %s } %s ==> %s(%s))", qVars, trig, guard, viperStructInvFn(sd.Name), elem))
+		}
+		return out
+	}
+	if ed, ok := g.enums[t.Name]; ok {
+		if seen["E:"+ed.Name] {
+			return out
+		}
+		seen["E:"+ed.Name] = true
+		defer delete(seen, "E:"+ed.Name)
+		for _, v := range ed.Variants {
+			if !v.HasType {
+				continue
+			}
+			ctor := viperEnumCtor(ed.Name, v.Name)
+			pe := fmt.Sprintf("%s.%s", elem, viperEnumPayload(ed.Name, v.Name))
+			subGuard := fmt.Sprintf("%s && %s.is%s", guard, elem, ctor)
+			out = append(out, g.quantifiedTypeBounds(qVars, trig, subGuard, v.Type, pe, seen, includeInvs, depth+1)...)
 		}
 	}
 	return out

@@ -172,7 +172,7 @@ func (g *vipergen) scanEffects(params []Param, captures []CaptureInfo, body []St
 		}
 		name := c.Callee
 		if dot := strings.IndexByte(name, '.'); dot > 0 {
-			if _, isEnum := g.enums[name[:dot]]; isEnum {
+			if _, _, isVar := g.enumVariantCall(name); isVar {
 				return
 			}
 			if ty := vars[name[:dot]]; !ambiguous[name[:dot]] && isCapabilityType(ty.Name) {
@@ -337,7 +337,9 @@ func (g *vipergen) bodyMayCallIndirect(stmts []Stmt) bool {
 		if entry, isVar := g.lookupVarEntry(base); isVar {
 			_, isIface := g.ifaces[entry.ty.Name]
 			hit = isIface || entry.ty.Name == "Func"
-		} else if _, isEnum := g.enums[base]; !isEnum && strings.Contains(c.Callee, ".") {
+		} else if _, _, isEnumVar := g.enumVariantCall(c.Callee); isEnumVar {
+			return
+		} else if strings.Contains(c.Callee, ".") {
 			hit = true // a variable declared inside the body
 		} else if !isPureBuiltin(base) && !isImpureRuntimeName(base) {
 			hit = true

@@ -300,6 +300,7 @@ func (p *prover) walkWith(s *WithStmt) bool {
 		p.storePlace(nv.key, p.convert(v, ty))
 	}
 	lends := s.IsMut && !isMutex
+	exactPlace := isPlace
 	var after *effects
 	if lends {
 		after = p.effectsOf(func(es *effScan) {
@@ -335,11 +336,19 @@ func (p *prover) walkWith(s *WithStmt) bool {
 	if s.IsMut {
 		p.aroundRules(s.Target, s.Span)
 	}
+	var finalVal symVal
+	hasFinalVal := lends && !ended && exactPlace && !moving && !nv.shared && ty.Name != "Ref" && !p.unstable[nv.key]
+	if hasFinalVal {
+		finalVal = p.readPlace(nv.key, ty)
+	}
 	p.popScope()
 	delete(p.unstable, nv.key)
 	if lends {
 		delete(p.unstable, target)
 		p.forget(after)
+		if hasFinalVal {
+			p.storePlace(target, finalVal)
+		}
 	}
 	return ended
 }

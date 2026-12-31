@@ -1309,6 +1309,12 @@ func (g *vipergen) emitOpaqueCallStub(buf *bytes.Buffer, ind string, ex *CallExp
 			enss = append(enss, fmt.Sprintf("%s(_res)", wp))
 		} else if retTy.Name == "str" {
 			enss = append(enss, "(forall __ti: Int :: { _res[__ti] } 0 <= __ti && __ti < |_res| ==> inU8(_res[__ti]))")
+		} else if retTy.Name == "Slice" {
+			if wp := viperIntWidthPred(retTy.DType); wp != "" {
+				enss = append(enss, fmt.Sprintf("(forall __ti: Int :: { _res[__ti] } 0 <= __ti && __ti < |_res| ==> %s(_res[__ti]))", wp))
+			} else if retTy.DType == "str" {
+				enss = append(enss, "(forall __ti: Int, __tj: Int :: { _res[__ti][__tj] } 0 <= __ti && __ti < |_res| && 0 <= __tj && __tj < |_res[__ti]| ==> inU8(_res[__ti][__tj]))")
+			}
 		}
 	}
 	g.ensureStub(viperStubDecl{
