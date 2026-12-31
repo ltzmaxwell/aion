@@ -1,6 +1,7 @@
 package main
 
 import (
+	"aionc/internal/ast"
 	"fmt"
 	"strings"
 )
@@ -76,12 +77,7 @@ func (c *Checker) anyStructHasSecret() bool {
 }
 
 // secretMark is the `@secret ` in front of result i, or "".
-func secretMark(fn *FnDecl, i int) string {
-	if i < len(fn.RetSecret) && fn.RetSecret[i] {
-		return "@secret "
-	}
-	return ""
-}
+func secretMark(fn *FnDecl, i int) string { return ast.SecretMark(fn, i) }
 
 // secretResultHidden refuses a use of fn that would hide the `@secret` on its results from callers.
 func (c *Checker) secretResultHidden(fn *FnDecl, sp Span, as string) *Diagnostic {

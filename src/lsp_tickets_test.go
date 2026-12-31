@@ -9,7 +9,7 @@ import (
 
 // The editor may offer only ticket methods the compiler has, with their parameters and result.
 func TestEditorTicketMethodsExist(t *testing.T) {
-	for key, d := range newLSPWorkspace(t.TempDir()).capMeths {
+	for key, d := range newLSPWorkspace(t.TempDir()).CapMethods() {
 		spec, ok := capMethodLookup(d.Container, d.Name, Span{})
 		if !ok {
 			t.Errorf("%s does not exist", key)

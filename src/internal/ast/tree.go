@@ -11,9 +11,52 @@ const (
 	SliceLit = "#slice"
 	// ArrayLit is the synthetic call `[N]T{a, b}` becomes: MakeType is [N]T, Args are the elements.
 	ArrayLit = "#array"
+	// ZeroBuiltin is the synthetic call `zero[T]()` becomes after monomorphization:
+	// MakeType is the concrete type T, Args is empty. No source identifier can start with `#`.
+	ZeroBuiltin = "#zero"
 	// PreludeOriginPkg marks synthetic compiler-owned types/functions; no source can name a package so.
 	PreludeOriginPkg = "#prelude"
 )
+
+// SecretMark is the `@secret ` prefix in front of result i, or "".
+func SecretMark(fn *FnDecl, i int) string {
+	if i < len(fn.RetSecret) && fn.RetSecret[i] {
+		return "@secret "
+	}
+	return ""
+}
+
+// CollectFnLoops returns all WhileStmt loops inside fn.Body in source order.
+func CollectFnLoops(fn *FnDecl) []*WhileStmt {
+	var loops []*WhileStmt
+	var walk func([]Stmt)
+	walk = func(ss []Stmt) {
+		for _, st := range ss {
+			switch s := st.(type) {
+			case *WhileStmt:
+				loops = append(loops, s)
+				walk(s.Body)
+			case *IfStmt:
+				walk(s.Then)
+				walk(s.Else)
+			case *RegionStmt:
+				walk(s.Body)
+			case *WithStmt:
+				walk(s.Body)
+			case *MatchStmt:
+				for _, arm := range s.Arms {
+					walk(arm.Body)
+				}
+			case *SwitchStmt:
+				for _, sc := range s.Cases {
+					walk(sc.Body)
+				}
+			}
+		}
+	}
+	walk(fn.Body)
+	return loops
+}
 
 // IsVoid reports whether t represents no return value (empty or "void").
 func IsVoid(t TypeRef) bool { return t.Name == "" || t.Name == "void" }

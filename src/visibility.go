@@ -1,6 +1,7 @@
 package main
 
 import (
+	"aionc/internal/names"
 	"fmt"
 	"reflect"
 	"slices"
@@ -8,7 +9,7 @@ import (
 )
 
 // isPublic is Go's rule: other packages can use a name only if it starts with a capital letter.
-func isPublic(name string) bool { return name != "" && name[0] >= 'A' && name[0] <= 'Z' }
+func isPublic(name string) bool { return names.IsPublic(name) }
 
 const ownMark = " (this program)" // tells a package from the library of the same name that it imports
 

@@ -1,4 +1,4 @@
-package main
+package lsp
 
 import (
 	"fmt"
@@ -60,6 +60,7 @@ func newRenameView(s *LSPServer, docs map[string]*LSPDoc) *renameView {
 	ws := &LSPWorkspace{
 		rootDir: s.ws.rootDir, docs: docs, pkgs: map[string]*LSPPackage{}, filePkg: map[string]string{},
 		builtins: s.ws.builtins, capTypes: s.ws.capTypes, capMeths: s.ws.capMeths,
+		bridge: s.ws.bridge,
 	}
 	// Linking an import may load more files, whose own imports need linking too.
 	for n := -1; n != len(ws.docs); {
@@ -700,11 +701,15 @@ func (v *renameView) sameProgram(after *renameView, scope []*LSPDoc, edits map[s
 			continue
 		}
 		done[own] = true
-		e := after.s.checkDocCertFree(after.ws.docs[d.Path])
+		if after.ws.bridge == nil {
+			continue
+		}
+		e, _ := after.ws.bridge.CheckDoc(after.ws, after.ws.docs[d.Path], false)
 		if e == nil {
 			continue
 		}
-		if b := v.s.checkDocCertFree(d); b == nil || b.ErrorCode != e.ErrorCode || b.Span.Line != e.Span.Line {
+		b, _ := v.ws.bridge.CheckDoc(v.ws, d, false)
+		if b == nil || b.ErrorCode != e.ErrorCode || b.Span.Line != e.Span.Line {
 			return fmt.Sprintf("the result would not compile: %s: %s", v.place(d, e.Span), e.WithSourceNames().Message)
 		}
 	}

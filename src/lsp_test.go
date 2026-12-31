@@ -26,11 +26,7 @@ func startTestLSP(t *testing.T, rootDir string) *lspTestHarness {
 	c2sR, c2sW := io.Pipe()
 	s2cR, s2cW := io.Pipe()
 
-	srv := &LSPServer{
-		tr:     newLSPTransport(c2sR, s2cW),
-		ws:     newLSPWorkspace(""),
-		diagOn: true,
-	}
+	srv := newLSPServer(newLSPTransport(c2sR, s2cW), newLSPWorkspace(""), true)
 	done := make(chan int, 1)
 	go func() {
 		done <- srv.Serve()
@@ -92,7 +88,7 @@ func (h *lspTestHarness) call(method string, params any) json.RawMessage {
 		Method:  method,
 		Params:  params,
 	}
-	if err := h.client.writePayload(req); err != nil {
+	if err := h.client.WritePayload(req); err != nil {
 		h.t.Fatalf("write %s failed: %v", method, err)
 	}
 	for msg := range h.msgs {

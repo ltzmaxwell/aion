@@ -1,6 +1,7 @@
 package main
 
 import (
+	"aionc/internal/ast"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -91,36 +92,7 @@ func parseSynthExpr(exprText string) (Expr, error) {
 }
 
 // collectFnLoops returns all WhileStmt loops inside fn.Body in source order.
-func collectFnLoops(fn *FnDecl) []*WhileStmt {
-	var loops []*WhileStmt
-	var walk func([]Stmt)
-	walk = func(ss []Stmt) {
-		for _, st := range ss {
-			switch s := st.(type) {
-			case *WhileStmt:
-				loops = append(loops, s)
-				walk(s.Body)
-			case *IfStmt:
-				walk(s.Then)
-				walk(s.Else)
-			case *RegionStmt:
-				walk(s.Body)
-			case *WithStmt:
-				walk(s.Body)
-			case *MatchStmt:
-				for _, arm := range s.Arms {
-					walk(arm.Body)
-				}
-			case *SwitchStmt:
-				for _, sc := range s.Cases {
-					walk(sc.Body)
-				}
-			}
-		}
-	}
-	walk(fn.Body)
-	return loops
-}
+func collectFnLoops(fn *FnDecl) []*WhileStmt { return ast.CollectFnLoops(fn) }
 
 // extractBoundExprText renders simple AST expressions back into Aion syntax for candidate generation.
 func synthExprToAion(e Expr) string {

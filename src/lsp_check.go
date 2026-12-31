@@ -3,57 +3,33 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
 // packageTexts reads the non-test files of dir, taking the editor's text for
 // each open file.
-func (ws *LSPWorkspace) packageTexts(dir string) map[string]string {
-	out := map[string]string{}
+func packageTexts(ws *LSPWorkspace, dir string) map[string]string {
 	paths, _ := packageSources(dir, false)
-	ws.mu.RLock()
-	defer ws.mu.RUnlock()
-	for _, p := range paths {
-		if doc := ws.docs[p]; doc != nil && doc.Open {
-			out[p] = doc.Text
-		} else if raw, err := os.ReadFile(p); err == nil {
-			out[p] = string(raw)
-		}
-	}
-	for p, doc := range ws.docs {
-		if doc.Open && filepath.Dir(p) == dir && !strings.HasSuffix(p, "_test.ao") {
-			out[p] = doc.Text
-		}
-	}
-	return out
+	return ws.ReadPackageTexts(dir, paths)
 }
 
 // checkDocCertFree reports the first error `aionc check` would find in doc's
 // package before proving. Dependencies come from source, without certificates.
-func (s *LSPServer) checkDocCertFree(doc *LSPDoc) *Diagnostic {
-	_, d := s.checkDocCertFreeWithFile(doc)
+func checkDocCertFree(ws *LSPWorkspace, doc *LSPDoc) *Diagnostic {
+	_, d := checkDocCertFreeWithFile(ws, doc)
 	return d
 }
 
 // checkDocCertFreeWithFile works on a fresh copy lowered as in loadUnit, so the
 // trees used for rename, hover and navigation keep the names the user wrote.
-func (s *LSPServer) checkDocCertFreeWithFile(doc *LSPDoc) (*File, *Diagnostic) {
-	s.ws.mu.RLock()
-	pkg := s.ws.pkgs[s.ws.filePkg[doc.Path]]
-	if pkg == nil {
-		s.ws.mu.RUnlock()
+func checkDocCertFreeWithFile(ws *LSPWorkspace, doc *LSPDoc) (*File, *Diagnostic) {
+	pkgName, pkgDir, texts, ok := ws.PackageSnapshot(doc.Path)
+	if !ok {
 		return nil, nil
 	}
-	texts := make(map[string]string, len(pkg.Files))
-	for p, d := range pkg.Files {
-		texts[p] = d.Text
-	}
-	s.ws.mu.RUnlock()
 
-	merged, d := parsePackageTexts(doc.Path, pkg.Name, texts)
+	merged, d := parsePackageTexts(doc.Path, pkgName, texts)
 	if d != nil {
 		return nil, d
 	}
@@ -64,8 +40,8 @@ func (s *LSPServer) checkDocCertFreeWithFile(doc *LSPDoc) (*File, *Diagnostic) {
 			return nil
 		}
 		loaded[imp.Name] = true
-		dir := s.ws.resolveImportDirWS(base, imp.Path)
-		depTexts := s.ws.packageTexts(dir)
+		dir := ws.ResolveImportDir(base, imp.Path)
+		depTexts := packageTexts(ws, dir)
 		if len(depTexts) == 0 {
 			return diagAt(doc.Path, imp.Span, "E307_PKG_INVALID", fmt.Sprintf("package directory %s has no .ao files", dir))
 		}
@@ -81,7 +57,7 @@ func (s *LSPServer) checkDocCertFreeWithFile(doc *LSPDoc) (*File, *Diagnostic) {
 		return mergePackage(merged, dep, imp)
 	}
 	for _, imp := range append([]Import{}, merged.Imports...) {
-		if d := load(pkg.Dir, imp); d != nil {
+		if d := load(pkgDir, imp); d != nil {
 			return nil, atImport(d, doc, imp)
 		}
 	}
@@ -111,7 +87,7 @@ func atImport(d *Diagnostic, doc *LSPDoc, imp Import) *Diagnostic {
 	if filepath.Clean(d.File) == filepath.Clean(doc.Path) {
 		return d
 	}
-	ast := doc.effectiveAST()
+	ast := doc.EffectiveAST()
 	if ast == nil {
 		return d
 	}
@@ -341,67 +317,4 @@ func computeLSPProofHints(merged *File, docPath string) map[string]LSPFnProofSum
 		out[ob.Fn] = sum
 	}
 	return out
-}
-
-// formatFnProofPill formats a compact honest single-line Tier-1 proof & elision label.
-// Returns "" for trivial functions with no obligations and 0 elisions.
-func formatFnProofPill(sum LSPFnProofSummary) string {
-	var parts []string
-	totalObs := sum.ProvenObs + sum.UnknownObs
-	if totalObs > 0 {
-		if sum.UnknownObs == 0 {
-			parts = append(parts, fmt.Sprintf("✓ proven (Tier-1, %d/%d)", sum.ProvenObs, totalObs))
-		} else {
-			parts = append(parts, fmt.Sprintf("◐ Tier-1 %d/%d proven", sum.ProvenObs, totalObs))
-		}
-	}
-	if sum.TotalElided > 0 {
-		parts = append(parts, fmt.Sprintf("⚡ %d elided", sum.TotalElided))
-	}
-	if sum.Nopanic {
-		parts = append(parts, "nopanic")
-	}
-	if sum.AlwaysEnds && sum.HasLoopOrRec {
-		parts = append(parts, "always ends")
-	}
-	return strings.Join(parts, " · ")
-}
-
-// formatFnProofMarkdown formats a detailed hover section for Tier-1 proof & check-elision telemetry.
-func formatFnProofMarkdown(sum LSPFnProofSummary) string {
-	pill := formatFnProofPill(sum)
-	if pill == "" {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString("\n\n**Verification (Tier-1):** ")
-	b.WriteString(pill)
-	if sum.TotalElided > 0 {
-		var cats []string
-		if sum.ElidedBounds > 0 {
-			cats = append(cats, fmt.Sprintf("bounds=%d", sum.ElidedBounds))
-		}
-		if sum.ElidedOverflow > 0 {
-			cats = append(cats, fmt.Sprintf("overflow=%d", sum.ElidedOverflow))
-		}
-		if sum.ElidedDivMod > 0 {
-			cats = append(cats, fmt.Sprintf("divmod=%d", sum.ElidedDivMod))
-		}
-		if sum.ElidedInv > 0 {
-			cats = append(cats, fmt.Sprintf("invariants=%d", sum.ElidedInv))
-		}
-		if sum.ElidedSimd > 0 {
-			cats = append(cats, fmt.Sprintf("simd=%d", sum.ElidedSimd))
-		}
-		if sum.ElidedRules > 0 {
-			cats = append(cats, fmt.Sprintf("struct_rules=%d", sum.ElidedRules))
-		}
-		if sum.ElidedPost > 0 {
-			cats = append(cats, fmt.Sprintf("postcond=%d", sum.ElidedPost))
-		}
-		if len(cats) > 0 {
-			b.WriteString("\n- Elided runtime checks: `" + strings.Join(cats, "`, `") + "`")
-		}
-	}
-	return b.String()
 }

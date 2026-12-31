@@ -26,7 +26,7 @@ func (h *lspTestHarness) callExpectError(method string, params any) (int, string
 		Method:  method,
 		Params:  params,
 	}
-	if err := h.client.writePayload(req); err != nil {
+	if err := h.client.WritePayload(req); err != nil {
 		h.t.Fatalf("write %s failed: %v", method, err)
 	}
 	for msg := range h.msgs {

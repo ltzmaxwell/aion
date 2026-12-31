@@ -55,6 +55,13 @@ func TestArchitecturePackageBoundaries(t *testing.T) {
 			"aionc/internal/sandbox":  true,
 			"aionc/internal/toolutil": true,
 		},
+		"aionc/internal/lsp": {
+			"aionc/internal/ast":    true,
+			"aionc/internal/cert":   true,
+			"aionc/internal/diag":   true,
+			"aionc/internal/names":  true,
+			"aionc/internal/syntax": true,
+		},
 		"aionc/proofcheck": {},
 		"aionc/go2ao":      {},
 	}

@@ -224,10 +224,7 @@ func TestLSPSurvivesBadMessages(t *testing.T) {
 		raw := raw
 		t.Run(name, func(t *testing.T) {
 			h := startTestLSP(t, t.TempDir())
-			if _, err := h.client.w.WriteString(raw); err != nil {
-				t.Fatal(err)
-			}
-			if err := h.client.w.Flush(); err != nil {
+			if err := h.client.WriteRaw(raw); err != nil {
 				t.Fatal(err)
 			}
 			if h.call("workspace/symbol", map[string]any{"query": "x"}) == nil {

@@ -36,9 +36,9 @@ func main() i64 {
 
 func editorOn(t *testing.T, root, file string) (*LSPServer, func(needle string, skip int) json.RawMessage) {
 	t.Helper()
-	srv := &LSPServer{ws: newLSPWorkspace(root)}
-	srv.ws.IndexWorkspace()
-	doc := srv.ws.docs[filepath.Join(root, file)]
+	srv := newLSPServer(nil, newLSPWorkspace(root), false)
+	srv.WS().IndexWorkspace()
+	doc := srv.WS().Doc(filepath.Join(root, file))
 	if doc == nil {
 		t.Fatalf("%s is not indexed", file)
 	}
@@ -78,27 +78,27 @@ func TestEditorKeepsSameNamedTypesApart(t *testing.T) {
 		{"b.net.Total", 2, "main", "net netlib.Config"},
 		{"b.disk.Size", 7, "disklib", "Size i64"},
 	} {
-		links := srv.handleDefinition(at(tc.needle, tc.skip))
+		links := srv.HandleDefinition(at(tc.needle, tc.skip))
 		if len(links) != 1 {
 			t.Errorf("%s+%d: %d definitions", tc.needle, tc.skip, len(links))
 			continue
 		}
 		path := uriToPath(links[0].TargetURI)
-		got := srv.ws.docs[path].Lines[links[0].TargetSelectionRange.Start.Line]
+		got := srv.WS().Doc(path).Lines[links[0].TargetSelectionRange.Start.Line]
 		if filepath.Base(path) != tc.pkg+".ao" || !strings.Contains(got, tc.line) {
 			t.Errorf("%s+%d goes to %s: %q, want %s: %q", tc.needle, tc.skip, filepath.Base(path), got, tc.pkg, tc.line)
 		}
 	}
 	for needle, pkg := range map[string]string{"made :=": "netlib", "fast :=": "netlib", "slow :=": "disklib"} {
-		links := srv.handleTypeDefinition(at(needle, 0))
+		links := srv.HandleTypeDefinition(at(needle, 0))
 		if len(links) != 1 || filepath.Base(uriToPath(links[0].TargetURI)) != pkg+".ao" {
 			t.Errorf("type of %q: %+v, want one in %s", needle, links, pkg)
 		}
 	}
-	if h := srv.handleHover(at("made :=", 0)); h == nil || !strings.Contains(h.Contents.Value, "netlib.Config") {
+	if h := srv.HandleHover(at("made :=", 0)); h == nil || !strings.Contains(h.Contents.Value, "netlib.Config") {
 		t.Errorf("hover does not say whose Config it is: %+v", h)
 	}
-	refs := srv.handleReferences(at("netlib.Config", 7))
+	refs := srv.HandleReferences(at("netlib.Config", 7))
 	for _, r := range refs {
 		if strings.HasSuffix(r.URI, "disklib.ao") {
 			t.Errorf("netlib.Config is said to be used in disklib")
@@ -119,12 +119,12 @@ func TestEditorCompletesTypesOfAPackage(t *testing.T) {
 		root := writeTree(t, map[string]string{"netlib/netlib.ao": netLib, "disklib/disklib.ao": diskLib, "main.ao": twoConfigs})
 		srv, _ := editorOn(t, root, "main.ao")
 		path := filepath.Join(root, "main.ao")
-		srv.ws.OpenOrUpdateDoc(path, text, 2, true)
+		srv.WS().OpenOrUpdateDoc(path, text, 2, true)
 		pos := findPosInText(t, text, "    "+tc.body+"\n")
 		pos.Character += 4 + len(tc.body)
-		raw, _ := json.Marshal(map[string]any{"textDocument": map[string]any{"uri": srv.ws.docs[path].URI}, "position": pos})
+		raw, _ := json.Marshal(map[string]any{"textDocument": map[string]any{"uri": srv.WS().Doc(path).URI}, "position": pos})
 		got := map[string]bool{}
-		for _, it := range srv.handleCompletion(raw).Items {
+		for _, it := range srv.HandleCompletion(raw).Items {
 			got[it.Label] = true
 		}
 		if !got[tc.want] || got[tc.not] {

@@ -136,9 +136,9 @@ func count_up(n i64) i64
 }
 `
 	wsRoot := t.TempDir()
-	srv := &LSPServer{ws: newLSPWorkspace(wsRoot)}
+	srv := newLSPServer(nil, newLSPWorkspace(wsRoot), false)
 	docPath := wsRoot + "/lsp_assist.ao"
-	doc := srv.ws.OpenOrUpdateDoc(docPath, src, 1, true)
+	doc := srv.WS().OpenOrUpdateDoc(docPath, src, 1, true)
 	caParams, _ := json.Marshal(map[string]any{
 		"textDocument": map[string]any{"uri": doc.URI},
 		"range": map[string]any{
@@ -146,7 +146,7 @@ func count_up(n i64) i64
 			"end":   map[string]any{"line": 7, "character": 10},
 		},
 	})
-	actions := srv.handleCodeAction(caParams)
+	actions := srv.HandleCodeAction(caParams)
 	if len(actions) < 2 {
 		t.Fatalf("expected >=2 Quick-Fix CodeActions for loop+contract fn, got %+v", actions)
 	}
@@ -183,7 +183,7 @@ func count_up(n i64) i64
 		"command":   "aion.viperAssistFn",
 		"arguments": []any{doc.URI, "count_up", false},
 	})
-	execRes := srv.handleExecuteCommand(execParams)
+	execRes := srv.HandleExecuteCommand(execParams)
 	if ok, _ := execRes["ok"].(bool); !ok {
 		t.Fatalf("LSP executeCommand(aion.viperAssistFn) failed: %+v", execRes)
 	}
