@@ -584,7 +584,7 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 	if strict {
 		grpCfg.StrictCaps = true
 	}
-	u.File.setCfg(grpCfg)
+	u.File.SetCfg(grpCfg)
 	if cd := checkAndLowerCaps(u.File, strict); cd != nil {
 		res.failed = true
 		res.diag = cd

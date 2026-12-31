@@ -1103,8 +1103,6 @@ func (bx box) narrow(c cons) {
 	}
 }
 
-func claimOf(e Expr) string { return sourceNames(formatExprShort(e)) }
-
 // retPath is one way out of a function: the state there and, in env, its parameters and result.
 type retPath struct {
 	pstate
@@ -1392,7 +1390,7 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 	}
 
 	var dg *DefGraph
-	useStore := store != nil && !f.cfg().NoCache && !needElisions && (f == nil || f.Sandbox == nil)
+	useStore := store != nil && !f.Cfg().NoCache && !needElisions && (f == nil || f.Sandbox == nil)
 	if useStore {
 		dg = buildDefGraph(f)
 	}
@@ -1428,18 +1426,18 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 						for i := range gaps {
 							gaps[i].Span.Line += lineDelta
 						}
-						fe := fnEnd{fn: fn, gaps: gaps}
+						fe := fnEnd{Fn: fn, Gaps: gaps}
 						for _, ec := range hit.EndSummary.Calls {
 							if cfn := p.funcs[ec.FnName]; cfn != nil {
 								sp := ec.Span
 								sp.Line += lineDelta
-								fe.calls = append(fe.calls, endCall{fn: cfn, sp: sp})
+								fe.Calls = append(fe.Calls, endCall{Fn: cfn, Sp: sp})
 							}
 						}
 						if len(hit.EndSummary.Kept) > 0 {
-							fe.kept = make(map[callClause]bool, len(hit.EndSummary.Kept))
+							fe.Kept = make(map[callClause]bool, len(hit.EndSummary.Kept))
 							for _, kc := range hit.EndSummary.Kept {
-								fe.kept[callClause{callee: kc.Callee, claim: kc.Claim, line: kc.Line + lineDelta, col: kc.Col}] = kc.Held
+								fe.Kept[callClause{Callee: kc.Callee, Claim: kc.Claim, Line: kc.Line + lineDelta, Col: kc.Col}] = kc.Held
 							}
 						}
 						cachedEnds[fn.Name] = fe
@@ -1578,12 +1576,12 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 		}
 		if len(fn.TypeParams) > 0 {
 			if !used[fn] {
-				f.Ends = append(f.Ends, fnEnd{fn: fn, gaps: []endGap{{Span: fn.Span, Why: "it is generic and is not used here, so it is not judged"}}})
+				f.Ends = append(f.Ends, fnEnd{Fn: fn, Gaps: []endGap{{Span: fn.Span, Why: "it is generic and is not used here, so it is not judged"}}})
 			}
 		} else {
 			// Whether a function in a cycle, or run by a struct's rule, ends also depends on the bodies
 			// of others, which its key does not cover: those are judged each time.
-			alone := !rec.self[fn] && !p.rules.inRule[fn.Name]
+			alone := !rec.self[fn] && !p.rules.InRule[fn.Name]
 			if ce, ok := cachedEnds[fn.Name]; ok && alone {
 				f.Ends = append(f.Ends, ce)
 				continue
@@ -1595,22 +1593,22 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 			f.Ends = append(f.Ends, e)
 			if ent, ok := pendingEntries[fn.Name]; ok {
 				canCacheEnd := alone
-				for _, g := range e.gaps {
-					if len(g.clauses) > 0 {
+				for _, g := range e.Gaps {
+					if len(g.Clauses) > 0 {
 						canCacheEnd = false
 						break
 					}
 				}
 				if canCacheEnd {
-					cfe := &cachedFnEnd{Valid: true, Recursive: rec.self[fn], Gaps: e.gaps}
-					for _, ec := range e.calls {
-						if ec.fn != nil {
-							cfe.Calls = append(cfe.Calls, cachedEndCall{FnName: ec.fn.Name, Span: ec.sp})
+					cfe := &cachedFnEnd{Valid: true, Recursive: rec.self[fn], Gaps: e.Gaps}
+					for _, ec := range e.Calls {
+						if ec.Fn != nil {
+							cfe.Calls = append(cfe.Calls, cachedEndCall{FnName: ec.Fn.Name, Span: ec.Sp})
 						}
 					}
-					for kc, held := range e.kept {
+					for kc, held := range e.Kept {
 						cfe.Kept = append(cfe.Kept, cachedKeptClause{
-							Callee: kc.callee, Claim: kc.claim, Line: kc.line, Col: kc.col, Held: held,
+							Callee: kc.Callee, Claim: kc.Claim, Line: kc.Line, Col: kc.Col, Held: held,
 						})
 					}
 					ent.EndSummary = cfe
@@ -1625,7 +1623,7 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 	}
 	p.obs, f.UnprovenCalls = settleUnread(p.obs, f.Ends)
 	f.HiddenPromises = p.hidden
-	for _, u := range f.valueUses {
+	for _, u := range f.ValueUses {
 		if !slices.Contains(f.HiddenPromises, u.HiddenPromise) && !p.follows(u) {
 			f.HiddenPromises = append(f.HiddenPromises, u.HiddenPromise)
 		}
@@ -1637,7 +1635,7 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 	// elision-only passes (no Z3 calls, never alters f's certificate obligations, and
 	// re-proves each imported body from its AST + runtime-checked requires/ensures so
 	// forged certs can never bypass runtime checks).
-	if needElisions && !f.cfg().NoProofOpt {
+	if needElisions && !f.Cfg().NoProofOpt {
 		for _, fn := range f.Funcs {
 			if !fn.Imported || fn.ExternABI != "" || fn.Ghost || len(fn.TypeParams) > 0 || len(fn.Body) == 0 {
 				continue
@@ -1662,7 +1660,7 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 	}
 	f.Elisions = newProofElisions(m)
 	p.obs = append(p.obs, nopanicObligations(f.Nopanic)...)
-	f.proved = slices.Clone(p.obs)
+	f.MarkProved(p.obs)
 	return p.obs, stats, nil
 }
 
@@ -2462,20 +2460,6 @@ func withMutTargetKey(e Expr) string {
 		return rid.Name
 	}
 	return ""
-}
-
-// isWideningIntCast returns true iff every value of srcTy is exactly representable
-// in dstTy ([min(srcTy), max(srcTy)] subseteq [min(dstTy), max(dstTy)]).
-func isWideningIntCast(srcTy, dstTy string) bool {
-	if srcTy == "" || dstTy == "" {
-		return false
-	}
-	slo, shi, _, okS := intTypeBigBounds(srcTy)
-	dlo, dhi, _, okD := intTypeBigBounds(dstTy)
-	if !okS || !okD {
-		return false
-	}
-	return slo.Cmp(dlo) >= 0 && shi.Cmp(dhi) <= 0
 }
 
 // nonNegBitMask extracts a non-negative integer constant mask K >= 0 from a literal

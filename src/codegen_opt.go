@@ -9,7 +9,7 @@ import (
 // provably non-trapping statements omit aion_trace_set_line(line) TLS stores.
 
 func (g *cgen) isPurePrimitiveCall(callee string, nargs int) bool {
-	if g.funcs[callee] != nil || g.localNames[callee] {
+	if g.Funcs[callee] != nil || g.localNames[callee] {
 		return false
 	}
 	switch callee {
@@ -112,15 +112,15 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 				}
 			}
 			if baseName != "" {
-				if ty, found := g.lookupOpt(baseName); found && strings.HasPrefix(ty, "slice:") && strings.HasPrefix(g.sliceElemValTy(ty), "struct:") {
+				if ty, found := g.lookupOpt(baseName); found && strings.HasPrefix(ty, "slice:") && strings.HasPrefix(g.SliceElemValTy(ty), "struct:") {
 					return false
 				}
 			}
 		}
 		return true
 	case *StructLitExpr:
-		sd := g.structs[ex.TypeName]
-		if sd == nil || g.ruleMayStop(ex) || g.litNeedsRule(ex, sd, nil) {
+		sd := g.Structs[ex.TypeName]
+		if sd == nil || g.ruleMayStop(ex) || g.LitNeedsRule(ex, sd, nil) {
 			return true
 		}
 		provided := make(map[string]bool, len(ex.Fields))
@@ -134,7 +134,7 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 			}
 			if fname != "" {
 				provided[fname] = true
-				if strings.HasPrefix(g.fieldValTy(sd.Name, fname), "iface:") {
+				if strings.HasPrefix(g.FieldValTy(sd.Name, fname), "iface:") {
 					return true
 				}
 			}
@@ -145,7 +145,7 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 			if provided[sf.Name] {
 				continue
 			}
-			ft := g.valTy(sf.Type)
+			ft := g.ValTy(sf.Type)
 			if !isZeroNonTrappingScalarTy(ft) {
 				return true
 			}
@@ -196,21 +196,21 @@ func (g *cgen) fnHasRuntimeEnsures(fn *FnDecl) bool {
 }
 
 func (g *cgen) fnHasRuntimeExitRules(fn *FnDecl) bool {
-	if fn == nil || g.rules == nil {
+	if fn == nil || g.Rules == nil {
 		return false
 	}
-	fr := g.rules.fns[fn]
+	fr := g.Rules.Fns[fn]
 	if fr == nil {
 		return false
 	}
 	for _, p := range fn.Params {
-		if p.Mode != ModeMut || p.Ghost || !fr.vars[p.Name].written {
+		if p.Mode != ModeMut || p.Ghost || !fr.Vars[p.Name].Written {
 			continue
 		}
-		if g.ruledStruct(g.valTy(p.Type)) == nil {
+		if g.RuledStruct(g.ValTy(p.Type)) == nil {
 			continue
 		}
-		chk := g.meaning.RuleLink[ruleKey{node: fn, name: p.Name}]
+		chk := g.meaning.RuleLink[ruleKey{Node: fn, Name: p.Name}]
 		if chk == nil || !chk.IsProven() {
 			return true
 		}
@@ -219,12 +219,12 @@ func (g *cgen) fnHasRuntimeExitRules(fn *FnDecl) bool {
 }
 
 func (g *cgen) mutParamHasRuntimeRule(fn *FnDecl, name string) bool {
-	if fn == nil || g.rules == nil {
+	if fn == nil || g.Rules == nil {
 		return false
 	}
 	for _, p := range fn.Params {
 		if p.Name == name && p.Mode == ModeMut && !p.Ghost {
-			return g.ruledStruct(g.valTy(p.Type)) != nil
+			return g.RuledStruct(g.ValTy(p.Type)) != nil
 		}
 	}
 	return false
@@ -234,11 +234,11 @@ func (g *cgen) fnRetHasIface(fn *FnDecl) bool {
 	if fn == nil {
 		return false
 	}
-	if fn.RetType.Name != "" && strings.HasPrefix(g.valTy(fn.RetType), "iface:") {
+	if fn.RetType.Name != "" && strings.HasPrefix(g.ValTy(fn.RetType), "iface:") {
 		return true
 	}
 	for _, rt := range fn.RetTypes {
-		if strings.HasPrefix(g.valTy(rt), "iface:") {
+		if strings.HasPrefix(g.ValTy(rt), "iface:") {
 			return true
 		}
 	}
@@ -261,7 +261,7 @@ func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
 		if s.Ghost {
 			return false
 		}
-		if s.Type != nil && strings.HasPrefix(g.valTy(*s.Type), "iface:") {
+		if s.Type != nil && strings.HasPrefix(g.ValTy(*s.Type), "iface:") {
 			return true
 		}
 		return s.Init != nil && g.exprCanTrapOrCall(s.Init)
@@ -275,7 +275,7 @@ func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
 			}
 		} else if g.fn != nil {
 			for _, p := range g.fn.Params {
-				if p.Name == s.Name && strings.HasPrefix(g.valTy(p.Type), "iface:") {
+				if p.Name == s.Name && strings.HasPrefix(g.ValTy(p.Type), "iface:") {
 					return true
 				}
 			}
@@ -286,7 +286,7 @@ func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
 			return false
 		}
 		if g.fnRules != nil {
-			for _, rn := range g.fnRules.after[s] {
+			for _, rn := range g.fnRules.After[s] {
 				if rv := g.find(rn); rv != nil && strings.HasPrefix(rv.ty, "ref:") {
 					return true
 				}
@@ -303,7 +303,7 @@ func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
 			return true
 		}
 		sn := strings.TrimPrefix(strings.TrimPrefix(bt, "structptr:"), "struct:")
-		if strings.HasPrefix(g.fieldValTy(sn, s.Field), "iface:") {
+		if strings.HasPrefix(g.FieldValTy(sn, s.Field), "iface:") {
 			return true
 		}
 		return g.exprCanTrapOrCall(s.Value)
@@ -327,13 +327,13 @@ func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
 			return true
 		}
 		// Conservatively keep trace line if element type is a struct with runtime invariants or interface.
-		et := g.sliceElemValTy(bt)
+		et := g.SliceElemValTy(bt)
 		if strings.HasPrefix(et, "iface:") {
 			return true
 		}
 		if strings.HasPrefix(et, "struct:") {
 			sn := strings.TrimPrefix(et, "struct:")
-			if sd := g.structs[sn]; sd == nil || (g.rules != nil && len(g.rules.partsOf(sd).run) > 0) {
+			if sd := g.Structs[sn]; sd == nil || (g.Rules != nil && len(g.Rules.PartsOf(sd).Run) > 0) {
 				return true
 			}
 		}
@@ -345,7 +345,7 @@ func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
 			return true
 		}
 		for idx := range s.Invariants {
-			pair, ok := g.meaning.InvLink[invKey{stmt: s, idx: idx}]
+			pair, ok := g.meaning.InvLink[invKey{Stmt: s, Idx: idx}]
 			if !ok {
 				continue
 			}

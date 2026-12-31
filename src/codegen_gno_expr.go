@@ -987,7 +987,7 @@ func (g *gnogen) call(ex *CallExpr) string {
 				} else {
 					s = fmt.Sprintf("%s[%s]", g.expr(ex.Args[0].Expr), g.coerceExpr(ex.Args[1].Expr, kTy))
 				}
-				if g.typeHasZero(vTy) && g.checksRules() && !g.fnRules.lazy[ex] && g.holdsRule(vTy) {
+				if g.typeHasZero(vTy) && g.checksRules() && !g.fnRules.Lazy[ex] && g.holdsRule(vTy) {
 					s = fmt.Sprintf("%s(%s)", g.ruleFn("deep", vTy.Name), s)
 				}
 				return s
@@ -1267,8 +1267,8 @@ func (g *gnogen) mapDType(t TypeRef) string {
 
 func (g *gnogen) gnoArrayLen(t TypeRef) int64 {
 	if t.ArrayLenName != "" {
-		if cv, ok := g.constVals[t.ArrayLenName]; ok && cv.kind == ckInt && cv.ival >= 0 {
-			return cv.ival
+		if cv, ok := g.constVals[t.ArrayLenName]; ok && cv.Kind == ckInt && cv.IVal >= 0 {
+			return cv.IVal
 		}
 	}
 	return t.ArrayLen
@@ -1455,7 +1455,7 @@ func (g *gnogen) exprType(e Expr) TypeRef {
 				return TypeRef{Name: "u64"}
 			}
 			if cv, ok := g.constVals[ex.Name]; ok {
-				switch cv.kind {
+				switch cv.Kind {
 				case ckInt:
 					return TypeRef{Name: "i64"}
 				case ckBool:

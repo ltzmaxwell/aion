@@ -24,8 +24,8 @@ func (p *mprog) calm(dir string) int {
 		}
 		unproven := map[int]bool{}
 		for _, r := range u.File.Nopanic {
-			if len(r.gaps) > 0 {
-				unproven[r.ct.Span.Line] = true
+			if len(r.Gaps) > 0 {
+				unproven[r.Ct.Span.Line] = true
 			}
 		}
 		kept, again := 0, false

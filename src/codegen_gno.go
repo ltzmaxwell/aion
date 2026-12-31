@@ -279,23 +279,23 @@ func emitGnoOnce(f *File, opts GnoEmitOptions, noMain string) (*GnoEmitResult, s
 				continue
 			}
 			if cv, ok := g.constVals[cd.Name]; ok {
-				switch cv.kind {
+				switch cv.Kind {
 				case ckInt:
 					ty := declTy
 					if ty == "" {
 						ty = "int64"
 					}
-					fmt.Fprintf(&buf, "\t%s %s = %d\n", g.gnoName(cd.Name), ty, cv.ival)
+					fmt.Fprintf(&buf, "\t%s %s = %d\n", g.gnoName(cd.Name), ty, cv.IVal)
 				case ckBool:
-					fmt.Fprintf(&buf, "\t%s bool = %t\n", g.gnoName(cd.Name), cv.bval)
+					fmt.Fprintf(&buf, "\t%s bool = %t\n", g.gnoName(cd.Name), cv.BVal)
 				case ckStr:
-					fmt.Fprintf(&buf, "\t%s string = %q\n", g.gnoName(cd.Name), cv.sval)
+					fmt.Fprintf(&buf, "\t%s string = %q\n", g.gnoName(cd.Name), cv.SVal)
 				case ckFloat:
 					ty := declTy
 					if ty == "" {
 						ty = "float64"
 					}
-					fmt.Fprintf(&buf, "\t%s %s = %s\n", g.gnoName(cd.Name), ty, cv.ftext)
+					fmt.Fprintf(&buf, "\t%s %s = %s\n", g.gnoName(cd.Name), ty, cv.FText)
 				}
 			} else if cd.Init != nil {
 				ty := declTy
@@ -927,7 +927,7 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 	g.curFn = fn
 	g.ghost = g.ghostNamesOf(fn)
 	defer func() { g.ghost = nil }()
-	g.fnRules = rulesOf(g.file).of(fn)
+	g.fnRules = rulesOf(g.file).Of(fn)
 	g.curFramePerms = nil
 	g.varMapTypes = map[string]string{}
 	g.varTypes = map[string]TypeRef{}
@@ -1239,7 +1239,7 @@ func (g *gnogen) readNames(body []Stmt) map[*string]bool {
 		switch s := st.(type) {
 		case *WhileStmt:
 			for invIdx, c := range s.Invariants {
-				if g.opts.ForVerify || g.meaning.InvSpecOnly[invKey{stmt: s, idx: invIdx}] {
+				if g.opts.ForVerify || g.meaning.InvSpecOnly[invKey{Stmt: s, Idx: invIdx}] {
 					hide(c.Expr)
 				}
 			}
@@ -1326,7 +1326,7 @@ func (g *gnogen) emitLoopInvChecks(buf *bytes.Buffer, s *WhileStmt, which int, i
 		return
 	}
 	for invIdx, inv := range s.Invariants {
-		k := invKey{stmt: s, idx: invIdx}
+		k := invKey{Stmt: s, Idx: invIdx}
 		if g.meaning.InvSpecOnly[k] {
 			continue
 		}

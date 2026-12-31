@@ -94,7 +94,7 @@ type cgen struct {
 }
 
 func (g *cgen) exprUsesGhost(e Expr) bool {
-	return exprHasGhostRef(e, g.funcs, g.ghostNames())
+	return exprHasGhostRef(e, g.Funcs, g.ghostNames())
 }
 
 func isProofStmtCall(callee string) bool {
@@ -115,7 +115,7 @@ func (g *cgen) isErasedGhostStmt(st Stmt) bool {
 		return g.isGhostVar(s.Base)
 	case *ExprStmt:
 		if ce, ok := s.Expr.(*CallExpr); ok {
-			if fn := g.funcs[ce.Callee]; fn != nil {
+			if fn := g.Funcs[ce.Callee]; fn != nil {
 				return fn.Ghost
 			}
 			return isProofStmtCall(ce.Callee)
@@ -155,7 +155,7 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 	if err != nil {
 		return err
 	}
-	cfg := f.cfg()
+	cfg := f.Cfg()
 	if cfg.ASan && cfg.TSan {
 		return fmt.Errorf("--asan and --tsan cannot be enabled simultaneously")
 	}
@@ -360,7 +360,7 @@ func devBuildFor(f *File) bool {
 	if f != nil && f.Sandbox != nil {
 		return f.Sandbox.DevBuild
 	}
-	return f.cfg().DevBuild
+	return f.Cfg().DevBuild
 }
 
 func usesConcurrency(f *File, reach map[string]bool) bool {
@@ -415,19 +415,19 @@ func genCSplitInternal(f *File, libPrefix string, isCLib bool, isShared bool) (s
 		return "", "", "", err
 	}
 	if f.Elisions != nil {
-		f.Elisions.Stats = ProofElisionStats{NotConfirmed: m.notConfirmed()}
+		f.Elisions.Stats = ProofElisionStats{NotConfirmed: m.NotConfirmed()}
 	}
-	cfg := f.cfg()
+	cfg := f.Cfg()
 	if cfg.TSan || isCLib {
 		cfg.ForceAtomicRC = true
 	}
 	g := &cgen{
 		TypeEnv: TypeEnv{
-			structs: make(map[string]*StructDecl),
-			enums:   make(map[string]*EnumDecl),
-			ifaces:  make(map[string]*InterfaceDecl),
-			funcs:   make(map[string]*FnDecl),
-			rules:   rulesOf(f),
+			Structs: make(map[string]*StructDecl),
+			Enums:   make(map[string]*EnumDecl),
+			Ifaces:  make(map[string]*InterfaceDecl),
+			Funcs:   make(map[string]*FnDecl),
+			Rules:   rulesOf(f),
 		},
 		ifaceList:       f.Interfaces,
 		elisions:        f.Elisions,
@@ -447,7 +447,7 @@ func genCSplitInternal(f *File, libPrefix string, isCLib bool, isShared bool) (s
 			continue
 		}
 		concreteStructs = append(concreteStructs, sd)
-		g.structs[sd.Name] = sd
+		g.Structs[sd.Name] = sd
 	}
 	var concreteEnums []*EnumDecl
 	for _, ed := range f.Enums {
@@ -455,16 +455,16 @@ func genCSplitInternal(f *File, libPrefix string, isCLib bool, isShared bool) (s
 			continue
 		}
 		concreteEnums = append(concreteEnums, ed)
-		g.enums[ed.Name] = ed
+		g.Enums[ed.Name] = ed
 	}
 	for _, id := range f.Interfaces {
-		g.ifaces[id.Name] = id
+		g.Ifaces[id.Name] = id
 	}
 	for _, fn := range f.Funcs {
 		if len(fn.TypeParams) > 0 {
 			continue
 		}
-		g.funcs[fn.Name] = fn
+		g.Funcs[fn.Name] = fn
 	}
 	reach := g.reachable()
 	customMaps, customChans, customMutexes, customSlices, customArrays, fnSigs, closures, fnWraps := g.collectMapsAndClosures(f, reach)
@@ -586,7 +586,7 @@ func genCSplitInternal(f *File, libPrefix string, isCLib bool, isShared bool) (s
 				fmt.Fprintf(&out, "    uint8_t _empty;\n")
 			}
 			for _, fld := range sd.Fields {
-				fmt.Fprintf(&out, "    %s %s;\n", cType(g.valTy(fld.Type)), cIdent(fld.Name))
+				fmt.Fprintf(&out, "    %s %s;\n", cType(g.ValTy(fld.Type)), cIdent(fld.Name))
 			}
 			fmt.Fprintf(&out, "};\n")
 			for _, fld := range sd.Fields {
@@ -703,12 +703,12 @@ func genCSplitInternal(f *File, libPrefix string, isCLib bool, isShared bool) (s
 			return "", "", "", g.err
 		}
 	} else {
-		if g.funcs["main"] == nil {
+		if g.Funcs["main"] == nil {
 			return "", "", "", fmt.Errorf("missing entry point: func main is not defined")
 		}
 
 		mainCall := "aion_main()"
-		if mainFn := g.funcs["main"]; mainFn != nil && len(mainFn.Params) == 1 && mainFn.Params[0].Type.Name == "OS" {
+		if mainFn := g.Funcs["main"]; mainFn != nil && len(mainFn.Params) == 1 && mainFn.Params[0].Type.Name == "OS" {
 			mainCall = "aion_main((AionCapOS){1})"
 		}
 		simInitCall := ""
@@ -787,13 +787,13 @@ func (g *cgen) reachable() map[string]bool {
 	reach := map[string]bool{}
 	var visit func(name string)
 	visit = func(name string) {
-		fn, ok := g.funcs[name]
+		fn, ok := g.Funcs[name]
 		if !ok || reach[name] || fn.ExternABI != "" || fn.Ghost {
 			return
 		}
 		reach[name] = true
 		onCall := func(c *CallExpr) {
-			if callee, ok := g.funcs[c.Callee]; ok {
+			if callee, ok := g.Funcs[c.Callee]; ok {
 				if !callee.Ghost {
 					visit(c.Callee)
 				}
@@ -801,34 +801,34 @@ func (g *cgen) reachable() map[string]bool {
 				// Imported functions skip checker desugaring, so `recv.meth(...)`
 				// may still appear un-rewritten; mark matching methods reachable.
 				suffix := c.Callee[dot:]
-				for fname, cand := range g.funcs {
+				for fname, cand := range g.Funcs {
 					if cand.Recv != nil && strings.HasSuffix(fname, suffix) {
 						visit(fname)
 					}
 				}
 			}
 		}
-		walkRuntimeCalls(fn.Body, g.funcs, onCall)
+		walkRuntimeCalls(fn.Body, g.Funcs, onCall)
 		for _, ct := range fn.Contracts { // checked at run time when not proven
 			walkExprCalls(ct.Expr, onCall)
 		}
 		// Mark any top-level function referenced as a first-class value anywhere
 		// (variable init, assignment, struct/enum literal, call arg, return, closure).
 		walkIdentRefs(fn.Body, func(idName string) {
-			if _, isFn := g.funcs[idName]; isFn {
+			if _, isFn := g.Funcs[idName]; isFn {
 				visit(idName)
 			}
 		})
 	}
 	visit("main")
-	for _, fn := range g.funcs {
+	for _, fn := range g.Funcs {
 		if fn.ExportABI == "C" && !fn.Imported {
 			visit(fn.Name)
 		}
 	}
-	for _, sd := range g.structs {
-		for _, pt := range g.rules.partsOf(sd).run {
-			visitExpr(pt.expr, func(e Expr) {
+	for _, sd := range g.Structs {
+		for _, pt := range g.Rules.PartsOf(sd).Run {
+			visitExpr(pt.Expr, func(e Expr) {
 				if ce, ok := e.(*CallExpr); ok {
 					visit(ce.Callee)
 				} else {
@@ -838,11 +838,11 @@ func (g *cgen) reachable() map[string]bool {
 		}
 	}
 	// Mark all methods of concrete structs that structurally implement any interface as reachable.
-	for _, id := range g.ifaces {
-		for _, sd := range g.structs {
+	for _, id := range g.Ifaces {
+		for _, sd := range g.Structs {
 			if g.implementsIface(sd.Name, id) {
 				for _, m := range id.Methods {
-					if mfn := g.findIfaceMethod(sd.Name, m.Name); mfn != nil {
+					if mfn := g.FindIfaceMethod(sd.Name, m.Name); mfn != nil {
 						visit(mfn.Name)
 					}
 				}
@@ -1065,24 +1065,17 @@ func cFuncName(name string) string {
 	return "aion_fn_" + mangleIdent(name)
 }
 
-func valTy(t TypeRef) string {
-	if t.Name == "" {
-		return "i64"
-	}
-	return t.Name
-}
-
 func (g *cgen) structHasRCSeen(name string, seen map[string]bool) bool {
 	if seen[name] {
 		return false
 	}
 	seen[name] = true
-	sd, ok := g.structs[name]
+	sd, ok := g.Structs[name]
 	if !ok {
 		return false
 	}
 	for _, fld := range sd.Fields {
-		ft := g.valTy(fld.Type)
+		ft := g.ValTy(fld.Type)
 		if ft == "str" || ft == "idmap" || ft == "weak" || isCapManagedRC(ft) || strings.HasPrefix(ft, "slice:") || strings.HasPrefix(ft, "map:") || strings.HasPrefix(ft, "chan:") || strings.HasPrefix(ft, "mutex:") || strings.HasPrefix(ft, "enum:") || strings.HasPrefix(ft, "ref:") || strings.HasPrefix(ft, "iface:") || strings.HasPrefix(ft, "fn:") {
 			return true
 		}
@@ -1220,7 +1213,7 @@ func (g *cgen) zeroInitFieldExprSeen(ft string, seen map[string]bool) string {
 		return fmt.Sprintf("%s_zero()", arrCType(ft))
 	case strings.HasPrefix(ft, "struct:"):
 		sn := strings.TrimPrefix(ft, "struct:")
-		sd, ok := g.structs[sn]
+		sd, ok := g.Structs[sn]
 		if !ok {
 			return ""
 		}
@@ -1234,7 +1227,7 @@ func (g *cgen) zeroInitFieldExprSeen(ft string, seen map[string]bool) string {
 		defer delete(seen, sn)
 		var subInits []string
 		for _, sf := range sd.Fields {
-			if z := g.zeroInitFieldExprSeen(g.valTy(sf.Type), seen); z != "" {
+			if z := g.zeroInitFieldExprSeen(g.ValTy(sf.Type), seen); z != "" {
 				subInits = append(subInits, fmt.Sprintf(".%s = %s", cIdent(sf.Name), z))
 			}
 		}
@@ -1244,7 +1237,7 @@ func (g *cgen) zeroInitFieldExprSeen(ft string, seen map[string]bool) string {
 		return fmt.Sprintf("(AionStruct_%s){%s}", sn, strings.Join(subInits, ", "))
 	case strings.HasPrefix(ft, "enum:"):
 		en := strings.TrimPrefix(ft, "enum:")
-		ed, ok := g.enums[en]
+		ed, ok := g.Enums[en]
 		if !ok || len(ed.Variants) == 0 || !ed.Variants[0].HasType {
 			return ""
 		}
@@ -1257,7 +1250,7 @@ func (g *cgen) zeroInitFieldExprSeen(ft string, seen map[string]bool) string {
 		seen["E:"+en] = true
 		defer delete(seen, "E:"+en)
 		v0 := ed.Variants[0]
-		if z := g.zeroInitFieldExprSeen(g.valTy(v0.Type), seen); z != "" {
+		if z := g.zeroInitFieldExprSeen(g.ValTy(v0.Type), seen); z != "" {
 			return fmt.Sprintf("(AionEnum_%s){.tag = 0, .u = {.v_%s = %s}}", en, v0.Name, z)
 		}
 		return ""
@@ -1287,7 +1280,7 @@ func (g *cgen) resolveCall(ce *CallExpr) (*FnDecl, []CallArg, bool) {
 	if g.localFn(ce.Callee) != nil {
 		return nil, nil, false
 	}
-	if fn, ok := g.funcs[ce.Callee]; ok {
+	if fn, ok := g.Funcs[ce.Callee]; ok {
 		return fn, ce.Args, true
 	}
 	if idx := strings.IndexByte(ce.Callee, '.'); idx > 0 {
@@ -1295,7 +1288,7 @@ func (g *cgen) resolveCall(ce *CallExpr) (*FnDecl, []CallArg, bool) {
 		methName := ce.Callee[idx+1:]
 		if ty, ok := g.lookupOpt(recvName); ok && (strings.HasPrefix(ty, "struct:") || isStructPtr(ty) || strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "enum:")) {
 			sn := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(ty, "structptr:"), "struct:"), "ref:"), "enum:")
-			if mfn := g.findIfaceMethod(sn, methName); mfn != nil {
+			if mfn := g.FindIfaceMethod(sn, methName); mfn != nil {
 				recvExpr := &IdentExpr{Name: recvName, Span: ce.Span}
 				if cm := g.meaning.Calls[ce]; cm != nil && cm.MethodRecv != nil {
 					recvExpr = cm.MethodRecv
@@ -1314,15 +1307,15 @@ func (g *cgen) resolveCall(ce *CallExpr) (*FnDecl, []CallArg, bool) {
 
 func (g *cgen) implementsIface(structName string, id *InterfaceDecl) bool {
 	for _, m := range id.Methods {
-		mfn := g.findIfaceMethod(structName, m.Name)
+		mfn := g.FindIfaceMethod(structName, m.Name)
 		if mfn == nil || len(mfn.Params)-1 != len(m.Params) || ghostParam(mfn) != nil {
 			return false
 		}
-		if len(mfn.RetTypes) != len(m.RetTypes) || cType(g.valTy(mfn.RetType)) != cType(g.valTy(m.RetType)) {
+		if len(mfn.RetTypes) != len(m.RetTypes) || cType(g.ValTy(mfn.RetType)) != cType(g.ValTy(m.RetType)) {
 			return false
 		}
 		for i := range m.RetTypes {
-			if cType(g.valTy(mfn.RetTypes[i])) != cType(g.valTy(m.RetTypes[i])) {
+			if cType(g.ValTy(mfn.RetTypes[i])) != cType(g.ValTy(m.RetTypes[i])) {
 				return false
 			}
 		}
@@ -1396,10 +1389,10 @@ func (g *cgen) typeIsNonSend(ty TypeRef, seen map[string]bool) bool {
 		}
 		return false
 	}
-	if id, ok := g.ifaces[ty.Name]; ok {
+	if id, ok := g.Ifaces[ty.Name]; ok {
 		return !id.IsSend
 	}
-	if sd, ok := g.structs[ty.Name]; ok {
+	if sd, ok := g.Structs[ty.Name]; ok {
 		if seen == nil {
 			seen = map[string]bool{}
 		}
@@ -1416,7 +1409,7 @@ func (g *cgen) typeIsNonSend(ty TypeRef, seen map[string]bool) bool {
 			}
 		}
 	}
-	if ed, ok := g.enums[ty.Name]; ok {
+	if ed, ok := g.Enums[ty.Name]; ok {
 		if seen == nil {
 			seen = map[string]bool{}
 		}
@@ -1441,7 +1434,7 @@ func (g *cgen) willEmitIfaceImpl(id *InterfaceDecl, sd *StructDecl, reach map[st
 		return false
 	}
 	for _, m := range id.Methods {
-		mfn := g.findIfaceMethod(sd.Name, m.Name)
+		mfn := g.FindIfaceMethod(sd.Name, m.Name)
 		if mfn == nil || !reach[mfn.Name] {
 			return false
 		}
@@ -1465,12 +1458,12 @@ func (g *cgen) ifaceRetC(iface string, m IfaceMethod) string {
 	if len(m.RetTypes) > 1 {
 		return "AionIfaceRet_" + iface + "_" + m.Name
 	}
-	return cType(g.valTy(m.RetType))
+	return cType(g.ValTy(m.RetType))
 }
 
 func (g *cgen) emitRetFields(out *bytes.Buffer, rets []TypeRef) {
 	for i, rt := range rets {
-		fmt.Fprintf(out, "    %s r%d;\n", cType(g.valTy(rt)), i)
+		fmt.Fprintf(out, "    %s r%d;\n", cType(g.ValTy(rt)), i)
 	}
 }
 
@@ -1515,10 +1508,10 @@ func (g *cgen) emitIfaceImpl(out *bytes.Buffer, id *InterfaceDecl, sd *StructDec
 	var entries []string
 	entries = append(entries, fmt.Sprintf("aion_tramp_%s_%s_inc", id.Name, sd.Name), fmt.Sprintf("aion_tramp_%s_%s_dec", id.Name, sd.Name))
 	for _, m := range id.Methods {
-		mfn := g.findIfaceMethod(sd.Name, m.Name)
+		mfn := g.FindIfaceMethod(sd.Name, m.Name)
 		ps := []string{"void* _p"}
 		var callArgs []string
-		recvTy := g.paramValTy(mfn.Params[0])
+		recvTy := g.ParamValTy(mfn.Params[0])
 		if strings.HasPrefix(recvTy, "structptr:") || strings.HasPrefix(recvTy, "ref:") {
 			callArgs = append(callArgs, fmt.Sprintf("(AionStruct_%s*)_p", sd.Name))
 		} else {
@@ -1562,7 +1555,7 @@ func (g *cgen) emitIfaceImpl(out *bytes.Buffer, id *InterfaceDecl, sd *StructDec
 		}
 	}
 	fmt.Fprintf(out, "static const AionVTable_%s aion_vt_%s_%s = { %s };\n", id.Name, id.Name, sd.Name, strings.Join(entries, ", "))
-	if mfn, _ := ifaceNeedsRef(g.funcs, sd.Name, id); mfn == nil {
+	if mfn, _ := ifaceNeedsRef(g.Funcs, sd.Name, id); mfn == nil {
 		fmt.Fprintf(out, "static inline AionIface_%s aion_iface_%s_from_%s(AionStruct_%s v) { return (AionIface_%s){ (void*)aion_ref_%s_new(v), &aion_vt_%s_%s }; }\n", id.Name, id.Name, sd.Name, sd.Name, id.Name, sd.Name, id.Name, sd.Name)
 	}
 	fmt.Fprintf(out, "static inline AionIface_%s aion_iface_%s_from_Ref_%s(AionStruct_%s* p) { aion_ref_%s_inc(p); return (AionIface_%s){ (void*)p, &aion_vt_%s_%s }; }\n\n", id.Name, id.Name, sd.Name, sd.Name, sd.Name, id.Name, id.Name, sd.Name)
@@ -1598,7 +1591,7 @@ func topoSortStructs(structs []*StructDecl) []*StructDecl {
 func (g *cgen) emitStructHelpers(out *bytes.Buffer, sd *StructDecl) {
 	fmt.Fprintf(out, "static inline void aion_struct_%s_inc(AionStruct_%s x) {\n    (void)x;\n", sd.Name, sd.Name)
 	for _, fld := range sd.Fields {
-		ft := g.valTy(fld.Type)
+		ft := g.ValTy(fld.Type)
 		if g.isManagedRC(ft) {
 			fmt.Fprintf(out, "    %s;\n", g.rcInc("x."+cIdent(fld.Name), ft))
 		}
@@ -1606,7 +1599,7 @@ func (g *cgen) emitStructHelpers(out *bytes.Buffer, sd *StructDecl) {
 	fmt.Fprintf(out, "}\n")
 	fmt.Fprintf(out, "static inline void aion_struct_%s_dec(AionStruct_%s x) {\n    (void)x;\n", sd.Name, sd.Name)
 	for _, fld := range sd.Fields {
-		ft := g.valTy(fld.Type)
+		ft := g.ValTy(fld.Type)
 		if g.isManagedRC(ft) {
 			fmt.Fprintf(out, "    %s;\n", g.rcDec("x."+cIdent(fld.Name), ft))
 		}
@@ -1658,7 +1651,7 @@ func topoSortValueTypes(structs []*StructDecl, enums []*EnumDecl, arrays []strin
 	}
 	visitTypeRef := func(t TypeRef) {
 		if t.Name == "Array" && g != nil {
-			visitA(g.valTy(t))
+			visitA(g.ValTy(t))
 			return
 		}
 		visitTypeName(t.Name)
@@ -1729,7 +1722,7 @@ func (g *cgen) emitEnumStructDef(out *bytes.Buffer, ed *EnumDecl) {
 	fmt.Fprintf(out, "struct AionEnum_%s {\n    int32_t tag;\n    union {\n        int64_t _dummy;\n", ed.Name)
 	for _, v := range ed.Variants {
 		if v.HasType {
-			fmt.Fprintf(out, "        %s v_%s;\n", cType(g.valTy(v.Type)), v.Name)
+			fmt.Fprintf(out, "        %s v_%s;\n", cType(g.ValTy(v.Type)), v.Name)
 		}
 	}
 	fmt.Fprintf(out, "    } u;\n};\n\n")
@@ -1739,7 +1732,7 @@ func (g *cgen) emitEnumHelpers(out *bytes.Buffer, ed *EnumDecl) {
 	fmt.Fprintf(out, "static inline void aion_enum_%s_inc(AionEnum_%s x) {\n    switch (x.tag) {\n", ed.Name, ed.Name)
 	for i, v := range ed.Variants {
 		if v.HasType {
-			vt := g.valTy(v.Type)
+			vt := g.ValTy(v.Type)
 			if g.isManagedRC(vt) {
 				fmt.Fprintf(out, "    case %d: %s; break;\n", i, g.rcInc("x.u.v_"+v.Name, vt))
 			}
@@ -1750,7 +1743,7 @@ func (g *cgen) emitEnumHelpers(out *bytes.Buffer, ed *EnumDecl) {
 	fmt.Fprintf(out, "static inline void aion_enum_%s_dec(AionEnum_%s x) {\n    switch (x.tag) {\n", ed.Name, ed.Name)
 	for i, v := range ed.Variants {
 		if v.HasType {
-			vt := g.valTy(v.Type)
+			vt := g.ValTy(v.Type)
 			if g.isManagedRC(vt) {
 				fmt.Fprintf(out, "    case %d: %s; break;\n", i, g.rcDec("x.u.v_"+v.Name, vt))
 			}
@@ -1760,7 +1753,7 @@ func (g *cgen) emitEnumHelpers(out *bytes.Buffer, ed *EnumDecl) {
 
 	for i, v := range ed.Variants {
 		if v.HasType {
-			vt := g.valTy(v.Type)
+			vt := g.ValTy(v.Type)
 			fmt.Fprintf(out, "static inline AionEnum_%s aion_enum_%s_make_%s(%s val) {\n", ed.Name, ed.Name, v.Name, cType(vt))
 			if g.isManagedRC(vt) {
 				fmt.Fprintf(out, "    %s;\n", g.rcInc("val", vt))
@@ -1900,7 +1893,7 @@ func isMutHandleParam(p Param, ty string) bool {
 }
 
 func (g *cgen) cParamType(p Param) string {
-	pt := g.paramValTy(p)
+	pt := g.ParamValTy(p)
 	if isMutHandleParam(p, pt) {
 		return cType(pt) + "*"
 	}
@@ -1914,7 +1907,7 @@ func (g *cgen) sig(fn *FnDecl, cname string) string {
 			continue
 		}
 		pt := g.cParamType(p)
-		if fn.ExternABI == "" && p.Mode == ModeMut && !strings.HasPrefix(g.paramValTy(p), "ref:") && strings.HasSuffix(pt, "*") {
+		if fn.ExternABI == "" && p.Mode == ModeMut && !strings.HasPrefix(g.ParamValTy(p), "ref:") && strings.HasSuffix(pt, "*") {
 			pt += " restrict"
 		}
 		params = append(params, pt+" "+cIdent(p.Name))
@@ -1922,7 +1915,7 @@ func (g *cgen) sig(fn *FnDecl, cname string) string {
 	if len(params) == 0 {
 		params = append(params, "void")
 	}
-	ret := cType(g.valTy(fn.RetType))
+	ret := cType(g.ValTy(fn.RetType))
 	if len(fn.RetTypes) > 1 {
 		ret = "AionRet_" + mangleIdent(fn.Name)
 	}
@@ -1938,7 +1931,7 @@ func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl, needsCallGuard bool) {
 	}
 	g.push()
 	for _, p := range fn.Params {
-		ty := g.paramValTy(p)
+		ty := g.ParamValTy(p)
 		v := g.declare(p.Name, ty)
 		v.ghost = p.Ghost
 		v.mutRef = p.Mode == ModeMut && strings.HasPrefix(ty, "ref:")
@@ -1978,32 +1971,6 @@ func (g *cgen) emitScopeCleanupSkip(buf *bytes.Buffer, indent string, sc *cscope
 		}
 		fmt.Fprintf(buf, "%s%s;\n", indent, g.rcDec(rc.name, rc.ty))
 	}
-}
-
-// cStrLit writes s as a C string literal with exactly its bytes. Octal escapes stop after
-// three digits, so a following character never joins them; "?" is escaped against trigraphs.
-func cStrLit(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; {
-		case c == '\n':
-			b.WriteString(`\n`)
-		case c == '\t':
-			b.WriteString(`\t`)
-		case c == '\r':
-			b.WriteString(`\r`)
-		case c == '"' || c == '\\' || c == '?' && i > 0 && s[i-1] == '?':
-			b.WriteByte('\\')
-			b.WriteByte(c)
-		case c < 0x20 || c >= 0x7f:
-			fmt.Fprintf(&b, `\%03o`, c)
-		default:
-			b.WriteByte(c)
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
 }
 
 // traceFile is the name of a source file in run-time traces. An absolute path depends on

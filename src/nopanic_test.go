@@ -221,7 +221,7 @@ func TestNopanicViperNeedsAMarkForEachGap(t *testing.T) {
 	if refuseNopanic(f) == nil {
 		t.Fatal("settled without a mark on the division")
 	}
-	em.SourceMap.ByFunc["f"] = []ViperSourceLoc{{Kind: "div0", ASTNode: f.Nopanic[0].gaps[0].node}}
+	em.SourceMap.ByFunc["f"] = []ViperSourceLoc{{Kind: "div0", ASTNode: f.Nopanic[0].Gaps[0].Node}}
 	for _, weak := range []func(*ViperInfo){
 		func(i *ViperInfo) { i.Dropped = 1 }, func(i *ViperInfo) { i.Vacuity = false },
 		func(i *ViperInfo) { i.CheckOverflow = false }, func(i *ViperInfo) { i.Verdict = "failed" }, func(i *ViperInfo) { i.VerifiedFns = nil },

@@ -1,4 +1,4 @@
-package main
+package ir
 
 import (
 	"bytes"
@@ -10,34 +10,34 @@ import (
 type ArithMode uint8
 
 const (
-	ArithNone ArithMode = iota
-	ArithChecked        // stop on overflow / div0 / MIN/-1 (SPEC §3.1)
-	ArithWrapping       // wrap mod 2^W (wrap_*, narrowing casts; SPEC §3.1, §3.4)
-	ArithExact          // exact math in struct invariants (__int128 / Z; SPEC §7.1)
+	ArithNone     ArithMode = iota
+	ArithChecked            // stop on overflow / div0 / MIN/-1 (SPEC §3.1)
+	ArithWrapping           // wrap mod 2^W (wrap_*, narrowing casts; SPEC §3.1, §3.4)
+	ArithExact              // exact math in struct invariants (__int128 / Z; SPEC §7.1)
 )
 
 // DivModMode records division and remainder edge-case rules (SPEC §3.1).
 type DivModMode uint8
 
 const (
-	DivModNone DivModMode = iota
-	DivChecked            // b==0 stops; signed MIN/-1 stops
-	ModMinNeg1Zero        // b==0 stops; signed MIN%-1 yields 0
-	DivExact              // struct invariant exact division: b==0 stops; b==-1 negates
-	ModExact              // struct invariant exact remainder: b==0 stops; b==-1 yields 0
+	DivModNone     DivModMode = iota
+	DivChecked                // b==0 stops; signed MIN/-1 stops
+	ModMinNeg1Zero            // b==0 stops; signed MIN%-1 yields 0
+	DivExact                  // struct invariant exact division: b==0 stops; b==-1 negates
+	ModExact                  // struct invariant exact remainder: b==0 stops; b==-1 yields 0
 )
 
 // CastMode records how a numeric conversion behaves (SPEC §3.4, §7.1).
 type CastMode uint8
 
 const (
-	CastNone CastMode = iota
-	CastIntWidening    // value-preserving int -> wider/same int
-	CastIntWrapping    // narrowing or sign-changing int cast wraps mod 2^W
-	CastFloatToIntZero // float -> int: NaN, +/-Inf, or out-of-range yields 0
-	CastIntToFloat     // int -> float
-	CastFloatToFloat   // f32 <-> f64
-	CastExactFit       // struct invariant exact cast: stops on out-of-range
+	CastNone           CastMode = iota
+	CastIntWidening             // value-preserving int -> wider/same int
+	CastIntWrapping             // narrowing or sign-changing int cast wraps mod 2^W
+	CastFloatToIntZero          // float -> int: NaN, +/-Inf, or out-of-range yields 0
+	CastIntToFloat              // int -> float
+	CastFloatToFloat            // f32 <-> f64
+	CastExactFit                // struct invariant exact cast: stops on out-of-range
 )
 
 // CopyKind marks an explicit copy-on-write mutation site (SPEC §2.2, §5).
@@ -539,7 +539,7 @@ func newMeaning(f *File) *Meaning {
 }
 
 func (m *Meaning) isNoProofOpt() bool {
-	return m != nil && m.File != nil && m.File.cfg().NoProofOpt
+	return m != nil && m.File != nil && m.File.Cfg().NoProofOpt
 }
 
 func (m *Meaning) addCheck(c *CheckNode) *CheckNode {
@@ -565,7 +565,7 @@ func (m *Meaning) addRuleCheck(fn *FnDecl, key ruleKey, sp Span) *CheckNode {
 	}
 	c := m.addCheck(&CheckNode{
 		Kind:    CheckStructRule,
-		Origin:  key.node,
+		Origin:  key.Node,
 		Fn:      fn,
 		Span:    sp,
 		RuleKey: key,
@@ -633,7 +633,7 @@ func (m *Meaning) SummaryStats() ProofElisionStats {
 		case CheckSliceBounds, CheckStrBounds:
 			if im.Check.State == elisionProven {
 				s.BoundsElided++
-			} else if im.Check.State.kept() {
+			} else if im.Check.State.Kept() {
 				s.BoundsKept++
 			}
 		case CheckSimdLoadU8x16, CheckSimdLoadU8x32, CheckSimdLoadF32x4, CheckSimdLoadI32x4,
@@ -641,7 +641,7 @@ func (m *Meaning) SummaryStats() ProofElisionStats {
 			CheckSimdStoreU8x16, CheckSimdStoreU8x32, CheckSimdStoreF32x4, CheckSimdStoreI32x4:
 			if im.Check.State == elisionProven {
 				s.SimdElided++
-			} else if im.Check.State.kept() {
+			} else if im.Check.State.Kept() {
 				s.SimdKept++
 			}
 		}
@@ -657,7 +657,7 @@ func (m *Meaning) SummaryStats() ProofElisionStats {
 			}
 			if am.OverflowCheck.State == elisionProven {
 				s.OverflowElided++
-			} else if am.OverflowCheck.State.kept() {
+			} else if am.OverflowCheck.State.Kept() {
 				s.OverflowKept++
 			}
 		case "/", "%":
@@ -666,7 +666,7 @@ func (m *Meaning) SummaryStats() ProofElisionStats {
 				if c.State != elisionProven {
 					allProven = false
 				}
-				if c.State.kept() {
+				if c.State.Kept() {
 					anyUnsafe = true
 				}
 			}
@@ -683,7 +683,7 @@ func (m *Meaning) SummaryStats() ProofElisionStats {
 		}
 		if pair[0].State == elisionProven && pair[1].State == elisionProven {
 			s.InvariantsElided++
-		} else if pair[0].State.kept() || pair[1].State.kept() {
+		} else if pair[0].State.Kept() || pair[1].State.Kept() {
 			s.InvariantsKept++
 		}
 	}
@@ -693,7 +693,7 @@ func (m *Meaning) SummaryStats() ProofElisionStats {
 		}
 		if rm.NilCheck.State == elisionProven {
 			s.NonNullElided++
-		} else if rm.NilCheck.State.kept() {
+		} else if rm.NilCheck.State.Kept() {
 			s.NonNullKept++
 		}
 	}
@@ -706,7 +706,7 @@ func (m *Meaning) SummaryStats() ProofElisionStats {
 			if c.State != elisionProven {
 				allProven = false
 			}
-			if c.State.kept() {
+			if c.State.Kept() {
 				anyUnsafe = true
 			}
 		}
@@ -722,7 +722,7 @@ func (m *Meaning) SummaryStats() ProofElisionStats {
 		}
 		if c.State == elisionProven {
 			s.StructRulesElided++
-		} else if c.State.kept() {
+		} else if c.State.Kept() {
 			s.StructRulesKept++
 		}
 	}

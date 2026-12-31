@@ -44,8 +44,8 @@ func uncheckedNopanic(f *File) []string {
 	var out []string
 	proven := map[string]bool{}
 	for _, r := range f.Nopanic {
-		if len(r.gaps) == 0 {
-			proven[fmt.Sprintf("%s:%d:%d", r.fn.Name, r.ct.Span.Line, r.ct.Span.Col)] = true
+		if len(r.Gaps) == 0 {
+			proven[fmt.Sprintf("%s:%d:%d", r.Fn.Name, r.Ct.Span.Line, r.Ct.Span.Col)] = true
 		}
 	}
 	for _, fn := range f.Funcs {

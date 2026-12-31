@@ -239,10 +239,6 @@ func unprovenNopanicIn(dep *File, c Cert) string {
 	return ""
 }
 
-func diagAt(file string, sp Span, code, msg string) *Diagnostic {
-	return &Diagnostic{ErrorCode: code, File: file, Span: sp, Message: msg}
-}
-
 // loadPackage parses every non-test .ao file in dir into one File; the hash covers
 // names relative to dir plus bytes, so a relocated copy hashes the same.
 func loadPackage(dir string) (*File, string, *Diagnostic) {
@@ -1001,7 +997,7 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 		du.File.Sandbox = nil
 		depCfg := ctxCompilerConfig(ctx)
 		depCfg.StrictCaps = false
-		du.File.setCfg(depCfg)
+		du.File.SetCfg(depCfg)
 		cd := checkAndLowerEx(du.File, false)
 		if cd != nil {
 			return cd, nil

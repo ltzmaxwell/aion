@@ -33,7 +33,7 @@ func runAionCodeCfg(t *testing.T, code string, cfg CompilerConfig) (stdout strin
 	if diag != nil {
 		t.Fatalf("unexpected load diag: %+v", diag)
 	}
-	u.File.setCfg(cfg)
+	u.File.SetCfg(cfg)
 	if d := checkFile(u.File); d != nil {
 		t.Fatalf("unexpected check diag: %+v", d)
 	}

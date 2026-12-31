@@ -1,14 +1,16 @@
 package main
 
+import "aionc/internal/ir"
+
 import "fmt"
 
 // Weak[T] points to an object without keeping it alive. It is a built-in generic struct, so
 // slices, maps, enums and fields hold it like any other value. No source can write a name that
 // starts with `#`, so only the code below can pair a cell with the type of its object.
 const (
-	weakCell   = "#weak"     // type: the untyped pointer inside a Weak[T]
-	weakNew    = "#weak_new" // (Ref[T]) -> cell
-	weakGet    = "#weak_get" // (cell, Ref[T]) -> Ref[T]; the second argument only gives the type
+	weakCell   = ir.WeakCell
+	weakNew    = ir.WeakNew
+	weakGet    = ir.WeakGet
 	weakSource = `package prelude
 
 type Weak[T any] struct {
@@ -52,7 +54,7 @@ func addWeak(f *File, own bool) *Diagnostic {
 		if fn.Name != "Weak" {
 			continue
 		}
-		if f.preludeUses["Weak"] {
+		if f.PreludeUses["Weak"] {
 			d := diagAt(fileOr(fn.File, f), fn.NameSpan, "E312_TYPE_NAME_CLASH", fmt.Sprintf("local function %q hides the built-in one that an imported package uses", fn.Name))
 			d.SuggestedEdit = "rename the function"
 			return d

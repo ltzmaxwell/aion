@@ -46,7 +46,7 @@ func main() i64 {
 		t.Fatalf("proveFile: %+v", pd)
 	}
 
-	u.File.mutateCfg(func(c *CompilerConfig) { c.DebugInfo = true })
+	u.File.MutateCfg(func(c *CompilerConfig) { c.DebugInfo = true })
 
 	binPath := filepath.Join(dir, "dbg_demo")
 	if err := buildNative(u.File, binPath, nil); err != nil {

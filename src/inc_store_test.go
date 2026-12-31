@@ -261,7 +261,7 @@ func main() i64 {
 	if _, d := proveFile(f); d != nil {
 		t.Fatalf("prove failed: %s", d.Message)
 	}
-	f.mutateCfg(func(c *CompilerConfig) { c.DevBuild = true })
+	f.MutateCfg(func(c *CompilerConfig) { c.DevBuild = true })
 	bin := filepath.Join(tmp, "pch_demo")
 	if err := buildNative(f, bin, nil); err != nil {
 		t.Fatalf("buildNative failed: %v", err)

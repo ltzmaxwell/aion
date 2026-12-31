@@ -11,20 +11,20 @@ import (
 
 func TestConfigIsolationAndCacheSalt(t *testing.T) {
 	f1 := newFile("a.ao", "")
-	f1.setCfg(CompilerConfig{NoProofOpt: false, DevBuild: true})
+	f1.SetCfg(CompilerConfig{NoProofOpt: false, DevBuild: true})
 	f2 := *f1 // shallow copy
-	f2.mutateCfg(func(c *CompilerConfig) {
+	f2.MutateCfg(func(c *CompilerConfig) {
 		c.NoProofOpt = true
 		c.ForceAtomicRC = true
 	})
-	if f1.cfg().NoProofOpt || f1.cfg().ForceAtomicRC {
-		t.Fatalf("mutateCfg mutated shallow copy's config: %+v", f1.cfg())
+	if f1.Cfg().NoProofOpt || f1.Cfg().ForceAtomicRC {
+		t.Fatalf("mutateCfg mutated shallow copy's config: %+v", f1.Cfg())
 	}
-	if !f2.cfg().NoProofOpt || !f2.cfg().ForceAtomicRC {
-		t.Fatalf("mutateCfg did not update target: %+v", f2.cfg())
+	if !f2.Cfg().NoProofOpt || !f2.Cfg().ForceAtomicRC {
+		t.Fatalf("mutateCfg did not update target: %+v", f2.Cfg())
 	}
-	if f1.cfg().CacheSalt() == f2.cfg().CacheSalt() {
-		t.Fatalf("CacheSalt collided for distinct configs: %q", f1.cfg().CacheSalt())
+	if f1.Cfg().CacheSalt() == f2.Cfg().CacheSalt() {
+		t.Fatalf("CacheSalt collided for distinct configs: %q", f1.Cfg().CacheSalt())
 	}
 }
 
@@ -104,7 +104,7 @@ func main() i64 {
 				errs <- tc.name + ": loadUnit failed"
 				return
 			}
-			u.File.setCfg(tc.cfg)
+			u.File.SetCfg(tc.cfg)
 			if d := checkAndLower(u.File); d != nil {
 				errs <- tc.name + ": checkAndLower failed: " + d.Message
 				return

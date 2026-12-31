@@ -77,7 +77,7 @@ func collectAddressTakenFns(f *File) map[string]bool {
 
 func computePureRefReaders(f *File) map[string]bool {
 	out := map[string]bool{}
-	if f == nil || f.cfg().NoProofOpt || unitUsesConcurrency(f) {
+	if f == nil || f.Cfg().NoProofOpt || unitUsesConcurrency(f) {
 		return out
 	}
 	addrTaken := collectAddressTakenFns(f)

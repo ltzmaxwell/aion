@@ -84,7 +84,7 @@ func buildRunHereCfg(t *testing.T, src string, cfg CompilerConfig, orRefused ...
 	}
 	u, d, err := loadUnit(path, nil)
 	if err == nil && d == nil {
-		u.File.setCfg(cfg)
+		u.File.SetCfg(cfg)
 		d = checkFile(u.File)
 	}
 	if d != nil && len(orRefused) == 1 && orRefused[0] != "" && strings.Contains(d.Message, orRefused[0]) {

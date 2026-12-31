@@ -181,7 +181,7 @@ func monomorphizeFile(f *File) *Diagnostic {
 	if d := checkDuplicateDecls(f); d != nil {
 		return d
 	}
-	f.monoBounds = nil
+	f.MonoBounds = nil
 	m := &monomorphizer{
 		file:            f,
 		structTemplates: map[string]*StructDecl{},
@@ -628,7 +628,7 @@ func (m *monomorphizer) recordBounds(tmplName string, tparams []string, tbounds 
 		if !ok || pos >= len(args) {
 			continue
 		}
-		m.file.monoBounds = append(m.file.monoBounds, monoBoundCheck{
+		m.file.MonoBounds = append(m.file.MonoBounds, monoBoundCheck{
 			TemplateName: tmplName,
 			TypeParam:    tb.Param,
 			Concrete:     args[pos],
@@ -762,10 +762,10 @@ func (m *monomorphizer) announceDerived(ty, reader string, derives []string) {
 }
 
 func (m *monomorphizer) nameCopy(cname, name string, args []TypeRef) {
-	if m.file.copyNames == nil {
-		m.file.copyNames = map[string]TypeRef{}
+	if m.file.CopyNames == nil {
+		m.file.CopyNames = map[string]TypeRef{}
 	}
-	m.file.copyNames[cname] = TypeRef{Name: name, TypeArgs: args}
+	m.file.CopyNames[cname] = TypeRef{Name: name, TypeArgs: args}
 	storeCopyText(cname, name, args)
 }
 
@@ -1585,7 +1585,7 @@ func (m *monomorphizer) unifyType(pat, actual TypeRef, tpSet map[string]bool, in
 		return
 	}
 	// Unify generic struct/enum pattern `Option[T]` against concrete `Option__i64`
-	if of, ok := m.file.copyNames[actual.Name]; ok && len(of.TypeArgs) == len(pat.TypeArgs) {
+	if of, ok := m.file.CopyNames[actual.Name]; ok && len(of.TypeArgs) == len(pat.TypeArgs) {
 		if stripPkgPrefix(of.Name) == stripPkgPrefix(pat.Name) {
 			for i := range pat.TypeArgs {
 				m.unifyType(pat.TypeArgs[i], of.TypeArgs[i], tpSet, inferred)
@@ -1902,8 +1902,8 @@ func (m *monomorphizer) inferExprType(e Expr, vars map[string]TypeRef) (TypeRef,
 				}
 			}
 		}
-		if sig, ok := builtinSigs[ex.Callee]; ok && sig.ret != "" {
-			return builtinType(sig.ret), true
+		if sig, ok := builtinSigs[ex.Callee]; ok && sig.Ret != "" {
+			return builtinType(sig.Ret), true
 		}
 		if len(ex.Args) > 0 {
 			switch ex.Callee {

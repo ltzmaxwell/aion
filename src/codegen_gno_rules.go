@@ -14,7 +14,7 @@ func (g *gnogen) checksRules() bool {
 }
 
 func (g *gnogen) ruledStruct(t TypeRef) *StructDecl {
-	if sd := g.structs[t.Name]; sd != nil && len(rulesOf(g.file).partsOf(sd).run) > 0 {
+	if sd := g.structs[t.Name]; sd != nil && len(rulesOf(g.file).PartsOf(sd).Run) > 0 {
 		return sd
 	}
 	return nil
@@ -59,14 +59,14 @@ func (g *gnogen) wholeUse(e Expr, t TypeRef, ptr bool) string {
 	if !g.checksRules() {
 		return ""
 	}
-	r := g.fnRules.varOf(e, true)
+	r := g.fnRules.VarOf(e, true)
 	switch {
-	case r.missing && g.holdsRule(t):
+	case r.Missing && g.holdsRule(t):
 		if ptr {
 			return g.ruleFn("deepp", t.Name)
 		}
 		return g.ruleFn("deep", t.Name)
-	case r.written && g.ruledStruct(t) != nil:
+	case r.Written && g.ruledStruct(t) != nil:
 		if ptr {
 			return g.ruleFn("rulep", t.Name)
 		}
@@ -200,7 +200,7 @@ func (g *gnogen) refRules(buf *bytes.Buffer, st Stmt, ind string) {
 	if !g.checksRules() {
 		return
 	}
-	for _, n := range g.fnRules.after[st] {
+	for _, n := range g.fnRules.After[st] {
 		t := g.varTypes[n]
 		if t.Name != "Ref" {
 			continue
@@ -219,7 +219,7 @@ func (g *gnogen) exitRules(fn *FnDecl) []string {
 		return nil
 	}
 	for i, p := range fn.Params {
-		if !g.isGhostParam(fn, i) && p.Mode == ModeMut && g.fnRules.vars[p.Name].written && g.ruledStruct(p.Type) != nil {
+		if !g.isGhostParam(fn, i) && p.Mode == ModeMut && g.fnRules.Vars[p.Name].Written && g.ruledStruct(p.Type) != nil {
 			out = append(out, fmt.Sprintf("%s(%s)", g.ruleFn("rulep", p.Type.Name), p.Name))
 		}
 	}
@@ -301,15 +301,15 @@ func (g *gnogen) emitRuleHelpers(buf *bytes.Buffer) {
 		case "rule":
 			sd := g.structs[t]
 			fmt.Fprintf(buf, "func _aion_rule_%s(v %s) %s {\n", t, t, t)
-			for _, pt := range rulesOf(g.file).partsOf(sd).run {
-				g.varTypes, g.varMapTypes = map[string]TypeRef{pt.binder: {Name: t}}, map[string]string{}
+			for _, pt := range rulesOf(g.file).PartsOf(sd).Run {
+				g.varTypes, g.varMapTypes = map[string]TypeRef{pt.Binder: {Name: t}}, map[string]string{}
 				g.ptrParams, g.mutSliceParams = map[string]bool{}, map[string]bool{}
 				bind := ""
-				if pt.binder != "v" {
-					bind = fmt.Sprintf("%s := v; ", pt.binder)
+				if pt.Binder != "v" {
+					bind = fmt.Sprintf("%s := v; ", pt.Binder)
 				}
 				msg := sourceNames(fmt.Sprintf(gnoPanicMsg(CheckStructRule), t))
-				fmt.Fprintf(buf, "\tif %s!(%s) {\n\t\tpanic(%q)\n\t}\n", bind, g.expr(pt.expr), msg)
+				fmt.Fprintf(buf, "\tif %s!(%s) {\n\t\tpanic(%q)\n\t}\n", bind, g.expr(pt.Expr), msg)
 			}
 			buf.WriteString("\treturn v\n}\n\n")
 		}

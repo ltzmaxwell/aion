@@ -156,7 +156,7 @@ func (p *prover) beginLitEnds(fn *FnDecl) *endWalk {
 	if p.np == nil {
 		return nil
 	}
-	w := &endWalk{rec: p.np.ends.rec, out: fnEnd{fn: fn, kept: map[callClause]bool{}}, loops: map[*WhileStmt]bool{}, calls: map[*CallExpr]bool{}, lost: map[string]bool{}}
+	w := &endWalk{rec: p.np.ends.rec, out: fnEnd{Fn: fn, Kept: map[callClause]bool{}}, loops: map[*WhileStmt]bool{}, calls: map[*CallExpr]bool{}, lost: map[string]bool{}}
 	p.np = &stopWalk{noted: map[string]bool{}, reached: map[any]bool{}, skipped: map[any]bool{}, entry: map[string]bool{}, ends: w}
 	return w
 }
@@ -164,9 +164,9 @@ func (p *prover) beginLitEnds(fn *FnDecl) *endWalk {
 // endLit hands on what is also true of the function around: making an inline function runs nothing,
 // but a `decreases` in it is a promise, and the `requires` of its calls were judged.
 func (w *endWalk) endLit(to *endWalk, d *Diagnostic) {
-	for k, ok := range w.out.kept {
-		before, seen := to.out.kept[k]
-		to.out.kept[k] = ok && d == nil && (before || !seen)
+	for k, ok := range w.out.Kept {
+		before, seen := to.out.Kept[k]
+		to.out.Kept[k] = ok && d == nil && (before || !seen)
 	}
 	for l, ok := range w.loops {
 		if len(l.Decreases) > 0 {
@@ -181,11 +181,11 @@ func (w *endWalk) endLit(to *endWalk, d *Diagnostic) {
 // plan holds the checks of struct rules in the code being walked.
 func (p *prover) plan() *fnRules {
 	if p.lit != nil {
-		if fr := p.rules.ofLit(p.lit); fr != nil {
+		if fr := p.rules.OfLit(p.lit); fr != nil {
 			return fr
 		}
 	}
-	return p.rules.of(p.fn)
+	return p.rules.Of(p.fn)
 }
 
 // checkHidden judges the `requires` that an interface method or a function type states, at a call
@@ -244,47 +244,6 @@ func (p *prover) hiddenCallee(x *CallExpr) *FnDecl {
 	return fn
 }
 
-func typeParams(ty TypeRef) (out []Param) {
-	for i, t := range ty.FnParams {
-		prm := Param{Type: t}
-		if i < len(ty.FnParamNames) {
-			prm.Name = ty.FnParamNames[i]
-		}
-		out = append(out, prm)
-	}
-	return out
-}
-
-const (
-	useCall  = "call"
-	useValue = "value"
-)
-
-func formatHiddenPromise(h HiddenPromise) string {
-	s := fmt.Sprintf("%s (line %d) ", sourceNames(h.Fn), h.Line)
-	switch {
-	case h.Use == useCall:
-		s += fmt.Sprintf("calls %s, which requires %s", sourceNames(h.Callee), h.Claim)
-	case h.Kind == "ensures":
-		s += fmt.Sprintf("uses %s under a type that ensures %s", sourceNames(h.Callee), h.Claim)
-	default:
-		s += fmt.Sprintf("uses %s as a value, which requires %s", sourceNames(h.Callee), h.Claim)
-	}
-	if h.Tested {
-		return s + " (tested at run time)"
-	}
-	return s + " (not tested)"
-}
-
-// valueUse is a promise that gets out of sight where a function or a struct becomes a value.
-type valueUse struct {
-	HiddenPromise
-	ref   Span // the function named or written there
-	claim Expr
-	from  *FnDecl // the side that states claim
-	to    *FnDecl // the side that has to state it too
-}
-
 // promiseParts lists the conjuncts of kind with parameters numbered, so that two sides can be
 // compared; plain says that the running program can test one.
 func promiseParts(s *FnDecl, kind string) (claims []Expr, keys []string, plain []bool) {
@@ -306,23 +265,6 @@ func promiseParts(s *FnDecl, kind string) (claims []Expr, keys []string, plain [
 		}
 	}
 	return claims, keys, plain
-}
-
-const (
-	inlineName = "an inline function"
-	valueName  = "a function value"
-)
-
-func litSig(fl *FnLitExpr) *FnDecl {
-	return &FnDecl{Params: fl.Params, RetType: fl.RetType, Contracts: fl.Contracts}
-}
-
-func typeSig(ty TypeRef) *FnDecl {
-	fn := &FnDecl{Params: typeParams(ty), Contracts: ty.FnContracts}
-	if ty.FnRet != nil {
-		fn.RetType = *ty.FnRet
-	}
-	return fn
 }
 
 // follows reports whether the other side's promises imply the claim, by whole numbers alone.
@@ -348,10 +290,10 @@ func (p *prover) follows(u valueUse) bool {
 		}
 		return out
 	}
-	have := env(u.to)
-	for _, ct := range u.to.Contracts {
+	have := env(u.To)
+	for _, ct := range u.To.Contracts {
 		if ct.Kind == u.Kind || ct.Kind == "preserves" {
-			if cs, ok := p.clauseFacts(ct.Expr, u.to, have); ok {
+			if cs, ok := p.clauseFacts(ct.Expr, u.To, have); ok {
 				for _, c := range cs {
 					bx.tighten(c)
 					facts = append(facts, c)
@@ -359,9 +301,9 @@ func (p *prover) follows(u valueUse) bool {
 			}
 		}
 	}
-	cs, ok := p.clauseFacts(u.claim, u.from, env(u.from))
+	cs, ok := p.clauseFacts(u.Claim, u.From, env(u.From))
 	if ok {
-		cs, ok = constraints(u.claim, env(u.from)) // all of it: a nil test left out would go unproven
+		cs, ok = constraints(u.Claim, env(u.From)) // all of it: a nil test left out would go unproven
 	}
 	for _, c := range cs {
 		ok = ok && provesRel(bx, facts, c)

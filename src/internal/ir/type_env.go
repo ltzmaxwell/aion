@@ -1,4 +1,4 @@
-package main
+package ir
 
 import (
 	"fmt"
@@ -10,11 +10,11 @@ import (
 // Note: holdsRule lazily memoizes results into deepRule, so each TypeEnv instance
 // is intended for single-goroutine use (not safe to share concurrently).
 type TypeEnv struct {
-	structs  map[string]*StructDecl
-	enums    map[string]*EnumDecl
-	ifaces   map[string]*InterfaceDecl
-	funcs    map[string]*FnDecl
-	rules    *rulePlan
+	Structs  map[string]*StructDecl
+	Enums    map[string]*EnumDecl
+	Ifaces   map[string]*InterfaceDecl
+	Funcs    map[string]*FnDecl
+	Rules    *RulePlan
 	deepRule map[string]bool // memoized holdsRule cache
 }
 
@@ -99,13 +99,13 @@ func (g *TypeEnv) valTy(t TypeRef) string {
 		return "mutex:" + g.containerKey(t)
 	}
 	if t.Name != "" {
-		if _, ok := g.structs[t.Name]; ok {
+		if _, ok := g.Structs[t.Name]; ok {
 			return "struct:" + t.Name
 		}
-		if _, ok := g.enums[t.Name]; ok {
+		if _, ok := g.Enums[t.Name]; ok {
 			return "enum:" + t.Name
 		}
-		if _, ok := g.ifaces[t.Name]; ok {
+		if _, ok := g.Ifaces[t.Name]; ok {
 			return "iface:" + t.Name
 		}
 	}
@@ -121,23 +121,23 @@ func (g *TypeEnv) sliceElemValTy(sliceTy string) string {
 	case "u8", "i8", "i16", "i32", "i64", "u16", "u32", "u64", "f32", "f64", "bool", "str", "u8x16", "u8x32", "f32x4", "i32x4":
 		return dt
 	}
-	if _, ok := g.structs[dt]; ok {
+	if _, ok := g.Structs[dt]; ok {
 		return "struct:" + dt
 	}
-	if _, ok := g.enums[dt]; ok {
+	if _, ok := g.Enums[dt]; ok {
 		return "enum:" + dt
 	}
-	if _, ok := g.ifaces[dt]; ok {
+	if _, ok := g.Ifaces[dt]; ok {
 		return "iface:" + dt
 	}
 	return dt
 }
 
 func (g *TypeEnv) findIfaceMethod(structName, methName string) *FnDecl {
-	if fn, ok := g.funcs[structName+"."+methName]; ok {
+	if fn, ok := g.Funcs[structName+"."+methName]; ok {
 		return fn
 	}
-	if fn, ok := g.funcs["Ref_"+structName+"."+methName]; ok {
+	if fn, ok := g.Funcs["Ref_"+structName+"."+methName]; ok {
 		return fn
 	}
 	return nil
@@ -152,7 +152,7 @@ func (g *TypeEnv) paramValTy(p Param) string {
 }
 
 func (g *TypeEnv) fieldValTy(structName, field string) string {
-	if sd, ok := g.structs[structName]; ok {
+	if sd, ok := g.Structs[structName]; ok {
 		for _, fld := range sd.Fields {
 			if fld.Name == field {
 				return g.valTy(fld.Type)
@@ -212,13 +212,13 @@ func (g *TypeEnv) elemValTyFromKey(v string) string {
 	if strings.HasPrefix(v, "Mutex:") {
 		return "mutex:" + strings.TrimPrefix(v, "Mutex:")
 	}
-	if _, ok := g.structs[v]; ok {
+	if _, ok := g.Structs[v]; ok {
 		return "struct:" + v
 	}
-	if _, ok := g.enums[v]; ok {
+	if _, ok := g.Enums[v]; ok {
 		return "enum:" + v
 	}
-	if _, ok := g.ifaces[v]; ok {
+	if _, ok := g.Ifaces[v]; ok {
 		return "iface:" + v
 	}
 	return v
@@ -263,10 +263,10 @@ func (g *TypeEnv) fnValTyOfLit(fl *FnLitExpr) string {
 
 func (g *TypeEnv) ruledStruct(ty string) *StructDecl {
 	base, name, _ := strings.Cut(ty, ":")
-	if base != "struct" && base != "structptr" || g.rules == nil {
+	if base != "struct" && base != "structptr" || g.Rules == nil {
 		return nil
 	}
-	if sd := g.structs[name]; sd != nil && len(sd.Invariants) > 0 && len(g.rules.partsOf(sd).run) > 0 {
+	if sd := g.Structs[name]; sd != nil && len(sd.Invariants) > 0 && len(g.Rules.PartsOf(sd).Run) > 0 {
 		return sd
 	}
 	return nil
@@ -286,13 +286,13 @@ func (g *TypeEnv) holdsRule(ty string) bool {
 	switch base {
 	case "struct":
 		out = g.ruledStruct(ty) != nil
-		if sd := g.structs[name]; sd != nil {
+		if sd := g.Structs[name]; sd != nil {
 			for _, f := range sd.Fields {
 				out = out || g.holdsRule(g.valTy(f.Type))
 			}
 		}
 	case "enum":
-		if ed := g.enums[name]; ed != nil {
+		if ed := g.Enums[name]; ed != nil {
 			for _, v := range ed.Variants {
 				out = out || v.HasType && g.holdsRule(g.valTy(v.Type))
 			}
@@ -340,7 +340,7 @@ func (g *TypeEnv) valTyHasZeroRec(ty string, seen map[string]bool) bool {
 		return g.valTyHasZeroRec(elem, seen)
 	}
 	if name, ok := strings.CutPrefix(ty, "enum:"); ok {
-		return enumHasZero(g.enums[name])
+		return enumHasZero(g.Enums[name])
 	}
 	if name, ok := strings.CutPrefix(ty, "struct:"); ok {
 		return g.structHasZero(name, seen)
@@ -352,7 +352,7 @@ func (g *TypeEnv) valTyHasZeroRec(ty string, seen map[string]bool) bool {
 }
 
 func (g *TypeEnv) structHasZero(name string, seen map[string]bool) bool {
-	sd := g.structs[name]
+	sd := g.Structs[name]
 	if sd == nil || seen[name] {
 		return true
 	}
@@ -378,7 +378,7 @@ func (g *TypeEnv) valTyHasEnumRec(ty string, seen map[string]bool) bool {
 		return n > 0 && g.valTyHasEnumRec(elem, seen)
 	}
 	if name, ok := strings.CutPrefix(ty, "enum:"); ok {
-		return g.enums[name] != nil
+		return g.Enums[name] != nil
 	}
 	if name, ok := strings.CutPrefix(ty, "struct:"); ok {
 		return g.structHasEnum(name, seen)
@@ -390,7 +390,7 @@ func (g *TypeEnv) valTyHasEnumRec(ty string, seen map[string]bool) bool {
 }
 
 func (g *TypeEnv) structHasEnum(name string, seen map[string]bool) bool {
-	sd := g.structs[name]
+	sd := g.Structs[name]
 	if sd == nil || seen[name] {
 		return false
 	}

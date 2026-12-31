@@ -149,7 +149,7 @@ func main() i64 {
 	if err != nil || d != nil {
 		t.Fatalf("loadUnit arena: %v %+v", err, d)
 	}
-	u.File.setCfg(CompilerConfig{ASan: true})
+	u.File.SetCfg(CompilerConfig{ASan: true})
 	if d := checkAndLower(u.File); d != nil {
 		t.Fatalf("checkAndLower arena: %+v", d)
 	}

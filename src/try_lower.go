@@ -164,7 +164,7 @@ func injectPrelude(f *File) *Diagnostic {
 	}
 	for _, pname := range []string{"Unit", "Option", "Result", "Weak"} {
 		if sp, shadowedLocally := localDeclSpan[pname]; shadowedLocally {
-			if f.preludeUses[pname] {
+			if f.PreludeUses[pname] {
 				return &Diagnostic{
 					ErrorCode:     "E312_TYPE_NAME_CLASH",
 					File:          localDeclFile[pname],

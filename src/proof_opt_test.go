@@ -23,7 +23,7 @@ func compileAndRunAion(t *testing.T, src string, disableProofOpt bool) (string, 
 	if diag != nil {
 		t.Fatalf("loadUnit diag: %+v", diag)
 	}
-	u.File.setCfg(CompilerConfig{NoProofOpt: disableProofOpt})
+	u.File.SetCfg(CompilerConfig{NoProofOpt: disableProofOpt})
 	if d := checkFile(u.File); d != nil {
 		t.Fatalf("checkFile diag: %+v", d)
 	}

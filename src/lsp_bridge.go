@@ -72,7 +72,7 @@ func (mainLSPBridge) CapMethodReturn(capType, method string, sp diag.Span) (ast.
 	if !ok {
 		return ast.TypeRef{}, false
 	}
-	return spec.ret, true
+	return spec.Ret, true
 }
 
 func (mainLSPBridge) EvalConsts(decls []*ast.ConstDecl) []*lsp.ConstInfo {
@@ -85,7 +85,7 @@ func (mainLSPBridge) EvalConsts(decls []*ast.ConstDecl) []*lsp.ConstInfo {
 		}
 		env[cd.Name] = cv
 		ci := &lsp.ConstInfo{Sig: formatConstValSig(cd, cv)}
-		switch cv.kind {
+		switch cv.Kind {
 		case ckInt:
 			ci.TypeName = "i64"
 		case ckFloat:
@@ -161,19 +161,19 @@ func formatConstValSig(cd *ConstDecl, cv constVal) string {
 		ty = " " + formatTypeRef(*cd.Type)
 	}
 	var val string
-	switch cv.kind {
+	switch cv.Kind {
 	case ckInt:
-		val = fmt.Sprintf(" = %d", cv.ival)
+		val = fmt.Sprintf(" = %d", cv.IVal)
 	case ckFloat:
-		if cv.ftext != "" {
-			val = " = " + cv.ftext
+		if cv.FText != "" {
+			val = " = " + cv.FText
 		} else {
-			val = fmt.Sprintf(" = %g", cv.fval)
+			val = fmt.Sprintf(" = %g", cv.FVal)
 		}
 	case ckStr:
-		val = fmt.Sprintf(" = %q", cv.sval)
+		val = fmt.Sprintf(" = %q", cv.SVal)
 	case ckBool:
-		val = fmt.Sprintf(" = %v", cv.bval)
+		val = fmt.Sprintf(" = %v", cv.BVal)
 	}
 	return fmt.Sprintf("const %s%s%s", cd.Name, ty, val)
 }

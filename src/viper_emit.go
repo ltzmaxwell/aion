@@ -593,7 +593,7 @@ func (g *vipergen) selectTargets(f *File) {
 			g.keepIfaces[id.Name] = true
 		}
 	}
-	for _, mb := range f.monoBounds {
+	for _, mb := range f.MonoBounds {
 		for _, b := range mb.Bounds {
 			if _, ok := g.ifaces[b.Name]; ok {
 				g.keepIfaces[b.Name] = true
@@ -3275,7 +3275,7 @@ func (g *vipergen) emitActiveWritebacks(buf *bytes.Buffer, ind string, at Span, 
 			fmt.Fprintf(buf, "%s%s(%s, %s)\n", ind, sname, wb.mutexExpr, wb.varVName)
 			continue
 		}
-		if g.checksRules(buf) && wb.stmt != nil && g.fnRules.vars[wb.stmt.Name].written {
+		if g.checksRules(buf) && wb.stmt != nil && g.fnRules.Vars[wb.stmt.Name].Written {
 			if sd := g.structs[wb.ty.Name]; sd != nil {
 				g.assertStructInv(buf, ind, at, sd, wb.varVName)
 			}

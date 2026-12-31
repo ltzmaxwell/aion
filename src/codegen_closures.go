@@ -7,74 +7,6 @@ import (
 	"strings"
 )
 
-func sanitizeCIdent(s string) string {
-	r := strings.NewReplacer(":", "_", "-", "_", ">", "_", ",", "__", ".", "__", "(", "L_", ")", "_R")
-	return r.Replace(s)
-}
-
-// fnSigKey spells a function type as "fn:P,P->R". A parameter that is itself built from a
-// function type is put in brackets, so its own "," and "->" are not read as the outer ones.
-func fnSigKey(paramTys []string, retTy string) string {
-	ps := make([]string, len(paramTys))
-	for i, p := range paramTys {
-		if strings.Contains(p, "->") {
-			p = "(" + p + ")"
-		}
-		ps[i] = p
-	}
-	return "fn:" + strings.Join(ps, ",") + "->" + retTy
-}
-
-func parseFnSig(ty string) ([]string, string) {
-	body := strings.TrimPrefix(ty, "fn:")
-	var ps []string
-	depth, start := 0, 0
-	add := func(end int) {
-		p := body[start:end]
-		if strings.HasPrefix(p, "(") {
-			p = p[1 : len(p)-1]
-		}
-		ps = append(ps, p)
-	}
-	for i := 0; i < len(body); i++ {
-		switch body[i] {
-		case '(':
-			depth++
-		case ')':
-			depth--
-		case ',':
-			if depth == 0 {
-				add(i)
-				start = i + 1
-			}
-		case '-':
-			if depth == 0 {
-				if i > 0 {
-					add(i)
-				}
-				return ps, body[i+2:]
-			}
-		}
-	}
-	return nil, "i64"
-}
-
-func lossyDType(t TypeRef) bool {
-	switch t.Name {
-	case "Slice", "Array", "Map", "Chan", "Mutex":
-	default:
-		return false
-	}
-	if len(t.Inner) == 0 || t.Inner[len(t.Inner)-1] == nil {
-		return false
-	}
-	in := *t.Inner[len(t.Inner)-1]
-	if in.Name == "Func" || lossyDType(in) {
-		return true
-	}
-	return t.Name == "Map" && (in.Name == "Map" || in.Name == "Chan" || in.Name == "Mutex")
-}
-
 func fnCType(ty string) string {
 	return "AionFn_" + sanitizeCIdent(strings.TrimPrefix(ty, "fn:"))
 }
@@ -147,9 +79,9 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 			isBuiltin := dt == "u8" || dt == "i64" || dt == "f32" || dt == "str" ||
 				strings.HasPrefix(dt, "ref:") || strings.HasPrefix(dt, "chan:") || strings.HasPrefix(dt, "mutex:")
 			if !isBuiltin {
-				if _, isS := g.structs[dt]; !isS {
-					if _, isE := g.enums[dt]; !isE {
-						if _, isI := g.ifaces[dt]; !isI {
+				if _, isS := g.Structs[dt]; !isS {
+					if _, isE := g.Enums[dt]; !isE {
+						if _, isI := g.Ifaces[dt]; !isI {
 							sliceSet[st] = true
 						}
 					}
@@ -173,13 +105,13 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 			if strings.HasPrefix(et, "arr:") {
 				addArrValTy(et)
 			}
-			addSliceValTy(g.sliceValTyOfElem(et))
+			addSliceValTy(g.SliceValTyOfElem(et))
 		}
 	}
 
 	addMap := func(mt string) {
 		mapSet[mt] = true
-		if kt, _ := g.mapKeyValTy(mt); kt != "str" {
+		if kt, _ := g.MapKeyValTy(mt); kt != "str" {
 			addSliceValTy(keySliceTy(kt))
 		}
 	}
@@ -187,22 +119,22 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 	var addType func(t TypeRef)
 	addType = func(t TypeRef) {
 		if t.Name == "Array" {
-			addArrValTy(g.valTy(t))
+			addArrValTy(g.ValTy(t))
 		}
 		if t.Name == "Slice" {
-			addSliceValTy(g.valTy(t))
+			addSliceValTy(g.ValTy(t))
 		}
 		if t.Name == "Map" && t.DType != "" && t.DType != "str:i64" && t.DType != "str:str" {
-			addMap(g.valTy(t))
+			addMap(g.ValTy(t))
 		}
 		if t.Name == "Chan" && t.DType != "" {
-			chanSet[g.valTy(t)] = true
+			chanSet[g.ValTy(t)] = true
 		}
 		if t.Name == "Mutex" && t.DType != "" {
-			mutexSet[g.valTy(t)] = true
+			mutexSet[g.ValTy(t)] = true
 		}
 		if t.Name == "Func" {
-			sigSet[g.fnValTyOf(t)] = true
+			sigSet[g.FnValTyOf(t)] = true
 			for _, fp := range t.FnParams {
 				addType(fp)
 			}
@@ -278,9 +210,9 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 		switch ex := e.(type) {
 		case *IdentExpr:
 			if !locals[ex.Name] {
-				if fn, ok := g.funcs[ex.Name]; ok && (fn.ExternABI == "C" || reach[ex.Name]) && len(fn.RetTypes) == 0 {
+				if fn, ok := g.Funcs[ex.Name]; ok && (fn.ExternABI == "C" || reach[ex.Name]) && len(fn.RetTypes) == 0 {
 					wrapSet[ex.Name] = true
-					sigSet[g.fnValTyOfDecl(fn)] = true
+					sigSet[g.FnValTyOfDecl(fn)] = true
 				}
 			}
 		case *BinaryExpr:
@@ -308,7 +240,7 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 				addType(*ex.MakeType)
 			} else if strings.HasPrefix(ex.Callee, "make_slice_") {
 				dt := strings.TrimPrefix(ex.Callee, "make_slice_")
-				addSliceValTy(g.sliceValTyFromDType(dt))
+				addSliceValTy(g.SliceValTyFromDType(dt))
 			} else if strings.HasPrefix(ex.Callee, "make_map:") {
 				dt := strings.TrimPrefix(ex.Callee, "make_map:")
 				if dt != "str:i64" && dt != "str:str" {
@@ -329,7 +261,7 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 			if _, seen := g.closID[ex]; !seen {
 				g.closID[ex] = len(lits)
 				lits = append(lits, ex)
-				sigSet[g.fnValTyOfLit(ex)] = true
+				sigSet[g.FnValTyOfLit(ex)] = true
 				inner := map[string]bool{}
 				for k, v := range locals {
 					inner[k] = v
@@ -528,7 +460,7 @@ func (g *cgen) zeroExprInline(ft string, seen map[string]bool) string {
 		return fmt.Sprintf("%s_zero()", arrCType(ft))
 	case strings.HasPrefix(ft, "struct:"):
 		sn := strings.TrimPrefix(ft, "struct:")
-		sd, ok := g.structs[sn]
+		sd, ok := g.Structs[sn]
 		if !ok {
 			return ""
 		}
@@ -542,7 +474,7 @@ func (g *cgen) zeroExprInline(ft string, seen map[string]bool) string {
 		defer delete(seen, sn)
 		var subInits []string
 		for _, sf := range sd.Fields {
-			if z := g.zeroExprInline(g.valTy(sf.Type), seen); z != "" {
+			if z := g.zeroExprInline(g.ValTy(sf.Type), seen); z != "" {
 				subInits = append(subInits, fmt.Sprintf(".%s = %s", cIdent(sf.Name), z))
 			}
 		}
@@ -552,7 +484,7 @@ func (g *cgen) zeroExprInline(ft string, seen map[string]bool) string {
 		return fmt.Sprintf("(AionStruct_%s){%s}", sn, strings.Join(subInits, ", "))
 	case strings.HasPrefix(ft, "enum:"):
 		en := strings.TrimPrefix(ft, "enum:")
-		ed, ok := g.enums[en]
+		ed, ok := g.Enums[en]
 		if !ok || len(ed.Variants) == 0 || !ed.Variants[0].HasType {
 			return ""
 		}
@@ -565,7 +497,7 @@ func (g *cgen) zeroExprInline(ft string, seen map[string]bool) string {
 		seen["E:"+en] = true
 		defer delete(seen, "E:"+en)
 		v0 := ed.Variants[0]
-		if z := g.zeroExprInline(g.valTy(v0.Type), seen); z != "" {
+		if z := g.zeroExprInline(g.ValTy(v0.Type), seen); z != "" {
 			return fmt.Sprintf("(AionEnum_%s){.tag = 0, .u = {.v_%s = %s}}", en, v0.Name, z)
 		}
 		return ""
@@ -609,7 +541,7 @@ func (g *cgen) emitArrayHelpers(out *bytes.Buffer, arrTy string) {
 	fmt.Fprintf(out, "    return a;\n}\n")
 
 	// _slice (produces a fresh heap-owned []T copy so stack arrays never escape as dangling pointers)
-	sliceTy := g.sliceValTyOfElem(et)
+	sliceTy := g.SliceValTyOfElem(et)
 	sliceC := cType(sliceTy)
 	fmt.Fprintf(out, "static inline %s %s_slice(%s a, int64_t lo, int64_t hi) {\n", sliceC, cname, cname)
 	fmt.Fprintf(out, "    (void)a;\n")
@@ -622,7 +554,7 @@ func (g *cgen) emitArrayHelpers(out *bytes.Buffer, arrTy string) {
 }
 
 func (g *cgen) emitCustomSliceDef(out *bytes.Buffer, sliceTy string) {
-	et := g.sliceElemValTy(sliceTy)
+	et := g.SliceElemValTy(sliceTy)
 	cname := cType(sliceTy)
 	elemC := cType(et)
 	z := g.zeroExprFor(et)
@@ -639,7 +571,7 @@ func (g *cgen) emitCustomSliceDef(out *bytes.Buffer, sliceTy string) {
 }
 
 func (g *cgen) emitChanDef(out *bytes.Buffer, chanTy string) {
-	et := g.elemValTyFromKey(strings.TrimPrefix(chanTy, "chan:"))
+	et := g.ElemValTyFromKey(strings.TrimPrefix(chanTy, "chan:"))
 	cname := chanCType(chanTy)
 	ct := cType(et)
 	z := g.sentinelZeroExprFor(et)
@@ -826,11 +758,11 @@ static int64_t %s_len(%s c) {
 }
 
 func (g *cgen) emitMutexDef(out *bytes.Buffer, mutexTy string) {
-	et := g.elemValTyFromKey(strings.TrimPrefix(mutexTy, "mutex:"))
+	et := g.ElemValTyFromKey(strings.TrimPrefix(mutexTy, "mutex:"))
 	cname := mutexCType(mutexTy)
 	ct := cType(et)
 	nilAct := fmt.Sprintf("return %s", g.zeroExprFor(et))
-	if !g.valTyHasZero(et) {
+	if !g.ValTyHasZero(et) {
 		nilAct = "aion_fail(AION_MSG_NIL_MUTEX)"
 	}
 	inc := "(void)0"
@@ -914,21 +846,21 @@ func (g *cgen) unboundedDrop(ty string) bool {
 		kind, name, _ := strings.Cut(t, ":")
 		switch kind {
 		case "slice":
-			return reach(g.sliceElemValTy(t))
+			return reach(g.SliceElemValTy(t))
 		case "map":
-			_, vt := g.mapKeyValTy(t)
+			_, vt := g.MapKeyValTy(t)
 			return reach(vt)
 		case "chan", "mutex":
-			return reach(g.elemValTyFromKey(name))
+			return reach(g.ElemValTyFromKey(name))
 		case "struct":
-			for _, f := range g.structs[name].Fields {
-				if reach(g.valTy(f.Type)) {
+			for _, f := range g.Structs[name].Fields {
+				if reach(g.ValTy(f.Type)) {
 					return true
 				}
 			}
 		case "enum":
-			for _, v := range g.enums[name].Variants {
-				if v.HasType && reach(g.valTy(v.Type)) {
+			for _, v := range g.Enums[name].Variants {
+				if v.HasType && reach(g.ValTy(v.Type)) {
 					return true
 				}
 			}
@@ -946,10 +878,10 @@ func (g *cgen) sliceMacro(sliceTy string) string {
 }
 
 func (g *cgen) emitCustomMap(out *bytes.Buffer, mapTy string) {
-	kt, vt := g.mapKeyValTy(mapTy)
+	kt, vt := g.MapKeyValTy(mapTy)
 	cname := mapCType(mapTy)
 	onMiss := fmt.Sprintf("return (%s)", g.zeroExprFor(vt))
-	if !g.valTyHasZero(vt) {
+	if !g.ValTyHasZero(vt) {
 		onMiss = "aion_fail(AION_MSG_MAP_GET_MISSING)"
 	}
 	inc := "(void)0"
@@ -995,9 +927,9 @@ func (g *cgen) keyCmp(out *bytes.Buffer, kt string) string {
 	}
 	g.keyCmps[name] = true
 	var body strings.Builder
-	for _, f := range g.structs[name].Fields {
+	for _, f := range g.Structs[name].Fields {
 		c := cIdent(f.Name)
-		fmt.Fprintf(&body, "    c = %s(a.%s, b.%s);\n    if (c != 0) return c;\n", g.keyCmp(out, g.valTy(f.Type)), c, c)
+		fmt.Fprintf(&body, "    c = %s(a.%s, b.%s);\n    if (c != 0) return c;\n", g.keyCmp(out, g.ValTy(f.Type)), c, c)
 	}
 	fmt.Fprintf(out, "static int %s(AionStruct_%s a, AionStruct_%s b) {\n    int c = 0;\n    (void)a; (void)b;\n%s    return c;\n}\n", fn, name, name, body.String())
 	return fn
@@ -1015,8 +947,8 @@ func (g *cgen) structEq(ty string) string {
 	}
 	g.eqs[name] = true
 	same := "1"
-	for _, f := range g.structs[name].Fields {
-		c, ft := cIdent(f.Name), g.valTy(f.Type)
+	for _, f := range g.Structs[name].Fields {
+		c, ft := cIdent(f.Name), g.ValTy(f.Type)
 		switch {
 		case ft == "str":
 			same += fmt.Sprintf(" && aion_str_eq_s(a.%s, b.%s)", c, c)
@@ -1077,32 +1009,32 @@ func (g *cgen) emitFnSigType(out *bytes.Buffer, sigTy string) {
 }
 
 func (g *cgen) emitFnWrap(out *bytes.Buffer, fnName string) {
-	fn := g.funcs[fnName]
+	fn := g.Funcs[fnName]
 	var ps, args []string
 	ps = append(ps, "void* _env")
 	for i, p := range fn.Params {
-		pt := g.paramValTy(p)
+		pt := g.ParamValTy(p)
 		pn := fmt.Sprintf("_a%d", i)
-		ps = append(ps, cType(g.valTy(p.Type))+" "+pn)
+		ps = append(ps, cType(g.ValTy(p.Type))+" "+pn)
 		if isMutHandleParam(p, pt) || isStructPtr(pt) {
 			args = append(args, "&"+pn)
 		} else {
 			args = append(args, pn)
 		}
 	}
-	rt := g.valTy(fn.RetType)
+	rt := g.ValTy(fn.RetType)
 	var postChecks []string
 	if fn.ExternABI != "" {
 		for i, p := range fn.Params {
-			pt := g.paramValTy(p)
-			if sn, ok := strings.CutPrefix(pt, "ref:"); ok && g.valTyHasEnum("struct:"+sn) {
+			pt := g.ParamValTy(p)
+			if sn, ok := strings.CutPrefix(pt, "ref:"); ok && g.ValTyHasEnum("struct:"+sn) {
 				postChecks = append(postChecks, fmt.Sprintf("    if (AION_UNLIKELY(_a%d != NULL && !%s(_a%d))) aion_fail(AION_MSG_INVALID_ENUM_TAG);\n", i, enumValidFn("struct:"+sn), i))
 			}
 		}
-		if g.valTyHasEnum(rt) {
+		if g.ValTyHasEnum(rt) {
 			postChecks = append(postChecks, fmt.Sprintf("    if (AION_UNLIKELY(!%s(&_r))) aion_fail(AION_MSG_INVALID_ENUM_TAG);\n", enumValidFn(rt)))
 		}
-		if g.holdsRule(rt) {
+		if g.HoldsRule(rt) {
 			rname := strings.ReplaceAll(strings.TrimPrefix(g.firstRuled(rt), "struct:"), "\"", "")
 			postChecks = append(postChecks, fmt.Sprintf("    if (AION_UNLIKELY(!%s(&_r))) %s;\n", deepRuleFn(rt), formatCheckFailC(CheckStructRule, rname, fn.Name, fn.Span.Line)))
 		}
@@ -1122,7 +1054,7 @@ func (g *cgen) emitFnWrap(out *bytes.Buffer, fnName string) {
 }
 
 func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
-	sigTy := g.fnValTyOfLit(fl)
+	sigTy := g.FnValTyOfLit(fl)
 	cname := fnCType(sigTy)
 	hasByRef := false
 	for _, capInfo := range fl.Captures {
@@ -1133,7 +1065,7 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	if len(fl.Captures) > 0 {
 		fmt.Fprintf(out, "typedef struct {\n")
 		for _, capInfo := range fl.Captures {
-			ct := cType(g.valTy(capInfo.Ty))
+			ct := cType(g.ValTy(capInfo.Ty))
 			if capInfo.ByRef {
 				fmt.Fprintf(out, "    %s* %s;\n", ct, cIdent(capInfo.Name))
 			} else {
@@ -1147,9 +1079,9 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	var ps []string
 	ps = append(ps, "void* _env")
 	for _, p := range fl.Params {
-		ps = append(ps, cType(g.valTy(p.Type))+" "+cIdent(p.Name))
+		ps = append(ps, cType(g.ValTy(p.Type))+" "+cIdent(p.Name))
 	}
-	rt := g.valTy(fl.RetType)
+	rt := g.ValTy(fl.RetType)
 	var bodyBuf bytes.Buffer
 	fmt.Fprintf(&bodyBuf, "static %s aion_clos_fn_%d(%s) {\n    int _aion_cg __attribute__((cleanup(aion_call_guard_exit))) = aion_call_guard_enter(); (void)_aion_cg;\n    (void)_env;\n", cType(rt), cid, strings.Join(ps, ", "))
 	if len(fl.Captures) > 0 {
@@ -1177,7 +1109,7 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 		g.fn = &FnDecl{Name: fmt.Sprintf("clos_%d", cid), Params: fl.Params, RetType: fl.RetType, Body: fl.Body, File: closFile, Span: fl.Span}
 	}
 	g.traceActive = true
-	g.fnRules = g.rules.ofLit(fl)
+	g.fnRules = g.Rules.OfLit(fl)
 	fmt.Fprintf(&bodyBuf, "    aion_trace_push(%s, %s, %dLL);\n", fmt.Sprintf("\"closure#%d\"", cid), cStrLit(g.traceFile(closFile)), fl.Span.Line)
 	g.buf = &bodyBuf
 	g.scopes = nil
@@ -1193,7 +1125,7 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	g.push()
 	g.declareDefers(&bodyBuf)
 	for _, capInfo := range fl.Captures {
-		cty := g.valTy(capInfo.Ty)
+		cty := g.ValTy(capInfo.Ty)
 		v := g.declare(capInfo.Name, cty)
 		v.byRef = capInfo.ByRef
 		v.mutRef = capInfo.MutRef
@@ -1202,7 +1134,7 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 		}
 	}
 	for _, p := range fl.Params {
-		g.declare(p.Name, g.valTy(p.Type))
+		g.declare(p.Name, g.ValTy(p.Type))
 	}
 	g.block(fl.Body, "    ", "", false)
 	if !isVoidFn(g.fn) {
@@ -1231,7 +1163,7 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 		fmt.Fprintf(out, "static void aion_clos_env_%d_inc(void* _p) { if (_p != NULL) aion_rc_inc(_p); }\n", cid)
 		fmt.Fprintf(out, "static void aion_clos_env_%d_destroy(void* _p) {\n    AionClosEnv_%d* _e = (AionClosEnv_%d*)_p;\n    (void)_e;\n", cid, cid, cid)
 		for _, capInfo := range fl.Captures {
-			cty := g.valTy(capInfo.Ty)
+			cty := g.ValTy(capInfo.Ty)
 			if g.isManagedRC(cty) {
 				fmt.Fprintf(out, "    %s;\n", g.rcDec("_e->"+cIdent(capInfo.Name), cty))
 			}
@@ -1240,12 +1172,12 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 		fmt.Fprintf(out, "static void aion_clos_env_%d_dec(void* _p) {\n    if (_p != NULL && aion_rc_dec_check(_p)) aion_drop_run(_p, aion_clos_env_%d_destroy);\n}\n", cid, cid)
 		var cparams []string
 		for _, capInfo := range fl.Captures {
-			cparams = append(cparams, cType(g.valTy(capInfo.Ty))+" "+cIdent(capInfo.Name))
+			cparams = append(cparams, cType(g.ValTy(capInfo.Ty))+" "+cIdent(capInfo.Name))
 		}
 		fmt.Fprintf(out, "static %s aion_clos_new_%d(%s) {\n", cname, cid, strings.Join(cparams, ", "))
 		fmt.Fprintf(out, "    AionClosEnv_%d* _e = (AionClosEnv_%d*)aion_rc_alloc((int64_t)sizeof(AionClosEnv_%d));\n", cid, cid, cid)
 		for _, capInfo := range fl.Captures {
-			cty := g.valTy(capInfo.Ty)
+			cty := g.ValTy(capInfo.Ty)
 			fmt.Fprintf(out, "    _e->%s = %s;\n", cIdent(capInfo.Name), cIdent(capInfo.Name))
 			if g.isManagedRC(cty) {
 				fmt.Fprintf(out, "    %s;\n", g.rcInc("_e->"+cIdent(capInfo.Name), cty))
@@ -1254,8 +1186,6 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 		fmt.Fprintf(out, "    return (%s){ aion_clos_fn_%d, (void*)_e, aion_clos_env_%d_inc, aion_clos_env_%d_dec };\n}\n\n", cname, cid, cid, cid)
 	}
 }
-
-func isNumTy(ty string) bool { return isIntType(ty) || isFloatTy(ty) }
 
 func (g *cgen) emitSwitch(s *SwitchStmt, indent, arena string) {
 	buf := g.buf

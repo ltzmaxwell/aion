@@ -523,16 +523,6 @@ func (c *Checker) dropCaptures(ty TypeRef) {
 	}
 }
 
-// holdsFunc reports whether t is a container with functions at any depth.
-func holdsFunc(t TypeRef) bool {
-	for _, in := range t.Inner {
-		if in != nil && (in.Name == "Func" || holdsFunc(*in)) {
-			return true
-		}
-	}
-	return false
-}
-
 // sameElemFuncs reports whether functions held by a container of type got may be used as want says.
 // A handle is shared, so whatever is put in through one name comes out of the other.
 func sameElemFuncs(got, want TypeRef) bool {
@@ -709,7 +699,7 @@ func (c *Checker) checkBuiltinArgs(ex *CallExpr, types []TypeRef) *Diagnostic {
 		return withNearName(&Diagnostic{ErrorCode: "E100_UNBOUND_VAR", File: c.file, Span: ex.Span,
 			Message: fmt.Sprintf("undefined function %q", name) + typedCase(name)}, name, c.fnNames(head(name)))
 	}
-	if err := c.checkArgWords(name, sig.args, ex.Args, types, ex.Span); err != nil || c.lenient {
+	if err := c.checkArgWords(name, sig.Args, ex.Args, types, ex.Span); err != nil || c.lenient {
 		return err
 	}
 	arg := func(i int, want TypeRef) *Diagnostic {
@@ -1233,7 +1223,7 @@ func (c *Checker) inferExprTypeBestEffort(e Expr, localTypes map[string]TypeRef)
 			if rty, ok2 := localTypes[recv]; ok2 {
 				if isCapType(rty.Name) {
 					if spec, ok3 := capMethodLookup(rty.Name, meth, ex.Span); ok3 {
-						return spec.ret, true
+						return spec.Ret, true
 					}
 				}
 				if mfn := c.resolveMethodByRecvType(rty, meth); mfn != nil {
@@ -1592,8 +1582,8 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 func checkFileRaw(f *File, strictCaps bool) *Diagnostic {
 	f.ExprTypes = make(map[Expr]TypeRef)
 	f.ResolvedCalls = make(map[*CallExpr]*FnDecl)
-	f.methodValues = make(map[Expr]methodValue)
-	f.packedCalls = make(map[Expr]int)
+	f.MethodValues = make(map[Expr]methodValue)
+	f.PackedCalls = make(map[Expr]int)
 	c := &Checker{
 		unit:          f,
 		file:          f.Path,
@@ -1608,10 +1598,10 @@ func checkFileRaw(f *File, strictCaps bool) *Diagnostic {
 		sandbox:       f.Sandbox,
 		exprTypes:     f.ExprTypes,
 		resolvedCalls: f.ResolvedCalls,
-		valueUses:     &f.valueUses,
+		valueUses:     &f.ValueUses,
 	}
-	f.valueUses = nil
-	f.errVars = map[Stmt][]errVar{}
+	f.ValueUses = nil
+	f.ErrVars = map[Stmt][]errVar{}
 	for _, sd := range f.Structs {
 		if len(sd.TypeParams) > 0 {
 			c.generic[sd.Name] = true
@@ -1657,7 +1647,7 @@ func checkFileRaw(f *File, strictCaps bool) *Diagnostic {
 		}
 		c.funcs[fn.Name] = fn
 	}
-	f.boundRefinements = nil
+	f.BoundRefinements = nil
 	if err := c.checkGenericBounds(f); err != nil {
 		return err
 	}

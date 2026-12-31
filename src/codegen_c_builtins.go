@@ -472,7 +472,7 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 
 func (g *cgen) emitSimdCall(ex *CallExpr, argv func(int) (string, string)) (string, string) {
 	sig := simdBuiltinSigs[ex.Callee]
-	wantArgs := strings.Fields(sig.args)
+	wantArgs := strings.Fields(sig.Args)
 	if len(ex.Args) != len(wantArgs) {
 		g.fail(ex.Span, "%s expects %d arguments, got %d", ex.Callee, len(wantArgs), len(ex.Args))
 		return "0LL", "i64"
@@ -522,7 +522,7 @@ func (g *cgen) emitSimdCall(ex *CallExpr, argv func(int) (string, string)) (stri
 		}
 		bc, _ := argv(0)
 		pc, pt := argv(1)
-		return fmt.Sprintf("aion_%s%s(%s, %s)", ex.Callee, sfx, bc, g.val(pc, pt, "i64")), sig.ret
+		return fmt.Sprintf("aion_%s%s(%s, %s)", ex.Callee, sfx, bc, g.val(pc, pt, "i64")), sig.Ret
 	}
 	cargs := make([]string, len(wantArgs))
 	for i, w := range wantArgs {
@@ -534,7 +534,7 @@ func (g *cgen) emitSimdCall(ex *CallExpr, argv func(int) (string, string)) (stri
 			cargs[i] = ac
 		}
 	}
-	return fmt.Sprintf("aion_%s(%s)", ex.Callee, strings.Join(cargs, ", ")), sig.ret
+	return fmt.Sprintf("aion_%s(%s)", ex.Callee, strings.Join(cargs, ", ")), sig.Ret
 }
 
 func (g *cgen) emitSqliteBuiltinCall(ex *CallExpr, argv func(int) (string, string)) (string, string, bool) {
@@ -569,7 +569,7 @@ func (g *cgen) reachableFrom(seeds []string, includeStructRules bool, stdAllowed
 	reach := map[string]bool{}
 	var visit func(name string)
 	visit = func(name string) {
-		fn, ok := g.funcs[name]
+		fn, ok := g.Funcs[name]
 		if !ok || reach[name] || fn.Ghost {
 			return
 		}
@@ -578,13 +578,13 @@ func (g *cgen) reachableFrom(seeds []string, includeStructRules bool, stdAllowed
 			return
 		}
 		onCall := func(c *CallExpr) {
-			if callee, ok := g.funcs[c.Callee]; ok {
+			if callee, ok := g.Funcs[c.Callee]; ok {
 				if !callee.Ghost {
 					visit(c.Callee)
 				}
 			} else if dot := strings.IndexByte(c.Callee, '.'); dot > 0 {
 				suffix := c.Callee[dot:]
-				for fname, cand := range g.funcs {
+				for fname, cand := range g.Funcs {
 					if cand.Recv == nil || !strings.HasSuffix(fname, suffix) {
 						continue
 					}
@@ -595,12 +595,12 @@ func (g *cgen) reachableFrom(seeds []string, includeStructRules bool, stdAllowed
 				}
 			}
 		}
-		walkRuntimeCalls(fn.Body, g.funcs, onCall)
+		walkRuntimeCalls(fn.Body, g.Funcs, onCall)
 		for _, ct := range fn.Contracts {
 			walkExprCalls(ct.Expr, onCall)
 		}
 		walkIdentRefs(fn.Body, func(idName string) {
-			if _, isFn := g.funcs[idName]; isFn {
+			if _, isFn := g.Funcs[idName]; isFn {
 				visit(idName)
 			}
 		})
@@ -609,9 +609,9 @@ func (g *cgen) reachableFrom(seeds []string, includeStructRules bool, stdAllowed
 		visit(s)
 	}
 	if includeStructRules {
-		for _, sd := range g.structs {
-			for _, pt := range g.rules.partsOf(sd).run {
-				visitExpr(pt.expr, func(e Expr) {
+		for _, sd := range g.Structs {
+			for _, pt := range g.Rules.PartsOf(sd).Run {
+				visitExpr(pt.Expr, func(e Expr) {
 					if ce, ok := e.(*CallExpr); ok {
 						visit(ce.Callee)
 					} else {
@@ -621,11 +621,11 @@ func (g *cgen) reachableFrom(seeds []string, includeStructRules bool, stdAllowed
 			}
 		}
 	}
-	for _, id := range g.ifaces {
-		for _, sd := range g.structs {
+	for _, id := range g.Ifaces {
+		for _, sd := range g.Structs {
 			if g.implementsIface(sd.Name, id) {
 				for _, m := range id.Methods {
-					if mfn := g.findIfaceMethod(sd.Name, m.Name); mfn != nil {
+					if mfn := g.FindIfaceMethod(sd.Name, m.Name); mfn != nil {
 						visit(mfn.Name)
 					}
 				}

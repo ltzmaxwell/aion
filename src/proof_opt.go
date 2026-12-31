@@ -1,127 +1,12 @@
 package main
 
 import (
-	"encoding/json"
-	"fmt"
-	"math"
 	"math/big"
 	"sort"
 	"strings"
 
 	"aionc/proofcheck"
 )
-
-type elisionState uint8
-
-const (
-	elisionUnseen elisionState = iota
-	elisionProven
-	elisionUnconfirmed // proven, but the separate checker did not confirm it: the check stays
-	elisionUnsafe      // not proven on some path
-) // from weakest to strongest: the greatest over all paths counts
-
-func (s elisionState) kept() bool { return s == elisionUnconfirmed || s == elisionUnsafe }
-
-type ProofElisionStats struct {
-	BoundsElided     int `json:"bounds_elided"`
-	BoundsKept       int `json:"bounds_kept"`
-	OverflowElided   int `json:"overflow_elided"`
-	OverflowKept     int `json:"overflow_kept"`
-	DivModElided     int `json:"divmod_elided"`
-	DivModKept       int `json:"divmod_kept"`
-	InvariantsElided int `json:"invariants_elided"`
-	InvariantsKept   int `json:"invariants_kept"`
-	NonNullElided    int `json:"nonnull_elided,omitempty"`
-	NonNullKept      int `json:"nonnull_kept,omitempty"`
-	PostcondElided   int `json:"postcond_elided,omitempty"`
-	PostcondKept     int `json:"postcond_kept,omitempty"`
-
-	StructRulesElided int `json:"struct_rules_elided,omitempty"`
-	StructRulesKept   int `json:"struct_rules_kept,omitempty"`
-	SimdElided        int `json:"simd_elided,omitempty"`
-	SimdKept          int `json:"simd_kept,omitempty"`
-	// NotConfirmed of the kept ones were proven, but the separate checker did not confirm it.
-	NotConfirmed int `json:"not_confirmed,omitempty"`
-	CowElided    int `json:"cow_elided,omitempty"`
-	CowKept      int `json:"cow_kept,omitempty"`
-}
-
-func (s ProofElisionStats) TotalElided() int {
-	return s.BoundsElided + s.OverflowElided + s.DivModElided + s.InvariantsElided + s.NonNullElided + s.PostcondElided + s.StructRulesElided + s.SimdElided
-}
-
-func (s ProofElisionStats) TotalKept() int {
-	return s.BoundsKept + s.OverflowKept + s.DivModKept + s.InvariantsKept + s.NonNullKept + s.PostcondKept + s.StructRulesKept + s.SimdKept
-}
-
-type invKey struct {
-	stmt *WhileStmt
-	idx  int
-}
-
-// ruleKey is one check of a struct rule: the expression, call, `with`, write or function it belongs
-// to, the variable it looks at, and which enclosing struct it tests (0 is the value itself).
-type ruleKey struct {
-	node any
-	name string
-	idx  int
-}
-
-// ProofElisions holds check-removal stats and points to the file's lowered Meaning.
-type ProofElisions struct {
-	Meaning *Meaning
-	Stats   ProofElisionStats
-}
-
-func newProofElisions(m *Meaning) *ProofElisions {
-	return &ProofElisions{Meaning: m}
-}
-
-func (pe *ProofElisions) SummaryStats() ProofElisionStats {
-	if pe == nil || pe.Meaning == nil || pe.Meaning.isNoProofOpt() {
-		return ProofElisionStats{}
-	}
-	return pe.Meaning.SummaryStats()
-}
-
-func funcMapHasMain(f *File) (*FnDecl, bool) {
-	for _, fn := range f.Funcs {
-		if fn.Name == "main" {
-			return fn, true
-		}
-	}
-	return nil, false
-}
-
-func formatElisionReport(stats ProofElisionStats, asJSON bool) string {
-	if asJSON {
-		b, _ := json.MarshalIndent(stats, "", "  ")
-		return string(b)
-	}
-	extra := ""
-	if stats.NonNullElided > 0 || stats.PostcondElided > 0 {
-		extra = fmt.Sprintf(" nonnull=%d postcond=%d", stats.NonNullElided, stats.PostcondElided)
-	}
-	if n := stats.StructRulesElided + stats.StructRulesKept; n > 0 {
-		extra += fmt.Sprintf(" struct_rules=%d/%d", stats.StructRulesElided, n)
-	}
-	if n := stats.SimdElided + stats.SimdKept; n > 0 {
-		extra += fmt.Sprintf(" simd=%d/%d", stats.SimdElided, n)
-	}
-	if stats.NotConfirmed > 0 {
-		extra += fmt.Sprintf(" not_confirmed=%d", stats.NotConfirmed)
-	}
-	if n := stats.CowElided + stats.CowKept; n > 0 {
-		extra += fmt.Sprintf(" cow=%d/%d", stats.CowElided, n)
-	}
-	return fmt.Sprintf("proof_opt: bounds=%d/%d overflow=%d/%d divmod=%d/%d invariants=%d/%d%s (total_elided=%d)",
-		stats.BoundsElided, stats.BoundsElided+stats.BoundsKept,
-		stats.OverflowElided, stats.OverflowElided+stats.OverflowKept,
-		stats.DivModElided, stats.DivModElided+stats.DivModKept,
-		stats.InvariantsElided, stats.InvariantsElided+stats.InvariantsKept,
-		extra,
-		stats.TotalElided())
-}
 
 // mergeViperElisions marks lowered CheckNodes proven by Viper (Silicon/Carbon)
 // on `f.Meaning` when `--viper-opt` is explicitly enabled, keeping only functions
@@ -130,7 +15,7 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 	if f == nil || f.Meaning == nil || emitted == nil || emitted.SourceMap == nil || info == nil {
 		return 0
 	}
-	if info.Verdict != "verified" || !info.CheckOverflow || !info.Vacuity || !info.StrictAI || info.Dropped > 0 || f.cfg().NoProofOpt {
+	if info.Verdict != "verified" || !info.CheckOverflow || !info.Vacuity || !info.StrictAI || info.Dropped > 0 || f.Cfg().NoProofOpt {
 		return 0
 	}
 	m := f.Meaning
@@ -193,7 +78,7 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 		}
 		if sd, ok := structsByName[sn]; ok {
 			// Every caller checks a struct passed by value, except the parts that cannot run.
-			if len(sd.Invariants) > 0 && (sn != ty.Name || len(rules.partsOf(sd).spec) > 0) {
+			if len(sd.Invariants) > 0 && (sn != ty.Name || len(rules.PartsOf(sd).Spec) > 0) {
 				return true
 			}
 			if !seen["struct:"+sd.Name] {
@@ -229,7 +114,7 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 		if fn.Recv != nil && typeHasUncheckedPre(fn.Recv.Type, map[string]bool{}) {
 			return false
 		}
-		if rules.inRule[fn.Name] {
+		if rules.InRule[fn.Name] {
 			return false // a rule calls it before the value is known to keep the rule
 		}
 		for _, p := range fn.Params {
@@ -300,7 +185,7 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 				}
 			case "invariant":
 				if ws, ok := loc.ASTNode.(*WhileStmt); ok {
-					if pair, found := m.InvLink[invKey{stmt: ws, idx: loc.InvIdx}]; found {
+					if pair, found := m.InvLink[invKey{Stmt: ws, Idx: loc.InvIdx}]; found {
 						anyNew := false
 						for _, c := range pair {
 							if c != nil && c.State != elisionProven {
@@ -343,45 +228,6 @@ func inlineNodes(f *File) map[any]bool {
 		}, nil)
 	}
 	return in
-}
-
-// Exact arbitrary-precision integer bounds for Aion fixed-width types.
-var (
-	bigMinI8  = big.NewInt(-128)
-	bigMaxI8  = big.NewInt(127)
-	bigMinI16 = big.NewInt(-32768)
-	bigMaxI16 = big.NewInt(32767)
-	bigMinI32 = big.NewInt(-2147483648)
-	bigMaxI32 = big.NewInt(2147483647)
-	bigMinI64 = big.NewInt(math.MinInt64)
-	bigMaxI64 = big.NewInt(math.MaxInt64)
-	bigZero   = big.NewInt(0)
-	bigMaxU8  = big.NewInt(255)
-	bigMaxU16 = big.NewInt(65535)
-	bigMaxU32 = big.NewInt(4294967295)
-	bigMaxU64 = new(big.Int).SetUint64(math.MaxUint64)
-)
-
-func intTypeBigBounds(ty string) (lo, hi *big.Int, unsigned bool, ok bool) {
-	switch ty {
-	case "i8":
-		return bigMinI8, bigMaxI8, false, true
-	case "i16":
-		return bigMinI16, bigMaxI16, false, true
-	case "i32":
-		return bigMinI32, bigMaxI32, false, true
-	case "i64":
-		return bigMinI64, bigMaxI64, false, true
-	case "u8":
-		return bigZero, bigMaxU8, true, true
-	case "u16":
-		return bigZero, bigMaxU16, true, true
-	case "u32":
-		return bigZero, bigMaxU32, true, true
-	case "u64":
-		return bigZero, bigMaxU64, true, true
-	}
-	return nil, nil, false, false
 }
 
 type bigIval struct {

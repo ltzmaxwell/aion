@@ -149,49 +149,6 @@ func alwaysGhostVars(fn *FnDecl) map[string]bool {
 	return out
 }
 
-// runtimeDecls collects every non-ghost name declared anywhere in stmts (closures excluded).
-func runtimeDecls(stmts []Stmt) map[string]bool {
-	out := map[string]bool{}
-	var walk func([]Stmt)
-	walk = func(ss []Stmt) {
-		for _, st := range ss {
-			switch s := st.(type) {
-			case *VarDeclStmt:
-				if !s.Ghost {
-					out[s.Name] = true
-				}
-			case *MultiVarDeclStmt:
-				for _, n := range s.Names {
-					out[n] = true
-				}
-			case *IfStmt:
-				walk(s.Then)
-				walk(s.Else)
-			case *WhileStmt:
-				walk(s.Body)
-			case *RegionStmt:
-				walk(s.Body)
-			case *WithStmt:
-				out[s.Name] = true
-				walk(s.Body)
-			case *MatchStmt:
-				for _, arm := range s.Arms {
-					if arm.Binding != "" {
-						out[arm.Binding] = true
-					}
-					walk(arm.Body)
-				}
-			case *SwitchStmt:
-				for _, sc := range s.Cases {
-					walk(sc.Body)
-				}
-			}
-		}
-	}
-	walk(stmts)
-	return out
-}
-
 // withParamScope runs f with only the parameters visible, so a contract never reads a local of the same name.
 func (g *cgen) withParamScope(f func()) {
 	saved := g.scopes

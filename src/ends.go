@@ -11,30 +11,6 @@ import (
 // certainly false is refused.
 
 // endGap is a place in a function that is not shown to end.
-type endGap struct {
-	Span    Span
-	Why     string
-	clauses []Expr // `decreases` expressions; the gap closes when Viper checked one of them
-}
-
-type endCall struct {
-	fn *FnDecl
-	sp Span
-}
-
-// fnEnd is the verdict on one function by itself; its calls are followed in endsOf.
-type fnEnd struct {
-	fn    *FnDecl
-	gaps  []endGap
-	calls []endCall
-	kept  map[callClause]bool // requires that checkCall could not read, and whether they hold
-}
-
-type callClause struct {
-	callee, claim string
-	line, col     int
-}
-
 // keepsClauses judges the requires with a nil test in them: only this walk follows nil.
 func (p *prover) keepsClauses(x *CallExpr, fn *FnDecl, vals []symVal, pre map[string]lin) {
 	for _, ct := range fn.Contracts {
@@ -45,8 +21,8 @@ func (p *prover) keepsClauses(x *CallExpr, fn *FnDecl, vals []symVal, pre map[st
 			continue
 		}
 		k := callClause{fn.Name, claimOf(ct.Expr), x.Span.Line, x.Span.Col}
-		before, seen := p.np.ends.out.kept[k]
-		p.np.ends.out.kept[k] = (before || !seen) && (p.dead() || p.needUnproven(ct.Expr, fn, vals, pre) == "")
+		before, seen := p.np.ends.out.Kept[k]
+		p.np.ends.out.Kept[k] = (before || !seen) && (p.dead() || p.needUnproven(ct.Expr, fn, vals, pre) == "")
 	}
 }
 
@@ -54,7 +30,7 @@ func (p *prover) keepsClauses(x *CallExpr, fn *FnDecl, vals []symVal, pre map[st
 func settleUnread(obs []Obligation, ends []fnEnd) (settled []Obligation, open []UnprovenCall) {
 	kept := map[string]map[callClause]bool{}
 	for _, e := range ends {
-		kept[e.fn.Name] = e.kept
+		kept[e.Fn.Name] = e.Kept
 	}
 	for _, o := range obs {
 		if o.Formula == notLinear {
@@ -133,7 +109,7 @@ func (p *prover) recursionOf() *recursion {
 	r := &recursion{group: map[*FnDecl]int{}, self: map[*FnDecl]bool{}, size: map[int]int{}}
 	next := map[*FnDecl][]*FnDecl{}
 	var order []*FnDecl
-	for _, fn := range p.rules.all {
+	for _, fn := range p.rules.All {
 		if p.funcs[fn.Name] != fn {
 			continue
 		}
@@ -186,7 +162,7 @@ func (p *prover) recursionOf() *recursion {
 
 // judgeEnds walks fn once more with its own prover, so nothing it assumes reaches the obligations.
 func (p *prover) judgeEnds(fn *FnDecl, rec *recursion) (fnEnd, *Diagnostic) {
-	w := &endWalk{rec: rec, out: fnEnd{fn: fn, kept: map[callClause]bool{}}, loops: map[*WhileStmt]bool{}, calls: map[*CallExpr]bool{}, lost: map[string]bool{}}
+	w := &endWalk{rec: rec, out: fnEnd{Fn: fn, Kept: map[callClause]bool{}}, loops: map[*WhileStmt]bool{}, calls: map[*CallExpr]bool{}, lost: map[string]bool{}}
 	pe := p.sideProver()
 	pe.np = &stopWalk{noted: map[string]bool{}, reached: map[any]bool{}, skipped: map[any]bool{}, entry: map[string]bool{}, ends: w}
 	pe.beginFn(fn)
@@ -214,10 +190,10 @@ func (p *prover) judgeEnds(fn *FnDecl, rec *recursion) (fnEnd, *Diagnostic) {
 		if rec.together(fn, to) {
 			w.gap(sp, fmt.Sprintf("this promise calls %q, which calls this function again", sourceNames(to.Name)))
 		}
-		w.out.calls = append(w.out.calls, endCall{to, sp})
+		w.out.Calls = append(w.out.Calls, endCall{to, sp})
 	})
 	w.ruleCalls(p, fn)
-	slices.SortStableFunc(w.out.gaps, func(a, b endGap) int { return a.Span.Line - b.Span.Line })
+	slices.SortStableFunc(w.out.Gaps, func(a, b endGap) int { return a.Span.Line - b.Span.Line })
 	return w.out, w.wrong
 }
 
@@ -240,18 +216,18 @@ func clausesOf(cts []Contract) (out []Expr) {
 }
 
 func (w *endWalk) gap(sp Span, why string, clauses ...Expr) {
-	w.out.gaps = append(w.out.gaps, endGap{sp, sourceNames(why), clauses})
+	w.out.Gaps = append(w.out.Gaps, endGap{sp, sourceNames(why), clauses})
 }
 
 // ruleCalls adds the functions that a struct's rule may run wherever such a struct is made or changed.
 func (w *endWalk) ruleCalls(p *prover, fn *FnDecl) {
-	if len(p.rules.inRule) == 0 {
+	if len(p.rules.InRule) == 0 {
 		return
 	}
-	if !p.rules.inRule[fn.Name] {
-		for _, to := range p.rules.all {
-			if p.rules.inRule[to.Name] && !to.Ghost {
-				w.out.calls = append(w.out.calls, endCall{to, fn.Span})
+	if !p.rules.InRule[fn.Name] {
+		for _, to := range p.rules.All {
+			if p.rules.InRule[to.Name] && !to.Ghost {
+				w.out.Calls = append(w.out.Calls, endCall{to, fn.Span})
 			}
 		}
 		return
@@ -450,7 +426,7 @@ func (p *prover) endCallee(x *CallExpr, fn *FnDecl, pre map[string]lin) {
 			return
 		}
 	}
-	w.out.calls = append(w.out.calls, endCall{fn, x.Span})
+	w.out.Calls = append(w.out.Calls, endCall{fn, x.Span})
 	if !w.rec.together(p.fn, fn) || p.dead() {
 		return
 	}
@@ -558,8 +534,8 @@ func (p *prover) endUnknown(x *CallExpr, kind calleeKind) {
 func dischargeEnds(f *File, looked func(fn, kind string, node any) bool) {
 	for i := range f.Ends {
 		e := &f.Ends[i]
-		e.gaps = slices.DeleteFunc(e.gaps, func(g endGap) bool {
-			return len(g.clauses) == 1 && looked(e.fn.Name, "decreases", g.clauses[0])
+		e.Gaps = slices.DeleteFunc(e.Gaps, func(g endGap) bool {
+			return len(g.Clauses) == 1 && looked(e.Fn.Name, "decreases", g.Clauses[0])
 		})
 	}
 }
@@ -568,36 +544,36 @@ func dischargeEnds(f *File, looked func(fn, kind string, node any) bool) {
 func endsOf(f *File) (always []string, not []UnshownEnd) {
 	open := map[*FnDecl]*UnshownEnd{}
 	for _, e := range f.Ends {
-		if len(e.gaps) > 0 {
-			open[e.fn] = &UnshownEnd{e.fn.Name, e.gaps[0].Span.Line, e.gaps[0].Why}
+		if len(e.Gaps) > 0 {
+			open[e.Fn] = &UnshownEnd{e.Fn.Name, e.Gaps[0].Span.Line, e.Gaps[0].Why}
 		}
 	}
 	for changed := true; changed; {
 		changed = false
 		for _, e := range f.Ends {
-			for _, c := range e.calls {
-				if open[e.fn] != nil {
+			for _, c := range e.Calls {
+				if open[e.Fn] != nil {
 					break
 				}
 				why := ""
 				switch {
-				case c.fn.ExternABI != "":
-					why = fmt.Sprintf("%q is not written in Aion", sourceNames(c.fn.Name))
-				case c.fn.Imported && !c.fn.Ends || open[c.fn] != nil:
-					why = fmt.Sprintf("it calls %q, which is not shown to end", sourceNames(c.fn.Name))
+				case c.Fn.ExternABI != "":
+					why = fmt.Sprintf("%q is not written in Aion", sourceNames(c.Fn.Name))
+				case c.Fn.Imported && !c.Fn.Ends || open[c.Fn] != nil:
+					why = fmt.Sprintf("it calls %q, which is not shown to end", sourceNames(c.Fn.Name))
 				default:
 					continue
 				}
-				open[e.fn] = &UnshownEnd{e.fn.Name, c.sp.Line, why}
+				open[e.Fn] = &UnshownEnd{e.Fn.Name, c.Sp.Line, why}
 				changed = true
 			}
 		}
 	}
 	for _, e := range f.Ends {
-		if u := open[e.fn]; u != nil {
+		if u := open[e.Fn]; u != nil {
 			not = append(not, *u)
 		} else {
-			always = append(always, e.fn.Name)
+			always = append(always, e.Fn.Name)
 		}
 	}
 	return always, not
@@ -606,14 +582,14 @@ func endsOf(f *File) (always []string, not []UnshownEnd) {
 // unprovenDecreases warns about each `decreases` that is written but not proven.
 func unprovenDecreases(f *File) (out []string) {
 	for _, e := range f.Ends {
-		file := e.fn.File
+		file := e.Fn.File
 		if file == "" {
 			file = f.Path
 		}
-		for _, g := range e.gaps {
-			if len(g.clauses) > 0 {
+		for _, g := range e.Gaps {
+			if len(g.Clauses) > 0 {
 				out = append(out, fmt.Sprintf("%s:%d:%d: warning: in %q %s, so it is not shown that this ends",
-					file, g.Span.Line, g.Span.Col, sourceNames(e.fn.Name), g.Why))
+					file, g.Span.Line, g.Span.Col, sourceNames(e.Fn.Name), g.Why))
 			}
 		}
 	}

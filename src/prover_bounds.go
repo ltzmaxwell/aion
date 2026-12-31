@@ -8,7 +8,7 @@ import (
 // checkBoundRefinements verifies Liskov behavioral subtyping (contravariant requires,
 // covariant ensures) for all recorded generic bound instantiations and interface upcasts.
 func (p *prover) checkBoundRefinements(f *File) *Diagnostic {
-	for _, br := range f.boundRefinements {
+	for _, br := range f.BoundRefinements {
 		// 1. Contravariant requires: Iface.requires ==> Concrete.requires
 		reqClaims, reqKeys, _ := promiseParts(br.Concrete, "requires")
 		_, ifaceReqKeys, _ := promiseParts(br.Iface, "requires")

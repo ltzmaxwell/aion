@@ -322,7 +322,7 @@ func (p *prover) walkWith(s *WithStmt) bool {
 	if isMutex {
 		p.assumeRule(p.readPlace(nv.key, ty))
 	}
-	checked := s.IsMut && p.ruled(ty) != nil && p.plan().vars[s.Name].written
+	checked := s.IsMut && p.ruled(ty) != nil && p.plan().Vars[s.Name].Written
 	if checked {
 		p.withEnds = append(p.withEnds, withEnd{s, nv.key, ty})
 	}
@@ -1065,7 +1065,7 @@ func (p *prover) checkJump(j *jumpCtx, held []bool, what string) {
 
 // markInvariant records the verdict of the judgeInv just before on both checks of invariant i.
 func (p *prover) markInvariant(s *WhileStmt, i int, proven bool) {
-	if pair, ok := p.meaning.InvLink[invKey{stmt: s, idx: i}]; ok {
+	if pair, ok := p.meaning.InvLink[invKey{Stmt: s, Idx: i}]; ok {
 		p.markCheck(pair[0], proven, p.doubts == 0)
 		p.markCheck(pair[1], proven, p.doubts == 0)
 	}

@@ -124,7 +124,7 @@ func (s *secondTally) ask(name string, f *File, obs []Obligation, keep func(stri
 		}
 	}
 	for fn := range fns {
-		if d := f.funcNamed(fn); d == nil || d.Ghost || d.Imported {
+		if d := funcNamed(f, fn); d == nil || d.Ghost || d.Imported {
 			delete(fns, fn)
 		}
 	}
@@ -218,7 +218,7 @@ func (s *secondTally) ask(name string, f *File, obs []Obligation, keep func(stri
 	}
 }
 
-func (f *File) funcNamed(name string) *FnDecl {
+func funcNamed(f *File, name string) *FnDecl {
 	for _, fn := range f.Funcs {
 		if fn.Name == name {
 			return fn

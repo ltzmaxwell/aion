@@ -81,7 +81,7 @@ func canSeparateBuild(f *File, cc string, storeRoot string) bool {
 	if f == nil || storeRoot == "" || os.Getenv("AION_NO_SEPARATE_BUILD") == "1" {
 		return false
 	}
-	cfg := f.cfg()
+	cfg := f.Cfg()
 	if !devBuildFor(f) || cfg.ViperOpt || cfg.ReportElided || cfg.SimMode || cfg.TargetMetal || cfg.DebugInfo || f.Sandbox != nil {
 		return false
 	}
@@ -356,11 +356,11 @@ func genCTUBody(
 	}
 	g := &cgen{
 		TypeEnv: TypeEnv{
-			structs: make(map[string]*StructDecl, len(structs)),
-			enums:   make(map[string]*EnumDecl, len(enums)),
-			ifaces:  make(map[string]*InterfaceDecl, len(ifaces)),
-			funcs:   make(map[string]*FnDecl, len(f.Funcs)),
-			rules:   rulesOf(f),
+			Structs: make(map[string]*StructDecl, len(structs)),
+			Enums:   make(map[string]*EnumDecl, len(enums)),
+			Ifaces:  make(map[string]*InterfaceDecl, len(ifaces)),
+			Funcs:   make(map[string]*FnDecl, len(f.Funcs)),
+			Rules:   rulesOf(f),
 		},
 		ifaceList:       ifaces,
 		elisions:        el,
@@ -376,19 +376,19 @@ func genCTUBody(
 		g.cover = newCoverCollector(f)
 	}
 	for _, sd := range structs {
-		g.structs[sd.Name] = sd
+		g.Structs[sd.Name] = sd
 	}
 	for _, ed := range enums {
-		g.enums[ed.Name] = ed
+		g.Enums[ed.Name] = ed
 	}
 	for _, id := range ifaces {
-		g.ifaces[id.Name] = id
+		g.Ifaces[id.Name] = id
 	}
 	for _, fn := range f.Funcs {
 		if len(fn.TypeParams) > 0 {
 			continue
 		}
-		g.funcs[fn.Name] = fn
+		g.Funcs[fn.Name] = fn
 	}
 
 	// Collect containers and closures needed strictly by this TU's types and functions.
@@ -500,7 +500,7 @@ func genCTUBody(
 				fmt.Fprintf(&out, "    uint8_t _empty;\n")
 			}
 			for _, fld := range sd.Fields {
-				fmt.Fprintf(&out, "    %s %s;\n", cType(g.valTy(fld.Type)), cIdent(fld.Name))
+				fmt.Fprintf(&out, "    %s %s;\n", cType(g.ValTy(fld.Type)), cIdent(fld.Name))
 			}
 			fmt.Fprintf(&out, "};\n")
 			for _, fld := range sd.Fields {
@@ -601,7 +601,7 @@ func genCTUBody(
 		}
 	}
 	for _, wn := range fnWraps {
-		if protoFns[wn] || (g.funcs[wn] != nil && g.funcs[wn].ExternABI == "C" && emitMain) {
+		if protoFns[wn] || (g.Funcs[wn] != nil && g.Funcs[wn].ExternABI == "C" && emitMain) {
 			g.emitFnWrap(&out, wn)
 		}
 	}
@@ -623,11 +623,11 @@ func genCTUBody(
 	}
 
 	if emitMain {
-		if g.funcs["main"] == nil {
+		if g.Funcs["main"] == nil {
 			return "", fmt.Errorf("missing entry point: func main is not defined")
 		}
 		mainCall := "aion_main()"
-		if mainFn := g.funcs["main"]; mainFn != nil && len(mainFn.Params) == 1 && mainFn.Params[0].Type.Name == "OS" {
+		if mainFn := g.Funcs["main"]; mainFn != nil && len(mainFn.Params) == 1 && mainFn.Params[0].Type.Name == "OS" {
 			mainCall = "aion_main((AionCapOS){1})"
 		}
 		coverInitCall := ""
@@ -757,7 +757,7 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 	if err != nil {
 		return false, nil, err
 	}
-	cfg := f.cfg()
+	cfg := f.Cfg()
 	if cfg.TSan {
 		cfg.ForceAtomicRC = true
 	}
@@ -765,11 +765,11 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 	// Build a planning cgen to determine whole-program reachability and runtime feature flags.
 	planG := &cgen{
 		TypeEnv: TypeEnv{
-			structs: make(map[string]*StructDecl),
-			enums:   make(map[string]*EnumDecl),
-			ifaces:  make(map[string]*InterfaceDecl),
-			funcs:   make(map[string]*FnDecl),
-			rules:   rulesOf(f),
+			Structs: make(map[string]*StructDecl),
+			Enums:   make(map[string]*EnumDecl),
+			Ifaces:  make(map[string]*InterfaceDecl),
+			Funcs:   make(map[string]*FnDecl),
+			Rules:   rulesOf(f),
 		},
 		ifaceList:       f.Interfaces,
 		meaning:         m,
@@ -782,22 +782,22 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 	for _, sd := range f.Structs {
 		if len(sd.TypeParams) == 0 {
 			allStructs = append(allStructs, sd)
-			planG.structs[sd.Name] = sd
+			planG.Structs[sd.Name] = sd
 		}
 	}
 	var allEnums []*EnumDecl
 	for _, ed := range f.Enums {
 		if len(ed.TypeParams) == 0 {
 			allEnums = append(allEnums, ed)
-			planG.enums[ed.Name] = ed
+			planG.Enums[ed.Name] = ed
 		}
 	}
 	for _, id := range f.Interfaces {
-		planG.ifaces[id.Name] = id
+		planG.Ifaces[id.Name] = id
 	}
 	for _, fn := range f.Funcs {
 		if len(fn.TypeParams) == 0 {
-			planG.funcs[fn.Name] = fn
+			planG.Funcs[fn.Name] = fn
 		}
 	}
 	reach := planG.reachable()
@@ -806,7 +806,7 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 	// Partition reachable functions into per-std packages vs user TU.
 	stdPkgFns := map[string][]string{}
 	for fname := range reach {
-		fn := planG.funcs[fname]
+		fn := planG.Funcs[fname]
 		if fn == nil || !fn.Imported || fn.Template != nil || len(fn.TypeParams) > 0 || fn.ExternABI != "" || fn.Ghost {
 			continue
 		}
@@ -866,11 +866,11 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 	// Build a std-only cgen for computing per-std-package transitive reachability strictly inside stdlib.
 	stdPlanG := &cgen{
 		TypeEnv: TypeEnv{
-			structs: make(map[string]*StructDecl, len(stdStructs)),
-			enums:   make(map[string]*EnumDecl, len(stdEnums)),
-			ifaces:  make(map[string]*InterfaceDecl, len(stdIfaces)),
-			funcs:   planG.funcs,
-			rules:   rulesOf(f),
+			Structs: make(map[string]*StructDecl, len(stdStructs)),
+			Enums:   make(map[string]*EnumDecl, len(stdEnums)),
+			Ifaces:  make(map[string]*InterfaceDecl, len(stdIfaces)),
+			Funcs:   planG.Funcs,
+			Rules:   rulesOf(f),
 		},
 		ifaceList:       stdIfaces,
 		meaning:         m,
@@ -880,13 +880,13 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 		pureRefReaders:  planG.pureRefReaders,
 	}
 	for _, sd := range stdStructs {
-		stdPlanG.structs[sd.Name] = sd
+		stdPlanG.Structs[sd.Name] = sd
 	}
 	for _, ed := range stdEnums {
-		stdPlanG.enums[ed.Name] = ed
+		stdPlanG.Enums[ed.Name] = ed
 	}
 	for _, id := range stdIfaces {
-		stdPlanG.ifaces[id.Name] = id
+		stdPlanG.Ifaces[id.Name] = id
 	}
 
 	// Sort std packages deterministically and filter out any std pkg whose transitive closure
@@ -910,7 +910,7 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 		tuReach := stdPlanG.reachableFrom(fns, true, stdAllowed)
 		safe := true
 		for rname := range tuReach {
-			rfn := planG.funcs[rname]
+			rfn := planG.Funcs[rname]
 			if !stdAllowed(rfn) {
 				safe = false
 				break

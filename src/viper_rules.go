@@ -15,11 +15,11 @@ func (g *vipergen) rulesFor(fn *FnDecl) *fnRules {
 	}
 	rp := rulesOf(g.file)
 	if g.closureLit != nil {
-		if fr := rp.ofLit(g.closureLit); fr != nil {
+		if fr := rp.OfLit(g.closureLit); fr != nil {
 			return fr
 		}
 	}
-	return rp.of(fn)
+	return rp.Of(fn)
 }
 
 func (g *vipergen) checksRules(buf *bytes.Buffer) bool {
@@ -73,17 +73,17 @@ func (g *vipergen) assertWhole(buf *bytes.Buffer, ind string, e Expr, v string, 
 	if !g.checksRules(buf) || e == nil {
 		return
 	}
-	r := g.fnRules.varOf(e, true)
+	r := g.fnRules.VarOf(e, true)
 	if id, ok := e.(*IdentExpr); ok {
 		if entry, found := g.lookupVarEntry(id.Name); !found || entry.isGhost {
 			return
 		}
 	}
-	if r.missing {
+	if r.Missing {
 		for _, cl := range g.deepRuleClauses(t, v) {
 			g.assertRule(buf, ind, e.ExprSpan(), cl)
 		}
-	} else if sd := g.structs[t.Name]; r.written && sd != nil {
+	} else if sd := g.structs[t.Name]; r.Written && sd != nil {
 		g.assertStructInv(buf, ind, e.ExprSpan(), sd, v)
 	}
 }
@@ -140,7 +140,7 @@ func (g *vipergen) assertRefRun(buf *bytes.Buffer, ind string, st Stmt) {
 	if !g.checksRules(buf) {
 		return
 	}
-	for _, n := range g.fnRules.after[st] {
+	for _, n := range g.fnRules.After[st] {
 		entry, ok := g.lookupVarEntry(n)
 		if !ok || !entry.isRef {
 			continue
@@ -169,13 +169,13 @@ func (g *vipergen) assertCaptures(buf *bytes.Buffer, ind string, fl *FnLitExpr) 
 func (g *vipergen) sharedClauses(name string, t TypeRef, v string) []string {
 	all := g.valueTypeBoundsClauses(t, v)
 	r := rulesOfVar(g.fnRules, name)
-	if !r.written && !r.missing {
+	if !r.Written && !r.Missing {
 		return all
 	}
 	own := fmt.Sprintf("%s(%s)", viperStructInvFn(t.Name), v)
 	var out []string
 	for _, cl := range all {
-		if cl != own && !(r.missing && g.isRuleClause(cl)) {
+		if cl != own && !(r.Missing && g.isRuleClause(cl)) {
 			out = append(out, cl)
 		}
 	}
@@ -194,7 +194,7 @@ func rulesOfVar(fr *fnRules, name string) varRule {
 	if fr == nil {
 		return varRule{}
 	}
-	return fr.vars[name]
+	return fr.Vars[name]
 }
 
 // isRuleClause recognises a call of a struct's rule function (bare or quantified).

@@ -7,48 +7,6 @@ import "strings"
 // typeLookup resolves a variable name to its type; ok=false when not a variable.
 type typeLookup func(name string) (TypeRef, bool)
 
-// cBuiltins are the names the C backend compiles itself before looking at user functions.
-var cBuiltins = func() map[string]bool {
-	m := map[string]bool{}
-	for _, n := range strings.Fields(`new is_nil str_cmp rsqrt sqrt exp log cos sin pow
-		f32 f64 i8 i16 i32 i64 u8 u16 u32 u64 f32_to_bits f32_from_bits f64_to_bits f64_from_bits
-		f64_to_str str_to_f64 f64_is_nan f64_is_inf f64_nan f64_inf print_f64 args_len args_get
-		str_eq str_concat str_slice str_find str_byte i64_to_str str_to_i64 str_to_bytes bytes_to_str
-		len sha256_hex ed25519_pubkey ed25519_sign ed25519_verify make_map_str_i64 make_map_str_str
-		map_set map_get map_has map_del map_keys idmap_new idmap_put idmap_get idmap_len flush_stdout tcp_listen tcp_listen_addr tcp_port tcp_peer_addr tcp_accept tcp_read
-		tcp_write tcp_close tcp_shutdown tcp_connect tcp_connect_timeout tcp_set_timeout tcp_accept_timeout proof_assert unfold fold
-		declassify old time_ms sleep_ms mutex_new mutex_lock mutex_unlock mutex_free chan_new
-		chan_send_str chan_recv_str chan_send chan_try_send chan_recv chan_try_recv chan_recv_timeout
-		chan_len chan_select mutex_get mutex_set chan_close chan_free thread_spawn thread_join
-		file_open file_pread file_pwrite file_fsync file_size file_close file_exists file_rename
-		file_remove dir_mkdir_all env_get env_has sig_trap_shutdown sig_shutdown_requested csprng_bytes
-		dir_list file_read_text file_append_line push append wrap_add wrap_sub wrap_mul assert
-		print_str print_i64 print_f32 print_byte file_len file_read_bytes ite unchanged has owns reads
-		ownsAll readsAll slice_u8 slice_i64 slice_f32 slice_str`) {
-		m[n] = true
-	}
-	m[weakNew], m[weakGet], m[sliceLit], m[arrayLit], m[zeroBuiltin] = true, true, true, true, true
-	return m
-}()
-
-func isCBuiltin(name string) bool {
-	if cBuiltins[name] || isSimdBuiltin(name) {
-		return true
-	}
-	for _, pre := range []string{"make_slice_", "make_map:", "make_chan:", "make_mutex:"} {
-		if strings.HasPrefix(name, pre) {
-			return true
-		}
-	}
-	return false
-}
-
-// isBuiltinName reports whether some pass gives calls of name a fixed meaning.
-func isBuiltinName(name string) bool {
-	_, sig := builtinSigs[name]
-	return sig || isCBuiltin(name) || isNumType(name) || name == "cap" || name == "view"
-}
-
 type calleeKind int
 
 const (
@@ -120,8 +78,8 @@ func scalarType(name string) bool { return isIntType(name) || name == "bool" }
 // builtinRetType covers bodies the checker did not annotate (imported packages).
 func builtinRetType(ce *CallExpr, arg func(int) TypeRef) TypeRef {
 	n := ce.Callee
-	if sig, ok := simdBuiltinSigs[n]; ok && sig.ret != "" {
-		return builtinType(sig.ret)
+	if sig, ok := simdBuiltinSigs[n]; ok && sig.Ret != "" {
+		return builtinType(sig.Ret)
 	}
 	if isIntType(n) || isFloatType(n) {
 		return TypeRef{Name: n}
@@ -277,7 +235,7 @@ func (p *prover) typeOf(e Expr, look typeLookup) TypeRef {
 			root, method, _ := strings.Cut(x.Callee, ".")
 			handle, _ := look(root)
 			if spec, ok := capMethodLookup(handle.Name, method, x.Span); ok {
-				return TypeRef{Name: spec.ret.Name, DType: spec.ret.DType}
+				return TypeRef{Name: spec.Ret.Name, DType: spec.Ret.DType}
 			}
 		case calleeBuiltin:
 			if ty := builtinRetType(x, func(i int) TypeRef {
@@ -807,101 +765,7 @@ func writtenInClosures(stmts []Stmt, out map[string]bool) {
 }
 
 // forEachExpr visits every expression in stmts, including nested ones and closure bodies.
-func forEachExpr(stmts []Stmt, f func(Expr)) {
-	var expr func(Expr)
-	expr = func(e Expr) {
-		switch x := e.(type) {
-		case nil:
-			return
-		case *BinaryExpr:
-			expr(x.Left)
-			expr(x.Right)
-		case *UnaryExpr:
-			expr(x.X)
-		case *IndexExpr:
-			if x.BaseExpr != nil {
-				expr(x.BaseExpr)
-			}
-			expr(x.Index)
-			for _, r := range x.Rest {
-				expr(r)
-			}
-		case *FieldExpr:
-			expr(x.X)
-		case *SliceExpr:
-			expr(x.Lo)
-			expr(x.Hi)
-		case *StructLitExpr:
-			for _, fl := range x.Fields {
-				expr(fl.Value)
-			}
-		case *CallExpr:
-			for _, a := range x.Args {
-				expr(a.Expr)
-			}
-		case *FnLitExpr:
-			forEachExpr(x.Body, f)
-		}
-		f(e)
-	}
-	for _, st := range stmts {
-		switch s := st.(type) {
-		case *VarDeclStmt:
-			expr(s.Init)
-		case *AssignStmt:
-			expr(s.Value)
-		case *FieldAssignStmt:
-			expr(s.Value)
-		case *IndexAssignStmt:
-			expr(s.Index)
-			for _, r := range s.Rest {
-				expr(r)
-			}
-			expr(s.Value)
-		case *ExprStmt:
-			expr(s.Expr)
-		case *MultiVarDeclStmt:
-			expr(s.Init)
-		case *MultiAssignStmt:
-			expr(s.Init)
-		case *ReturnStmt:
-			expr(s.Value)
-			for _, v := range s.Values {
-				expr(v)
-			}
-		case *DeferStmt:
-			forEachExpr([]Stmt{s.Stmt}, f)
-		case *IfStmt:
-			expr(s.Cond)
-			forEachExpr(s.Then, f)
-			forEachExpr(s.Else, f)
-		case *WhileStmt:
-			expr(s.Cond)
-			forEachExpr(s.Body, f)
-		case *RegionStmt:
-			forEachExpr(s.Body, f)
-		case *WithStmt:
-			expr(s.Target)
-			forEachExpr(s.Body, f)
-		case *MatchStmt:
-			expr(s.Expr)
-			for _, arm := range s.Arms {
-				forEachExpr(arm.Body, f)
-			}
-		case *SwitchStmt:
-			expr(s.Expr)
-			for _, sc := range s.Cases {
-				for _, v := range sc.Values {
-					expr(v)
-				}
-				forEachExpr(sc.Body, f)
-			}
-		}
-	}
-}
 
-// lentFuncs finds functions that some call hands a `mut` argument living inside a shared object:
-// inside them, two parameters may name the same storage.
 func (p *prover) lentFuncs() map[*FnDecl]bool {
 	lent := map[*FnDecl]bool{}
 	needs := map[*FnDecl][]*FnDecl{} // caller -> callees that receive the caller's own `mut` parameter

@@ -81,60 +81,6 @@ const (
 
 // File is a compiler compilation unit: the parsed syntax tree (`ast.File`) plus
 // compiler-analysis, lowering, proving, and sandbox state attached during compilation.
-type File struct {
-	ast.File
-	Elisions       *ProofElisions
-	Meaning        *Meaning // lowered shared meaning (check nodes, arith/cast/copy modes), filled by checkAndLower
-	ExprTypes      map[Expr]TypeRef
-	ResolvedCalls  map[*CallExpr]*FnDecl
-	Nopanic        []nopanicResult // verdict on each `nopanic` clause, filled by proveFile
-	UnprovenCalls  []UnprovenCall  // calls whose `requires` the built-in prover cannot read
-	HiddenPromises []HiddenPromise // those of function values and interfaces that nobody proved
-	Ends           []fnEnd         // for each function, what keeps it from being shown to end
-	rules          *rulePlan       // built on first use, after the checks
-	valueUses      []valueUse      // promises hidden where a function or struct becomes a value
-	proved         []Obligation    // what the built-in prover said, before any other prover
-	// Sandbox is the policy this unit is checked and built under (nil outside sandbox mode).
-	// It travels with the unit so concurrent checks never share a mutable global.
-	Sandbox          *SandboxPolicy
-	Config           *CompilerConfig      // per-invocation compiler/prover/codegen flags (nil = defaults)
-	preludeUses      map[string]bool      // built-in types that imported packages use
-	errVars          map[Stmt][]errVar    // variables that hold an error, by their declaration
-	copyNames        map[string]TypeRef   // a copy of a generic type -> the type as the source writes it
-	readImported     bool                 // emit-gno: also record calls and types in imported bodies
-	methodValues     map[Expr]methodValue // `x.m` and names of functions with several results, as values
-	packedCalls      map[Expr]int         // calls of a function value with that many results, taken whole
-	unused           []*Diagnostic        // variables that nothing reads, see unusedVars
-	DeriveDiag       *Diagnostic          // deferred error from @derive expansion during lowerPackage
-	monoBounds       []monoBoundCheck     // generic type bound obligations recorded during monomorphization
-	boundRefinements []boundRefinement    // Liskov contract refinement obligations for bounded generics / iface upcasts
-}
-
-func newFile(path, pkg string) *File {
-	return &File{File: ast.File{Path: path, Package: pkg}}
-}
-
-type monoBoundCheck struct {
-	TemplateName string
-	TypeParam    string
-	Concrete     TypeRef
-	Bounds       []TypeRef
-	OwnerFn      string
-	Span         Span
-	File         string
-	Pkg          string
-}
-
-type boundRefinement struct {
-	Context   string  // e.g. "generic bound Scorer on T" or "interface upcast B -> A"
-	Concrete  *FnDecl // concrete (or sub-interface) method signature + contracts
-	Iface     *FnDecl // bound (or super-interface) method signature + contracts
-	IfaceName string
-	MethName  string
-	File      string
-	Span      Span
-}
-
 // Thin delegation helpers preserving package-main internal call sites while
 // keeping the authoritative implementations in `aionc/internal/ast`.
 func isSpecOnlyExpr(e Expr) bool { return ast.IsSpecOnlyExpr(e) }
