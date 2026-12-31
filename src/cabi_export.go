@@ -18,42 +18,6 @@ import (
 // Aion function and runtime helper has internal linkage (`static`), guaranteeing zero
 // linker symbol collisions when a C11 host links multiple independent Aion `.a` archives.
 
-var cABIReservedNames = map[string]bool{
-	// C11 keywords
-	"main": true, "auto": true, "break": true, "case": true, "char": true, "const": true,
-	"continue": true, "default": true, "do": true, "double": true, "else": true, "enum": true,
-	"extern": true, "float": true, "for": true, "goto": true, "if": true, "inline": true,
-	"int": true, "long": true, "register": true, "restrict": true, "return": true, "short": true,
-	"signed": true, "sizeof": true, "static": true, "struct": true, "switch": true, "typedef": true,
-	"union": true, "unsigned": true, "void": true, "volatile": true, "while": true,
-	"_Bool": true, "_Complex": true, "_Imaginary": true, "_Static_assert": true,
-	// Standard C11 / POSIX libc symbols that must never be shadowed by an exported function
-	"malloc": true, "calloc": true, "realloc": true, "free": true, "exit": true, "_Exit": true,
-	"abort": true, "atexit": true, "printf": true, "fprintf": true, "sprintf": true, "snprintf": true,
-	"puts": true, "fwrite": true, "fread": true, "fopen": true, "fclose": true, "fflush": true,
-	"memcpy": true, "memmove": true, "memset": true, "memcmp": true, "strlen": true, "strcmp": true,
-	"strncmp": true, "strcpy": true, "strncpy": true, "read": true, "write": true, "open": true,
-	"close": true, "mmap": true, "munmap": true, "dlopen": true, "dlclose": true, "dlsym": true,
-	"dladdr": true, "pthread_create": true, "pthread_join": true, "pthread_self": true,
-	"signal": true, "raise": true, "getenv": true, "system": true, "fork": true, "execve": true,
-}
-
-var cABIReservedTypeNames = map[string]bool{
-	"Status": true, "Bytes": true, "StrView": true,
-}
-
-func isCABIReservedTypeName(name string) bool {
-	return cABIReservedTypeNames[name] || strings.HasPrefix(name, "SliceView_")
-}
-
-func isCABIPrim(name string) bool {
-	switch name {
-	case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool":
-		return true
-	}
-	return false
-}
-
 func cABIPrimCType(name string) string {
 	switch name {
 	case "i8":
@@ -121,25 +85,6 @@ func sanitizeCLibPrefix(outPath string) string {
 		out = "aion_" + out
 	}
 	return out
-}
-
-func cExportsInFile(f *File) []*FnDecl {
-	var out []*FnDecl
-	for _, fn := range f.Funcs {
-		if fn.ExportABI == "C" && !fn.Imported {
-			out = append(out, fn)
-		}
-	}
-	return out
-}
-
-func hasUnconditionalNopanic(fn *FnDecl) bool {
-	for _, ct := range fn.Contracts {
-		if ct.Kind == "nopanic" {
-			return true
-		}
-	}
-	return false
 }
 
 // isPreCopySafeClause reports whether contract expression e only touches scalar/enum

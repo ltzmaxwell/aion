@@ -906,8 +906,6 @@ func (g *cgen) emitCustomMap(out *bytes.Buffer, mapTy string) {
 		cname, cType(kt), cType(keySliceTy(kt)), g.keyCmp(out, kt), incK, decK, cType(vt), onMiss, inc, dec, drop)
 }
 
-func keySliceTy(kt string) string { return "slice:" + strings.TrimPrefix(kt, "struct:") }
-
 // keyCmp names the C function or macro that orders two map keys, writing it when it is missing.
 // Structs are ordered by their first field, then the second, and so on.
 func (g *cgen) keyCmp(out *bytes.Buffer, kt string) string {

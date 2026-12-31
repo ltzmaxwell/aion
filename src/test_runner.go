@@ -774,12 +774,11 @@ func swapMain(f *File) *FnDecl {
 		own.Name = ownMainName
 		for _, fn := range f.Funcs {
 			if !fn.Imported {
-				uses := &nameResolver{visit: func(p *string) {
+				visitOuterIdentsInFn(fn, func(p *string) {
 					if *p == "main" { // a variable or a field of that name is not the function
 						*p = ownMainName
 					}
-				}}
-				uses.fn(fn)
+				})
 			}
 		}
 	}

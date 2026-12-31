@@ -542,12 +542,12 @@ func (g *cgen) emitSqliteBuiltinCall(ex *CallExpr, argv func(int) (string, strin
 	if !ok {
 		return "", "", false
 	}
-	if len(ex.Args) != len(spec.params) {
-		g.fail(ex.Span, "%s expects %d argument(s)", ex.Callee, len(spec.params))
-		return "0", spec.ret, true
+	if len(ex.Args) != len(spec.Params) {
+		g.fail(ex.Span, "%s expects %d argument(s)", ex.Callee, len(spec.Params))
+		return "0", spec.Ret, true
 	}
 	var cargs []string
-	for i, want := range spec.params {
+	for i, want := range spec.Params {
 		ac, at := argv(i)
 		switch want {
 		case "i64", "f64":
@@ -556,11 +556,11 @@ func (g *cgen) emitSqliteBuiltinCall(ex *CallExpr, argv func(int) (string, strin
 			cargs = append(cargs, ac)
 		}
 	}
-	call := fmt.Sprintf("%s(%s)", spec.cFunc, strings.Join(cargs, ", "))
-	if spec.hoistOwned {
-		return g.hoistTemp(call, spec.ret), spec.ret, true
+	call := fmt.Sprintf("%s(%s)", spec.CFunc, strings.Join(cargs, ", "))
+	if spec.HoistOwned {
+		return g.hoistTemp(call, spec.Ret), spec.Ret, true
 	}
-	return call, spec.ret, true
+	return call, spec.Ret, true
 }
 
 // reachableFrom computes the transitive set of reachable functions starting from seeds,

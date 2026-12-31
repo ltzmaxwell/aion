@@ -97,10 +97,6 @@ func (g *cgen) exprUsesGhost(e Expr) bool {
 	return exprHasGhostRef(e, g.Funcs, g.ghostNames())
 }
 
-func isProofStmtCall(callee string) bool {
-	return callee == "proof_assert" || callee == "unfold" || callee == "fold"
-}
-
 func (g *cgen) isErasedGhostStmt(st Stmt) bool {
 	switch s := st.(type) {
 	case *GhostBlockStmt:
@@ -850,119 +846,6 @@ func (g *cgen) reachable() map[string]bool {
 		}
 	}
 	return reach
-}
-
-func walkExprCalls(e Expr, f func(*CallExpr)) {
-	if e == nil {
-		return
-	}
-	switch ex := e.(type) {
-	case *CallExpr:
-		f(ex)
-		for _, a := range ex.Args {
-			walkExprCalls(a.Expr, f)
-		}
-	case *BinaryExpr:
-		walkExprCalls(ex.Left, f)
-		walkExprCalls(ex.Right, f)
-	case *UnaryExpr:
-		walkExprCalls(ex.X, f)
-	case *IndexExpr:
-		if ex.BaseExpr != nil {
-			walkExprCalls(ex.BaseExpr, f)
-		}
-		walkExprCalls(ex.Index, f)
-		for _, r := range ex.Rest {
-			walkExprCalls(r, f)
-		}
-	case *FieldExpr:
-		walkExprCalls(ex.X, f)
-	case *SliceExpr:
-		if ex.Lo != nil {
-			walkExprCalls(ex.Lo, f)
-		}
-		if ex.Hi != nil {
-			walkExprCalls(ex.Hi, f)
-		}
-	case *StructLitExpr:
-		for _, fld := range ex.Fields {
-			walkExprCalls(fld.Value, f)
-		}
-	case *FnLitExpr:
-		walkCalls(ex.Body, f)
-	case *QuantExpr:
-		walkExprCalls(ex.Collection, f)
-		walkExprCalls(ex.Where, f)
-		walkExprCalls(ex.Body, f)
-	}
-}
-
-func walkCalls(stmts []Stmt, f func(*CallExpr)) {
-	expr := func(e Expr) { walkExprCalls(e, f) }
-	for _, st := range stmts {
-		switch s := st.(type) {
-		case *VarDeclStmt:
-			expr(s.Init)
-		case *MultiVarDeclStmt:
-			expr(s.Init)
-		case *MultiAssignStmt:
-			expr(s.Init)
-		case *AssignStmt:
-			expr(s.Value)
-		case *FieldAssignStmt:
-			expr(s.Value)
-		case *IndexAssignStmt:
-			expr(s.Index)
-			for _, r := range s.Rest {
-				expr(r)
-			}
-			expr(s.Value)
-		case *ReturnStmt:
-			if len(s.Values) > 0 {
-				for _, v := range s.Values {
-					expr(v)
-				}
-			} else if s.Value != nil {
-				expr(s.Value)
-			}
-		case *ExprStmt:
-			expr(s.Expr)
-		case *IfStmt:
-			expr(s.Cond)
-			walkCalls(s.Then, f)
-			walkCalls(s.Else, f)
-		case *MatchStmt:
-			expr(s.Expr)
-			for _, arm := range s.Arms {
-				walkCalls(arm.Body, f)
-			}
-		case *SwitchStmt:
-			if s.Expr != nil {
-				expr(s.Expr)
-			}
-			for _, sc := range s.Cases {
-				for _, v := range sc.Values {
-					expr(v)
-				}
-				walkCalls(sc.Body, f)
-			}
-		case *WhileStmt:
-			expr(s.Cond)
-			for _, inv := range s.Invariants {
-				expr(inv.Expr)
-			}
-			walkCalls(s.Body, f)
-		case *RegionStmt:
-			walkCalls(s.Body, f)
-		case *GhostBlockStmt:
-			walkCalls(s.Body, f)
-		case *DeferStmt:
-			walkCalls([]Stmt{s.Stmt}, f)
-		case *WithStmt:
-			expr(s.Target)
-			walkCalls(s.Body, f)
-		}
-	}
 }
 
 func walkIdentRefs(stmts []Stmt, f func(string)) {
@@ -1882,16 +1765,6 @@ func (g *cgen) fail(sp Span, format string, a ...any) {
 	}
 }
 
-func isMutHandleParam(p Param, ty string) bool {
-	if p.Mode != ModeMut {
-		return false
-	}
-	if strings.HasPrefix(ty, "structptr:") || strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "cap:") {
-		return false
-	}
-	return true
-}
-
 func (g *cgen) cParamType(p Param) string {
 	pt := g.ParamValTy(p)
 	if isMutHandleParam(p, pt) {
@@ -1921,8 +1794,6 @@ func (g *cgen) sig(fn *FnDecl, cname string) string {
 	}
 	return fmt.Sprintf("%s %s(%s)", ret, cname, strings.Join(params, ", "))
 }
-
-func isStructPtr(ty string) bool { return strings.HasPrefix(ty, "structptr:") }
 
 // prologue binds parameters and emits runtime precondition checks.
 func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl, needsCallGuard bool) {
@@ -2061,59 +1932,6 @@ func collectFnGhostVars(fn *FnDecl) map[string]bool {
 	}
 	walk(fn.Body)
 	return out
-}
-
-// walkRuntimeCalls walks only non-erased runtime statements (skipping GhostBlockStmt, ghost vars, and ghost/lemma calls).
-func walkRuntimeCalls(stmts []Stmt, funcs map[string]*FnDecl, f func(*CallExpr)) {
-	for _, st := range stmts {
-		switch s := st.(type) {
-		case *GhostBlockStmt:
-			continue
-		case *VarDeclStmt:
-			if s.Ghost {
-				continue
-			}
-			walkCalls([]Stmt{s}, f)
-		case *ExprStmt:
-			if ce, ok := s.Expr.(*CallExpr); ok {
-				if fn := funcs[ce.Callee]; (fn != nil && fn.Ghost) || (fn == nil && isProofStmtCall(ce.Callee)) {
-					continue
-				}
-			}
-			walkCalls([]Stmt{s}, f)
-		case *IfStmt:
-			walkCalls([]Stmt{&ExprStmt{Expr: s.Cond}}, f)
-			walkRuntimeCalls(s.Then, funcs, f)
-			walkRuntimeCalls(s.Else, funcs, f)
-		case *WhileStmt:
-			walkCalls([]Stmt{&ExprStmt{Expr: s.Cond}}, f)
-			walkRuntimeCalls(s.Body, funcs, f)
-		case *RegionStmt:
-			walkRuntimeCalls(s.Body, funcs, f)
-		case *WithStmt:
-			walkCalls([]Stmt{&ExprStmt{Expr: s.Target}}, f)
-			walkRuntimeCalls(s.Body, funcs, f)
-		case *MatchStmt:
-			walkCalls([]Stmt{&ExprStmt{Expr: s.Expr}}, f)
-			for _, arm := range s.Arms {
-				walkRuntimeCalls(arm.Body, funcs, f)
-			}
-		case *SwitchStmt:
-			if s.Expr != nil {
-				walkCalls([]Stmt{&ExprStmt{Expr: s.Expr}}, f)
-			}
-			for _, sc := range s.Cases {
-				for _, v := range sc.Values {
-					walkCalls([]Stmt{&ExprStmt{Expr: v}}, f)
-				}
-				walkRuntimeCalls(sc.Body, funcs, f)
-			}
-		case *DeferStmt:
-			walkRuntimeCalls([]Stmt{s.Stmt}, funcs, f)
-		default:
-			walkCalls([]Stmt{st}, f)
-		}
-	}
 }
 
 // stopAtEnd ends a body that promises a result but can run past its last statement.
