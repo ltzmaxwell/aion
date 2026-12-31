@@ -50,4 +50,14 @@ func credit(bal i64, amt i64) i64
 	if res == nil || res.SourceMap == nil || !strings.Contains(res.Source, "func credit(") {
 		t.Fatalf("unexpected EmitWithSourceMap result: %+v", res)
 	}
+	foundEnsures := false
+	for _, loc := range res.SourceMap.ByFunc["credit"] {
+		if loc.File == "ledger.ao" && loc.Line == 5 && loc.Kind == "ensures" {
+			foundEnsures = true
+			break
+		}
+	}
+	if !foundEnsures {
+		t.Fatalf("expected SourceMap.ByFunc[\"credit\"] ensures entry at ledger.ao:5, got %+v", res.SourceMap.ByFunc["credit"])
+	}
 }

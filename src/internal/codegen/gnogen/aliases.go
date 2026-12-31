@@ -5,13 +5,10 @@ import (
 	"sort"
 
 	"aionc/internal/ast"
-	"aionc/internal/cert"
 	"aionc/internal/checker"
 	"aionc/internal/diag"
 	"aionc/internal/ir"
-	"aionc/internal/names"
 	"aionc/internal/prover"
-	"aionc/internal/syntax"
 )
 
 // GnoproveJSONDiag is one structured diagnostic emitted by gnoprove JSON output.
@@ -94,8 +91,6 @@ type (
 	QuantExpr        = ast.QuantExpr
 	TryExpr          = ast.TryExpr
 	CoalesceExpr     = ast.CoalesceExpr
-
-	GnoproveMappedDiag = cert.GnoproveMappedDiag
 
 	File          = ir.File
 	Meaning       = ir.Meaning
@@ -243,15 +238,13 @@ func isFloatLit(e Expr) bool                            { return ast.IsFloatLit(
 func mathBuiltinResultType(name string, argTypes ...string) (string, bool) {
 	return ast.MathBuiltinResultType(name, argTypes...)
 }
-func declaredBy(st Stmt, m map[string]bool)    { ast.DeclaredBy(st, m) }
-func rootIdent(e Expr) *IdentExpr              { return ast.RootIdent(e) }
-func cloneTypeRef(tr TypeRef) TypeRef          { return ast.CloneTypeRef(tr) }
-func placePath(e Expr) ([]string, bool)        { return ast.PlacePath(e) }
-func copyExpr(e Expr) Expr                     { return ast.CopyExpr(e) }
-func copyStmt(s Stmt) Stmt                     { return ast.CopyStmt(s) }
-func copyStmts(ss []Stmt) []Stmt               { return ast.CopyStmts(ss) }
-func rangeIndex(s *WhileStmt) (string, string) { return syntax.RangeIndex(s) }
-func head(nm string) string                    { return names.Head(nm) }
+func declaredBy(st Stmt, m map[string]bool) { ast.DeclaredBy(st, m) }
+func rootIdent(e Expr) *IdentExpr           { return ast.RootIdent(e) }
+func cloneTypeRef(tr TypeRef) TypeRef       { return ast.CloneTypeRef(tr) }
+func placePath(e Expr) ([]string, bool)     { return ast.PlacePath(e) }
+func copyExpr(e Expr) Expr                  { return ast.CopyExpr(e) }
+func copyStmt(s Stmt) Stmt                  { return ast.CopyStmt(s) }
+func copyStmts(ss []Stmt) []Stmt            { return ast.CopyStmts(ss) }
 
 func requireMeaning(f *File, tool string) (*Meaning, error) { return ir.RequireMeaning(f, tool) }
 func checkKindMsg(k CheckKind) string                       { return ir.CheckKindMsg(k) }
