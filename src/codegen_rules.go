@@ -9,51 +9,6 @@ import (
 // Run-time checks of struct rules. aion_rule_S(p) tests S's own rule; aion_deep_T(p) also tests
 // every struct stored by value inside T, for zero values and values made by C code.
 
-func (g *cgen) ruledStruct(ty string) *StructDecl {
-	base, name, _ := strings.Cut(ty, ":")
-	if base != "struct" && base != "structptr" || g.rules == nil {
-		return nil
-	}
-	if sd := g.structs[name]; sd != nil && len(sd.Invariants) > 0 && len(g.rules.partsOf(sd).run) > 0 {
-		return sd
-	}
-	return nil
-}
-
-// holdsRule reports whether a value of type ty contains a struct with a rule, not counting heap objects.
-func (g *cgen) holdsRule(ty string) bool {
-	if have, ok := g.deepRule[ty]; ok {
-		return have
-	}
-	if g.deepRule == nil {
-		g.deepRule = map[string]bool{}
-	}
-	g.deepRule[ty] = false
-	base, name, _ := strings.Cut(ty, ":")
-	out := false
-	switch base {
-	case "struct":
-		out = g.ruledStruct(ty) != nil
-		if sd := g.structs[name]; sd != nil {
-			for _, f := range sd.Fields {
-				out = out || g.holdsRule(g.valTy(f.Type))
-			}
-		}
-	case "enum":
-		if ed := g.enums[name]; ed != nil {
-			for _, v := range ed.Variants {
-				out = out || v.HasType && g.holdsRule(g.valTy(v.Type))
-			}
-		}
-	case "arr":
-		if n, et, ok := arrayValTyParts(ty); ok && n > 0 {
-			out = g.holdsRule(et)
-		}
-	}
-	g.deepRule[ty] = out
-	return out
-}
-
 func deepRuleFn(ty string) string {
 	return "aion_deep_" + sanitizeCIdent(mangleIdent(ty))
 }
@@ -286,28 +241,6 @@ func (g *cgen) checkedLit(ex *StructLitExpr, sd *StructDecl, provided map[string
 		g.preCheck(g.ruleFail(fmt.Sprintf("aion_rule_%s(&%s)", sd.Name, v), ty, ex.Span))
 	}
 	return v
-}
-
-func (g *cgen) litNeedsRule(ex *StructLitExpr, sd *StructDecl, provided map[string]bool) bool {
-	if g.ruledStruct("struct:"+sd.Name) != nil {
-		return true
-	}
-	if provided == nil {
-		provided = map[string]bool{}
-		for i, f := range ex.Fields {
-			if f.Name != "" {
-				provided[f.Name] = true
-			} else if i < len(sd.Fields) {
-				provided[sd.Fields[i].Name] = true
-			}
-		}
-	}
-	for _, f := range sd.Fields {
-		if !provided[f.Name] && g.holdsRule(g.valTy(f.Type)) {
-			return true
-		}
-	}
-	return false
 }
 
 // checkedResult checks a value that may be a zero value or comes from C code.

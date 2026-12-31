@@ -59,34 +59,6 @@ func parseFnSig(ty string) ([]string, string) {
 	return nil, "i64"
 }
 
-// containerKey is the part of a container's type name after "slice:", "map:", "chan:" or
-// "mutex:". DType loses function types and nested maps, so those are rebuilt from Inner.
-func (g *cgen) containerKey(t TypeRef) string {
-	if !lossyDType(t) {
-		return t.DType
-	}
-	key := g.elemKey(*t.Inner[len(t.Inner)-1])
-	if t.Name == "Map" {
-		return t.Inner[0].Name + ":" + key
-	}
-	return key
-}
-
-func (g *cgen) elemKey(t TypeRef) string {
-	switch t.Name {
-	case "Func":
-		return g.fnValTyOf(t)
-	case "Slice", "Map", "Chan", "Mutex":
-		return t.Name + ":" + g.containerKey(t)
-	case "Array":
-		if len(t.Inner) == 1 && t.Inner[0] != nil {
-			return fmt.Sprintf("Array:%d:%s", t.ArrayLen, g.elemKey(*t.Inner[0]))
-		}
-		return "Array:" + t.DType
-	}
-	return containerElemKey(t)
-}
-
 func lossyDType(t TypeRef) bool {
 	switch t.Name {
 	case "Slice", "Array", "Map", "Chan", "Mutex":
@@ -129,49 +101,6 @@ func mutexCType(ty string) string {
 	return "AionMutex_" + sanitizeCIdent(strings.TrimPrefix(ty, "mutex:"))
 }
 
-func (g *cgen) elemValTyFromKey(v string) string {
-	if strings.HasPrefix(v, "Ref:") {
-		return "ref:" + strings.TrimPrefix(v, "Ref:")
-	}
-	if strings.HasPrefix(v, "Slice:") {
-		return g.sliceValTyFromDType(strings.TrimPrefix(v, "Slice:"))
-	}
-	if strings.HasPrefix(v, "Array:") {
-		rest := strings.TrimPrefix(v, "Array:")
-		if n, ek, ok := parseArrayDType(rest); ok {
-			return fmt.Sprintf("arr:%d:%s", n, g.elemValTyFromKey(ek))
-		}
-	}
-	if strings.HasPrefix(v, "Map:") {
-		return "map:" + strings.TrimPrefix(v, "Map:")
-	}
-	if strings.HasPrefix(v, "Chan:") {
-		return "chan:" + strings.TrimPrefix(v, "Chan:")
-	}
-	if strings.HasPrefix(v, "Mutex:") {
-		return "mutex:" + strings.TrimPrefix(v, "Mutex:")
-	}
-	if _, ok := g.structs[v]; ok {
-		return "struct:" + v
-	}
-	if _, ok := g.enums[v]; ok {
-		return "enum:" + v
-	}
-	if _, ok := g.ifaces[v]; ok {
-		return "iface:" + v
-	}
-	return v
-}
-
-func (g *cgen) mapKeyValTy(mapTy string) (string, string) {
-	body := strings.TrimPrefix(mapTy, "map:")
-	colon := strings.IndexByte(body, ':')
-	if colon < 0 {
-		return "str", "i64"
-	}
-	return g.elemValTyFromKey(body[:colon]), g.elemValTyFromKey(body[colon+1:])
-}
-
 func (g *cgen) zeroExprFor(ty string) string {
 	switch {
 	case ty == "i64" || ty == "bool":
@@ -197,34 +126,6 @@ func (g *cgen) zeroExprFor(ty string) string {
 	default:
 		return fmt.Sprintf("((%s){0})", cType(ty))
 	}
-}
-
-func (g *cgen) fnValTyOf(t TypeRef) string {
-	var ps []string
-	for _, pt := range t.FnParams {
-		ps = append(ps, g.valTy(pt))
-	}
-	rt := "i64"
-	if t.FnRet != nil {
-		rt = g.valTy(*t.FnRet)
-	}
-	return fnSigKey(ps, rt)
-}
-
-func (g *cgen) fnValTyOfDecl(fn *FnDecl) string {
-	var ps []string
-	for _, p := range fn.Params {
-		ps = append(ps, g.valTy(p.Type))
-	}
-	return fnSigKey(ps, g.valTy(fn.RetType))
-}
-
-func (g *cgen) fnValTyOfLit(fl *FnLitExpr) string {
-	var ps []string
-	for _, p := range fl.Params {
-		ps = append(ps, g.valTy(p.Type))
-	}
-	return fnSigKey(ps, g.valTy(fl.RetType))
 }
 
 // collectMapsAndClosures discovers every custom Map[K,V], Chan[T], Mutex[T], custom Slice,

@@ -70,7 +70,7 @@ type mlVar struct {
 type meaningLowerer struct {
 	f          *File
 	m          *Meaning
-	cg         *cgen // read-only type mapper reusing cgen's valTy/fieldValTy/rule helpers
+	cg         *TypeEnv // read-only type mapper (valTy/fieldValTy/rule helpers)
 	rp         *rulePlan
 	fn         *FnDecl
 	fm         *FnMeaning
@@ -88,7 +88,7 @@ func lowerMeaning(f *File) *Meaning {
 	}
 	m := newMeaning(f)
 	rp := rulesOf(f)
-	cg := &cgen{
+	cg := &TypeEnv{
 		structs: map[string]*StructDecl{},
 		enums:   map[string]*EnumDecl{},
 		ifaces:  map[string]*InterfaceDecl{},

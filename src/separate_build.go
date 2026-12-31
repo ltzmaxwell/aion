@@ -355,15 +355,17 @@ func genCTUBody(
 		el = f.Elisions
 	}
 	g := &cgen{
-		structs:         make(map[string]*StructDecl, len(structs)),
-		enums:           make(map[string]*EnumDecl, len(enums)),
-		ifaces:          make(map[string]*InterfaceDecl, len(ifaces)),
+		TypeEnv: TypeEnv{
+			structs: make(map[string]*StructDecl, len(structs)),
+			enums:   make(map[string]*EnumDecl, len(enums)),
+			ifaces:  make(map[string]*InterfaceDecl, len(ifaces)),
+			funcs:   make(map[string]*FnDecl, len(f.Funcs)),
+			rules:   rulesOf(f),
+		},
 		ifaceList:       ifaces,
-		funcs:           make(map[string]*FnDecl, len(f.Funcs)),
 		elisions:        el,
 		meaning:         m,
 		mainPath:        f.Path,
-		rules:           rulesOf(f),
 		sandbox:         nil,
 		cfg:             cfg,
 		usesConcurrency: useConcurrency,
@@ -762,14 +764,16 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 
 	// Build a planning cgen to determine whole-program reachability and runtime feature flags.
 	planG := &cgen{
-		structs:         make(map[string]*StructDecl),
-		enums:           make(map[string]*EnumDecl),
-		ifaces:          make(map[string]*InterfaceDecl),
+		TypeEnv: TypeEnv{
+			structs: make(map[string]*StructDecl),
+			enums:   make(map[string]*EnumDecl),
+			ifaces:  make(map[string]*InterfaceDecl),
+			funcs:   make(map[string]*FnDecl),
+			rules:   rulesOf(f),
+		},
 		ifaceList:       f.Interfaces,
-		funcs:           make(map[string]*FnDecl),
 		meaning:         m,
 		mainPath:        f.Path,
-		rules:           rulesOf(f),
 		cfg:             cfg,
 		usesConcurrency: unitUsesConcurrency(f),
 		pureRefReaders:  computePureRefReaders(f),
@@ -861,14 +865,16 @@ func buildNativeSeparate(ctx context.Context, f *File, outBin string, cSources [
 
 	// Build a std-only cgen for computing per-std-package transitive reachability strictly inside stdlib.
 	stdPlanG := &cgen{
-		structs:         make(map[string]*StructDecl, len(stdStructs)),
-		enums:           make(map[string]*EnumDecl, len(stdEnums)),
-		ifaces:          make(map[string]*InterfaceDecl, len(stdIfaces)),
+		TypeEnv: TypeEnv{
+			structs: make(map[string]*StructDecl, len(stdStructs)),
+			enums:   make(map[string]*EnumDecl, len(stdEnums)),
+			ifaces:  make(map[string]*InterfaceDecl, len(stdIfaces)),
+			funcs:   planG.funcs,
+			rules:   rulesOf(f),
+		},
 		ifaceList:       stdIfaces,
-		funcs:           planG.funcs,
 		meaning:         m,
 		mainPath:        f.Path,
-		rules:           rulesOf(f),
 		cfg:             cfg,
 		usesConcurrency: planG.usesConcurrency,
 		pureRefReaders:  planG.pureRefReaders,
