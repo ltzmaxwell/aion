@@ -1,6 +1,9 @@
 package main
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -104,7 +107,11 @@ func main() i64 {
 }
 `
 	}
-	check("enum_method_mut_ok.ao", mutProg("12"), false)
+	vprMut := check("enum_method_mut_ok.ao", mutProg("12"), false)
+	// Even when Java/Viper is absent, verify emitted .vpr snapshots `x` into a temp before calling Val.Bump.
+	if !strings.Contains(vprMut, "__lhs_") || strings.Contains(vprMut, "T_Val_Bump") {
+		t.Fatalf("expected LHS snapshot temp `__lhs_` before mutating enum method call (no T_Val_Bump):\n%s", vprMut)
+	}
 	check("enum_method_mut_fail.ao", mutProg("22"), true)
 
 	// Slice of enum carrying []u8 payload, struct containing []Enum, and loop pushing into []Enum.
@@ -150,4 +157,110 @@ func main() i64 {
     return 0
 }
 `, false)
+
+	// Enum in loop carrying struct, []str, and nested enum payloads extracted from []Enum.
+	check("enum_loop_struct_nested_payloads.ao", `package main
+type Point struct {
+    X i64
+    Y i64
+}
+
+enum Inner {
+    Empty
+    Num(i64)
+}
+
+enum Entry {
+    None
+    Pt(Point)
+    Lines([]str)
+    Wrap(Inner)
+}
+
+func walk_entries(xs []Entry) i64 {
+    if len(xs) == 0 {
+        return 0
+    }
+    var cur Entry = xs[0]
+    var i i64 = 0
+    var acc i64 = 0
+    while i < len(xs)
+        invariant i >= 0 && i <= len(xs)
+    {
+        cur = xs[i]
+        match cur {
+            Entry.Pt(p) => {
+                if p.X >= 0 && p.X <= 100 && acc >= 0 && acc <= 1000 {
+                    acc = acc + p.X
+                }
+            }
+            Entry.Lines(_) => {}
+            Entry.Wrap(_) => {}
+            Entry.None => {}
+        }
+        i = i + 1
+    }
+    return acc
+}
+
+func main() i64 {
+    var xs []Entry = make([]Entry, 0)
+    return walk_entries(xs)
+}
+`, false)
+}
+
+// TestViperStdMLVerifiedCallerChain verifies that a Viper-checked caller importing std/ml
+// can chain Zeros -> Set -> Get -> Add -> Scale -> Relu -> Matmul -> SoftmaxRow -> Argmax
+// using only std/ml's proven postconditions and preconditions.
+func TestViperStdMLVerifiedCallerChain(t *testing.T) {
+	if findExecOnCommonPath("java") == "" || findViperLocalJar("") == "" {
+		t.Skip("Viper/Java unavailable")
+	}
+	bin := buildTestAioncBin(t)
+	root := repoRootFromSrc(t)
+	tmp := t.TempDir()
+	mlCert := filepath.Join(tmp, "ml.cert.json")
+	mlDir := filepath.Join(root, "src", "stdlib", "ml")
+	env := append(os.Environ(), "AION_STDLIB="+filepath.Join(root, "src", "stdlib"))
+
+	c1 := exec.Command(bin, "check", "--viper", "--emit-cert", mlCert, mlDir)
+	c1.Env = env
+	if out, err := c1.CombinedOutput(); err != nil {
+		t.Fatalf("aionc check --viper std/ml failed: %v\n%s", err, string(out))
+	}
+
+	callerPath := filepath.Join(tmp, "caller.ao")
+	callerSrc := `package main
+import "std/ml"
+
+func pipeline() i64
+    ensures result >= 0 && result < 2
+{
+    var a ml.Tensor = ml.Zeros(2, 2)
+    ml.Set(mut a, 0, 0, 1.0)
+    ml.Set(mut a, 1, 1, 2.0)
+    _ = ml.Get(a, 0, 0)
+    var b ml.Tensor = ml.Zeros(2, 2)
+    ml.Set(mut b, 0, 0, 3.0)
+    s := ml.Add(a, b)
+    sc := ml.Scale(s, 0.5)
+    r := ml.Relu(sc)
+    c := ml.Matmul(r, b)
+    probs := ml.SoftmaxRow(c, 1)
+    return ml.Argmax(probs)
+}
+
+func main() i64 {
+    return pipeline()
+}
+`
+	if err := os.WriteFile(callerPath, []byte(callerSrc), 0o644); err != nil {
+		t.Fatalf("write caller: %v", err)
+	}
+	c2 := exec.Command(bin, "check", "--viper", "--dep-cert", mlCert, callerPath)
+	c2.Env = env
+	if out, err := c2.CombinedOutput(); err != nil {
+		t.Fatalf("Viper rejected valid chained std/ml caller: %v\n%s", err, string(out))
+	}
 }

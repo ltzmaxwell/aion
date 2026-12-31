@@ -337,7 +337,9 @@ func (g *vipergen) bodyMayCallIndirect(stmts []Stmt) bool {
 		if entry, isVar := g.lookupVarEntry(base); isVar {
 			_, isIface := g.ifaces[entry.ty.Name]
 			hit = isIface || entry.ty.Name == "Func"
-		} else if _, _, isEnumVar := g.enumVariantCall(c.Callee); !isEnumVar && strings.Contains(c.Callee, ".") {
+		} else if _, _, isEnumVar := g.enumVariantCall(c.Callee); isEnumVar {
+			return
+		} else if strings.Contains(c.Callee, ".") {
 			hit = true // a variable declared inside the body
 		} else if !isPureBuiltin(base) && !isImpureRuntimeName(base) {
 			hit = true

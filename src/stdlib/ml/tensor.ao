@@ -4,8 +4,13 @@ package ml
 // std/ml: Pure-Aion 2D Tensor & Linear Algebra library built on `[]f32` + `struct` + contracts.
 // Zero compiler ML syntax required — compiles cleanly under `--strict-caps` with 0 RC leaks.
 
+// MAX_DIM caps each tensor dimension at i32 max (2^31 - 1) so `rows * cols` and
+// `r * cols + c` fit strictly inside signed 64-bit integers without overflow.
 const MAX_DIM = 2147483647
 
+// Tensor is a row-major 2D dense f32 matrix.
+// Well-formed tensors satisfy `1 <= Rows, Cols <= MAX_DIM` and `len(Data) == Rows * Cols`
+// (empty/zero-sized tensors are rejected by function preconditions).
 type Tensor struct {
     Rows i64
     Cols i64
@@ -20,6 +25,7 @@ func FlatIndex(r i64, c i64, cols i64) i64
 
 func Zeros(rows i64, cols i64) Tensor
     requires rows > 0 && cols > 0 && rows <= MAX_DIM && cols <= MAX_DIM
+    ensures  result.Rows == rows && result.Cols == cols && len(result.Data) == rows * cols
 {
     n := rows * cols
     var d []f32 = make([]f32, n)
@@ -28,13 +34,14 @@ func Zeros(rows i64, cols i64) Tensor
 
 func FromSlice(rows i64, cols i64, data []f32) Tensor
     requires rows > 0 && cols > 0 && rows <= MAX_DIM && cols <= MAX_DIM && len(data) == rows * cols
+    ensures  result.Rows == rows && result.Cols == cols && len(result.Data) == len(data)
 {
     return Tensor{Rows: rows, Cols: cols, Data: data}
 }
 
 func Numel(t Tensor) i64
     requires len(t.Data) >= 0
-    ensures  result >= 0
+    ensures  result >= 0 && result == len(t.Data)
 {
     return len(t.Data)
 }
@@ -50,6 +57,7 @@ func Get(t Tensor, r i64, c i64) f32
 
 func Set(mut t Tensor, r i64, c i64, v f32)
     requires r >= 0 && c >= 0 && t.Rows > 0 && t.Cols > 0 && t.Rows <= MAX_DIM && t.Cols <= MAX_DIM && len(t.Data) == t.Rows * t.Cols
+    ensures  t.Rows == old(t.Rows) && t.Cols == old(t.Cols) && len(t.Data) == old(len(t.Data))
 {
     if r < t.Rows && c < t.Cols {
         idx := r * t.Cols + c
@@ -60,7 +68,8 @@ func Set(mut t Tensor, r i64, c i64, v f32)
 }
 
 func Add(a Tensor, b Tensor) Tensor
-    requires a.Rows > 0 && a.Cols > 0 && a.Rows == b.Rows && a.Cols == b.Cols && len(a.Data) >= 0 && len(a.Data) == len(b.Data)
+    requires a.Rows > 0 && a.Cols > 0 && a.Rows <= MAX_DIM && a.Cols <= MAX_DIM && a.Rows == b.Rows && a.Cols == b.Cols && len(a.Data) == len(b.Data)
+    ensures  result.Rows == a.Rows && result.Cols == a.Cols && len(result.Data) == len(a.Data)
 {
     n := len(a.Data)
     var out []f32 = make([]f32, n)
@@ -75,7 +84,8 @@ func Add(a Tensor, b Tensor) Tensor
 }
 
 func Scale(a Tensor, factor f32) Tensor
-    requires a.Rows > 0 && a.Cols > 0 && len(a.Data) >= 0
+    requires a.Rows > 0 && a.Cols > 0 && a.Rows <= MAX_DIM && a.Cols <= MAX_DIM
+    ensures  result.Rows == a.Rows && result.Cols == a.Cols && len(result.Data) == len(a.Data)
 {
     n := len(a.Data)
     var out []f32 = make([]f32, n)
@@ -90,7 +100,8 @@ func Scale(a Tensor, factor f32) Tensor
 }
 
 func Relu(a Tensor) Tensor
-    requires a.Rows > 0 && a.Cols > 0 && len(a.Data) >= 0
+    requires a.Rows > 0 && a.Cols > 0 && a.Rows <= MAX_DIM && a.Cols <= MAX_DIM
+    ensures  result.Rows == a.Rows && result.Cols == a.Cols && len(result.Data) == len(a.Data)
 {
     n := len(a.Data)
     var out []f32 = make([]f32, n)
@@ -126,6 +137,7 @@ func Dot(a []f32, b []f32) f32
 
 func Matmul(a Tensor, b Tensor) Tensor
     requires a.Rows > 0 && a.Cols > 0 && b.Rows > 0 && b.Cols > 0 && a.Rows <= MAX_DIM && a.Cols <= MAX_DIM && b.Cols <= MAX_DIM && a.Cols == b.Rows && len(a.Data) == a.Rows * a.Cols && len(b.Data) == b.Rows * b.Cols
+    ensures  result.Rows == a.Rows && result.Cols == b.Cols && len(result.Data) == a.Rows * b.Cols
 {
     m := a.Rows
     k := a.Cols
@@ -158,9 +170,11 @@ func Matmul(a Tensor, b Tensor) Tensor
 
 func SoftmaxRow(t Tensor, r i64) []f32
     requires r >= 0 && t.Rows > 0 && t.Cols > 0 && t.Rows <= MAX_DIM && t.Cols <= MAX_DIM && len(t.Data) == t.Rows * t.Cols
+    ensures  r >= t.Rows || len(result) == t.Cols
+    ensures  r < t.Rows || len(result) == 0
 {
     n := t.Cols
-    if r >= t.Rows || n <= 0 {
+    if r >= t.Rows {
         return make([]f32, 0)
     }
     base := r * n
@@ -178,7 +192,7 @@ func SoftmaxRow(t Tensor, r i64) []f32
     var sum f32 = 0.0
     i = 0
     while i < n
-        invariant i >= 0 && i <= n
+        invariant i >= 0 && i <= n && len(out) == n
     {
         e := exp(t.Data[base + i] - max_v)
         out[i] = e
@@ -187,7 +201,7 @@ func SoftmaxRow(t Tensor, r i64) []f32
     }
     i = 0
     while i < n
-        invariant i >= 0 && i <= n
+        invariant i >= 0 && i <= n && len(out) == n
     {
         out[i] = out[i] / sum
         i = i + 1
