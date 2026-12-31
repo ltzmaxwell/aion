@@ -630,7 +630,7 @@ func (g *cgen) exprIsNonRCLocalInit(e Expr) bool {
 		return false
 	case *IndexExpr:
 		if ex.Base != "" {
-			if v := g.find(ex.Base); v != nil && strings.HasPrefix(v.ty, "slice:") && !g.isManagedRC(g.sliceElemValTy(v.ty)) {
+			if v := g.find(ex.Base); v != nil && strings.HasPrefix(v.ty, "slice:") && !g.isManagedRC(g.SliceElemValTy(v.ty)) {
 				return true
 			}
 		}
@@ -668,7 +668,7 @@ func (g *cgen) loopCowHoistTargets(w *WhileStmt) []string {
 	}
 	// Require all loop invariants to be spec-only or proven so we don't duplicate/reorder invariant checks.
 	for invIdx := range w.Invariants {
-		k := invKey{stmt: w, idx: invIdx}
+		k := invKey{Stmt: w, Idx: invIdx}
 		if g.meaning.InvSpecOnly[k] {
 			continue
 		}
@@ -701,7 +701,7 @@ func (g *cgen) loopCowHoistTargets(w *WhileStmt) []string {
 			if im == nil || im.Check == nil || !im.Check.IsProven() {
 				goto donePrefix
 			}
-			if v := g.find(s.Base); v == nil || !strings.HasPrefix(v.ty, "slice:") || g.isManagedRC(g.sliceElemValTy(v.ty)) {
+			if v := g.find(s.Base); v == nil || !strings.HasPrefix(v.ty, "slice:") || g.isManagedRC(g.SliceElemValTy(v.ty)) {
 				goto donePrefix
 			}
 		case *ExprStmt:

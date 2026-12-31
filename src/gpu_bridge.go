@@ -4,6 +4,7 @@ import (
 	"sort"
 
 	"aionc/internal/gpu"
+	"aionc/internal/ir"
 )
 
 type (
@@ -33,6 +34,4 @@ func sortedKeys[V any](m map[string]V) []string {
 	return out
 }
 
-func isFloatTy(ty string) bool {
-	return ty == "f32" || ty == "f64" || ty == "flit"
-}
+func isFloatTy(ty string) bool { return ir.IsFloatTy(ty) }

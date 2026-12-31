@@ -388,13 +388,13 @@ func (b *ruleBench) constant() string {
 }
 
 func constText(v constVal) string {
-	switch v.kind {
+	switch v.Kind {
 	case ckInt:
-		return v.num.String()
+		return v.Num.String()
 	case ckBool:
-		return strconv.FormatBool(v.bval)
+		return strconv.FormatBool(v.BVal)
 	}
-	return fmt.Sprintf("a constant of kind %d", v.kind)
+	return fmt.Sprintf("a constant of kind %d", v.Kind)
 }
 
 func (w ruleWant) falseClaim() string { return "ensures result != " + w.value }

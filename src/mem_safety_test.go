@@ -61,7 +61,7 @@ func runSanitizedHere(t *testing.T, srcPath string) (string, error) {
 	if err != nil || d != nil {
 		t.Fatalf("loadUnit(%s): err=%v diag=%+v", srcPath, err, d)
 	}
-	u.File.mutateCfg(func(c *CompilerConfig) { c.NoCache = true })
+	u.File.MutateCfg(func(c *CompilerConfig) { c.NoCache = true })
 	if cd := checkFile(u.File); cd != nil {
 		t.Fatalf("checkFile(%s): %+v", srcPath, cd)
 	}

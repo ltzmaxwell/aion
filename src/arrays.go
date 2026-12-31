@@ -1,9 +1,7 @@
 package main
 
 import (
-	"fmt"
 	"math"
-	"strconv"
 	"strings"
 )
 
@@ -14,32 +12,6 @@ const (
 	maxArrayBytes     int64 = 65536
 	maxFuncArrayBytes int64 = 131072 // 128 KiB total stack-array budget per function
 )
-
-// arrayValTyParts splits a codegen array valTy "arr:<N>:<elemValTy>" into N and elemValTy.
-func arrayValTyParts(ty string) (n int64, elemValTy string, ok bool) {
-	rest, found := strings.CutPrefix(ty, "arr:")
-	if !found {
-		return 0, "", false
-	}
-	lenPart, elemValTy, has := strings.Cut(rest, ":")
-	if !has || lenPart == "" || elemValTy == "" {
-		return 0, "", false
-	}
-	v, err := strconv.ParseInt(lenPart, 10, 64)
-	if err != nil || v < 0 {
-		return 0, "", false
-	}
-	return v, elemValTy, true
-}
-
-// arrCType returns the deterministic C11 struct typedef name for "arr:<N>:<elemValTy>".
-func arrCType(ty string) string {
-	n, elem, ok := arrayValTyParts(ty)
-	if !ok {
-		return "AionArr_" + sanitizeCIdent(strings.TrimPrefix(ty, "arr:"))
-	}
-	return fmt.Sprintf("AionArr_%d_%s", n, sanitizeCIdent(elem))
-}
 
 // safeMulInt64 computes a * b with signed int64 overflow detection.
 func safeMulInt64(a, b int64) (int64, bool) {

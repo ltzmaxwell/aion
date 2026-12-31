@@ -57,14 +57,6 @@ func (c *Checker) noTypeArgs(name string, targs []TypeRef, sp Span) *Diagnostic 
 	return c.typeErr(sp, "%s", notGenericText(name, targs))
 }
 
-func notGenericText(name string, targs []TypeRef) string {
-	written := make([]string, len(targs))
-	for i, ta := range targs {
-		written[i] = strings.TrimPrefix(typeSourceSpell(ta), "#const:")
-	}
-	return fmt.Sprintf("%q is not generic; remove `[%s]` after it", sourceNames(name), strings.Join(written, ", "))
-}
-
 func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 	switch ex := e.(type) {
 	case *IntLitExpr:
@@ -829,12 +821,12 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 							if diag := c.sandbox.CheckCapMethod(vi.ty.Name, methName, c.file, ex.Span); diag != nil {
 								return TypeRef{}, diag
 							}
-							if len(ex.Args) != spec.nArgs {
+							if len(ex.Args) != spec.NArgs {
 								return TypeRef{}, &Diagnostic{
 									ErrorCode: "E200_TYPE_ERROR",
 									File:      c.file,
 									Span:      ex.Span,
-									Message:   fmt.Sprintf("capability method %s.%s expects %d argument(s), got %d", vi.ty.Name, methName, spec.nArgs, len(ex.Args)),
+									Message:   fmt.Sprintf("capability method %s.%s expects %d argument(s), got %d", vi.ty.Name, methName, spec.NArgs, len(ex.Args)),
 								}
 							}
 							var atys []TypeRef
@@ -866,7 +858,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 									return TypeRef{}, err
 								}
 							}
-							return spec.ret, nil
+							return spec.Ret, nil
 						}
 						if iface, isIface := c.ifaces[vi.ty.Name]; isIface {
 							im := iface.Method(methName)
@@ -1826,7 +1818,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 					}
 				}
 			}
-			rt := builtinType(sig.ret)
+			rt := builtinType(sig.Ret)
 			rt.Span = ex.Span
 			return rt, nil
 		}

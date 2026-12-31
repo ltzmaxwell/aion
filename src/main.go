@@ -838,8 +838,8 @@ func main() {
 
 	tCheckStart := time.Now()
 	f := u.File
-	f.setCfg(cfg)
-	f.readImported = cmd == "emit-gno"
+	f.SetCfg(cfg)
+	f.ReadImported = cmd == "emit-gno"
 	if diag := checkAndLower(f); diag != nil {
 		printDiagnostic(*diag, asJSON)
 		os.Exit(1)
@@ -1138,7 +1138,7 @@ func main() {
 				os.Exit(2)
 			}
 			cfg.ForceAtomicRC = true
-			f.setCfg(cfg)
+			f.SetCfg(cfg)
 			if !outExplicit {
 				if cfg.BuildMode == "c-archive" {
 					outBin = "libaion.a"

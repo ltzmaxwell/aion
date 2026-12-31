@@ -1,4 +1,4 @@
-package main
+package ir
 
 // M82: Proof-Verified Safe SIMD Runtime & Builtin Metadata.
 // Exposes zero-RC value types (u8x16, u8x32, f32x4, i32x4) lowered to ARM64 NEON,

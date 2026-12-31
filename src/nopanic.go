@@ -9,30 +9,6 @@ import (
 // `nopanic`: every operation in the function is either on the short list of those that cannot stop
 // the program, or its run-time check is proven. Anything else is a gap, and a gap is refused.
 
-type settledBy uint8
-
-const (
-	byNothing settledBy = iota // no prover models this operation
-	byViperAt                  // Viper settles it when it checked this very place
-	byViperFn                  // Viper settles it when it verified the function
-)
-
-// stopGap is an operation in a `nopanic` function that may stop the program.
-type stopGap struct {
-	Span Span
-	What string // the operation, and why it may stop
-	Add  string // what to add so that it is proven
-	by   settledBy
-	node any
-}
-
-// nopanicResult is the verdict on one `nopanic` clause.
-type nopanicResult struct {
-	fn   *FnDecl
-	ct   Contract
-	gaps []stopGap
-}
-
 // stopWalk is what a prover collects while it walks a `nopanic` function.
 type stopWalk struct {
 	given   Expr // the condition of `nopanic if`
@@ -72,7 +48,7 @@ func (p *prover) judgeNopanic(fn *FnDecl) (out []nopanicResult) {
 		} else {
 			pe.np.gaps = append(pe.np.gaps, pe.np.unreached(fn)...)
 		}
-		out = append(out, nopanicResult{fn: fn, ct: ct, gaps: pe.np.gaps})
+		out = append(out, nopanicResult{Fn: fn, Ct: ct, Gaps: pe.np.gaps})
 	}
 	return out
 }
@@ -226,7 +202,7 @@ func (p *prover) stop(by settledBy, node any, sp Span, what, add string) {
 	}
 	if !p.np.noted[k] {
 		p.np.noted[k] = true
-		p.np.gaps = append(p.np.gaps, stopGap{Span: sp, What: what, Add: add, by: by, node: node})
+		p.np.gaps = append(p.np.gaps, stopGap{Span: sp, What: what, Add: add, By: by, Node: node})
 	}
 }
 
@@ -797,11 +773,11 @@ const nopanicAlways = "never stops the program"
 // nopanicObligations turns verdicts into certificate entries.
 func nopanicObligations(rs []nopanicResult) (obs []Obligation) {
 	for _, r := range rs {
-		ob := Obligation{Fn: r.fn.Name, Kind: "nopanic", Line: r.ct.Span.Line, Col: r.ct.Span.Col, Formula: nopanicAlways, Status: "unknown", Solver: "runtime"}
-		if r.ct.Expr != nil {
-			ob.Formula = nopanicAlways + " if " + formatExprShort(r.ct.Expr)
+		ob := Obligation{Fn: r.Fn.Name, Kind: "nopanic", Line: r.Ct.Span.Line, Col: r.Ct.Span.Col, Formula: nopanicAlways, Status: "unknown", Solver: "runtime"}
+		if r.Ct.Expr != nil {
+			ob.Formula = nopanicAlways + " if " + formatExprShort(r.Ct.Expr)
 		}
-		if len(r.gaps) == 0 {
+		if len(r.Gaps) == 0 {
 			ob.Status, ob.Solver = "proven", "builtin"
 		}
 		obs = append(obs, ob)
@@ -825,11 +801,11 @@ func dischargeNopanic(f *File, obs []Obligation, emitted *ViperEmitResult, info 
 	})
 	for i := range f.Nopanic {
 		r := &f.Nopanic[i]
-		if len(r.gaps) == 0 || !verified[r.fn.Name] {
+		if len(r.Gaps) == 0 || !verified[r.Fn.Name] {
 			continue
 		}
 		looked := map[any]bool{}
-		for _, loc := range emitted.SourceMap.ByFunc[r.fn.Name] {
+		for _, loc := range emitted.SourceMap.ByFunc[r.Fn.Name] {
 			switch loc.Kind {
 			case "overflow", "unary_neg", "bounds", "div0", "shift", "nil_ref", "proof_assert", "map_get":
 				if loc.ASTNode != nil {
@@ -838,17 +814,17 @@ func dischargeNopanic(f *File, obs []Obligation, emitted *ViperEmitResult, info 
 			}
 		}
 		var left []stopGap
-		for _, g := range r.gaps {
-			if g.by == byNothing || g.by == byViperAt && !looked[g.node] {
+		for _, g := range r.Gaps {
+			if g.By == byNothing || g.By == byViperAt && !looked[g.Node] {
 				left = append(left, g)
 			}
 		}
-		if r.gaps = left; len(left) > 0 {
+		if r.Gaps = left; len(left) > 0 {
 			continue
 		}
 		for j := range obs {
 			o := &obs[j]
-			if o.Kind == "nopanic" && o.Fn == r.fn.Name && o.Line == r.ct.Span.Line && o.Col == r.ct.Span.Col {
+			if o.Kind == "nopanic" && o.Fn == r.Fn.Name && o.Line == r.Ct.Span.Line && o.Col == r.Ct.Span.Col {
 				o.Status, o.Solver = "proven", "viper-"+info.Backend
 			}
 		}
@@ -861,12 +837,12 @@ func settleNopanic(f *File, obs []Obligation, cfg *ViperConfig) *Diagnostic {
 	if cfg != nil && cfg.Enabled {
 		ask := map[string]bool{}
 		for _, r := range f.Nopanic {
-			all := len(r.gaps) > 0
-			for _, g := range r.gaps {
-				all = all && g.by != byNothing
+			all := len(r.Gaps) > 0
+			for _, g := range r.Gaps {
+				all = all && g.By != byNothing
 			}
 			if all {
-				ask[r.fn.Name] = true
+				ask[r.Fn.Name] = true
 			}
 		}
 		if len(ask) > 0 {
@@ -896,7 +872,7 @@ func trustedNopanic(f *File) (out []string) {
 func unjudgedNopanic(f *File) string {
 	judged := map[*FnDecl]bool{}
 	for _, r := range f.Nopanic {
-		judged[r.fn] = true
+		judged[r.Fn] = true
 	}
 	for _, fn := range f.Funcs {
 		if !judged[fn] && !fn.Imported && !fn.Ghost && fn.ExternABI == "" && len(fn.TypeParams) == 0 && hasNopanic(fn) {
@@ -909,28 +885,28 @@ func unjudgedNopanic(f *File) string {
 // refuseNopanic is the error for the first `nopanic` that is not proven, nil when all are.
 func refuseNopanic(f *File) *Diagnostic {
 	for _, r := range f.Nopanic {
-		if len(r.gaps) == 0 {
+		if len(r.Gaps) == 0 {
 			continue
 		}
-		g := r.gaps[0]
-		for _, other := range r.gaps {
-			if g.by != byNothing && other.by == byNothing {
+		g := r.Gaps[0]
+		for _, other := range r.Gaps {
+			if g.By != byNothing && other.By == byNothing {
 				g = other // --viper will not help then, so do not send the user there
 			}
 		}
-		file := r.fn.File
+		file := r.Fn.File
 		if file == "" {
 			file = f.Path
 		}
 		add := g.Add
-		if g.by != byNothing {
+		if g.By != byNothing {
 			add += "; or run with --viper, a stronger prover"
 		}
-		if r.fn.ExportABI == "C" {
+		if r.Fn.ExportABI == "C" {
 			add += "; or explicitly opt into abort-on-panic with `may_abort`"
 		}
-		msg := fmt.Sprintf("%q is `nopanic`, but %s: %s", r.fn.Name, g.What, add)
-		if n := len(r.gaps) - 1; n > 0 {
+		msg := fmt.Sprintf("%q is `nopanic`, but %s: %s", r.Fn.Name, g.What, add)
+		if n := len(r.Gaps) - 1; n > 0 {
 			msg += fmt.Sprintf(" (and %d more to prove)", n)
 		}
 		return &Diagnostic{ErrorCode: "E314_NOPANIC_UNPROVEN", File: file, Span: g.Span, Message: msg, SuggestedEdit: add}

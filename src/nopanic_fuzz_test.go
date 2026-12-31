@@ -259,7 +259,7 @@ func runStopsCfg(t *testing.T, src string, cfg CompilerConfig) (string, error) {
 	}
 	u, d, err := loadUnit(path, nil)
 	if err == nil && d == nil {
-		u.File.setCfg(cfg)
+		u.File.SetCfg(cfg)
 		d = checkFile(u.File)
 	}
 	if err == nil && d == nil {

@@ -113,7 +113,7 @@ func compileAndRunAionWithElisions(t *testing.T, code string, useViperOpt bool) 
 	}
 
 	if useViperOpt {
-		u.File.mutateCfg(func(c *CompilerConfig) { c.NoProofOpt = false })
+		u.File.MutateCfg(func(c *CompilerConfig) { c.NoProofOpt = false })
 		emitted, err := emitViperWithSourceMap(u.File, ViperEmitOptions{CheckOverflow: true})
 		if err != nil {
 			t.Fatalf("emitViper: %v", err)
@@ -130,7 +130,7 @@ func compileAndRunAionWithElisions(t *testing.T, code string, useViperOpt bool) 
 		}
 		mergeViperElisions(u.File, emitted, vInfo)
 	} else {
-		u.File.mutateCfg(func(c *CompilerConfig) { c.NoProofOpt = true })
+		u.File.MutateCfg(func(c *CompilerConfig) { c.NoProofOpt = true })
 		u.File.Elisions = nil
 	}
 
@@ -347,7 +347,7 @@ func main() i64 {
 			VerifiedFns:   emitted.EmittedFns,
 		}
 	}
-	f.mutateCfg(func(c *CompilerConfig) { c.NoProofOpt = false })
+	f.MutateCfg(func(c *CompilerConfig) { c.NoProofOpt = false })
 
 	merged := mergeViperElisions(f, emitted, vInfo)
 	if merged == 0 {

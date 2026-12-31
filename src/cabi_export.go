@@ -254,10 +254,10 @@ func (g *cgen) buildCExportPlan(f *File, libPrefix string) *cExportPlan {
 				p.sliceElems = append(p.sliceElems, t.DType)
 			}
 		default:
-			if ed, ok := g.enums[t.Name]; ok && !enumSeen[ed.Name] {
+			if ed, ok := g.Enums[t.Name]; ok && !enumSeen[ed.Name] {
 				enumSeen[ed.Name] = true
 				p.enums = append(p.enums, ed)
-			} else if sd, ok := g.structs[t.Name]; ok && !structSeen[sd.Name] {
+			} else if sd, ok := g.Structs[t.Name]; ok && !structSeen[sd.Name] {
 				structSeen[sd.Name] = true
 				for _, fld := range sd.Fields {
 					collectType(fld.Type)
@@ -490,7 +490,7 @@ func (g *cgen) emitCExportSafeRuleFns(out *bytes.Buffer, structs []*StructDecl) 
 	savedSafePre, savedInReq := g.cabiSafePre, g.inRequires
 
 	for _, sd := range structs {
-		if g.ruledStruct("struct:"+sd.Name) != nil {
+		if g.RuledStruct("struct:"+sd.Name) != nil {
 			var body bytes.Buffer
 			if owner := g.meaning.StructInvOwners[sd]; owner != nil {
 				g.fn = owner
@@ -504,9 +504,9 @@ func (g *cgen) emitCExportSafeRuleFns(out *bytes.Buffer, structs []*StructDecl) 
 			g.inRequires = true
 			fmt.Fprintf(&body, "static int aion_cabi_rule_%s(const AionStruct_%s* _self) {\n", sd.Name, sd.Name)
 			body.WriteString("    int _cabi_pre_trap = 0;\n")
-			for _, pt := range g.rules.partsOf(sd).run {
-				g.scopes = []*cscope{{vars: map[string]*cvar{pt.binder: {name: pt.binder, ty: "structptr:" + sd.Name, c: "((AionStruct_" + sd.Name + "*)_self)"}}}}
-				c, t := g.expr(pt.expr)
+			for _, pt := range g.Rules.PartsOf(sd).Run {
+				g.scopes = []*cscope{{vars: map[string]*cvar{pt.Binder: {name: pt.Binder, ty: "structptr:" + sd.Name, c: "((AionStruct_" + sd.Name + "*)_self)"}}}}
+				c, t := g.expr(pt.Expr)
 				body.WriteString("    {\n")
 				g.flushPre("        ")
 				fmt.Fprintf(&body, "        int _ok = (%s) ? 1 : 0;\n", g.val(c, t, t))
@@ -517,14 +517,14 @@ func (g *cgen) emitCExportSafeRuleFns(out *bytes.Buffer, structs []*StructDecl) 
 			out.Write(body.Bytes())
 			g.scopes = nil
 		}
-		if g.holdsRule("struct:" + sd.Name) {
+		if g.HoldsRule("struct:" + sd.Name) {
 			fmt.Fprintf(out, "static int aion_cabi_deep_%s(const AionStruct_%s* _self) {\n", sd.Name, sd.Name)
 			for _, f := range sd.Fields {
-				if subSD, ok := g.structs[f.Type.Name]; ok && g.holdsRule("struct:"+subSD.Name) {
+				if subSD, ok := g.Structs[f.Type.Name]; ok && g.HoldsRule("struct:"+subSD.Name) {
 					fmt.Fprintf(out, "    if (!aion_cabi_deep_%s(&_self->%s)) return 0;\n", subSD.Name, cIdent(f.Name))
 				}
 			}
-			if g.ruledStruct("struct:"+sd.Name) != nil {
+			if g.RuledStruct("struct:"+sd.Name) != nil {
 				fmt.Fprintf(out, "    if (!aion_cabi_rule_%s(_self)) return 0;\n", sd.Name)
 			}
 			out.WriteString("    return 1;\n}\n")
@@ -553,7 +553,7 @@ func (g *cgen) emitCExportPreExprsFn(out *bytes.Buffer, fn *FnDecl, suffix strin
 
 	var params []string
 	for _, p := range fn.Params {
-		ty := g.paramValTy(p)
+		ty := g.ParamValTy(p)
 		v := g.declare(p.Name, ty)
 		params = append(params, fmt.Sprintf("%s %s", cType(ty), v.c))
 	}
@@ -698,15 +698,15 @@ static __attribute__((constructor)) void aion_cabi_pin_dylib(void) {
 					fmt.Fprintf(out, "        dst->%s.data[_i] = src->%s[_i];\n", fnInt, fnPub)
 				}
 				out.WriteString("    }\n")
-			} else if ed, ok := g.enums[fld.Type.Name]; ok {
+			} else if ed, ok := g.Enums[fld.Type.Name]; ok {
 				fmt.Fprintf(out, "    if (src->%s < 0 || src->%s >= %d) return %s_ERR_BAD_ENUM;\n", fnPub, fnPub, len(ed.Variants), plan.prefix)
 				fmt.Fprintf(out, "    dst->%s = (AionEnum_%s){ .tag = src->%s };\n", fnInt, ed.Name, fnPub)
-			} else if subSD, ok := g.structs[fld.Type.Name]; ok {
+			} else if subSD, ok := g.Structs[fld.Type.Name]; ok {
 				fmt.Fprintf(out, "    {\n        %s_Status _st = aion_cabi_in_%s(&src->%s, &dst->%s);\n        if (_st != %s_OK) return _st;\n    }\n",
 					plan.prefix, subSD.Name, fnPub, fnInt, plan.prefix)
 			}
 		}
-		if g.holdsRule("struct:" + sd.Name) {
+		if g.HoldsRule("struct:" + sd.Name) {
 			fmt.Fprintf(out, "    if (!aion_cabi_deep_%s(dst)) return %s_ERR_INVARIANT;\n", sd.Name, plan.prefix)
 		}
 		fmt.Fprintf(out, "    return %s_OK;\n}\n", plan.prefix)
@@ -732,9 +732,9 @@ static __attribute__((constructor)) void aion_cabi_pin_dylib(void) {
 					fmt.Fprintf(out, "        dst->%s[_i] = src.%s.data[_i];\n", fnPub, fnInt)
 				}
 				out.WriteString("    }\n")
-			} else if _, ok := g.enums[fld.Type.Name]; ok {
+			} else if _, ok := g.Enums[fld.Type.Name]; ok {
 				fmt.Fprintf(out, "    dst->%s = src.%s.tag;\n", fnPub, fnInt)
-			} else if subSD, ok := g.structs[fld.Type.Name]; ok {
+			} else if subSD, ok := g.Structs[fld.Type.Name]; ok {
 				fmt.Fprintf(out, "    aion_cabi_out_%s(src.%s, &dst->%s);\n", subSD.Name, fnInt, fnPub)
 			}
 		}
@@ -779,7 +779,7 @@ static __attribute__((constructor)) void aion_cabi_pin_dylib(void) {
 					pn, pn, cABISliceElemSizeExpr(elem), plan.prefix)
 				fmt.Fprintf(out, "    if (%s.len > 0 && %s.ptr == NULL) return %s_ERR_NULL_ARG;\n", pn, pn, plan.prefix)
 			default:
-				if ed, ok := g.enums[prm.Type.Name]; ok {
+				if ed, ok := g.Enums[prm.Type.Name]; ok {
 					fmt.Fprintf(out, "    if (%s < 0 || %s >= %d) return %s_ERR_BAD_ENUM;\n", pn, pn, len(ed.Variants), plan.prefix)
 				}
 			}
@@ -802,13 +802,13 @@ static __attribute__((constructor)) void aion_cabi_pin_dylib(void) {
 				case prm.Type.Name == "str":
 					fmt.Fprintf(out, "        AionStr %s = { NULL, %s.len, 0 };\n", lv, pn)
 				case prm.Type.Name == "Slice":
-					sty := cType(g.valTy(prm.Type))
+					sty := cType(g.ValTy(prm.Type))
 					fmt.Fprintf(out, "        %sBody %s_hdr = { %s.len, 0, NULL };\n", sty, lv, pn)
 					fmt.Fprintf(out, "        %s %s = &%s_hdr;\n", sty, lv, lv)
 				default:
-					if ed, ok := g.enums[prm.Type.Name]; ok {
+					if ed, ok := g.Enums[prm.Type.Name]; ok {
 						fmt.Fprintf(out, "        AionEnum_%s %s = { .tag = %s };\n", ed.Name, lv, pn)
-					} else if sd, ok := g.structs[prm.Type.Name]; ok {
+					} else if sd, ok := g.Structs[prm.Type.Name]; ok {
 						fmt.Fprintf(out, "        AionStruct_%s %s; memset(&%s, 0, sizeof(%s));\n", sd.Name, lv, lv, lv)
 					}
 				}
@@ -848,13 +848,13 @@ static __attribute__((constructor)) void aion_cabi_pin_dylib(void) {
 				fmt.Fprintf(out, "    AionStr %s = aion_str_lit(\"\");\n", av)
 				cleanups = append(cleanups, fmt.Sprintf("aion_str_dec(%s);", av))
 			case prm.Type.Name == "Slice":
-				sty := cType(g.valTy(prm.Type))
+				sty := cType(g.ValTy(prm.Type))
 				fmt.Fprintf(out, "    %s %s = NULL;\n", sty, av)
 				cleanups = append(cleanups, fmt.Sprintf("%s_dec(%s);", sty, av))
 			default:
-				if ed, ok := g.enums[prm.Type.Name]; ok {
+				if ed, ok := g.Enums[prm.Type.Name]; ok {
 					fmt.Fprintf(out, "    AionEnum_%s %s = { .tag = %s };\n", ed.Name, av, pn)
-				} else if sd, ok := g.structs[prm.Type.Name]; ok {
+				} else if sd, ok := g.Structs[prm.Type.Name]; ok {
 					fmt.Fprintf(out, "    AionStruct_%s %s; memset(&%s, 0, sizeof(%s));\n", sd.Name, av, av, av)
 				}
 			}
@@ -872,7 +872,7 @@ static __attribute__((constructor)) void aion_cabi_pin_dylib(void) {
 				fmt.Fprintf(out, "    if (!aion_cabi_try_slice_copy_%s(%s.ptr, %s.len, &%s)) { _cabi_status = %s_ERR_OOM; goto _cabi_cleanup; }\n",
 					elem, pn, pn, av, plan.prefix)
 			default:
-				if sd, ok := g.structs[prm.Type.Name]; ok {
+				if sd, ok := g.Structs[prm.Type.Name]; ok {
 					fmt.Fprintf(out, "    _cabi_status = aion_cabi_in_%s(&%s, &%s);\n", sd.Name, pn, av)
 					fmt.Fprintf(out, "    if (_cabi_status != %s_OK) goto _cabi_cleanup;\n", plan.prefix)
 				}
@@ -917,9 +917,9 @@ static __attribute__((constructor)) void aion_cabi_pin_dylib(void) {
 			out.WriteString("            out_result->ptr = _buf;\n            out_result->len = _res->len;\n")
 			out.WriteString("        }\n        AionSliceU8_dec(_res);\n    }\n")
 		default:
-			if ed, ok := g.enums[fn.RetType.Name]; ok {
+			if ed, ok := g.Enums[fn.RetType.Name]; ok {
 				fmt.Fprintf(out, "    {\n        AionEnum_%s _res = %s;\n        *out_result = _res.tag;\n    }\n", ed.Name, callExpr)
-			} else if sd, ok := g.structs[fn.RetType.Name]; ok {
+			} else if sd, ok := g.Structs[fn.RetType.Name]; ok {
 				fmt.Fprintf(out, "    {\n        AionStruct_%s _res = %s;\n        aion_cabi_out_%s(_res, out_result);\n    }\n", sd.Name, callExpr, sd.Name)
 			}
 		}
@@ -941,7 +941,7 @@ static __attribute__((constructor)) void aion_cabi_pin_dylib(void) {
 // (--buildmode=c-shared) plus its matching C11 header file (<out-without-ext>.h).
 func buildCLibCtx(ctx context.Context, f *File, outPath string, cSources []string) error {
 	if runtime.GOOS == "windows" {
-		return fmt.Errorf("--buildmode=%s requires a POSIX host (Linux/macOS); Windows native runtime is not yet supported", f.cfg().BuildMode)
+		return fmt.Errorf("--buildmode=%s requires a POSIX host (Linux/macOS); Windows native runtime is not yet supported", f.Cfg().BuildMode)
 	}
 	if d := refuseNopanic(f); d != nil {
 		return *d
@@ -949,7 +949,7 @@ func buildCLibCtx(ctx context.Context, f *File, outPath string, cSources []strin
 	if name := unjudgedNopanic(f); name != "" {
 		return fmt.Errorf("%q is `nopanic`, but the prover has not looked at it", name)
 	}
-	cfg := f.cfg()
+	cfg := f.Cfg()
 	if cfg.SimMode {
 		return fmt.Errorf("--buildmode=%s is not supported with --sim", cfg.BuildMode)
 	}

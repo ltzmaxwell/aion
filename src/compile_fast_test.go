@@ -54,7 +54,7 @@ func main(o OS) i64 {
 	}
 
 	// 1. Build in --dev (-O0) mode and verify output.
-	u.File.mutateCfg(func(c *CompilerConfig) { c.DevBuild = true })
+	u.File.MutateCfg(func(c *CompilerConfig) { c.DevBuild = true })
 	devBin := filepath.Join(tmp, "prog_dev")
 	if runtime.GOOS == "windows" {
 		devBin += ".exe"
@@ -68,7 +68,7 @@ func main(o OS) i64 {
 	}
 
 	// 2. Build in release (-O2) mode and verify it creates a DISTINCT cache entry (not reusing -O0).
-	u.File.mutateCfg(func(c *CompilerConfig) { c.DevBuild = false })
+	u.File.MutateCfg(func(c *CompilerConfig) { c.DevBuild = false })
 	relBin := filepath.Join(tmp, "prog_rel")
 	if runtime.GOOS == "windows" {
 		relBin += ".exe"

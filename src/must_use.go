@@ -8,12 +8,6 @@ import (
 // An error must be looked at or dropped with `_`: a statement may not ignore it (checkErrorDropped),
 // and a variable that holds one must be read (checkErrorsRead).
 
-// errVar is a variable that holds an error.
-type errVar struct {
-	name, text string
-	sp         Span
-}
-
 // isError: a Result, or a value with the method `Error() str`. A Ref has the methods of its type.
 func (c *Checker) isError(ty TypeRef) bool {
 	if ty.Name == "Ref" && ty.DType != "" {
@@ -74,7 +68,7 @@ func (c *Checker) holdsError(ty TypeRef, seen map[string]bool) bool {
 
 // errorText is ty as the source writes it.
 func (c *Checker) errorText(ty TypeRef) string {
-	if src, ok := c.unit.copyNames[ty.Name]; ok {
+	if src, ok := c.unit.CopyNames[ty.Name]; ok {
 		var args []string
 		for _, a := range src.TypeArgs {
 			args = append(args, c.errorText(a))
@@ -141,7 +135,7 @@ func (c *Checker) checkErrorDropped(s *ExprStmt, ty TypeRef) *Diagnostic {
 // noteErrorVar records the variable that decl declares, for checkErrorsRead.
 func (c *Checker) noteErrorVar(decl Stmt, name string, sp Span, ty TypeRef) {
 	if c.judgesErrors() && c.holdsError(ty, nil) {
-		c.unit.errVars[decl] = append(c.unit.errVars[decl], errVar{name, c.errorText(ty), sp})
+		c.unit.ErrVars[decl] = append(c.unit.ErrVars[decl], errVar{name, c.errorText(ty), sp})
 	}
 }
 
@@ -162,14 +156,14 @@ func checkErrorsRead(f *File) *Diagnostic {
 }
 
 func errorsReadIn(f *File, file string, body []Stmt) (bad *Diagnostic) {
-	if len(f.errVars) == 0 {
+	if len(f.ErrVars) == 0 {
 		return nil
 	}
 	block := func(stmts []Stmt) {
 		for i, st := range stmts {
-			for _, v := range f.errVars[st] {
-				if bad == nil && !readsVar(stmts[i+1:], v.name) {
-					bad = diagAt(file, v.sp, "E319_ERROR_DROPPED", fmt.Sprintf("%q holds an error (%s) and is never read", v.name, v.text))
+			for _, v := range f.ErrVars[st] {
+				if bad == nil && !readsVar(stmts[i+1:], v.Name) {
+					bad = diagAt(file, v.Sp, "E319_ERROR_DROPPED", fmt.Sprintf("%q holds an error (%s) and is never read", v.Name, v.Text))
 					bad.SuggestedEdit = "look at it, pass it on, or name it `_` to drop it on purpose"
 				}
 			}

@@ -28,7 +28,7 @@ func loadCheckedForSeparateBuild(t *testing.T, src string, cfg CompilerConfig) *
 	if err != nil || ld != nil {
 		t.Fatalf("loadUnitTrusted: err=%v diag=%+v", err, ld)
 	}
-	u.File.setCfg(cfg)
+	u.File.SetCfg(cfg)
 	if cd := checkAndLower(u.File); cd != nil {
 		t.Fatalf("checkAndLower: %+v", cd)
 	}
@@ -634,7 +634,7 @@ func main() i64 {
 			if err != nil || ld != nil {
 				t.Fatalf("loadUnitTrusted: err=%v diag=%+v", err, ld)
 			}
-			u.File.setCfg(cfg)
+			u.File.SetCfg(cfg)
 			if cd := checkAndLower(u.File); cd != nil {
 				t.Fatalf("checkAndLower: %+v", cd)
 			}

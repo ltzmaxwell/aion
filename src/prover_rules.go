@@ -34,7 +34,7 @@ func (p *prover) ruled(ty TypeRef) *StructDecl {
 }
 
 // trustsRules is false in functions that rules call: they see values before the rule is known.
-func (p *prover) trustsRules() bool { return p.fn != nil && !p.rules.inRule[p.fn.Name] }
+func (p *prover) trustsRules() bool { return p.fn != nil && !p.rules.InRule[p.fn.Name] }
 
 // judgePart decides one part of a rule under (bx, facts); cs is what it says when it is linear.
 func (p *prover) judgePart(e Expr, env map[string]lin, bx box, facts []cons) (status string, cs []cons) {
@@ -107,13 +107,13 @@ func (p *prover) ruleEnv(binder string, v symVal, sd *StructDecl) map[string]lin
 // judgeRule judges the rule of value v; stated is everything the run-time check would establish.
 func (p *prover) judgeRule(sd *StructDecl, v symVal) (status string, stated []cons, full bool) {
 	status, full = ruleProven, true
-	for _, pt := range p.rules.partsOf(sd).run {
-		bits, exact := ruleForm(pt.expr, sd, p.funcs)
+	for _, pt := range p.rules.PartsOf(sd).Run {
+		bits, exact := ruleForm(pt.Expr, sd, p.funcs)
 		if !exact {
 			status, full = worseRule(status, ruleUnknown), false
 			continue
 		}
-		st, cs := p.judgePart(pt.expr, p.ruleEnv(pt.binder, v, sd), p.bx, p.facts)
+		st, cs := p.judgePart(pt.Expr, p.ruleEnv(pt.Binder, v, sd), p.bx, p.facts)
 		if st == ruleProven && bits < 0 {
 			st = ruleUnknown // never false, but too large a number would stop the program
 		}
@@ -173,9 +173,9 @@ func ruleClaim(parts []rulePart) string {
 	var all Expr
 	for _, part := range parts {
 		if all == nil {
-			all = part.expr
+			all = part.Expr
 		} else {
-			all = &BinaryExpr{Op: "&&", Left: all, Right: part.expr}
+			all = &BinaryExpr{Op: "&&", Left: all, Right: part.Expr}
 		}
 	}
 	return claimOf(all)
@@ -186,16 +186,16 @@ func (p *prover) ruleObligation(sd *StructDecl, sp Span, formula string, proven 
 	if proven {
 		ob.Status = "proven"
 	}
-	parts := p.rules.partsOf(sd)
-	if len(parts.run) > 0 {
-		ob.Claim = ruleClaim(parts.run)
+	parts := p.rules.PartsOf(sd)
+	if len(parts.Run) > 0 {
+		ob.Claim = ruleClaim(parts.Run)
 		p.obs = append(p.obs, ob)
 		if !proven {
 			p.stop(byViperFn, nil, sp, fmt.Sprintf("the struct invariant of %s is not proven here", sd.Name), addGuard)
 		}
 	}
-	if len(parts.spec) > 0 {
-		ob.Claim = ruleClaim(parts.spec)
+	if len(parts.Spec) > 0 {
+		ob.Claim = ruleClaim(parts.Spec)
 		ob.Formula, ob.Status, ob.Solver = pendingShown, "tier2_pending", "tier2-pending"
 		p.obs = append(p.obs, ob)
 	}
@@ -216,11 +216,11 @@ func (p *prover) assumeRule(v symVal) symVal {
 	if v.flds == nil {
 		v.flds = p.unknownFields(sd)
 	}
-	for _, pt := range p.rules.partsOf(sd).run {
-		if _, exact := ruleForm(pt.expr, sd, p.funcs); !exact {
+	for _, pt := range p.rules.PartsOf(sd).Run {
+		if _, exact := ruleForm(pt.Expr, sd, p.funcs); !exact {
 			continue
 		}
-		if cs, ok := constraints(pt.expr, p.ruleEnv(pt.binder, v, sd)); ok {
+		if cs, ok := constraints(pt.Expr, p.ruleEnv(pt.Binder, v, sd)); ok {
 			for _, c := range cs {
 				if !p.bx.proves(c) {
 					addFact(p.bx, &p.facts, c)
@@ -245,7 +245,7 @@ func (p *prover) unknownFields(sd *StructDecl) map[string]lin {
 
 // paramRuleFacts are the rules of by-value struct parameters, which every caller keeps.
 func (p *prover) paramRuleFacts(fn *FnDecl, bx box, facts *[]cons) {
-	if p.rules.inRule[fn.Name] {
+	if p.rules.InRule[fn.Name] {
 		return
 	}
 	for _, prm := range fn.Params {
@@ -253,11 +253,11 @@ func (p *prover) paramRuleFacts(fn *FnDecl, bx box, facts *[]cons) {
 		if sd == nil || prm.Ghost {
 			continue
 		}
-		for _, pt := range p.rules.partsOf(sd).run {
-			if _, exact := ruleForm(pt.expr, sd, p.funcs); !exact {
+		for _, pt := range p.rules.PartsOf(sd).Run {
+			if _, exact := ruleForm(pt.Expr, sd, p.funcs); !exact {
 				continue
 			}
-			if cs, ok := constraints(pt.expr, p.structParamInvEnv(prm, sd, pt.binder)); ok {
+			if cs, ok := constraints(pt.Expr, p.structParamInvEnv(prm, sd, pt.Binder)); ok {
 				for _, c := range cs {
 					addFact(bx, facts, c)
 				}
@@ -268,13 +268,13 @@ func (p *prover) paramRuleFacts(fn *FnDecl, bx box, facts *[]cons) {
 
 // ruleFullyKnown reports whether paramRuleFacts says everything the rule of ty says.
 func (p *prover) ruleFullyKnown(fn *FnDecl, prm Param, sd *StructDecl) bool {
-	pts := p.rules.partsOf(sd)
-	if prm.Type.Name == "Ref" || len(pts.spec) > 0 || p.rules.inRule[fn.Name] {
+	pts := p.rules.PartsOf(sd)
+	if prm.Type.Name == "Ref" || len(pts.Spec) > 0 || p.rules.InRule[fn.Name] {
 		return false
 	}
-	for _, pt := range pts.run {
-		_, exact := ruleForm(pt.expr, sd, p.funcs)
-		if _, ok := constraints(pt.expr, p.structParamInvEnv(prm, sd, pt.binder)); !exact || !ok {
+	for _, pt := range pts.Run {
+		_, exact := ruleForm(pt.Expr, sd, p.funcs)
+		if _, ok := constraints(pt.Expr, p.structParamInvEnv(prm, sd, pt.Binder)); !exact || !ok {
 			return false
 		}
 	}
@@ -384,15 +384,15 @@ func (p *prover) useWhole(e Expr, key ruleKey, v symVal, sp Span) symVal {
 	if !p.hasRule(v.ty, nil) {
 		return v
 	}
-	r := p.plan().varOf(e, true)
+	r := p.plan().VarOf(e, true)
 	switch {
-	case r.missing && !r.written:
+	case r.Missing && !r.Written:
 		p.checkZero(key, v.ty, sp, false, "")
-	case r.missing:
+	case r.Missing:
 		if p.ruled(v.ty) != nil {
 			p.checkRule(key, v, sp, "here", p.zeroRule(v.ty))
 		}
-	case r.written && p.ruled(v.ty) != nil:
+	case r.Written && p.ruled(v.ty) != nil:
 		p.checkRule(key, v, sp, "here", ruleProven)
 	case p.ruled(v.ty) != nil && v.flds == nil:
 		return p.assumeRule(v)
@@ -403,7 +403,7 @@ func (p *prover) useWhole(e Expr, key ruleKey, v symVal, sp Span) symVal {
 func (p *prover) captureRules(fl *FnLitExpr) {
 	for _, ci := range fl.Captures {
 		if v := p.lookVar(ci.Name); v != nil && !ci.ByRef {
-			p.useWhole(&IdentExpr{Name: ci.Name}, ruleKey{node: fl, name: ci.Name}, p.readPlace(v.key, v.ty), fl.Span)
+			p.useWhole(&IdentExpr{Name: ci.Name}, ruleKey{Node: fl, Name: ci.Name}, p.readPlace(v.key, v.ty), fl.Span)
 		}
 	}
 }
@@ -430,7 +430,7 @@ func (p *prover) litRules(x *StructLitExpr, sd *StructDecl, v symVal) {
 			SuggestedEdit: "give the field a value"})
 		return
 	}
-	key := ruleKey{node: x}
+	key := ruleKey{Node: x}
 	if p.ruled(v.ty) != nil {
 		p.checkRule(key, v, x.Span, "for this literal", also)
 	} else if omitted != "" {
@@ -454,14 +454,14 @@ func (p *prover) aroundRules(e Expr, sp Span) {
 
 // refRules judges the object behind a Ref after the last of a run of field writes.
 func (p *prover) refRules(st Stmt) {
-	for _, n := range p.plan().after[st] {
+	for _, n := range p.plan().After[st] {
 		v := p.lookVar(n)
 		if v == nil || v.ty.Name != "Ref" || p.diag != nil {
 			continue
 		}
 		if sd := p.structs[v.ty.DType]; sd != nil && len(sd.Invariants) > 0 {
 			ty := TypeRef{Name: sd.Name}
-			p.checkRule(ruleKey{node: st, name: n}, p.readPlace(v.key, ty), st.StmtSpan(), "after this write", ruleProven)
+			p.checkRule(ruleKey{Node: st, Name: n}, p.readPlace(v.key, ty), st.StmtSpan(), "after this write", ruleProven)
 			p.flush()
 		}
 	}
@@ -472,11 +472,11 @@ func (p *prover) endWiths(depth int, returning bool, sp Span) {
 	for i := len(p.withEnds) - 1; i >= depth; i-- {
 		w := p.withEnds[i]
 		if returning && p.deferEff != nil && !p.deferEff.empty() {
-			p.markRule(p.meaning.RuleLink[ruleKey{node: w.stmt}], false)
+			p.markRule(p.meaning.RuleLink[ruleKey{Node: w.stmt}], false)
 			p.keptRule(p.structs[w.ty.Name], sp)
 			continue
 		}
-		p.checkRule(ruleKey{node: w.stmt}, p.readPlace(w.key, w.ty), sp, fmt.Sprintf("when the `with` block of %q ends here", w.stmt.Name), ruleProven)
+		p.checkRule(ruleKey{Node: w.stmt}, p.readPlace(w.key, w.ty), sp, fmt.Sprintf("when the `with` block of %q ends here", w.stmt.Name), ruleProven)
 		p.flush()
 	}
 }
@@ -486,11 +486,11 @@ func (p *prover) exitRules() {
 	fr := p.plan()
 	for _, prm := range p.fn.Params {
 		v := p.paramVar(prm.Name)
-		if v == nil || prm.Ghost || prm.Mode != ModeMut || !fr.vars[prm.Name].written || p.ruled(prm.Type) == nil {
+		if v == nil || prm.Ghost || prm.Mode != ModeMut || !fr.Vars[prm.Name].Written || p.ruled(prm.Type) == nil {
 			continue
 		}
 		n := len(p.obs)
-		p.checkRule(ruleKey{node: p.fn, name: prm.Name}, p.readPlace(v.key, prm.Type), p.exitSpan, fmt.Sprintf("for %q when %s returns", prm.Name, p.fn.Name), ruleProven)
+		p.checkRule(ruleKey{Node: p.fn, Name: prm.Name}, p.readPlace(v.key, prm.Type), p.exitSpan, fmt.Sprintf("for %q when %s returns", prm.Name, p.fn.Name), ruleProven)
 		for i := n; i < len(p.obs); i++ {
 			p.obs[i].SetAtExit(true)
 		}
@@ -508,17 +508,17 @@ func (p *prover) builtinRules(x *CallExpr, vals []symVal, ty TypeRef) (symVal, b
 		}
 		less, some := vals[0].num.safeAdd(linConst(-1))
 		some = some && vals[0].hasNum && provesRel(p.bx, p.facts, cons{less, ">="})
-		p.checkZero(ruleKey{node: x}, elem, x.Span, some, "in this slice")
+		p.checkZero(ruleKey{Node: x}, elem, x.Span, some, "in this slice")
 	case ty.Name == "Mutex" && strings.HasPrefix(x.Callee, "make_mutex") && len(vals) == 0:
-		p.checkZero(ruleKey{node: x}, elem, x.Span, true, "in this Mutex")
+		p.checkZero(ruleKey{Node: x}, elem, x.Span, true, "in this Mutex")
 	case x.Callee == "map_get", x.Callee == "mutex_get":
 		if !p.hasRule(ty, nil) {
 			break
 		}
 		hasZ := p.typeHasZero(ty)
-		lazy := p.plan().lazy[x]
+		lazy := p.plan().Lazy[x]
 		if hasZ && !lazy {
-			p.checkZero(ruleKey{node: x}, ty, x.Span, false, "")
+			p.checkZero(ruleKey{Node: x}, ty, x.Span, false, "")
 		}
 		p.forget(p.effectsOf(func(s *effScan) { s.call(x) }))
 		v := p.unknownOf(ty)

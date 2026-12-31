@@ -58,43 +58,6 @@ func (a cfx) conflicts(b cfx) bool {
 		(a.io && (b.io || b.trap)) || (a.trap && b.io)
 }
 
-type builtinKind int
-
-const (
-	builtinOpaque  builtinKind = iota // I/O, locks, threads, or unknown
-	builtinPure                       // only reads its arguments; may trap
-	builtinMutates                    // pure apart from changing its first argument
-)
-
-func builtinEffect(callee string) builtinKind {
-	if isSimdStoreBuiltin(callee) {
-		return builtinMutates
-	}
-	if isSimdBuiltin(callee) {
-		return builtinPure
-	}
-	switch callee {
-	case "push", "map_set", "map_del", "idmap_put":
-		return builtinMutates
-	case "new", "is_nil", "str_cmp", "rsqrt", "sqrt", "exp", "log", "cos", "sin", "pow",
-		"f32", "f64", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
-		"f32_to_bits", "f32_from_bits", "f64_to_bits", "f64_from_bits", "f64_to_str", "str_to_f64",
-		"f64_is_nan", "f64_is_inf", "f64_nan", "f64_inf", "args_len", "args_get",
-		"str_eq", "str_concat", "str_slice", "str_find", "str_byte", "i64_to_str", "str_to_i64",
-		"str_to_bytes", "bytes_to_str", "len", "sha256_hex", "ed25519_pubkey", "ed25519_sign", "ed25519_verify",
-		"make_map_str_i64", "make_map_str_str", "map_get", "map_has", "map_keys", "append",
-		sliceLit, arrayLit, zeroBuiltin, "idmap_new", "idmap_get", "idmap_len",
-		"proof_assert", "unfold", "fold", "declassify", "old", "wrap_add", "wrap_sub", "wrap_mul", "assert":
-		return builtinPure
-	}
-	for _, p := range []string{"make_slice_", "make_map:", "make_chan:", "make_mutex:"} {
-		if strings.HasPrefix(callee, p) {
-			return builtinPure
-		}
-	}
-	return builtinOpaque
-}
-
 // visitExprs calls f for every expression in stmts, including closure bodies.
 func visitExprs(stmts []Stmt, f func(Expr)) {
 	var expr func(Expr)
@@ -210,7 +173,7 @@ func refCapturedNames(stmts []Stmt) map[string]bool {
 func (g *cgen) scanFns() {
 	g.ioFns, g.wrFns = map[string]bool{}, map[string]bool{}
 	calls := map[string][]string{}
-	for name, f := range g.funcs {
+	for name, f := range g.Funcs {
 		if f.ExternABI != "" {
 			g.ioFns[name], g.wrFns[name] = true, true
 			continue
@@ -236,9 +199,9 @@ func (g *cgen) scanFns() {
 				}
 			}
 			recv, _, dotted := strings.Cut(ce.Callee, ".")
-			if _, isFn := g.funcs[ce.Callee]; isFn && !locals[ce.Callee] {
+			if _, isFn := g.Funcs[ce.Callee]; isFn && !locals[ce.Callee] {
 				calls[name] = append(calls[name], ce.Callee)
-			} else if _, isEnum := g.enums[recv]; dotted && isEnum {
+			} else if _, isEnum := g.Enums[recv]; dotted && isEnum {
 				return
 			} else if locals[ce.Callee] || dotted || builtinEffect(ce.Callee) == builtinOpaque {
 				g.ioFns[name], g.wrFns[name] = true, true
@@ -304,9 +267,9 @@ func (g *cgen) tyIsShared(ty string, seen map[string]bool) bool {
 	case "ref", "weak", "fn", "iface", "chan", "mutex", "cap":
 		return true
 	case "slice":
-		return g.tyIsShared(g.sliceElemValTy(ty), seen)
+		return g.tyIsShared(g.SliceElemValTy(ty), seen)
 	case "map":
-		_, vt := g.mapKeyValTy(ty)
+		_, vt := g.MapKeyValTy(ty)
 		return g.tyIsShared(vt, seen)
 	case "struct", "structptr", "enum":
 		if seen[rest] {
@@ -316,16 +279,16 @@ func (g *cgen) tyIsShared(ty string, seen map[string]bool) bool {
 			seen = map[string]bool{}
 		}
 		seen[rest] = true
-		if sd := g.structs[rest]; sd != nil {
+		if sd := g.Structs[rest]; sd != nil {
 			for _, f := range sd.Fields {
-				if g.tyIsShared(g.valTy(f.Type), seen) {
+				if g.tyIsShared(g.ValTy(f.Type), seen) {
 					return true
 				}
 			}
 		}
-		if ed := g.enums[rest]; ed != nil {
+		if ed := g.Enums[rest]; ed != nil {
 			for _, v := range ed.Variants {
-				if v.HasType && g.tyIsShared(g.valTy(v.Type), seen) {
+				if v.HasType && g.tyIsShared(g.ValTy(v.Type), seen) {
 					return true
 				}
 			}
@@ -343,7 +306,7 @@ func (g *cgen) exprTy(e Expr) string {
 	case *FieldExpr:
 		base, sn, _ := strings.Cut(g.exprTy(ex.X), ":")
 		if base == "struct" || base == "structptr" || base == "ref" {
-			return g.fieldValTy(sn, ex.Field)
+			return g.FieldValTy(sn, ex.Field)
 		}
 	case *IndexExpr:
 		bt := ""
@@ -353,11 +316,11 @@ func (g *cgen) exprTy(e Expr) string {
 			bt, _ = g.lookupOpt(ex.Base)
 		}
 		if strings.HasPrefix(bt, "slice:") {
-			return g.sliceElemValTy(bt)
+			return g.SliceElemValTy(bt)
 		}
 	case *CallExpr:
 		if fn, _, ok := g.resolveCall(ex); ok {
-			return g.valTy(fn.RetType)
+			return g.ValTy(fn.RetType)
 		}
 	case *StructLitExpr:
 		return "struct:" + ex.TypeName
@@ -428,7 +391,7 @@ func (g *cgen) exprEffects(e Expr) cfx {
 			fx.trap = true
 		}
 	case *FieldExpr:
-		if id, ok := ex.X.(*IdentExpr); ok && g.enums[id.Name] != nil && g.find(id.Name) == nil {
+		if id, ok := ex.X.(*IdentExpr); ok && g.Enums[id.Name] != nil && g.find(id.Name) == nil {
 			break
 		}
 		fx.add(g.exprEffects(ex.X))
@@ -490,7 +453,7 @@ func (g *cgen) callEffects(ex *CallExpr) cfx {
 			if fn.Params[i].Mode == ModeMut {
 				g.writeTo(&fx, a.Expr)
 			}
-			if g.tyIsShared(g.valTy(fn.Params[i].Type), nil) {
+			if g.tyIsShared(g.ValTy(fn.Params[i].Type), nil) {
 				fx.rdShared = true
 				fx.wrShared = fx.wrShared || g.wrFns[fn.Name]
 			}
@@ -500,7 +463,7 @@ func (g *cgen) callEffects(ex *CallExpr) cfx {
 		}
 		return fx
 	} else if dotted {
-		if ed := g.enums[recv]; ed == nil || g.find(recv) != nil {
+		if ed := g.Enums[recv]; ed == nil || g.find(recv) != nil {
 			g.readVar(&fx, recv)
 			for i, p := range g.ifaceParams(recv, meth) {
 				if p.Mode == ModeMut && i < len(ex.Args) {
@@ -538,7 +501,7 @@ func (g *cgen) localFn(name string) *cvar {
 
 func (g *cgen) ifaceParams(recv, meth string) []Param {
 	ty, _ := g.lookupOpt(recv)
-	if id := g.ifaces[strings.TrimPrefix(ty, "iface:")]; id != nil && strings.HasPrefix(ty, "iface:") {
+	if id := g.Ifaces[strings.TrimPrefix(ty, "iface:")]; id != nil && strings.HasPrefix(ty, "iface:") {
 		for _, m := range id.Methods {
 			if m.Name == meth {
 				return m.Params
@@ -720,7 +683,7 @@ func (g *cgen) pinCallArgs(recv Expr, fn *FnDecl, args []CallArg) func() {
 		if p.Ghost {
 			continue
 		}
-		pt := g.paramValTy(p)
+		pt := g.ParamValTy(p)
 		if strings.HasPrefix(pt, "ref:") {
 			tail.rdShared = true
 			tail.wrShared = tail.wrShared || p.Mode == ModeMut

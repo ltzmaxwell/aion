@@ -1,4 +1,4 @@
-package main
+package ir
 
 import (
 	"fmt"
@@ -8,72 +8,72 @@ import (
 // Struct rules (`type S struct {..} invariant (s) ..`): where a whole value is checked.
 // SPEC.md §7.1 lists the points. Every back end takes them from here, so they cannot differ.
 
-// varRule says when a variable may hold a value that breaks its rule.
-type varRule struct {
-	written bool // fields change one by one: the variable's own rule is checked at its next whole use
-	missing bool // may be the zero value of a map miss or empty receive: nested rules are checked too
+// VarRule says when a variable may hold a value that breaks its rule.
+type VarRule struct {
+	Written bool // fields change one by one: the variable's own rule is checked at its next whole use
+	Missing bool // may be the zero value of a map miss or empty receive: nested rules are checked too
 }
 
-// fnRules is the plan for one function, closures included.
-type fnRules struct {
-	vars  map[string]varRule
-	after map[Stmt][]string  // last write of a run -> variables whose Ref target is checked there
-	lazy  map[*CallExpr]bool // calls whose result is checked at the next whole use of its variable
+// FnRules is the plan for one function, closures included.
+type FnRules struct {
+	Vars  map[string]VarRule
+	After map[Stmt][]string  // last write of a run -> variables whose Ref target is checked there
+	Lazy  map[*CallExpr]bool // calls whose result is checked at the next whole use of its variable
 }
 
-type rulePlan struct {
-	funcs  map[string]*FnDecl
-	ifaces map[string]bool
-	fns    map[*FnDecl]*fnRules
-	lits   map[*FnLitExpr]*fnRules // closures share the plan of the function they are in
-	all    []*FnDecl
-	parts  map[*StructDecl]*ruleParts
-	inRule map[string]bool // functions a rule calls: they may see a value before its rule holds
+type RulePlan struct {
+	Funcs  map[string]*FnDecl
+	Ifaces map[string]bool
+	Fns    map[*FnDecl]*FnRules
+	Lits   map[*FnLitExpr]*FnRules // closures share the plan of the function they are in
+	All    []*FnDecl
+	Parts  map[*StructDecl]*RuleParts
+	InRule map[string]bool // functions a rule calls: they may see a value before its rule holds
 }
 
-// ruleParts splits a struct's rules at `&&` into what can run and what only --viper can check.
-type ruleParts struct {
-	run  []rulePart
-	spec []rulePart
+// RuleParts splits a struct's rules at `&&` into what can run and what only --viper can check.
+type RuleParts struct {
+	Run  []RulePart
+	Spec []RulePart
 }
 
-type rulePart struct {
-	binder string
-	expr   Expr
-	span   Span
+type RulePart struct {
+	Binder string
+	Expr   Expr
+	Span   Span
 }
 
-func rulesOf(f *File) *rulePlan {
-	if f.rules != nil {
-		return f.rules
+func rulesOf(f *File) *RulePlan {
+	if f.Rules != nil {
+		return f.Rules
 	}
-	rp := &rulePlan{funcs: map[string]*FnDecl{}, ifaces: map[string]bool{}, fns: map[*FnDecl]*fnRules{}, lits: map[*FnLitExpr]*fnRules{}, all: f.Funcs,
-		parts: map[*StructDecl]*ruleParts{}, inRule: map[string]bool{}}
+	rp := &RulePlan{Funcs: map[string]*FnDecl{}, Ifaces: map[string]bool{}, Fns: map[*FnDecl]*FnRules{}, Lits: map[*FnLitExpr]*FnRules{}, All: f.Funcs,
+		Parts: map[*StructDecl]*RuleParts{}, InRule: map[string]bool{}}
 	for _, fn := range f.Funcs {
-		rp.funcs[fn.Name] = fn
+		rp.Funcs[fn.Name] = fn
 	}
 	for _, id := range f.Interfaces {
-		rp.ifaces[id.Name] = true
+		rp.Ifaces[id.Name] = true
 	}
 	for _, sd := range f.Structs {
 		if len(sd.TypeParams) == 0 {
-			for _, pt := range rp.partsOf(sd).run {
-				rp.markCalls(&ExprStmt{Expr: pt.expr})
+			for _, pt := range rp.partsOf(sd).Run {
+				rp.markCalls(&ExprStmt{Expr: pt.Expr})
 			}
 		}
 	}
-	f.rules = rp
+	f.Rules = rp
 	return rp
 }
 
-func (rp *rulePlan) markCalls(st Stmt) {
+func (rp *RulePlan) markCalls(st Stmt) {
 	visitStmts([]Stmt{st}, func(e Expr) {
 		name := exprBaseName(e)
 		if ce, ok := e.(*CallExpr); ok {
 			name = ce.Callee
 		}
-		if fn := rp.funcs[name]; fn != nil && !rp.inRule[name] {
-			rp.inRule[name] = true
+		if fn := rp.Funcs[name]; fn != nil && !rp.InRule[name] {
+			rp.InRule[name] = true
 			for _, s := range fn.Body {
 				rp.markCalls(s)
 			}
@@ -81,11 +81,11 @@ func (rp *rulePlan) markCalls(st Stmt) {
 	}, nil)
 }
 
-func (rp *rulePlan) partsOf(sd *StructDecl) *ruleParts {
-	if pt := rp.parts[sd]; pt != nil {
+func (rp *RulePlan) partsOf(sd *StructDecl) *RuleParts {
+	if pt := rp.Parts[sd]; pt != nil {
 		return pt
 	}
-	out := &ruleParts{}
+	out := &RuleParts{}
 	for _, inv := range sd.Invariants {
 		var split func(e Expr)
 		split = func(e Expr) {
@@ -94,16 +94,16 @@ func (rp *rulePlan) partsOf(sd *StructDecl) *ruleParts {
 				split(b.Right)
 				return
 			}
-			pt := rulePart{inv.Binder, e, inv.Span}
-			if isSpecOnlyExpr(e) || exprHasGhostRef(e, rp.funcs, nil) {
-				out.spec = append(out.spec, pt)
+			pt := RulePart{inv.Binder, e, inv.Span}
+			if isSpecOnlyExpr(e) || exprHasGhostRef(e, rp.Funcs, nil) {
+				out.Spec = append(out.Spec, pt)
 			} else {
-				out.run = append(out.run, pt)
+				out.Run = append(out.Run, pt)
 			}
 		}
 		split(inv.Expr)
 	}
-	rp.parts[sd] = out
+	rp.Parts[sd] = out
 	return out
 }
 
@@ -120,10 +120,10 @@ func uncheckedRuleParts(f *File) []string {
 		if file == "" {
 			file = f.Path
 		}
-		for _, pt := range rp.partsOf(sd).spec {
-			sp := pt.expr.ExprSpan()
+		for _, pt := range rp.partsOf(sd).Spec {
+			sp := pt.Expr.ExprSpan()
 			if sp.Line == 0 {
-				sp = pt.span
+				sp = pt.Span
 			}
 			w := fmt.Sprintf("%s:%d:%d: warning: this part of the struct invariant of %s cannot run and is not checked here; use --viper", file, sp.Line, sp.Col, sd.Name)
 			if !seen[w] {
@@ -135,39 +135,39 @@ func uncheckedRuleParts(f *File) []string {
 	return out
 }
 
-func (rp *rulePlan) of(fn *FnDecl) *fnRules {
-	if fr := rp.fns[fn]; fr != nil {
+func (rp *RulePlan) of(fn *FnDecl) *FnRules {
+	if fr := rp.Fns[fn]; fr != nil {
 		return fr
 	}
-	fr := &fnRules{vars: map[string]varRule{}, after: map[Stmt][]string{}, lazy: map[*CallExpr]bool{}}
+	fr := &FnRules{Vars: map[string]VarRule{}, After: map[Stmt][]string{}, Lazy: map[*CallExpr]bool{}}
 	s := &ruleScan{rp: rp, fr: fr, locals: runtimeDecls(fn.Body)}
 	for _, p := range fn.Params {
 		s.locals[p.Name] = true
 	}
 	s.block(fn.Body)
-	rp.fns[fn] = fr
+	rp.Fns[fn] = fr
 	return fr
 }
 
-func (rp *rulePlan) ofLit(fl *FnLitExpr) *fnRules {
-	if rp.lits[fl] == nil {
-		for _, fn := range rp.all {
+func (rp *RulePlan) ofLit(fl *FnLitExpr) *FnRules {
+	if rp.Lits[fl] == nil {
+		for _, fn := range rp.All {
 			rp.of(fn)
 		}
 	}
-	return rp.lits[fl]
+	return rp.Lits[fl]
 }
 
 type ruleScan struct {
-	rp     *rulePlan
-	fr     *fnRules
+	rp     *RulePlan
+	fr     *FnRules
 	locals map[string]bool
 }
 
 func (s *ruleScan) written(name string) {
-	v := s.fr.vars[name]
-	v.written = true
-	s.fr.vars[name] = v
+	v := s.fr.Vars[name]
+	v.Written = true
+	s.fr.Vars[name] = v
 }
 
 // lend notes a place changed through `mut`: writing part of a variable makes it suspect.
@@ -180,7 +180,7 @@ func (s *ruleScan) lend(e Expr) {
 	}
 }
 
-func (s *ruleScan) builtin(name string) bool { return s.rp.funcs[name] == nil && !s.locals[name] }
+func (s *ruleScan) builtin(name string) bool { return s.rp.Funcs[name] == nil && !s.locals[name] }
 
 // mayBeMissing reports a call that gives the zero value when there is nothing to give.
 func (s *ruleScan) mayBeMissing(e Expr) *CallExpr {
@@ -198,11 +198,11 @@ func (s *ruleScan) lazyResult(names []string, e Expr) {
 	if ce == nil {
 		return
 	}
-	s.fr.lazy[ce] = true
+	s.fr.Lazy[ce] = true
 	for _, n := range names {
-		v := s.fr.vars[n]
-		v.missing = true
-		s.fr.vars[n] = v
+		v := s.fr.Vars[n]
+		v.Missing = true
+		s.fr.Vars[n] = v
 	}
 }
 
@@ -222,7 +222,7 @@ func (s *ruleScan) exprs(es ...Expr) (calls bool) {
 					}
 				}
 			case *FnLitExpr:
-				s.rp.lits[ex] = s.fr
+				s.rp.Lits[ex] = s.fr
 				for _, p := range ex.Params {
 					s.locals[p.Name] = true
 				}
@@ -242,7 +242,7 @@ func (s *ruleScan) block(stmts []Stmt) {
 	var last Stmt
 	end := func() {
 		if len(names) > 0 {
-			s.fr.after[last] = names
+			s.fr.After[last] = names
 		}
 		names, last = nil, nil
 	}
@@ -274,7 +274,7 @@ func (s *ruleScan) block(stmts []Stmt) {
 			if x.Ghost {
 				continue
 			}
-			if x.Type == nil || !s.rp.ifaces[x.Type.Name] {
+			if x.Type == nil || !s.rp.Ifaces[x.Type.Name] {
 				s.lazyResult([]string{x.Name}, x.Init)
 			}
 			if s.exprs(x.Init) {
@@ -343,19 +343,19 @@ func (s *ruleScan) other(st Stmt) {
 }
 
 // varOf is the plan for the variable e names; path also allows fields of it.
-func (fr *fnRules) varOf(e Expr, path bool) varRule {
+func (fr *FnRules) varOf(e Expr, path bool) VarRule {
 	if fr == nil {
-		return varRule{}
+		return VarRule{}
 	}
 	switch x := e.(type) {
 	case *IdentExpr:
-		return fr.vars[x.Name]
+		return fr.Vars[x.Name]
 	case *FieldExpr:
 		if path {
-			return varRule{missing: fr.varOf(x.X, true).missing}
+			return VarRule{Missing: fr.varOf(x.X, true).Missing}
 		}
 	}
-	return varRule{}
+	return VarRule{}
 }
 
 // ruleForm describes a rule's arithmetic: exact says it means the same in mathematics and at run

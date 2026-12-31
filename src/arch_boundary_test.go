@@ -62,6 +62,15 @@ func TestArchitecturePackageBoundaries(t *testing.T) {
 			"aionc/internal/names":  true,
 			"aionc/internal/syntax": true,
 		},
+		"aionc/internal/ir": {
+			"aionc/internal/ast":      true,
+			"aionc/internal/cert":     true,
+			"aionc/internal/diag":     true,
+			"aionc/internal/names":    true,
+			"aionc/internal/sandbox":  true,
+			"aionc/internal/syntax":   true,
+			"aionc/internal/toolutil": true,
+		},
 		"aionc/proofcheck": {},
 		"aionc/go2ao":      {},
 	}
@@ -175,5 +184,45 @@ func TestArchitecturePackageBoundaries(t *testing.T) {
 				}
 			}
 		}
+	}
+
+	// Soundness guard: only approved prover files may call File.MarkProved(...).
+	// Updated from src/prover.go to src/internal/prover/ in PR 6D.
+	allowedMarkProved := map[string]bool{
+		"internal/ir/file.go": true, // definition
+		"prover.go":           true,
+	}
+	err = filepath.WalkDir(".", func(p string, d os.DirEntry, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if p != "." && (strings.HasPrefix(name, ".") || name == "testdata" || name == "stdlib") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+			return nil
+		}
+		rel := filepath.ToSlash(p)
+		if allowedMarkProved[rel] {
+			return nil
+		}
+		raw, rerr := os.ReadFile(p)
+		if rerr != nil {
+			return rerr
+		}
+		if strings.Contains(string(raw), "MarkProved") {
+			t.Errorf("soundness violation: unauthorized file %s references MarkProved", rel)
+		}
+		if strings.HasPrefix(rel, "internal/ir/") && strings.Contains(string(raw), ".proved") {
+			t.Errorf("soundness violation: internal/ir file %s touches private File.proved outside file.go", rel)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk MarkProved guard: %v", err)
 	}
 }

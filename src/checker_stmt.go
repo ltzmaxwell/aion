@@ -25,7 +25,7 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		return nil
 	}
 	if fn.Imported {
-		if !c.unit.readImported && !fnHasClosure(fn.Body) && !stmtsHaveTry(fn.Body) && !c.mayUseFuncValue(fn) {
+		if !c.unit.ReadImported && !fnHasClosure(fn.Body) && !stmtsHaveTry(fn.Body) && !c.mayUseFuncValue(fn) {
 			return nil
 		}
 		// Closures need their captures, methods as values their type, `?` and `??` the types of their values, emit-gno every call.
@@ -621,57 +621,6 @@ func keepsWhatIsLent(got, want TypeRef) bool {
 		}
 	}
 	return false
-}
-
-// formatParamType is formatTypeRefShort for a parameter, with its `scoped` mark.
-func formatParamType(t TypeRef) string {
-	if t.Scoped {
-		return "scoped " + formatTypeRefShort(t)
-	}
-	return formatTypeRefShort(t)
-}
-
-func formatTypeRefShort(t TypeRef) string {
-	if t.Name == "" {
-		return "void"
-	}
-	if t.Name == "Func" && t.DType != "?" {
-		var ps []string
-		for _, p := range t.FnParams {
-			ps = append(ps, formatParamType(p))
-		}
-		out := "func(" + strings.Join(ps, ", ") + ")"
-		if t.FnRet != nil && !isVoid(*t.FnRet) {
-			out += " " + formatTypeRefShort(*t.FnRet)
-		}
-		return out
-	}
-	if t.Name == "Array" {
-		return formatArrayTypeRef(t, formatTypeRefShort)
-	}
-	if holdsFunc(t) { // the short key says only "Func"
-		var in []string
-		for _, x := range t.Inner {
-			in = append(in, formatTypeRefShort(*x))
-		}
-		if t.Name == "Slice" {
-			return "[]" + in[0]
-		}
-		return t.Name + "[" + strings.Join(in, ", ") + "]"
-	}
-	if t.DType != "" {
-		of := func(key string) string { return formatTypeRefShort(parseContainerElemKey(key, t.Span)) }
-		switch t.Name {
-		case "Slice":
-			return "[]" + of(t.DType)
-		case "Map":
-			key, val, _ := strings.Cut(t.DType, ":")
-			return "Map[" + key + ", " + of(val) + "]"
-		default:
-			return t.Name + "[" + of(t.DType) + "]"
-		}
-	}
-	return t.Name
 }
 
 // checkAssignType rejects incompatible type assignments that would cause C type confusion
@@ -1913,7 +1862,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		}
 		if rets := resultsOf(c.structs, ity); rets != nil {
 			retTypes = rets
-			c.unit.packedCalls[s.Init] = len(rets)
+			c.unit.PackedCalls[s.Init] = len(rets)
 			retCap = retCap || ity.CapCapture
 		}
 		if len(retTypes) != len(s.Names) {
@@ -1968,7 +1917,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		}
 		if rets := resultsOf(c.structs, ity); rets != nil {
 			retTypes = rets
-			c.unit.packedCalls[s.Init] = len(rets)
+			c.unit.PackedCalls[s.Init] = len(rets)
 			retCap = retCap || ity.CapCapture
 		}
 		if len(retTypes) != len(s.Names) {
@@ -2820,18 +2769,18 @@ func (c *Checker) checkCaseOnce(v Expr, seen map[string]Span) *Diagnostic {
 		return nil
 	}
 	var key string
-	switch val.kind {
+	switch val.Kind {
 	case ckInt:
-		key = val.num.String()
+		key = val.Num.String()
 	case ckFloat:
-		key = floatText(val.fval)
-		if val.fval == math.Trunc(val.fval) {
-			key = new(big.Float).SetFloat64(val.fval).Text('f', 0)
+		key = floatText(val.FVal)
+		if val.FVal == math.Trunc(val.FVal) {
+			key = new(big.Float).SetFloat64(val.FVal).Text('f', 0)
 		}
 	case ckStr:
-		key = strconv.Quote(val.sval)
+		key = strconv.Quote(val.SVal)
 	case ckBool:
-		key = strconv.FormatBool(val.bval)
+		key = strconv.FormatBool(val.BVal)
 	}
 	if prev, dup := seen[key]; dup {
 		return c.typeErr(v.ExprSpan(), "duplicate case %s (first at line %d), which can never run", key, prev.Line)
@@ -3048,7 +2997,7 @@ func (c *Checker) checkReturnCount(s *ReturnStmt) *Diagnostic {
 			}
 			if in := resultsOf(c.structs, c.exprTypes[s.Value]); in != nil {
 				rets = in
-				c.unit.packedCalls[s.Value] = len(in)
+				c.unit.PackedCalls[s.Value] = len(in)
 			}
 			if len(rets) == want {
 				for i, rt := range rets {

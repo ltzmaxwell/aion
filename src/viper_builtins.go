@@ -119,19 +119,19 @@ func (g *vipergen) emitCapMethodCall(buf *bytes.Buffer, ind string, recvName, ca
 		})
 	}
 
-	retVTy := g.viperType(spec.ret)
+	retVTy := g.viperType(spec.Ret)
 	stubName := fmt.Sprintf("__cap_%s_%s", viperSanitizeRaw(capName), viperSanitizeRaw(methName))
 	var reqs, enss []string
-	if wp := viperIntWidthPred(spec.ret.Name); wp != "" {
+	if wp := viperIntWidthPred(spec.Ret.Name); wp != "" {
 		enss = append(enss, fmt.Sprintf("%s(_res)", wp))
-	} else if spec.ret.Name == "str" {
+	} else if spec.Ret.Name == "str" {
 		enss = append(enss, "inI64(|_res|)")
 		enss = append(enss, "(forall __ti: Int :: { _res[__ti] } 0 <= __ti && __ti < |_res| ==> inU8(_res[__ti]))")
-	} else if spec.ret.Name == "Slice" {
+	} else if spec.Ret.Name == "Slice" {
 		enss = append(enss, "inI64(|_res|)")
-		if wp := viperIntWidthPred(spec.ret.DType); wp != "" {
+		if wp := viperIntWidthPred(spec.Ret.DType); wp != "" {
 			enss = append(enss, fmt.Sprintf("(forall __ti: Int :: { _res[__ti] } 0 <= __ti && __ti < |_res| ==> %s(_res[__ti]))", wp))
-		} else if spec.ret.DType == "str" {
+		} else if spec.Ret.DType == "str" {
 			enss = append(enss, "(forall __ti: Int :: { |_res[__ti]| } 0 <= __ti && __ti < |_res| ==> inI64(|_res[__ti]|))")
 			enss = append(enss, "(forall __ti: Int, __tj: Int :: { _res[__ti][__tj] } 0 <= __ti && __ti < |_res| && 0 <= __tj && __tj < |_res[__ti]| ==> inU8(_res[__ti][__tj]))")
 		}
@@ -178,7 +178,7 @@ func (g *vipergen) emitCapMethodCall(buf *bytes.Buffer, ind string, recvName, ca
 	fmt.Fprintf(buf, "%svar %s: %s\n", ind, tmp, retVTy)
 	g.markVprLine(buf, "fn", sp, "callee_pre", "", nil)
 	fmt.Fprintf(buf, "%s%s := %s(%s)\n", ind, tmp, stubName, strings.Join(evalArgs, ", "))
-	return tmp, spec.ret, true
+	return tmp, spec.Ret, true
 }
 
 // emitIfaceMethodCall lowers an interface method call `x.m(args...)` conservatively
@@ -600,7 +600,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 				return fmt.Sprintf("%s[%s]", mv, kv), vty, true
 			}
 			defV := g.viperDefaultVal(vty)
-			if g.checksRules(buf) && !g.fnRules.lazy[ex] {
+			if g.checksRules(buf) && !g.fnRules.Lazy[ex] {
 				g.assertZero(buf, ind, ex.Span, vty, fmt.Sprintf("!(%s in domain(%s))", kv, mv))
 			}
 			return fmt.Sprintf("((%s in domain(%s)) ? %s[%s] : %s)", kv, mv, mv, kv, defV), vty, true
@@ -1123,7 +1123,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 
 	// 7. M82 Safe SIMD builtins
 	if sig, ok := simdBuiltinSigs[name]; ok {
-		retTy := builtinType(sig.ret)
+		retTy := builtinType(sig.Ret)
 		if w, isMem := simdLoadStoreWidth(name); isMem {
 			if isSimdStoreBuiltin(name) && len(ex.Args) == 3 {
 				place := g.freezeIndexes(buf, ind, ex.Args[0].Expr)
@@ -1179,7 +1179,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			}
 		}
 		avs, atys := g.evalArgsInOrder(buf, ind, ex.Args)
-		wantArgs := strings.Fields(sig.args)
+		wantArgs := strings.Fields(sig.Args)
 		params := make([]viperTypedParam, 0, len(avs))
 		evalArgs := make([]string, 0, len(avs))
 		for i, av := range avs {
@@ -1268,7 +1268,7 @@ func (g *vipergen) emitChanRecv(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 	tmp, okTmp := g.freshTmp("sync"), g.freshTmp("chok")
 	fmt.Fprintf(buf, "%svar %s: %s\n%svar %s: Bool\n", ind, tmp, vt, ind, okTmp)
 	fmt.Fprintf(buf, "%s%s, %s := %s(%s)\n", ind, tmp, okTmp, sname, strings.Join(avs, ", "))
-	if hasZero && g.checksRules(buf) && !g.fnRules.lazy[ex] {
+	if hasZero && g.checksRules(buf) && !g.fnRules.Lazy[ex] {
 		g.assertZero(buf, ind, ex.Span, elemTy, "!"+okTmp)
 	}
 	return tmp, okTmp, elemTy

@@ -654,13 +654,13 @@ func (p *prover) eval(e Expr) symVal {
 		return symVal{ty: TypeRef{Name: "str"}, ln: linConst(int64(len(x.Val))), hasLen: true}
 	case *IdentExpr:
 		if v := p.lookVar(x.Name); v != nil {
-			return p.useWhole(x, ruleKey{node: x}, p.readPlace(v.key, v.ty), x.Span)
+			return p.useWhole(x, ruleKey{Node: x}, p.readPlace(v.key, v.ty), x.Span)
 		}
 	case *FnLitExpr:
 		p.captureRules(x)
 		p.walkLit(x)
 	case *FieldExpr:
-		return p.useWhole(x, ruleKey{node: x}, p.evalField(x), x.Span)
+		return p.useWhole(x, ruleKey{Node: x}, p.evalField(x), x.Span)
 	case *IndexExpr:
 		return p.evalIndex(x)
 	case *SliceExpr:

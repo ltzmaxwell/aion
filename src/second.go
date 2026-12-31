@@ -182,7 +182,7 @@ type removedChecks struct {
 // removedByBuiltin must run before --viper-opt adds the checks that Viper alone removes.
 func removedByBuiltin(f *File, obs []Obligation, v *ViperInfo) removedChecks {
 	r := removedChecks{Unconfirmed: map[string]int{}}
-	if f.Elisions == nil || f.cfg().NoProofOpt {
+	if f.Elisions == nil || f.Cfg().NoProofOpt {
 		return r
 	}
 	inline := inlineNodes(f)
@@ -196,10 +196,10 @@ func removedByBuiltin(f *File, obs []Obligation, v *ViperInfo) removedChecks {
 	m := f.Meaning
 	ruleNodes := map[any]int{}
 	if m != nil {
-		r.Kept = m.notConfirmed()
+		r.Kept = m.NotConfirmed()
 		for k, chk := range m.RuleLink {
 			if chk != nil && chk.State == elisionProven {
-				ruleNodes[k.node]++
+				ruleNodes[k.Node]++
 			}
 		}
 	}
@@ -335,7 +335,7 @@ func disputed(f *File, loc ViperSourceLoc) bool {
 		return false
 	}
 	found := false
-	for _, o := range f.proved {
+	for _, o := range f.ProvedObligations() {
 		if o.Fn != loc.Func {
 			continue
 		}

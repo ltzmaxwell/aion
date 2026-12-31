@@ -56,7 +56,7 @@ func (c *Checker) noteStore(e Expr, got, want TypeRef, sp Span) {
 		code, name, ref = litSig(x), inlineName, x.Span
 	}
 	if ref != (Span{}) && !c.lenient {
-		*c.valueUses = slices.DeleteFunc(*c.valueUses, func(u valueUse) bool { return u.ref == ref && u.Fn == c.top.Name })
+		*c.valueUses = slices.DeleteFunc(*c.valueUses, func(u valueUse) bool { return u.Ref == ref && u.Fn == c.top.Name })
 	}
 	c.noteStep(code, typeSig(want), name, sp, ref)
 }

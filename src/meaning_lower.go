@@ -22,8 +22,8 @@ func checkAndLowerEx(f *File, strictCaps bool) *Diagnostic {
 	if d := checkClosureCopies(f); d != nil {
 		return d
 	}
-	if len(f.unused) > 0 {
-		return f.unused[0]
+	if len(f.Unused) > 0 {
+		return f.Unused[0]
 	}
 	if fileHasTryOrCoalesce(f) {
 		if d := lowerTry(f); d != nil {
@@ -53,12 +53,12 @@ func checkAndLowerEx(f *File, strictCaps bool) *Diagnostic {
 
 // checkAndLower checks f with the default strict-caps rule and lowers shared meaning.
 func checkAndLower(f *File) *Diagnostic {
-	return checkAndLowerEx(f, f.cfg().StrictCaps || f.Sandbox != nil || hasOSMain(f))
+	return checkAndLowerEx(f, f.Cfg().StrictCaps || f.Sandbox != nil || hasOSMain(f))
 }
 
 // checkAndLowerCaps checks f in strict-caps mode when requested and lowers shared meaning.
 func checkAndLowerCaps(f *File, strict bool) *Diagnostic {
-	return checkAndLowerEx(f, strict || f.cfg().StrictCaps || f.Sandbox != nil || hasOSMain(f))
+	return checkAndLowerEx(f, strict || f.Cfg().StrictCaps || f.Sandbox != nil || hasOSMain(f))
 }
 
 type mlVar struct {
@@ -89,23 +89,23 @@ func lowerMeaning(f *File) *Meaning {
 	m := newMeaning(f)
 	rp := rulesOf(f)
 	cg := &TypeEnv{
-		structs: map[string]*StructDecl{},
-		enums:   map[string]*EnumDecl{},
-		ifaces:  map[string]*InterfaceDecl{},
-		funcs:   map[string]*FnDecl{},
-		rules:   rp,
+		Structs: map[string]*StructDecl{},
+		Enums:   map[string]*EnumDecl{},
+		Ifaces:  map[string]*InterfaceDecl{},
+		Funcs:   map[string]*FnDecl{},
+		Rules:   rp,
 	}
 	for _, sd := range f.Structs {
-		cg.structs[sd.Name] = sd
+		cg.Structs[sd.Name] = sd
 	}
 	for _, ed := range f.Enums {
-		cg.enums[ed.Name] = ed
+		cg.Enums[ed.Name] = ed
 	}
 	for _, id := range f.Interfaces {
-		cg.ifaces[id.Name] = id
+		cg.Ifaces[id.Name] = id
 	}
 	for _, fn := range f.Funcs {
-		cg.funcs[fn.Name] = fn
+		cg.Funcs[fn.Name] = fn
 	}
 	l := &meaningLowerer{f: f, m: m, cg: cg, rp: rp}
 
@@ -126,9 +126,9 @@ func lowerMeaning(f *File) *Meaning {
 		l.fm = fm
 		l.fnRules = nil
 		l.exactMode = true
-		for _, pt := range rp.partsOf(sd).run {
-			l.scopes = []map[string]mlVar{{pt.binder: {ty: "structptr:" + sd.Name}}}
-			l.lowerExpr(pt.expr)
+		for _, pt := range rp.PartsOf(sd).Run {
+			l.scopes = []map[string]mlVar{{pt.Binder: {ty: "structptr:" + sd.Name}}}
+			l.lowerExpr(pt.Expr)
 		}
 		l.exactMode = false
 		l.scopes = nil
@@ -212,7 +212,7 @@ func (l *meaningLowerer) exprUsesGhost(e Expr) bool {
 				found = true
 			}
 		case *CallExpr:
-			if fn := l.cg.funcs[x.Callee]; fn != nil && fn.Ghost {
+			if fn := l.cg.Funcs[x.Callee]; fn != nil && fn.Ghost {
 				found = true
 			}
 			if x.Callee == "ghost_len" {
@@ -246,7 +246,7 @@ func (l *meaningLowerer) fnNeedsCallGuard(fn *FnDecl) bool {
 		return true
 	}
 	isPure := func(callee string, nargs int) bool {
-		if l.cg.funcs[callee] != nil || l.hasLocal(callee) {
+		if l.cg.Funcs[callee] != nil || l.hasLocal(callee) {
 			return false
 		}
 		switch callee {
@@ -270,8 +270,8 @@ func (l *meaningLowerer) fnNeedsCallGuard(fn *FnDecl) bool {
 			}
 		}
 	}
-	walkRuntimeCalls(fn.Body, l.cg.funcs, func(c *CallExpr) {
-		if callee := l.cg.funcs[c.Callee]; (callee != nil && callee.Ghost) || (callee == nil && isProofStmtCall(c.Callee)) {
+	walkRuntimeCalls(fn.Body, l.cg.Funcs, func(c *CallExpr) {
+		if callee := l.cg.Funcs[c.Callee]; (callee != nil && callee.Ghost) || (callee == nil && isProofStmtCall(c.Callee)) {
 			return
 		}
 		if !isPure(c.Callee, len(c.Args)) {
@@ -282,7 +282,7 @@ func (l *meaningLowerer) fnNeedsCallGuard(fn *FnDecl) bool {
 }
 
 func (l *meaningLowerer) lowerRuleCheck(key ruleKey, sp Span) {
-	l.m.addRuleCheck(l.fn, key, sp)
+	l.m.AddRuleCheck(l.fn, key, sp)
 }
 
 func (l *meaningLowerer) wholeUseNeedsRule(e Expr, ty string) bool {
@@ -294,16 +294,16 @@ func (l *meaningLowerer) wholeUseNeedsRule(e Expr, ty string) bool {
 			return false
 		}
 	}
-	r := l.fnRules.varOf(e, true)
-	if r.missing {
-		return l.cg.holdsRule(strings.Replace(ty, "structptr:", "struct:", 1))
+	r := l.fnRules.VarOf(e, true)
+	if r.Missing {
+		return l.cg.HoldsRule(strings.Replace(ty, "structptr:", "struct:", 1))
 	}
-	return r.written && l.cg.ruledStruct(ty) != nil
+	return r.Written && l.cg.RuledStruct(ty) != nil
 }
 
 func (l *meaningLowerer) lowerWholeUseRule(e Expr, ty string) {
 	if l.wholeUseNeedsRule(e, ty) {
-		l.lowerRuleCheck(ruleKey{node: e}, e.ExprSpan())
+		l.lowerRuleCheck(ruleKey{Node: e}, e.ExprSpan())
 	}
 }
 
@@ -324,18 +324,18 @@ func (l *meaningLowerer) lowerMutAround(e Expr, owner any, sp Span) {
 			bt := walk(x.X)
 			if strings.HasPrefix(bt, "struct:") || strings.HasPrefix(bt, "structptr:") {
 				sn := strings.TrimPrefix(strings.TrimPrefix(bt, "structptr:"), "struct:")
-				if l.cg.ruledStruct("struct:"+sn) != nil {
+				if l.cg.RuledStruct("struct:"+sn) != nil {
 					if _, isVar := x.X.(*IdentExpr); !isVar {
 						count++
 					}
 				}
-				return l.cg.fieldValTy(sn, x.Field)
+				return l.cg.FieldValTy(sn, x.Field)
 			}
 			if sn, isRef := refBaseOf(bt); isRef {
-				if l.cg.ruledStruct("struct:"+sn) != nil {
+				if l.cg.RuledStruct("struct:"+sn) != nil {
 					count++
 				}
-				return l.cg.fieldValTy(sn, x.Field)
+				return l.cg.FieldValTy(sn, x.Field)
 			}
 		case *IndexExpr:
 			var bt string
@@ -345,11 +345,11 @@ func (l *meaningLowerer) lowerMutAround(e Expr, owner any, sp Span) {
 				bt = v.ty
 			}
 			if strings.HasPrefix(bt, "slice:") {
-				bt = l.cg.sliceElemValTy(bt)
+				bt = l.cg.SliceElemValTy(bt)
 			}
 			for range x.Rest {
 				if strings.HasPrefix(bt, "slice:") {
-					bt = l.cg.sliceElemValTy(bt)
+					bt = l.cg.SliceElemValTy(bt)
 				}
 			}
 			return bt
@@ -358,7 +358,7 @@ func (l *meaningLowerer) lowerMutAround(e Expr, owner any, sp Span) {
 	}
 	walk(e)
 	for i := 1; i <= count; i++ {
-		l.lowerRuleCheck(ruleKey{node: owner, idx: i}, sp)
+		l.lowerRuleCheck(ruleKey{Node: owner, Idx: i}, sp)
 	}
 }
 
@@ -366,13 +366,13 @@ func (l *meaningLowerer) lowerRefAfterRules(st Stmt) {
 	if l.fnRules == nil {
 		return
 	}
-	for _, n := range l.fnRules.after[st] {
+	for _, n := range l.fnRules.After[st] {
 		v, ok := l.lookup(n)
 		if !ok || !strings.HasPrefix(v.ty, "ref:") {
 			continue
 		}
-		if l.cg.ruledStruct("struct:"+strings.TrimPrefix(v.ty, "ref:")) != nil {
-			l.lowerRuleCheck(ruleKey{node: st, name: n}, st.StmtSpan())
+		if l.cg.RuledStruct("struct:"+strings.TrimPrefix(v.ty, "ref:")) != nil {
+			l.lowerRuleCheck(ruleKey{Node: st, Name: n}, st.StmtSpan())
 		}
 	}
 }
@@ -384,7 +384,7 @@ func (l *meaningLowerer) resolveMultiRetTys(ce *CallExpr) []string {
 	if fn := l.resolveDirectFn(ce); fn != nil && len(fn.RetTypes) > 0 {
 		out := make([]string, len(fn.RetTypes))
 		for i, rt := range fn.RetTypes {
-			out[i] = l.cg.valTy(rt)
+			out[i] = l.cg.ValTy(rt)
 		}
 		return out
 	}
@@ -398,22 +398,22 @@ func (l *meaningLowerer) resolveMultiRetTys(ce *CallExpr) []string {
 				chTy = v.ty
 			}
 		} else if tr, ok := l.f.ExprTypes[ce.Args[0].Expr]; ok && tr.Name != "" {
-			chTy = l.cg.valTy(tr)
+			chTy = l.cg.ValTy(tr)
 		}
 		if strings.HasPrefix(chTy, "chan:") {
-			return []string{l.cg.elemValTyFromKey(strings.TrimPrefix(chTy, "chan:")), "bool"}
+			return []string{l.cg.ElemValTyFromKey(strings.TrimPrefix(chTy, "chan:")), "bool"}
 		}
 	}
 	if idx := strings.IndexByte(ce.Callee, '.'); idx > 0 {
 		recvName, methName := ce.Callee[:idx], ce.Callee[idx+1:]
 		if v, ok := l.lookup(recvName); ok {
 			if strings.HasPrefix(v.ty, "iface:") {
-				if iface := l.cg.ifaces[strings.TrimPrefix(v.ty, "iface:")]; iface != nil {
+				if iface := l.cg.Ifaces[strings.TrimPrefix(v.ty, "iface:")]; iface != nil {
 					for _, im := range iface.Methods {
 						if im.Name == methName && len(im.RetTypes) > 0 {
 							out := make([]string, len(im.RetTypes))
 							for i, rt := range im.RetTypes {
-								out[i] = l.cg.valTy(rt)
+								out[i] = l.cg.ValTy(rt)
 							}
 							return out
 						}
@@ -434,11 +434,11 @@ func (l *meaningLowerer) lowerFn(fn *FnDecl) {
 	l.m.Fns[fn] = fm
 	l.fn = fn
 	l.fm = fm
-	l.fnRules = l.rp.of(fn)
+	l.fnRules = l.rp.Of(fn)
 	l.scopes = nil
 	l.pushScope()
 	for _, p := range fn.Params {
-		ty := l.cg.paramValTy(p)
+		ty := l.cg.ParamValTy(p)
 		l.declare(p.Name, mlVar{
 			ty:     ty,
 			mutRef: p.Mode == ModeMut && strings.HasPrefix(ty, "ref:"),
@@ -446,7 +446,7 @@ func (l *meaningLowerer) lowerFn(fn *FnDecl) {
 		})
 	}
 	if l.fnNeedsCallGuard(fn) {
-		fm.CallDepthCheck = l.m.addCheck(&CheckNode{
+		fm.CallDepthCheck = l.m.AddCheck(&CheckNode{
 			Kind:   CheckRecursionLimit,
 			Origin: fn,
 			Fn:     fn,
@@ -457,7 +457,7 @@ func (l *meaningLowerer) lowerFn(fn *FnDecl) {
 	for ci, ct := range fn.Contracts {
 		if ct.Kind == "requires" && !isSpecOnlyExpr(ct.Expr) && !l.exprUsesGhost(ct.Expr) {
 			l.lowerExpr(ct.Expr)
-			chk := l.m.addCheck(&CheckNode{
+			chk := l.m.AddCheck(&CheckNode{
 				Kind:        CheckRequires,
 				Origin:      fn,
 				Fn:          fn,
@@ -473,11 +473,11 @@ func (l *meaningLowerer) lowerFn(fn *FnDecl) {
 	// Lower exit struct-rule checks for mutated `mut` parameters.
 	if l.fnRules != nil {
 		for _, p := range fn.Params {
-			if p.Mode != ModeMut || p.Ghost || !l.fnRules.vars[p.Name].written {
+			if p.Mode != ModeMut || p.Ghost || !l.fnRules.Vars[p.Name].Written {
 				continue
 			}
-			if l.cg.ruledStruct(l.cg.paramValTy(p)) != nil {
-				l.lowerRuleCheck(ruleKey{node: fn, name: p.Name}, fn.Span)
+			if l.cg.RuledStruct(l.cg.ParamValTy(p)) != nil {
+				l.lowerRuleCheck(ruleKey{Node: fn, Name: p.Name}, fn.Span)
 			}
 		}
 	}
@@ -485,16 +485,16 @@ func (l *meaningLowerer) lowerFn(fn *FnDecl) {
 	l.pushScope()
 	if len(fn.RetTypes) > 0 {
 		for i, rt := range fn.RetTypes {
-			l.declare(fmt.Sprintf("r%d", i), mlVar{ty: l.cg.valTy(rt)})
+			l.declare(fmt.Sprintf("r%d", i), mlVar{ty: l.cg.ValTy(rt)})
 		}
 	} else if fn.RetType.Name != "" && fn.RetType.Name != "void" {
-		l.declare("result", mlVar{ty: l.cg.valTy(fn.RetType)})
+		l.declare("result", mlVar{ty: l.cg.ValTy(fn.RetType)})
 	}
 	l.inEnsures = true
 	for ci, ct := range fn.Contracts {
 		if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) && !l.exprUsesGhost(ct.Expr) {
 			l.lowerExpr(ct.Expr)
-			chk := l.m.addCheck(&CheckNode{
+			chk := l.m.AddCheck(&CheckNode{
 				Kind:        CheckEnsures,
 				Origin:      fn,
 				Fn:          fn,
@@ -524,7 +524,7 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 		if s.Ghost {
 			ty := "i64"
 			if s.Type != nil {
-				ty = l.cg.valTy(*s.Type)
+				ty = l.cg.ValTy(*s.Type)
 			}
 			l.declare(s.Name, mlVar{ty: ty, ghost: true})
 			return
@@ -535,7 +535,7 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 		}
 		ty := initTy
 		if s.Type != nil {
-			ty = l.cg.valTy(*s.Type)
+			ty = l.cg.ValTy(*s.Type)
 		} else if ty == "flit" {
 			ty = "f32"
 		}
@@ -580,7 +580,7 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 					Field:      s.Field,
 					IsWrite:    true,
 					IsMutRef:   v.mutRef,
-					NilCheck: l.m.addCheck(&CheckNode{
+					NilCheck: l.m.AddCheck(&CheckNode{
 						Kind:   CheckNilRef,
 						Origin: s,
 						Fn:     l.fn,
@@ -588,7 +588,7 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 					}),
 				}
 				if !v.mutRef {
-					rm.BorrowCheck = l.m.addCheck(&CheckNode{
+					rm.BorrowCheck = l.m.AddCheck(&CheckNode{
 						Kind:   CheckBorrowMutate,
 						Origin: s,
 						Fn:     l.fn,
@@ -608,7 +608,7 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 		}
 		l.lowerExpr(s.Value)
 		if v, ok := l.lookup(s.Base); ok && strings.HasPrefix(v.ty, "slice:") {
-			chk := l.m.addCheck(&CheckNode{
+			chk := l.m.AddCheck(&CheckNode{
 				Kind:   CheckSliceBounds,
 				Origin: s,
 				Fn:     l.fn,
@@ -622,7 +622,7 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 				Type:   v.ty,
 			}
 		} else if v, ok := l.lookup(s.Base); ok && strings.HasPrefix(v.ty, "arr:") {
-			chk := l.m.addCheck(&CheckNode{
+			chk := l.m.AddCheck(&CheckNode{
 				Kind:   CheckSliceBounds,
 				Origin: s,
 				Fn:     l.fn,
@@ -650,13 +650,13 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 		}
 	case *WhileStmt:
 		for invIdx, inv := range s.Invariants {
-			k := invKey{stmt: s, idx: invIdx}
+			k := invKey{Stmt: s, Idx: invIdx}
 			if isSpecOnlyExpr(inv.Expr) || l.exprUsesGhost(inv.Expr) {
 				l.m.InvSpecOnly[k] = true
 				continue
 			}
 			l.lowerExpr(inv.Expr)
-			entryChk := l.m.addCheck(&CheckNode{
+			entryChk := l.m.AddCheck(&CheckNode{
 				Kind:        CheckLoopInvEntry,
 				Origin:      s,
 				Fn:          l.fn,
@@ -664,7 +664,7 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 				ContractIdx: invIdx,
 				CondExpr:    inv.Expr,
 			})
-			bodyChk := l.m.addCheck(&CheckNode{
+			bodyChk := l.m.AddCheck(&CheckNode{
 				Kind:        CheckLoopInvBody,
 				Origin:      s,
 				Fn:          l.fn,
@@ -695,13 +695,13 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 	case *MatchStmt:
 		et := l.lowerExpr(s.Expr)
 		ename := strings.TrimPrefix(et, "enum:")
-		ed := l.cg.enums[ename]
+		ed := l.cg.Enums[ename]
 		for _, arm := range s.Arms {
 			l.pushScope()
 			if arm.Binding != "" && arm.Binding != "_" && ed != nil {
 				for _, v := range ed.Variants {
 					if v.Name == arm.Variant && v.HasType {
-						l.declare(arm.Binding, mlVar{ty: l.cg.valTy(v.Type)})
+						l.declare(arm.Binding, mlVar{ty: l.cg.ValTy(v.Type)})
 						break
 					}
 				}
@@ -731,16 +731,16 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 				Origin:  s,
 				IsWrite: s.IsMut,
 				IsMutex: true,
-				NilCheck: l.m.addCheck(&CheckNode{
+				NilCheck: l.m.AddCheck(&CheckNode{
 					Kind:   CheckNilMutex,
 					Origin: s,
 					Fn:     l.fn,
 					Span:   s.Span,
 				}),
 			}
-			elemTy := l.cg.elemValTyFromKey(strings.TrimPrefix(ty, "mutex:"))
-			if s.IsMut && l.fnRules != nil && l.cg.ruledStruct(elemTy) != nil {
-				l.lowerRuleCheck(ruleKey{node: s}, s.Span)
+			elemTy := l.cg.ElemValTyFromKey(strings.TrimPrefix(ty, "mutex:"))
+			if s.IsMut && l.fnRules != nil && l.cg.RuledStruct(elemTy) != nil {
+				l.lowerRuleCheck(ruleKey{Node: s}, s.Span)
 			}
 			l.pushScope()
 			l.declare(s.Name, mlVar{ty: elemTy})
@@ -758,24 +758,24 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 				StructName: sn,
 				IsWrite:    s.IsMut,
 				IsMutRef:   l.isMutRefExpr(s.Target),
-				NilCheck: l.m.addCheck(&CheckNode{
+				NilCheck: l.m.AddCheck(&CheckNode{
 					Kind:   CheckNilRef,
 					Origin: s,
 					Fn:     l.fn,
 					Span:   s.Span,
 				}),
-				BorrowCheck: l.m.addCheck(&CheckNode{
+				BorrowCheck: l.m.AddCheck(&CheckNode{
 					Kind:   bk,
 					Origin: s,
 					Fn:     l.fn,
 					Span:   s.Span,
 				}),
 			}
-			if s.IsMut && l.fnRules != nil && l.cg.ruledStruct("struct:"+sn) != nil {
-				l.lowerRuleCheck(ruleKey{node: s}, s.Span)
+			if s.IsMut && l.fnRules != nil && l.cg.RuledStruct("struct:"+sn) != nil {
+				l.lowerRuleCheck(ruleKey{Node: s}, s.Span)
 			}
-		} else if s.IsMut && l.fnRules != nil && l.cg.ruledStruct(ty) != nil {
-			l.lowerRuleCheck(ruleKey{node: s}, s.Span)
+		} else if s.IsMut && l.fnRules != nil && l.cg.RuledStruct(ty) != nil {
+			l.lowerRuleCheck(ruleKey{Node: s}, s.Span)
 		}
 		l.pushScope()
 		l.declare(s.Name, mlVar{ty: ty, mutRef: s.IsMut && strings.HasPrefix(ty, "ref:")})
@@ -790,10 +790,10 @@ func (l *meaningLowerer) lowerWithTarget(e Expr, isMut bool) string {
 	case *FieldExpr:
 		bt := l.lowerWithTarget(ex.X, isMut)
 		if strings.HasPrefix(bt, "structptr:") {
-			return l.cg.fieldValTy(strings.TrimPrefix(bt, "structptr:"), ex.Field)
+			return l.cg.FieldValTy(strings.TrimPrefix(bt, "structptr:"), ex.Field)
 		}
 		if strings.HasPrefix(bt, "struct:") {
-			return l.cg.fieldValTy(strings.TrimPrefix(bt, "struct:"), ex.Field)
+			return l.cg.FieldValTy(strings.TrimPrefix(bt, "struct:"), ex.Field)
 		}
 		if sn, isRef := refBaseOf(bt); isRef {
 			bk := CheckBorrowRead
@@ -806,20 +806,20 @@ func (l *meaningLowerer) lowerWithTarget(e Expr, isMut bool) string {
 				Field:      ex.Field,
 				IsWrite:    isMut,
 				IsMutRef:   l.isMutRefExpr(ex.X),
-				NilCheck: l.m.addCheck(&CheckNode{
+				NilCheck: l.m.AddCheck(&CheckNode{
 					Kind:   CheckNilRef,
 					Origin: ex,
 					Fn:     l.fn,
 					Span:   ex.Span,
 				}),
-				BorrowCheck: l.m.addCheck(&CheckNode{
+				BorrowCheck: l.m.AddCheck(&CheckNode{
 					Kind:   bk,
 					Origin: ex,
 					Fn:     l.fn,
 					Span:   ex.Span,
 				}),
 			}
-			return l.cg.fieldValTy(sn, ex.Field)
+			return l.cg.FieldValTy(sn, ex.Field)
 		}
 	case *IndexExpr:
 		var bt string
@@ -833,7 +833,7 @@ func (l *meaningLowerer) lowerWithTarget(e Expr, isMut bool) string {
 			l.m.Indexes[ex] = &IndexMeaning{
 				Origin:   ex,
 				BaseType: bt,
-				Check: l.m.addCheck(&CheckNode{
+				Check: l.m.AddCheck(&CheckNode{
 					Kind:   CheckSliceBounds,
 					Origin: ex,
 					Fn:     l.fn,
@@ -848,7 +848,7 @@ func (l *meaningLowerer) lowerWithTarget(e Expr, isMut bool) string {
 					Type:   bt,
 				}
 			}
-			return l.cg.sliceElemValTy(bt)
+			return l.cg.SliceElemValTy(bt)
 		}
 	}
 	return l.lowerExpr(e)
@@ -877,11 +877,11 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 			l.lowerWholeUseRule(ex, v.ty)
 			return v.ty
 		}
-		if fn := l.cg.funcs[ex.Name]; fn != nil {
-			return l.cg.fnValTyOfDecl(fn)
+		if fn := l.cg.Funcs[ex.Name]; fn != nil {
+			return l.cg.FnValTyOfDecl(fn)
 		}
 		if tr, ok := l.f.ExprTypes[ex]; ok && tr.Name != "" {
-			ty := l.cg.valTy(tr)
+			ty := l.cg.ValTy(tr)
 			l.lowerWholeUseRule(ex, ty)
 			return ty
 		}
@@ -893,7 +893,7 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 		}
 		if ex.Op == "-" {
 			if l.exactMode && isWideOrInt(xt) {
-				chk := l.m.addCheck(&CheckNode{
+				chk := l.m.AddCheck(&CheckNode{
 					Kind:    CheckStructInvTooLarge,
 					Origin:  ex,
 					Fn:      l.fn,
@@ -914,7 +914,7 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 				return "wide"
 			}
 			if isIntType(xt) {
-				chk := l.m.addCheck(&CheckNode{
+				chk := l.m.AddCheck(&CheckNode{
 					Kind:    CheckIntOverflow,
 					Origin:  ex,
 					Fn:      l.fn,
@@ -971,7 +971,7 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 					rty = "u64"
 				}
 			}
-			chk := l.m.addCheck(&CheckNode{
+			chk := l.m.AddCheck(&CheckNode{
 				Kind:    CheckShiftRange,
 				Origin:  ex,
 				Fn:      l.fn,
@@ -1007,7 +1007,7 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 					} else {
 						am.DivMod = ModExact
 					}
-					chk := l.m.addCheck(&CheckNode{
+					chk := l.m.AddCheck(&CheckNode{
 						Kind:    CheckStructInvDivZero,
 						Origin:  ex,
 						Fn:      l.fn,
@@ -1019,7 +1019,7 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 					am.DivZeroCheck = chk
 					am.Checks = []*CheckNode{chk}
 				} else {
-					chk := l.m.addCheck(&CheckNode{
+					chk := l.m.AddCheck(&CheckNode{
 						Kind:    CheckStructInvTooLarge,
 						Origin:  ex,
 						Fn:      l.fn,
@@ -1049,7 +1049,7 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 				}
 				switch ex.Op {
 				case "+", "-", "*":
-					chk := l.m.addCheck(&CheckNode{
+					chk := l.m.AddCheck(&CheckNode{
 						Kind:    CheckIntOverflow,
 						Origin:  ex,
 						Fn:      l.fn,
@@ -1062,7 +1062,7 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 					am.Checks = []*CheckNode{chk}
 				case "/":
 					am.DivMod = DivChecked
-					dz := l.m.addCheck(&CheckNode{
+					dz := l.m.AddCheck(&CheckNode{
 						Kind:    CheckDivZero,
 						Origin:  ex,
 						Fn:      l.fn,
@@ -1074,7 +1074,7 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 					am.DivZeroCheck = dz
 					am.Checks = append(am.Checks, dz)
 					if isSignedIntType(ty) {
-						ov := l.m.addCheck(&CheckNode{
+						ov := l.m.AddCheck(&CheckNode{
 							Kind:    CheckIntOverflow,
 							Origin:  ex,
 							Fn:      l.fn,
@@ -1092,7 +1092,7 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 					} else {
 						am.DivMod = DivChecked
 					}
-					dz := l.m.addCheck(&CheckNode{
+					dz := l.m.AddCheck(&CheckNode{
 						Kind:    CheckDivZero,
 						Origin:  ex,
 						Fn:      l.fn,
@@ -1120,18 +1120,18 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 		return "i64"
 	case *FieldExpr:
 		if id, ok := ex.X.(*IdentExpr); ok {
-			if ed, ok2 := l.cg.enums[id.Name]; ok2 {
+			if ed, ok2 := l.cg.Enums[id.Name]; ok2 {
 				return "enum:" + ed.Name
 			}
 		}
 		xt := l.lowerExpr(ex.X)
 		if strings.HasPrefix(xt, "structptr:") {
-			ty := l.cg.fieldValTy(strings.TrimPrefix(xt, "structptr:"), ex.Field)
+			ty := l.cg.FieldValTy(strings.TrimPrefix(xt, "structptr:"), ex.Field)
 			l.lowerWholeUseRule(ex, ty)
 			return ty
 		}
 		if strings.HasPrefix(xt, "struct:") {
-			ty := l.cg.fieldValTy(strings.TrimPrefix(xt, "struct:"), ex.Field)
+			ty := l.cg.FieldValTy(strings.TrimPrefix(xt, "struct:"), ex.Field)
 			l.lowerWholeUseRule(ex, ty)
 			return ty
 		}
@@ -1143,7 +1143,7 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 				Field:      ex.Field,
 				IsWrite:    false,
 				IsMutRef:   mutRef,
-				NilCheck: l.m.addCheck(&CheckNode{
+				NilCheck: l.m.AddCheck(&CheckNode{
 					Kind:   CheckNilRef,
 					Origin: ex,
 					Fn:     l.fn,
@@ -1151,7 +1151,7 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 				}),
 			}
 			if !mutRef {
-				rm.BorrowCheck = l.m.addCheck(&CheckNode{
+				rm.BorrowCheck = l.m.AddCheck(&CheckNode{
 					Kind:   CheckBorrowRead,
 					Origin: ex,
 					Fn:     l.fn,
@@ -1159,12 +1159,12 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 				})
 			}
 			l.m.Refs[ex] = rm
-			ty := l.cg.fieldValTy(sn, ex.Field)
+			ty := l.cg.FieldValTy(sn, ex.Field)
 			l.lowerWholeUseRule(ex, ty)
 			return ty
 		}
 		if tr, ok := l.f.ExprTypes[ex]; ok && tr.Name != "" {
-			ty := l.cg.valTy(tr)
+			ty := l.cg.ValTy(tr)
 			l.lowerWholeUseRule(ex, ty)
 			return ty
 		}
@@ -1184,7 +1184,7 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 			l.m.Indexes[ex] = &IndexMeaning{
 				Origin:   ex,
 				BaseType: "str",
-				Check: l.m.addCheck(&CheckNode{
+				Check: l.m.AddCheck(&CheckNode{
 					Kind:   CheckStrBounds,
 					Origin: ex,
 					Fn:     l.fn,
@@ -1197,17 +1197,17 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 			l.m.Indexes[ex] = &IndexMeaning{
 				Origin:   ex,
 				BaseType: bt,
-				Check: l.m.addCheck(&CheckNode{
+				Check: l.m.AddCheck(&CheckNode{
 					Kind:   CheckSliceBounds,
 					Origin: ex,
 					Fn:     l.fn,
 					Span:   ex.Span,
 				}),
 			}
-			et := l.cg.sliceElemValTy(bt)
+			et := l.cg.SliceElemValTy(bt)
 			for range ex.Rest {
 				if strings.HasPrefix(et, "slice:") {
-					et = l.cg.sliceElemValTy(et)
+					et = l.cg.SliceElemValTy(et)
 				}
 			}
 			return et
@@ -1216,7 +1216,7 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 			l.m.Indexes[ex] = &IndexMeaning{
 				Origin:   ex,
 				BaseType: bt,
-				Check: l.m.addCheck(&CheckNode{
+				Check: l.m.AddCheck(&CheckNode{
 					Kind:   CheckSliceBounds,
 					Origin: ex,
 					Fn:     l.fn,
@@ -1228,13 +1228,13 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 				if strings.HasPrefix(et, "arr:") {
 					_, et, _ = arrayValTyParts(et)
 				} else if strings.HasPrefix(et, "slice:") {
-					et = l.cg.sliceElemValTy(et)
+					et = l.cg.SliceElemValTy(et)
 				}
 			}
 			return et
 		}
 		if tr, ok := l.f.ExprTypes[ex]; ok && tr.Name != "" {
-			return l.cg.valTy(tr)
+			return l.cg.ValTy(tr)
 		}
 		return "i64"
 	case *SliceExpr:
@@ -1250,7 +1250,7 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 		}
 		l.m.Slices[ex] = &SliceMeaning{Origin: ex, BaseType: bt, Clamps: true}
 		if _, et, ok := arrayValTyParts(bt); ok {
-			return l.cg.sliceValTyOfElem(et)
+			return l.cg.SliceValTyOfElem(et)
 		}
 		return bt
 	case *StructLitExpr:
@@ -1258,8 +1258,8 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 			l.lowerExpr(fld.Value)
 		}
 		if l.fnRules != nil {
-			if sd := l.cg.structs[ex.TypeName]; sd != nil && l.cg.litNeedsRule(ex, sd, nil) {
-				l.lowerRuleCheck(ruleKey{node: ex}, ex.Span)
+			if sd := l.cg.Structs[ex.TypeName]; sd != nil && l.cg.LitNeedsRule(ex, sd, nil) {
+				l.lowerRuleCheck(ruleKey{Node: ex}, ex.Span)
 			}
 		}
 		return "struct:" + ex.TypeName
@@ -1270,7 +1270,7 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 					continue
 				}
 				if v, ok := l.lookup(ci.Name); ok && l.wholeUseNeedsRule(&IdentExpr{Name: ci.Name}, v.ty) {
-					l.lowerRuleCheck(ruleKey{node: ex, name: ci.Name}, ex.Span)
+					l.lowerRuleCheck(ruleKey{Node: ex, Name: ci.Name}, ex.Span)
 				}
 			}
 		}
@@ -1286,17 +1286,17 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 		}
 		l.m.ClosureOwners[ex] = owner
 		l.m.Fns[owner] = cfm
-		cfm.CallDepthCheck = l.m.addCheck(&CheckNode{
+		cfm.CallDepthCheck = l.m.AddCheck(&CheckNode{
 			Kind:   CheckRecursionLimit,
 			Origin: owner,
 			Fn:     owner,
 			Span:   ex.Span,
 		})
 		savedFn, savedFm, savedRules := l.fn, l.fm, l.fnRules
-		l.fn, l.fm, l.fnRules = owner, cfm, l.rp.ofLit(ex)
+		l.fn, l.fm, l.fnRules = owner, cfm, l.rp.OfLit(ex)
 		l.pushScope()
 		for _, p := range ex.Params {
-			ty := l.cg.paramValTy(p)
+			ty := l.cg.ParamValTy(p)
 			l.declare(p.Name, mlVar{ty: ty, mutRef: p.Mode == ModeMut && strings.HasPrefix(ty, "ref:"), ghost: p.Ghost})
 		}
 		for _, ct := range ex.Contracts {
@@ -1307,7 +1307,7 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 		l.lowerStmts(ex.Body)
 		l.popScope()
 		l.fn, l.fm, l.fnRules = savedFn, savedFm, savedRules
-		return l.cg.fnValTyOfLit(ex)
+		return l.cg.FnValTyOfLit(ex)
 	case *CallExpr:
 		return l.lowerCall(ex)
 	case *QuantExpr:
@@ -1317,7 +1317,7 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 }
 
 func (l *meaningLowerer) resolveDirectFn(ex *CallExpr) *FnDecl {
-	if fn := l.cg.funcs[ex.Callee]; fn != nil {
+	if fn := l.cg.Funcs[ex.Callee]; fn != nil {
 		return fn
 	}
 	if idx := strings.IndexByte(ex.Callee, '.'); idx > 0 {
@@ -1326,7 +1326,7 @@ func (l *meaningLowerer) resolveDirectFn(ex *CallExpr) *FnDecl {
 			ty := v.ty
 			if strings.HasPrefix(ty, "struct:") || strings.HasPrefix(ty, "structptr:") || strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "enum:") {
 				sn := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(ty, "structptr:"), "struct:"), "ref:"), "enum:")
-				return l.cg.findIfaceMethod(sn, methName)
+				return l.cg.FindIfaceMethod(sn, methName)
 			}
 		}
 	}
@@ -1355,7 +1355,7 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		_, rty := parseFnSig(v.ty)
 		l.m.Calls[ex] = &CallMeaning{
 			Origin: ex,
-			NilFuncCheck: l.m.addCheck(&CheckNode{
+			NilFuncCheck: l.m.AddCheck(&CheckNode{
 				Kind:   CheckNilFunc,
 				Origin: ex,
 				Fn:     l.fn,
@@ -1366,23 +1366,23 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 	}
 
 	// Direct user function call (including extern "C").
-	if fn := l.cg.funcs[ex.Callee]; fn != nil {
-		retTy := l.cg.valTy(fn.RetType)
+	if fn := l.cg.Funcs[ex.Callee]; fn != nil {
+		retTy := l.cg.ValTy(fn.RetType)
 		if fn.ExternABI != "" {
 			if l.fnRules != nil {
 				if len(fn.RetTypes) > 1 {
 					for i, rt := range fn.RetTypes {
-						if l.cg.holdsRule(l.cg.valTy(rt)) {
-							l.lowerRuleCheck(ruleKey{node: ex, name: fmt.Sprintf("r%d", i)}, ex.Span)
+						if l.cg.HoldsRule(l.cg.ValTy(rt)) {
+							l.lowerRuleCheck(ruleKey{Node: ex, Name: fmt.Sprintf("r%d", i)}, ex.Span)
 						}
 					}
-				} else if !l.fnRules.lazy[ex] && l.cg.holdsRule(retTy) {
-					l.lowerRuleCheck(ruleKey{node: ex}, ex.Span)
+				} else if !l.fnRules.Lazy[ex] && l.cg.HoldsRule(retTy) {
+					l.lowerRuleCheck(ruleKey{Node: ex}, ex.Span)
 				}
 				for i, a := range ex.Args {
 					if a.Mode == ModeMut {
-						if i < len(argTys) && l.cg.holdsRule(argTys[i]) {
-							l.lowerRuleCheck(ruleKey{node: a.Expr, name: "C"}, a.Expr.ExprSpan())
+						if i < len(argTys) && l.cg.HoldsRule(argTys[i]) {
+							l.lowerRuleCheck(ruleKey{Node: a.Expr, Name: "C"}, a.Expr.ExprSpan())
 						}
 						l.lowerMutAround(a.Expr, ex, ex.Span)
 					}
@@ -1428,7 +1428,7 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 			DstType: ex.Callee,
 		}
 		if mode == CastExactFit {
-			cm.Check = l.m.addCheck(&CheckNode{
+			cm.Check = l.m.AddCheck(&CheckNode{
 				Kind:    CheckStructInvNarrow,
 				Origin:  ex,
 				Fn:      l.fn,
@@ -1446,7 +1446,7 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		l.m.Indexes[ex] = &IndexMeaning{
 			Origin:   ex,
 			BaseType: "str",
-			Check: l.m.addCheck(&CheckNode{
+			Check: l.m.AddCheck(&CheckNode{
 				Kind:   CheckStrBounds,
 				Origin: ex,
 				Fn:     l.fn,
@@ -1469,11 +1469,11 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		return "i64"
 	case "map_get":
 		if len(argTys) > 0 && strings.HasPrefix(argTys[0], "map:") {
-			kt, vt := l.cg.mapKeyValTy(argTys[0])
-			hasZ := l.cg.valTyHasZero(vt)
+			kt, vt := l.cg.MapKeyValTy(argTys[0])
+			hasZ := l.cg.ValTyHasZero(vt)
 			var missChk *CheckNode
 			if !hasZ {
-				missChk = l.m.addCheck(&CheckNode{
+				missChk = l.m.AddCheck(&CheckNode{
 					Kind:   CheckMapGetMissing,
 					Origin: ex,
 					Fn:     l.fn,
@@ -1489,8 +1489,8 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 				MissReturnsZero: hasZ,
 				MissCheck:       missChk,
 			}
-			if hasZ && l.fnRules != nil && !l.fnRules.lazy[ex] && l.cg.holdsRule(vt) {
-				l.lowerRuleCheck(ruleKey{node: ex}, ex.Span)
+			if hasZ && l.fnRules != nil && !l.fnRules.Lazy[ex] && l.cg.HoldsRule(vt) {
+				l.lowerRuleCheck(ruleKey{Node: ex}, ex.Span)
 			}
 			return vt
 		}
@@ -1500,7 +1500,7 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 	case weakNew:
 		return "weak"
 	case sliceLit, arrayLit, zeroBuiltin:
-		return l.cg.valTy(*ex.MakeType)
+		return l.cg.ValTy(*ex.MakeType)
 	case weakGet:
 		return argTys[1]
 	case "idmap_len":
@@ -1509,7 +1509,7 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		if len(ex.Args) > 0 {
 			l.lowerMutAround(ex.Args[0].Expr, ex, ex.Span)
 		}
-		l.m.addCheck(&CheckNode{
+		l.m.AddCheck(&CheckNode{
 			Kind:   CheckIdMapNilKey,
 			Origin: ex,
 			Fn:     l.fn,
@@ -1521,7 +1521,7 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 			l.lowerMutAround(ex.Args[0].Expr, ex, ex.Span)
 		}
 		if len(argTys) > 0 && strings.HasPrefix(argTys[0], "map:") {
-			kt, vt := l.cg.mapKeyValTy(argTys[0])
+			kt, vt := l.cg.MapKeyValTy(argTys[0])
 			l.m.Maps[ex] = &MapMeaning{
 				Origin:  ex,
 				Op:      ex.Callee,
@@ -1555,7 +1555,7 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		}
 		l.m.Calls[ex] = &CallMeaning{
 			Origin: ex,
-			AssertCheck: l.m.addCheck(&CheckNode{
+			AssertCheck: l.m.AddCheck(&CheckNode{
 				Kind:     kind,
 				Origin:   ex,
 				Fn:       l.fn,
@@ -1570,7 +1570,7 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 			return "ref:" + strings.TrimPrefix(argTys[0], "struct:")
 		}
 		if tr, ok := l.f.ExprTypes[ex]; ok && tr.Name != "" {
-			return l.cg.valTy(tr)
+			return l.cg.ValTy(tr)
 		}
 		return "ref:"
 	case "append":
@@ -1580,7 +1580,7 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		return "slice:i64"
 	case "map_keys":
 		if len(argTys) > 0 && strings.HasPrefix(argTys[0], "map:") {
-			kt, _ := l.cg.mapKeyValTy(argTys[0])
+			kt, _ := l.cg.MapKeyValTy(argTys[0])
 			return keySliceTy(kt)
 		}
 		return "slice:str"
@@ -1590,18 +1590,18 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		return "map:str:str"
 	case "chan_recv", "chan_try_recv", "chan_recv_timeout":
 		if len(argTys) > 0 && strings.HasPrefix(argTys[0], "chan:") {
-			et := l.cg.elemValTyFromKey(strings.TrimPrefix(argTys[0], "chan:"))
-			if l.fnRules != nil && !l.fnRules.lazy[ex] && l.cg.holdsRule(et) {
-				l.lowerRuleCheck(ruleKey{node: ex}, ex.Span)
+			et := l.cg.ElemValTyFromKey(strings.TrimPrefix(argTys[0], "chan:"))
+			if l.fnRules != nil && !l.fnRules.Lazy[ex] && l.cg.HoldsRule(et) {
+				l.lowerRuleCheck(ruleKey{Node: ex}, ex.Span)
 			}
 			return et
 		}
 		return "i64"
 	case "mutex_get":
 		if len(argTys) > 0 && strings.HasPrefix(argTys[0], "mutex:") {
-			et := l.cg.elemValTyFromKey(strings.TrimPrefix(argTys[0], "mutex:"))
-			if l.fnRules != nil && !l.fnRules.lazy[ex] && l.cg.holdsRule(et) {
-				l.lowerRuleCheck(ruleKey{node: ex}, ex.Span)
+			et := l.cg.ElemValTyFromKey(strings.TrimPrefix(argTys[0], "mutex:"))
+			if l.fnRules != nil && !l.fnRules.Lazy[ex] && l.cg.HoldsRule(et) {
+				l.lowerRuleCheck(ruleKey{Node: ex}, ex.Span)
 			}
 			return et
 		}
@@ -1633,44 +1633,44 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 	}
 	if strings.HasPrefix(ex.Callee, "make_slice_") {
 		dt := strings.TrimPrefix(ex.Callee, "make_slice_")
-		st := l.cg.sliceValTyFromDType(dt)
+		st := l.cg.SliceValTyFromDType(dt)
 		if ex.MakeType != nil && ex.MakeType.Name == "Slice" {
-			st = l.cg.valTy(*ex.MakeType)
+			st = l.cg.ValTy(*ex.MakeType)
 		}
 		l.m.Indexes[ex] = &IndexMeaning{
 			Origin:   ex,
 			BaseType: st,
-			Check: l.m.addCheck(&CheckNode{
+			Check: l.m.AddCheck(&CheckNode{
 				Kind:   CheckMakeSliceLen,
 				Origin: ex,
 				Fn:     l.fn,
 				Span:   ex.Span,
 			}),
 		}
-		if et := l.cg.sliceElemValTy(st); l.fnRules != nil && l.cg.valTyHasZero(et) && l.cg.holdsRule(et) {
-			l.lowerRuleCheck(ruleKey{node: ex}, ex.Span)
+		if et := l.cg.SliceElemValTy(st); l.fnRules != nil && l.cg.ValTyHasZero(et) && l.cg.HoldsRule(et) {
+			l.lowerRuleCheck(ruleKey{Node: ex}, ex.Span)
 		}
 		return st
 	}
 	if strings.HasPrefix(ex.Callee, "make_map:") {
 		if ex.MakeType != nil {
-			return l.cg.valTy(*ex.MakeType)
+			return l.cg.ValTy(*ex.MakeType)
 		}
 		return "map:" + strings.TrimPrefix(ex.Callee, "make_map:")
 	}
 	if strings.HasPrefix(ex.Callee, "make_chan:") {
 		if ex.MakeType != nil {
-			return l.cg.valTy(*ex.MakeType)
+			return l.cg.ValTy(*ex.MakeType)
 		}
 		return "chan:" + strings.TrimPrefix(ex.Callee, "make_chan:")
 	}
 	if strings.HasPrefix(ex.Callee, "make_mutex:") {
 		mt := "mutex:" + strings.TrimPrefix(ex.Callee, "make_mutex:")
 		if ex.MakeType != nil {
-			mt = l.cg.valTy(*ex.MakeType)
+			mt = l.cg.ValTy(*ex.MakeType)
 		}
-		if l.fnRules != nil && len(ex.Args) == 0 && l.cg.holdsRule(l.cg.elemValTyFromKey(strings.TrimPrefix(mt, "mutex:"))) {
-			l.lowerRuleCheck(ruleKey{node: ex}, ex.Span)
+		if l.fnRules != nil && len(ex.Args) == 0 && l.cg.HoldsRule(l.cg.ElemValTyFromKey(strings.TrimPrefix(mt, "mutex:"))) {
+			l.lowerRuleCheck(ruleKey{Node: ex}, ex.Span)
 		}
 		return mt
 	}
@@ -1685,7 +1685,7 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 				Origin:   ex,
 				BaseType: bt,
 				Width:    int(w),
-				Check: l.m.addCheck(&CheckNode{
+				Check: l.m.AddCheck(&CheckNode{
 					Kind:      ck,
 					Origin:    ex,
 					Fn:        l.fn,
@@ -1702,30 +1702,30 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 				}
 			}
 		}
-		return simdBuiltinSigs[ex.Callee].ret
+		return simdBuiltinSigs[ex.Callee].Ret
 	}
 
 	// Receiver method calls (enum constructor, interface dispatch, struct/Ref method).
 	if idx := strings.IndexByte(ex.Callee, '.'); idx > 0 {
 		recvName, methName := ex.Callee[:idx], ex.Callee[idx+1:]
-		if ed, ok := l.cg.enums[recvName]; ok {
+		if ed, ok := l.cg.Enums[recvName]; ok {
 			return "enum:" + ed.Name
 		}
 		if v, ok := l.lookup(recvName); ok {
 			ty := v.ty
 			if strings.HasPrefix(ty, "cap:") {
 				if spec, found := capMethodLookup(strings.TrimPrefix(ty, "cap:"), methName, ex.Span); found {
-					return l.cg.valTy(spec.ret)
+					return l.cg.ValTy(spec.Ret)
 				}
 			}
 			if strings.HasPrefix(ty, "iface:") {
 				iname := strings.TrimPrefix(ty, "iface:")
-				if iface, ok2 := l.cg.ifaces[iname]; ok2 {
+				if iface, ok2 := l.cg.Ifaces[iname]; ok2 {
 					for _, im := range iface.Methods {
 						if im.Name == methName {
 							cm := &CallMeaning{
 								Origin: ex,
-								NilIfaceCheck: l.m.addCheck(&CheckNode{
+								NilIfaceCheck: l.m.AddCheck(&CheckNode{
 									Kind:   CheckNilInterface,
 									Origin: ex,
 									Fn:     l.fn,
@@ -1734,14 +1734,14 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 							}
 							l.attachAliasChecks(cm, ex, im.Params, argTys)
 							l.m.Calls[ex] = cm
-							return l.cg.valTy(im.RetType)
+							return l.cg.ValTy(im.RetType)
 						}
 					}
 				}
 			}
 			if strings.HasPrefix(ty, "struct:") || strings.HasPrefix(ty, "structptr:") || strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "enum:") {
 				sn := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(ty, "structptr:"), "struct:"), "ref:"), "enum:")
-				if mfn := l.cg.findIfaceMethod(sn, methName); mfn != nil {
+				if mfn := l.cg.FindIfaceMethod(sn, methName); mfn != nil {
 					fullArgTys := append([]string{ty}, argTys...)
 					l.lowerDirectCallChecks(ex, mfn, fullArgTys)
 					recvNode := &IdentExpr{Name: recvName, Span: ex.Span}
@@ -1758,14 +1758,14 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 							l.lowerMutAround(a.Expr, a.Expr, a.Expr.ExprSpan())
 						}
 					}
-					return l.cg.valTy(mfn.RetType)
+					return l.cg.ValTy(mfn.RetType)
 				}
 			}
 		}
 	}
 
 	if tr, ok := l.f.ExprTypes[ex]; ok && tr.Name != "" {
-		return l.cg.valTy(tr)
+		return l.cg.ValTy(tr)
 	}
 	return "i64"
 }
@@ -1777,7 +1777,7 @@ func (l *meaningLowerer) lowerDirectCallChecks(ex *CallExpr, fn *FnDecl, argTys 
 		if i >= len(argTys) {
 			break
 		}
-		pt := l.cg.paramValTy(p)
+		pt := l.cg.ParamValTy(p)
 		at := argTys[i]
 		// Passing Ref[S] to a by-value struct:S parameter (e.g. by-value method on Ref[S]).
 		if strings.HasPrefix(pt, "struct:") {
@@ -1789,13 +1789,13 @@ func (l *meaningLowerer) lowerDirectCallChecks(ex *CallExpr, fn *FnDecl, argTys 
 					Origin:     ex,
 					StructName: sn,
 					IsWrite:    false,
-					NilCheck: l.m.addCheck(&CheckNode{
+					NilCheck: l.m.AddCheck(&CheckNode{
 						Kind:   CheckNilRef,
 						Origin: ex,
 						Fn:     l.fn,
 						Span:   ex.Span,
 					}),
-					BorrowCheck: l.m.addCheck(&CheckNode{
+					BorrowCheck: l.m.AddCheck(&CheckNode{
 						Kind:   CheckBorrowRead,
 						Origin: ex,
 						Fn:     l.fn,
@@ -1820,7 +1820,7 @@ func (l *meaningLowerer) attachAliasChecks(cm *CallMeaning, ex *CallExpr, params
 		if p.Ghost {
 			continue
 		}
-		pt := l.cg.paramValTy(p)
+		pt := l.cg.ParamValTy(p)
 		if strings.HasPrefix(pt, "ref:") {
 			refCount++
 			if p.Mode == ModeMut {
@@ -1836,7 +1836,7 @@ func (l *meaningLowerer) attachAliasChecks(cm *CallMeaning, ex *CallExpr, params
 	}
 	added := false
 	if mutRefCount > 0 && refCount >= 2 {
-		cm.AliasRefCheck = l.m.addCheck(&CheckNode{
+		cm.AliasRefCheck = l.m.AddCheck(&CheckNode{
 			Kind:   CheckAliasedRef,
 			Origin: ex,
 			Fn:     l.fn,
@@ -1845,7 +1845,7 @@ func (l *meaningLowerer) attachAliasChecks(cm *CallMeaning, ex *CallExpr, params
 		added = true
 	}
 	if mutPtrCount >= 2 {
-		cm.AliasMutCheck = l.m.addCheck(&CheckNode{
+		cm.AliasMutCheck = l.m.AddCheck(&CheckNode{
 			Kind:   CheckAliasedMut,
 			Origin: ex,
 			Fn:     l.fn,

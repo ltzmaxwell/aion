@@ -248,7 +248,7 @@ func main() i64 {
 	}
 
 	// 2. Debug build (-g / --debug) must emit #line directives and compile cleanly with -g -O0.
-	f.mutateCfg(func(c *CompilerConfig) { c.DebugInfo = true })
+	f.MutateCfg(func(c *CompilerConfig) { c.DebugInfo = true })
 	csrc, err := genC(f)
 	if err != nil {
 		t.Fatalf("genC debug failed: %v", err)

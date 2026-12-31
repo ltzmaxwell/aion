@@ -20,7 +20,7 @@ func fnHasNoPanic(fn *FnDecl) bool {
 
 // checkGenericBounds validates all declared generic type parameter bounds on templates
 // (even uninstantiated ones) and verifies every concrete monomorphized instantiation
-// recorded in f.monoBounds.
+// recorded in f.MonoBounds.
 func (c *Checker) checkGenericBounds(f *File) *Diagnostic {
 	checkDeclBounds := func(ownerFile string, tbounds []TypeParamBound) *Diagnostic {
 		ef := ownerFile
@@ -82,7 +82,7 @@ func (c *Checker) checkGenericBounds(f *File) *Diagnostic {
 	}()
 	c.pkg = f.Package
 
-	for _, mb := range f.monoBounds {
+	for _, mb := range f.MonoBounds {
 		c.file = mb.File
 		if c.file == "" {
 			c.file = f.Path
@@ -144,7 +144,7 @@ func (c *Checker) recordIfaceRefinements(f *File, got TypeRef, id *InterfaceDecl
 			if sm == nil {
 				continue
 			}
-			f.boundRefinements = append(f.boundRefinements, boundRefinement{
+			f.BoundRefinements = append(f.BoundRefinements, boundRefinement{
 				Context:   ctx,
 				Concrete:  &FnDecl{Name: sub.Name + "." + sm.Name, Params: sm.Params, RetType: sm.RetType, RetTypes: sm.RetTypes, Contracts: sm.Contracts},
 				Iface:     &FnDecl{Name: id.Name + "." + m.Name, Params: m.Params, RetType: m.RetType, RetTypes: m.RetTypes, Contracts: m.Contracts},
@@ -161,7 +161,7 @@ func (c *Checker) recordIfaceRefinements(f *File, got TypeRef, id *InterfaceDecl
 		if mfn == nil || len(mfn.Params) == 0 {
 			continue
 		}
-		f.boundRefinements = append(f.boundRefinements, boundRefinement{
+		f.BoundRefinements = append(f.BoundRefinements, boundRefinement{
 			Context:   ctx,
 			Concrete:  &FnDecl{Name: mfn.Name, Params: mfn.Params[1:], RetType: mfn.RetType, RetTypes: mfn.RetTypes, Contracts: mfn.Contracts},
 			Iface:     &FnDecl{Name: id.Name + "." + m.Name, Params: m.Params, RetType: m.RetType, RetTypes: m.RetTypes, Contracts: m.Contracts},

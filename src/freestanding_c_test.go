@@ -313,7 +313,7 @@ func main() i64 {
 			t.Fatalf("loadUnit failed: %v %v", err, diag)
 		}
 		f := u.File
-		f.setCfg(CompilerConfig{NoProofOpt: !proofOpt})
+		f.SetCfg(CompilerConfig{NoProofOpt: !proofOpt})
 		if cdiag := checkAndLower(f); cdiag != nil {
 			t.Fatalf("checkAndLower failed: %s", cdiag.Message)
 		}

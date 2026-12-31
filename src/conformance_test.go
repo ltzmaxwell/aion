@@ -162,7 +162,7 @@ func compileAndRunConformanceCfg(t *testing.T, srcPath string, depCerts []string
 	if err != nil || d != nil {
 		t.Fatalf("loadUnit(%s): err=%v diag=%+v", srcPath, err, d)
 	}
-	u.File.setCfg(cfg)
+	u.File.SetCfg(cfg)
 	if cd := checkFile(u.File); cd != nil {
 		t.Fatalf("checkFile(%s): %+v", srcPath, cd)
 	}
@@ -322,7 +322,7 @@ func TestSpecConformanceCompileFail(t *testing.T) {
 				t.Fatalf("unexpected io error on %s: %v", tc.file, err)
 			}
 			if d == nil {
-				u.File.setCfg(CompilerConfig{StrictCaps: tc.strictCaps})
+				u.File.SetCfg(CompilerConfig{StrictCaps: tc.strictCaps})
 				d = checkFile(u.File)
 			}
 			if d == nil {

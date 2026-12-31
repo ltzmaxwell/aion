@@ -20,8 +20,8 @@ func TestEditorTicketMethodsExist(t *testing.T) {
 		if !strings.HasPrefix(params, ")") {
 			n = strings.Count(params, ",") + 1
 		}
-		if n != spec.nArgs || d.Type.Name != spec.ret.Name || d.Type.DType != spec.ret.DType {
-			t.Errorf("%s: %s, but it takes %d and gives %s", key, d.Detail, spec.nArgs, formatTypeRefShort(spec.ret))
+		if n != spec.NArgs || d.Type.Name != spec.Ret.Name || d.Type.DType != spec.Ret.DType {
+			t.Errorf("%s: %s, but it takes %d and gives %s", key, d.Detail, spec.NArgs, formatTypeRefShort(spec.Ret))
 		}
 	}
 }

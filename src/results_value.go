@@ -24,13 +24,13 @@ func (c *Checker) resultsStruct(rets []TypeRef) TypeRef {
 
 // funcAsValue notes that ex names a function with several results; methodValues lowers it.
 func (c *Checker) funcAsValue(ex Expr, fn *FnDecl) TypeRef {
-	c.unit.methodValues[ex] = methodValue{params: fn.Params, ret: c.resultsStruct(fn.RetTypes), rets: fn.RetTypes, inPlace: true}
-	return c.unit.methodValues[ex].ret
+	c.unit.MethodValues[ex] = methodValue{Params: fn.Params, Ret: c.resultsStruct(fn.RetTypes), Rets: fn.RetTypes, InPlace: true}
+	return c.unit.MethodValues[ex].Ret
 }
 
 // unpackResults takes `a, b := g(x)`, `a, b = g(x)` and `return g(x)` of a function value apart.
 func unpackResults(f *File) bool {
-	if len(f.packedCalls) == 0 {
+	if len(f.PackedCalls) == 0 {
 		return false
 	}
 	k := 0
@@ -44,7 +44,7 @@ func unpackResults(f *File) bool {
 	replaceStmts(reflect.ValueOf(f.Funcs), func(st Stmt) []Stmt {
 		switch s := st.(type) {
 		case *MultiVarDeclStmt:
-			if f.packedCalls[s.Init] == 0 {
+			if f.PackedCalls[s.Init] == 0 {
 				break
 			}
 			first, part := split(s.Init, s.Span)
@@ -56,7 +56,7 @@ func unpackResults(f *File) bool {
 			}
 			return out
 		case *MultiAssignStmt:
-			if f.packedCalls[s.Init] == 0 {
+			if f.PackedCalls[s.Init] == 0 {
 				break
 			}
 			first, part := split(s.Init, s.Span)
@@ -70,7 +70,7 @@ func unpackResults(f *File) bool {
 		case *ReturnStmt:
 			n := 0
 			if s.Value != nil {
-				n = f.packedCalls[s.Value]
+				n = f.PackedCalls[s.Value]
 			}
 			if n == 0 {
 				break
@@ -84,7 +84,7 @@ func unpackResults(f *File) bool {
 		}
 		return []Stmt{st}
 	})
-	f.packedCalls = nil
+	f.PackedCalls = nil
 	return true
 }
 

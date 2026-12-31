@@ -1,11 +1,11 @@
 # Inventory of Runtime Stops and Non-Stop Semantics Across Aion Tools (ADR 0001)
 
 - **Step 1 baseline commit:** `edac240` (`fix/prep-shared-meaning` on top of `origin/main` `e646a9a`)
-- **Final status (Steps 1–6 complete):** Every core stop in §1 is defined once in `checkKindTable` (`src/meaning.go`) and lowered post-`checkFile` via `checkAndLower` (`src/meaning_lower.go`) into `f.Meaning`. C, the built-in prover/`proof_opt`/`nopanic`, Gno, SMT-LIB2, Lean 4, and Viper all consume `f.Meaning` (and reject unlowered trees). Every previously untested reachable language stop has a row in `eval/rules/*.rules` and `docs/RULE_TABLE.md`, with **0 `differs`** across all 7 tools.
+- **Final status (Steps 1–6 complete):** Every core stop in §1 is defined once in `checkKindTable` (`src/internal/ir/meaning.go`) and lowered post-`checkFile` via `checkAndLower` (`src/meaning_lower.go`) into `f.Meaning`. C, the built-in prover/`proof_opt`/`nopanic`, Gno, SMT-LIB2, Lean 4, and Viper all consume `f.Meaning` (and reject unlowered trees). Every previously untested reachable language stop has a row in `eval/rules/*.rules` and `docs/RULE_TABLE.md`, with **0 `differs`** across all 7 tools.
 - **Note on source references:** File paths below (and any cited line numbers) are verified against `src/` by `src/doc_drift_test.go`. Symbol names are cited instead of brittle line numbers so references stay valid across refactors.
 - **Tools inventoried:**
-  - **C (`run`)**: `codegen_c.go`, `codegen_c_stmt.go`, `codegen_c_expr.go`, `codegen_rules.go`, `codegen_closures.go`, `internal/cruntime/header.go`, `internal/cruntime/sys.go`, `internal/cruntime/threads.go`, `internal/cruntime/simd.go`, `internal/cruntime/caps.go`, `internal/cruntime/sandbox_os.go`, `caps.go`
-  - **Constant evaluator (`constant`)**: `consts.go`
+  - **C (`run`)**: `codegen_c.go`, `codegen_c_stmt.go`, `codegen_c_expr.go`, `codegen_rules.go`, `codegen_closures.go`, `internal/cruntime/header.go`, `internal/cruntime/sys.go`, `internal/cruntime/threads.go`, `internal/cruntime/simd.go`, `internal/cruntime/caps.go`, `internal/cruntime/sandbox_os.go`, `internal/ir/caps.go`
+  - **Constant evaluator (`constant`)**: `internal/ir/consts.go`
   - **Built-in prover / check removal / `nopanic` (`prover`)**: `prover.go`, `prover_eval.go`, `prover_walk.go`, `prover_rules.go`, `proof_opt.go`, `nopanic.go`
   - **Viper (`viper`)**: `viper_emit.go`, `viper_emit_stmt.go`, `viper_emit_expr.go`, `viper_builtins.go`, `viper_rules.go`, `viper_runner.go` (`viperLeavesOut`)
   - **Gno (`gno`)**: `codegen_gno.go`, `codegen_gno_expr.go`, `codegen_gno_builtins.go`, `codegen_gno_rules.go`
@@ -15,18 +15,18 @@
 
 ## 1. Core Language Stops (Shared Check-Kind Table Scope)
 
-Every stop below is part of the core Aion language semantics (`SPEC.md` §2–§7) and is defined in `checkKindTable` (`meaning.go`).
+Every stop below is part of the core Aion language semantics (`SPEC.md` §2–§7) and is defined in `checkKindTable` (`internal/ir/meaning.go`).
 
 ### 1.1 Integer Arithmetic Overflow & Division by Zero
 
 | Stop / C message | SPEC | C | Constant | Prover / ProofOpt / `nopanic` | Viper | Gno | SMT / Lean | Rule-table row(s) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `"integer overflow"` (`+`, `-`, `*` on `i64`, `i8/i16/i32`) | §3.1 | `internal/cruntime/header.go`, `codegen_c_expr.go` | `consts.go` | `prover_eval.go`, `proof_opt.go`, `nopanic.go` | `viper_emit_expr.go` | `codegen_gno_expr.go` | `viper_export.go` | `add`, `sub-mul`, `narrow-add`, `narrow-signed`, `compound-assign`, `field-assign-overflow` |
-| `"integer overflow"` (`+`, `-`, `*` on `u64`, `u8/u16/u32`) | §3.1 | `internal/cruntime/header.go`, `codegen_c_expr.go` | `consts.go` | `prover_eval.go`, `proof_opt.go`, `nopanic.go` | `viper_emit_expr.go` | `codegen_gno_expr.go` | `viper_export.go` | `unsigned-sub`, `unsigned-add-mul`, `narrow-add`, `narrow-mul-div` |
-| `"integer overflow"` (unary `-` on signed `i64`, `i8/i16/i32`) | §3.1 | `internal/cruntime/header.go`, `codegen_c_expr.go` | `consts.go` | `prover_eval.go`, `proof_opt.go`, `nopanic.go` | `viper_emit_expr.go` | `codegen_gno_expr.go` | `viper_export.go` | `negate-signed`, `negate-narrow` |
-| `"integer overflow"` (unary `-` on unsigned `u64`, `u8/u16/u32`) | §3.1 | `internal/cruntime/header.go`, `codegen_c_expr.go` | `consts.go` | `prover_eval.go`, `proof_opt.go`, `nopanic.go` | `viper_emit_expr.go` | `codegen_gno_expr.go` | `viper_export.go` | `negate-unsigned` |
-| `"division by zero"` (`/` and `%` on signed & unsigned ints) | §3.1 | `internal/cruntime/header.go`, `codegen_c_expr.go` | `consts.go` | `prover_eval.go`, `proof_opt.go`, `nopanic.go` | `viper_emit_expr.go` | `codegen_gno_expr.go` | `viper_export.go` | `divide`, `remainder`, `unsigned-divide`, `narrow-mul-div`, `nopanic-if`, `inline-function-own-requires` |
-| `"integer overflow"` (`MIN / -1` on signed ints) | §3.1 | `internal/cruntime/header.go`, `codegen_c_expr.go` | `consts.go` | `prover_eval.go`, `proof_opt.go`, `nopanic.go` | `viper_emit_expr.go` | `codegen_gno_expr.go` | `viper_export.go` | `divide`, `divide-narrow` |
+| `"integer overflow"` (`+`, `-`, `*` on `i64`, `i8/i16/i32`) | §3.1 | `internal/cruntime/header.go`, `codegen_c_expr.go` | `internal/ir/consts.go` | `prover_eval.go`, `proof_opt.go`, `nopanic.go` | `viper_emit_expr.go` | `codegen_gno_expr.go` | `viper_export.go` | `add`, `sub-mul`, `narrow-add`, `narrow-signed`, `compound-assign`, `field-assign-overflow` |
+| `"integer overflow"` (`+`, `-`, `*` on `u64`, `u8/u16/u32`) | §3.1 | `internal/cruntime/header.go`, `codegen_c_expr.go` | `internal/ir/consts.go` | `prover_eval.go`, `proof_opt.go`, `nopanic.go` | `viper_emit_expr.go` | `codegen_gno_expr.go` | `viper_export.go` | `unsigned-sub`, `unsigned-add-mul`, `narrow-add`, `narrow-mul-div` |
+| `"integer overflow"` (unary `-` on signed `i64`, `i8/i16/i32`) | §3.1 | `internal/cruntime/header.go`, `codegen_c_expr.go` | `internal/ir/consts.go` | `prover_eval.go`, `proof_opt.go`, `nopanic.go` | `viper_emit_expr.go` | `codegen_gno_expr.go` | `viper_export.go` | `negate-signed`, `negate-narrow` |
+| `"integer overflow"` (unary `-` on unsigned `u64`, `u8/u16/u32`) | §3.1 | `internal/cruntime/header.go`, `codegen_c_expr.go` | `internal/ir/consts.go` | `prover_eval.go`, `proof_opt.go`, `nopanic.go` | `viper_emit_expr.go` | `codegen_gno_expr.go` | `viper_export.go` | `negate-unsigned` |
+| `"division by zero"` (`/` and `%` on signed & unsigned ints) | §3.1 | `internal/cruntime/header.go`, `codegen_c_expr.go` | `internal/ir/consts.go` | `prover_eval.go`, `proof_opt.go`, `nopanic.go` | `viper_emit_expr.go` | `codegen_gno_expr.go` | `viper_export.go` | `divide`, `remainder`, `unsigned-divide`, `narrow-mul-div`, `nopanic-if`, `inline-function-own-requires` |
+| `"integer overflow"` (`MIN / -1` on signed ints) | §3.1 | `internal/cruntime/header.go`, `codegen_c_expr.go` | `internal/ir/consts.go` | `prover_eval.go`, `proof_opt.go`, `nopanic.go` | `viper_emit_expr.go` | `codegen_gno_expr.go` | `viper_export.go` | `divide`, `divide-narrow` |
 | `"number too large in a struct invariant"` (`__int128` overflow in `aion_wide_{add,sub,mul}`) | §7.1 | `codegen_rules.go`, `internal/cruntime/wide.go` | — | `prover_rules.go` (`nopanic` refuses unproved) | **left out** (`viperLeavesOut`, `viper_runner.go`) | `codegen_gno_rules.go` (`_aion_i128`) | Lean: **left out** (`leanLeavesOut`, `viper_export.go`); SMT: refused | `rule-invariant-too-large`, `rule-exact-arithmetic` |
 | `"division by zero"` (in a struct invariant, `aion_wide_{div,mod}`) | §7.1 | `codegen_rules.go`, `internal/cruntime/wide.go` | — | `prover_rules.go` | `viper_rules.go`, `viper_emit_expr.go` | `codegen_gno_rules.go` | Lean: `viper_export.go`; SMT: refused | `rule-invariant-div0` |
 | `"integer overflow in a struct invariant"` (narrowing cast in `aion_wide_fit`) | §7.1 | `codegen_rules.go`, `internal/cruntime/wide.go` | — | `prover_rules.go` | `viper_emit_expr.go` (bounds check) | `codegen_gno_rules.go` (`_aion_i128`) | Lean: `viper_export.go`; SMT: refused | `rule-invariant-narrow` |
@@ -35,8 +35,8 @@ Every stop below is part of the core Aion language semantics (`SPEC.md` §2–§
 
 | Stop / C message | SPEC | C | Constant | Prover / ProofOpt / `nopanic` | Viper | Gno | SMT / Lean | Rule-table row(s) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `"shift count out of range"` (`i64 << b`, `i64 >> b`, `b < 0 \|\| b >= 64`) | §3.3 | `internal/cruntime/header.go`, `codegen_c_expr.go` | `consts.go` | `nopanic.go` (no elision in `proof_opt.go`) | `viper_emit_expr.go` | `codegen_gno_expr.go` | refused | `shift-left`, `shift-right`, `shift-right-negative` |
-| `"shift count out of range"` (`u64 << b`, `u64 >> b`, `b >= 64`) | §3.3 | `internal/cruntime/header.go`, `codegen_c_expr.go` | `consts.go` | `nopanic.go` | `viper_emit_expr.go` | `codegen_gno_expr.go` | refused | `shift-unsigned` |
+| `"shift count out of range"` (`i64 << b`, `i64 >> b`, `b < 0 \|\| b >= 64`) | §3.3 | `internal/cruntime/header.go`, `codegen_c_expr.go` | `internal/ir/consts.go` | `nopanic.go` (no elision in `proof_opt.go`) | `viper_emit_expr.go` | `codegen_gno_expr.go` | refused | `shift-left`, `shift-right`, `shift-right-negative` |
+| `"shift count out of range"` (`u64 << b`, `u64 >> b`, `b >= 64`) | §3.3 | `internal/cruntime/header.go`, `codegen_c_expr.go` | `internal/ir/consts.go` | `nopanic.go` | `viper_emit_expr.go` | `codegen_gno_expr.go` | refused | `shift-unsigned` |
 
 ### 1.3 Indexing, Slice Creation & SIMD Bounds
 
@@ -45,9 +45,9 @@ Every stop below is part of the core Aion language semantics (`SPEC.md` §2–§
 | `"slice index %lld out of bounds (len %lld)"` (read, write, `with mut xs[i]`) | §2.2, §5 | `internal/cruntime/sys.go`, `codegen_c_expr.go`, `codegen_c_stmt.go` | — | `prover_eval.go`, `prover_walk.go`, `proof_opt.go` | `viper_emit_stmt.go`, `viper_emit_expr.go` | Go runtime panic (`codegen_gno_expr.go`) | refused | `index-checked`, `index-write-checked`, `index-below-zero`, `mut-element`, `write-forgets-length`, `inline-function-check-kept` |
 | `"str index %lld out of bounds (len %lld)"` (`str_byte(s, i)`) | §2.2 | `internal/cruntime/sys.go`, `codegen_c_expr.go` | — | `nopanic.go`, `prover_eval.go` | `viper_builtins.go` | `codegen_gno_builtins.go` (`_aion_str_byte`) | refused | `string-index-checked`, `string-index-negative` |
 | `"slice length must be >= 0"` (`make([]T, n)`) | §2.2 | `internal/cruntime/sys.go` | — | `nopanic.go` | `viper_builtins.go` | `codegen_gno_expr.go` | refused | `make-zero` |
-| `"simd_load_u8x16 bounds check failed"` (and `u8x32`, `f32x4`, `i32x4`) | M82 | `internal/cruntime/simd.go`, `runtime_simd.go` | — | `prover_eval.go`, `proof_opt.go`, `nopanic.go` | `viper_builtins.go` | refused (`no Gno equivalent`) | refused | `simd-load-bounds` |
-| `"simd_load_str_u8x16 bounds check failed"` (and `u8x32`) | M82 | `internal/cruntime/simd.go`, `runtime_simd.go` | — | `prover_eval.go`, `proof_opt.go`, `nopanic.go` | `viper_builtins.go` | refused | refused | `simd-load-str-bounds` |
-| `"simd_store_u8x16 bounds check failed"` (and `u8x32`, `f32x4`, `i32x4`) | M82 | `internal/cruntime/simd.go`, `runtime_simd.go` | — | `prover_eval.go`, `proof_opt.go`, `nopanic.go` | `viper_builtins.go` | refused | refused | `simd-store-bounds` |
+| `"simd_load_u8x16 bounds check failed"` (and `u8x32`, `f32x4`, `i32x4`) | M82 | `internal/cruntime/simd.go`, `internal/ir/simd.go` | — | `prover_eval.go`, `proof_opt.go`, `nopanic.go` | `viper_builtins.go` | refused (`no Gno equivalent`) | refused | `simd-load-bounds` |
+| `"simd_load_str_u8x16 bounds check failed"` (and `u8x32`) | M82 | `internal/cruntime/simd.go`, `internal/ir/simd.go` | — | `prover_eval.go`, `proof_opt.go`, `nopanic.go` | `viper_builtins.go` | refused | refused | `simd-load-str-bounds` |
+| `"simd_store_u8x16 bounds check failed"` (and `u8x32`, `f32x4`, `i32x4`) | M82 | `internal/cruntime/simd.go`, `internal/ir/simd.go` | — | `prover_eval.go`, `proof_opt.go`, `nopanic.go` | `viper_builtins.go` | refused | refused | `simd-store-bounds` |
 
 ### 1.4 Nil Dereferences & Nil Calls
 
@@ -55,11 +55,11 @@ Every stop below is part of the core Aion language semantics (`SPEC.md` §2–§
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `"nil Ref[T] dereference"` (field read/write, `with`, `mut` & by-value methods, interface trampoline) | §2.3 | `internal/cruntime/header.go`, `codegen_c.go`, `codegen_c_stmt.go`, `codegen_c_expr.go` | — | `nopanic.go`, `prover_eval.go`, `proof_opt.go` | `viper_emit_stmt.go`, `viper_emit_expr.go` | `codegen_gno.go`, `codegen_gno_expr.go` (`_aion_ref_*`) | refused | `ref-nil`, `ref-write-nil`, `ref-val-method-nil`, `ref-mut-method-nil` |
 | `"nil interface method call"` | §2.3 | `codegen_c_expr.go` | — | `nopanic.go` (refuses unknown interface dispatch) | **left out** (`viperLeavesOut`, `viper_runner.go`) | `codegen_gno_expr.go` (`_aion_iface_*`) | refused | `nil-interface-call` |
-| `"nil function value call"` | §2.3 | `codegen_c_expr.go` | — | `nopanic.go`, `prover_eval.go` | **left out** (`ViperLeftOut` in `meaning.go`, `viperLeavesOut` in `viper_runner.go`) | refused (`function/closure type is unsupported`) | refused | `nil-func-call` |
-| `"nil Mutex[T] dereference"` | §2.3, §5 | `codegen_c_stmt.go`, `codegen_closures.go` | — | `prover_walk.go` (`nopanic` refuses) | **left out** (`ViperLeftOut` in `meaning.go`, `viperLeavesOut` in `viper_runner.go`) | refused (`concurrency handle type unsupported`) | refused | `mutex-nil` |
+| `"nil function value call"` | §2.3 | `codegen_c_expr.go` | — | `nopanic.go`, `prover_eval.go` | **left out** (`ViperLeftOut` in `internal/ir/meaning.go`, `viperLeavesOut` in `viper_runner.go`) | refused (`function/closure type is unsupported`) | refused | `nil-func-call` |
+| `"nil Mutex[T] dereference"` | §2.3, §5 | `codegen_c_stmt.go`, `codegen_closures.go` | — | `prover_walk.go` (`nopanic` refuses) | **left out** (`ViperLeftOut` in `internal/ir/meaning.go`, `viperLeavesOut` in `viper_runner.go`) | refused (`concurrency handle type unsupported`) | refused | `mutex-nil` |
 | `"map key not found"` (`map_get` miss on `!hasZero(V)`) | §2.2 | `internal/cruntime/sys.go`, `codegen_closures.go` | — | `nopanic.go` (`--viper` discharges `map_has`) | `viper_builtins.go`, `viper_emit.go` | `codegen_gno.go`, `codegen_gno_expr.go` (`_aion_map_get_*`) | refused | `enum-map-get-miss` |
 | `"use of uninitialized enum value"` (`chan_recv*` `!ok` read on `!hasZero(T)`) | §2.2 | `codegen_c_stmt.go`, `codegen_c_expr.go`, `codegen_rules.go` | — | `nopanic` refuses `chan_recv*` | `viper_emit_stmt.go`, `viper_emit_expr.go`, `viper_rules.go` | refused (`concurrency handle type unsupported`) | refused | `enum-chan-recv-uninit` |
-| `"invalid enum tag"` (`extern "C"` boundary & `match`/`?` defense-in-depth) | §2.2 | `enum_zero.go`, `codegen_c_expr.go`, `codegen_closures.go`, `codegen_rules.go` | — | `extern "C" ... nopanic` trusted (`SPEC.md`) | **left out** (`ViperLeftOut` in `meaning.go`, `viperLeavesOut` in `viper_runner.go`) | refused (`extern "C"` unsupported) | refused | `TestEnumZeroSafetyExternCInvalidTag` |
+| `"invalid enum tag"` (`extern "C"` boundary & `match`/`?` defense-in-depth) | §2.2 | `internal/ir/enum_zero.go`, `codegen_c_expr.go`, `codegen_closures.go`, `codegen_rules.go` | — | `extern "C" ... nopanic` trusted (`SPEC.md`) | **left out** (`ViperLeftOut` in `internal/ir/meaning.go`, `viperLeavesOut` in `viper_runner.go`) | refused (`extern "C"` unsupported) | refused | `TestEnumZeroSafetyExternCInvalidTag` |
 
 ### 1.5 Borrow / Exclusivity Locks (`Ref[T]` & `mut`)
 
@@ -124,7 +124,7 @@ These stops live in `codegen_c.go`, `internal/cruntime/header.go`, `internal/cru
 
 All remaining `aion_fail` / `exit` calls live in domain-specific runtime modules outside SPEC §1–§5/§7 and are tested by their dedicated Go suites (`sandbox_test.go`, `mcp_sandbox_redteam_test.go`, `blind_r2_*_test.go`, `sim_test.go`, `gpu_*_test.go`, `sqlite_test.go`, `sqlite_dir_test.go`):
 
-- **`internal/cruntime/caps.go`** (and `caps.go`): uninitialized capability tokens, `Rand.range requires hi > lo`, `Dir` path validation / symlink / RO / handle-table / exec-buffer violations, sandbox capability denials.
+- **`internal/cruntime/caps.go`** (and `internal/ir/caps.go`): uninitialized capability tokens, `Rand.range requires hi > lo`, `Dir` path validation / symlink / RO / handle-table / exec-buffer violations, sandbox capability denials.
 - **`internal/cruntime/net.go`**: invalid/closed socket handle, sandbox net destination/lookup/private-IP/listen/unix-socket denials, thread cwd restoration failure.
 - **`internal/cruntime/sandbox_os.go`**: fail-closed Linux Landlock, `seccomp-bpf`, `RLIMIT_NPROC`, `PR_SET_PDEATHSIG`, and `PR_SET_NO_NEW_PRIVS` setup errors.
 - **`internal/cruntime/crypto.go`**: `ed25519_pubkey`/`ed25519_sign` invalid 64-hex seed, `csprng_bytes` > 16 MiB limit or `/dev/urandom` read error.
@@ -138,7 +138,7 @@ All remaining `aion_fail` / `exit` calls live in domain-specific runtime modules
 
 At Step 1 (`edac240`), the rule table recorded **11 Gno `differs` rows** plus 3 conservative `part` rows in Viper/SMT/Lean (`remainder` on `MIN % -1 == 0`, `rule-exact-arithmetic` on Lean). All of them are now resolved (**0 `differs` across all 7 tools**):
 
-- **Step 2 (`8503467`, `f3b698c`):** Added `checkKindTable` (`meaning.go`), `checkAndLower` (`meaning_lower.go`), and switched C (`codegen_c.go`, `codegen_c_stmt.go`, `codegen_c_expr.go`, `codegen_rules.go`, `codegen_closures.go`, `internal/cruntime/sys.go`, `internal/cruntime/simd.go`) to read `f.Meaning` and emit `AION_MSG_*` macros from the table.
+- **Step 2 (`8503467`, `f3b698c`):** Added `checkKindTable` (`internal/ir/meaning.go`), `checkAndLower` (`meaning_lower.go`), and switched C (`codegen_c.go`, `codegen_c_stmt.go`, `codegen_c_expr.go`, `codegen_rules.go`, `codegen_closures.go`, `internal/cruntime/sys.go`, `internal/cruntime/simd.go`) to read `f.Meaning` and emit `AION_MSG_*` macros from the table.
 - **Step 3 (`11262b2`):** Switched the built-in prover, `proof_opt.go`, and `nopanic.go` to read lowered `CheckNode`s and `ArithMeaning`/`IndexMeaning`/`CastMeaning`, deleting `SyncFromElisions` and all 9 legacy `Safe*` maps.
 - **Step 4 (`2248415`):** Switched Gno codegen to `f.Meaning` and `gnoPanicMsg` (`checkKindTable`), eliminating all 11 Gno `differs`:
   - `string-index-negative`, `ref-val-method-nil`, `ref-mut-method-nil`, `nil-interface-call` (`_aion_str_byte`, `_aion_ref_*`, `_aion_iface_*`);
@@ -165,10 +165,10 @@ These behaviors do not stop the program; all tools agree on them via `f.Meaning`
 
 | Behavior | SPEC | C | Constant | Prover | Viper | Gno | SMT / Lean | Rule-table row(s) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| Narrowing integer casts wrap modulo $2^W$ (`i8(x)`, `u8(x)`, ..., `u64(x)`) | §3.4 | `codegen_c_expr.go` (C cast) | `consts.go` | `prover_eval.go` (`toInt`/`convert`, fresh on narrow/sign-change) | `viper_builtins.go`, `viper_types.go` (`wrapI*`/`wrapU*`) | `codegen_gno_expr.go` (Go cast) | `viper_export.go` (`smtCoerceNarrowInt`, `leanCoerceNarrowInt`) | `cast-narrow`, `cast-sign` |
-| `float` → `int` gives `0` for `NaN` and out-of-range values | §3.4 | `internal/cruntime/header.go` (`aion_f64_to_*`, `aion_f32_to_*`) | `consts.go` (float const folding) | opaque (`fresh`) | `viper_types.go` (`fToI8`..`fToU64`) | `codegen_gno_expr.go` (`_aion_f64_to_*`) | refused | `cast-float-to-int`, `cast-nan` |
-| `MIN % -1 == 0` (no trap) | §3.1 | `internal/cruntime/header.go` | `consts.go` (exact math) | `prover_eval.go` | `viper_emit_expr.go` | `codegen_gno_expr.go` | `viper_export.go` (exact `Int.tmod`) | `remainder` |
-| `wrap_add`, `wrap_sub`, `wrap_mul` (64-bit two's-complement wrapping) | §3.1 | `internal/cruntime/header.go`, `codegen_c_expr.go` | `consts.go` | opaque (`fresh`) | `viper_builtins.go` (`wrapI64`) | `codegen_gno_expr.go` (Go `+`/`-`/`*`) | refused | `wrapping`, `wrapping-sub-mul`, `wrap-constants` |
+| Narrowing integer casts wrap modulo $2^W$ (`i8(x)`, `u8(x)`, ..., `u64(x)`) | §3.4 | `codegen_c_expr.go` (C cast) | `internal/ir/consts.go` | `prover_eval.go` (`toInt`/`convert`, fresh on narrow/sign-change) | `viper_builtins.go`, `viper_types.go` (`wrapI*`/`wrapU*`) | `codegen_gno_expr.go` (Go cast) | `viper_export.go` (`smtCoerceNarrowInt`, `leanCoerceNarrowInt`) | `cast-narrow`, `cast-sign` |
+| `float` → `int` gives `0` for `NaN` and out-of-range values | §3.4 | `internal/cruntime/header.go` (`aion_f64_to_*`, `aion_f32_to_*`) | `internal/ir/consts.go` (float const folding) | opaque (`fresh`) | `viper_types.go` (`fToI8`..`fToU64`) | `codegen_gno_expr.go` (`_aion_f64_to_*`) | refused | `cast-float-to-int`, `cast-nan` |
+| `MIN % -1 == 0` (no trap) | §3.1 | `internal/cruntime/header.go` | `internal/ir/consts.go` (exact math) | `prover_eval.go` | `viper_emit_expr.go` | `codegen_gno_expr.go` | `viper_export.go` (exact `Int.tmod`) | `remainder` |
+| `wrap_add`, `wrap_sub`, `wrap_mul` (64-bit two's-complement wrapping) | §3.1 | `internal/cruntime/header.go`, `codegen_c_expr.go` | `internal/ir/consts.go` | opaque (`fresh`) | `viper_builtins.go` (`wrapI64`) | `codegen_gno_expr.go` (Go `+`/`-`/`*`) | refused | `wrapping`, `wrapping-sub-mul`, `wrap-constants` |
 | Sub-slices clamp (`xs[lo:hi]`, `str_slice(s, lo, hi)`) | §2.2 | `internal/cruntime/sys.go`, `codegen_c_expr.go` | — | `prover_eval.go` | `viper_emit_expr.go` (clamped `Seq` slice) | `codegen_gno_expr.go` (clamping helper) | refused | `subslice-clamps`, `subslice-ends-below-zero` |
 | Map miss returns zero value (`map_get(m, k)`) | §2.2 | `internal/cruntime/sys.go`, `codegen_c_expr.go` | — | opaque (`fresh`) | `viper_builtins.go` (`k in m ? m[k] : default`) | `codegen_gno_expr.go` (Go map zero value) | refused | `map-miss-zero` |
 | Copy-on-write copies (`[]T`, `Map[K, V]` on mutation when RC > 1) | §2.2, §5 | `internal/cruntime/sys.go`, `codegen_c_stmt.go`, `codegen_c_expr.go` | — | value semantics (`prover_walk.go`, `prover_effects.go`) | value semantics (`Seq`/`Map` values in `viper_emit.go`) | Go slice/map copy helpers (`codegen_gno.go`) | refused | `slice-copy-separate`, `map-copy-separate` |

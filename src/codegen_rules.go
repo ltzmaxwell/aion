@@ -19,7 +19,7 @@ func (g *cgen) emitRuleFns(out *bytes.Buffer, structs []*StructDecl, enums []*En
 	for _, sd := range structs {
 		ty := "struct:" + sd.Name
 		tys = append(tys, ty)
-		if g.ruledStruct(ty) == nil {
+		if g.RuledStruct(ty) == nil {
 			continue
 		}
 		head := fmt.Sprintf("static __attribute__((unused)) int aion_rule_%s(const AionStruct_%s* _self)", sd.Name, sd.Name)
@@ -36,7 +36,7 @@ func (g *cgen) emitRuleFns(out *bytes.Buffer, structs []*StructDecl, enums []*En
 		tys = append(tys, at)
 	}
 	for _, ty := range tys {
-		if !g.holdsRule(ty) {
+		if !g.HoldsRule(ty) {
 			continue
 		}
 		fmt.Fprintf(out, "static __attribute__((unused)) int %s(const %s* _self)", deepRuleFn(ty), cType(ty))
@@ -45,22 +45,22 @@ func (g *cgen) emitRuleFns(out *bytes.Buffer, structs []*StructDecl, enums []*En
 			continue
 		}
 		out.WriteString(" {\n")
-		if sd := g.structs[strings.TrimPrefix(ty, "struct:")]; sd != nil && strings.HasPrefix(ty, "struct:") {
+		if sd := g.Structs[strings.TrimPrefix(ty, "struct:")]; sd != nil && strings.HasPrefix(ty, "struct:") {
 			for _, f := range sd.Fields {
-				if ft := g.valTy(f.Type); g.holdsRule(ft) {
+				if ft := g.ValTy(f.Type); g.HoldsRule(ft) {
 					fmt.Fprintf(out, "    if (!%s(&_self->%s)) return 0;\n", deepRuleFn(ft), cIdent(f.Name))
 				}
 			}
-			if g.ruledStruct(ty) != nil {
+			if g.RuledStruct(ty) != nil {
 				fmt.Fprintf(out, "    if (!aion_rule_%s(_self)) return 0;\n", sd.Name)
 			}
-		} else if ed := g.enums[strings.TrimPrefix(ty, "enum:")]; ed != nil && strings.HasPrefix(ty, "enum:") {
+		} else if ed := g.Enums[strings.TrimPrefix(ty, "enum:")]; ed != nil && strings.HasPrefix(ty, "enum:") {
 			for i, v := range ed.Variants {
-				if v.HasType && g.holdsRule(g.valTy(v.Type)) {
-					fmt.Fprintf(out, "    if (_self->tag == %d) return %s(&_self->u.v_%s);\n", i, deepRuleFn(g.valTy(v.Type)), v.Name)
+				if v.HasType && g.HoldsRule(g.ValTy(v.Type)) {
+					fmt.Fprintf(out, "    if (_self->tag == %d) return %s(&_self->u.v_%s);\n", i, deepRuleFn(g.ValTy(v.Type)), v.Name)
 				}
 			}
-		} else if n, et, ok := arrayValTyParts(ty); ok && n > 0 && g.holdsRule(et) {
+		} else if n, et, ok := arrayValTyParts(ty); ok && n > 0 && g.HoldsRule(et) {
 			fmt.Fprintf(out, "    for (int64_t _i = 0; _i < %d; _i++) { if (!%s(&_self->data[_i])) return 0; }\n", n, deepRuleFn(et))
 		}
 		out.WriteString("    return 1;\n}\n")
@@ -80,9 +80,9 @@ func (g *cgen) emitRuleFn(out *bytes.Buffer, head string, sd *StructDecl) {
 	g.cnames, g.paramVars, g.alwaysGhost, g.inDefer = nil, nil, nil, false
 	g.resetOrder(nil, nil)
 	fmt.Fprintf(&body, "%s {\n", head)
-	for _, pt := range g.rules.partsOf(sd).run {
-		g.scopes = []*cscope{{vars: map[string]*cvar{pt.binder: {name: pt.binder, ty: "structptr:" + sd.Name, c: "((AionStruct_" + sd.Name + "*)_self)"}}}}
-		c, t := g.expr(pt.expr)
+	for _, pt := range g.Rules.PartsOf(sd).Run {
+		g.scopes = []*cscope{{vars: map[string]*cvar{pt.Binder: {name: pt.Binder, ty: "structptr:" + sd.Name, c: "((AionStruct_" + sd.Name + "*)_self)"}}}}
+		c, t := g.expr(pt.Expr)
 		body.WriteString("    {\n")
 		g.flushPre("        ")
 		fmt.Fprintf(&body, "        int _ok = (%s) ? 1 : 0;\n", g.val(c, t, t))
@@ -104,7 +104,7 @@ func (g *cgen) ruleFail(test, ty string, sp Span) string {
 
 // ownRule is the check of the struct at ptr, or "" when it has no rule or the check is proven.
 func (g *cgen) ownRule(ptr, ty string, key ruleKey, sp Span) string {
-	sd := g.ruledStruct(ty)
+	sd := g.RuledStruct(ty)
 	if sd == nil || g.dropRule(key, sp) {
 		return ""
 	}
@@ -112,7 +112,7 @@ func (g *cgen) ownRule(ptr, ty string, key ruleKey, sp Span) string {
 }
 
 func (g *cgen) deepRuleCheck(ptr, ty string, key ruleKey, sp Span) string {
-	if !g.holdsRule(ty) || g.dropRule(key, sp) {
+	if !g.HoldsRule(ty) || g.dropRule(key, sp) {
 		return ""
 	}
 	return g.ruleFail(fmt.Sprintf("%s(%s)", deepRuleFn(ty), ptr), g.firstRuled(ty), sp)
@@ -120,21 +120,21 @@ func (g *cgen) deepRuleCheck(ptr, ty string, key ruleKey, sp Span) string {
 
 // firstRuled names a struct with a rule inside ty, for messages.
 func (g *cgen) firstRuled(ty string) string {
-	if g.ruledStruct(ty) != nil {
+	if g.RuledStruct(ty) != nil {
 		return ty
 	}
 	_, name, _ := strings.Cut(ty, ":")
-	if sd := g.structs[name]; sd != nil {
+	if sd := g.Structs[name]; sd != nil {
 		for _, f := range sd.Fields {
-			if ft := g.valTy(f.Type); g.holdsRule(ft) {
+			if ft := g.ValTy(f.Type); g.HoldsRule(ft) {
 				return g.firstRuled(ft)
 			}
 		}
 	}
-	if ed := g.enums[name]; ed != nil {
+	if ed := g.Enums[name]; ed != nil {
 		for _, v := range ed.Variants {
-			if v.HasType && g.holdsRule(g.valTy(v.Type)) {
-				return g.firstRuled(g.valTy(v.Type))
+			if v.HasType && g.HoldsRule(g.ValTy(v.Type)) {
+				return g.firstRuled(g.ValTy(v.Type))
 			}
 		}
 	}
@@ -144,7 +144,7 @@ func (g *cgen) firstRuled(ty string) string {
 func (g *cgen) dropRule(key ruleKey, sp Span) bool {
 	chk := g.meaning.RuleLink[key]
 	if chk == nil {
-		g.fail(sp, "internal: missing lowered struct rule check (%T %q #%d)", key.node, key.name, key.idx)
+		g.fail(sp, "internal: missing lowered struct rule check (%T %q #%d)", key.Node, key.Name, key.Idx)
 		return false
 	}
 	if chk.IsProven() {
@@ -175,11 +175,11 @@ func (g *cgen) wholeUse(e Expr, ty string) (own, deep bool) {
 			return false, false
 		}
 	}
-	r := g.fnRules.varOf(e, true)
-	if r.missing {
-		return false, g.holdsRule(strings.Replace(ty, "structptr:", "struct:", 1))
+	r := g.fnRules.VarOf(e, true)
+	if r.Missing {
+		return false, g.HoldsRule(strings.Replace(ty, "structptr:", "struct:", 1))
 	}
-	return r.written && g.ruledStruct(ty) != nil, false
+	return r.Written && g.RuledStruct(ty) != nil, false
 }
 
 // checkedValue adds the rule check of a variable or field path that is read as a whole.
@@ -195,9 +195,9 @@ func (g *cgen) checkedValue(e Expr, c, t string) string {
 		ptr = "&" + g.plainTemp(c, t)
 	}
 	if deep {
-		g.preCheck(g.deepRuleCheck(ptr, t, ruleKey{node: e}, e.ExprSpan()))
+		g.preCheck(g.deepRuleCheck(ptr, t, ruleKey{Node: e}, e.ExprSpan()))
 	} else {
-		g.preCheck(g.ownRule(ptr, t, ruleKey{node: e}, e.ExprSpan()))
+		g.preCheck(g.ownRule(ptr, t, ruleKey{Node: e}, e.ExprSpan()))
 	}
 	return c
 }
@@ -215,9 +215,9 @@ func (g *cgen) mutUse(e Expr, ptr, ty string) string {
 	own, deep := g.wholeUse(e, ty)
 	switch {
 	case deep:
-		return g.deepRuleCheck(ptr, ty, ruleKey{node: e}, e.ExprSpan())
+		return g.deepRuleCheck(ptr, ty, ruleKey{Node: e}, e.ExprSpan())
 	case own:
-		return g.ownRule(ptr, ty, ruleKey{node: e}, e.ExprSpan())
+		return g.ownRule(ptr, ty, ruleKey{Node: e}, e.ExprSpan())
 	}
 	return ""
 }
@@ -225,19 +225,19 @@ func (g *cgen) mutUse(e Expr, ptr, ty string) string {
 // checkedLit adds the checks of a struct literal: rules of omitted fields, then its own.
 func (g *cgen) checkedLit(ex *StructLitExpr, sd *StructDecl, provided map[string]bool, c string) string {
 	ty := "struct:" + sd.Name
-	if g.fnRules == nil || !g.litNeedsRule(ex, sd, provided) {
+	if g.fnRules == nil || !g.LitNeedsRule(ex, sd, provided) {
 		return c
 	}
-	if g.dropRule(ruleKey{node: ex}, ex.Span) {
+	if g.dropRule(ruleKey{Node: ex}, ex.Span) {
 		return c
 	}
 	v := g.plainTemp(c, ty)
 	for _, f := range sd.Fields {
-		if ft := g.valTy(f.Type); !provided[f.Name] && g.holdsRule(ft) {
+		if ft := g.ValTy(f.Type); !provided[f.Name] && g.HoldsRule(ft) {
 			g.preCheck(g.ruleFail(fmt.Sprintf("%s(&%s.%s)", deepRuleFn(ft), v, cIdent(f.Name)), g.firstRuled(ft), ex.Span))
 		}
 	}
-	if g.ruledStruct(ty) != nil {
+	if g.RuledStruct(ty) != nil {
 		g.preCheck(g.ruleFail(fmt.Sprintf("aion_rule_%s(&%s)", sd.Name, v), ty, ex.Span))
 	}
 	return v
@@ -245,7 +245,7 @@ func (g *cgen) checkedLit(ex *StructLitExpr, sd *StructDecl, provided map[string
 
 // checkedResult checks a value that may be a zero value or comes from C code.
 func (g *cgen) checkedResult(ex *CallExpr, c, t string) string {
-	if g.fnRules == nil || g.fnRules.lazy[ex] || !g.holdsRule(t) || g.dropRule(ruleKey{node: ex}, ex.Span) {
+	if g.fnRules == nil || g.fnRules.Lazy[ex] || !g.HoldsRule(t) || g.dropRule(ruleKey{Node: ex}, ex.Span) {
 		return c
 	}
 	if !g.isOwnedTemp(c) {
@@ -257,7 +257,7 @@ func (g *cgen) checkedResult(ex *CallExpr, c, t string) string {
 
 // checkedZero checks the zero value that `make` puts into a container; when guards an empty one.
 func (g *cgen) checkedZero(ex *CallExpr, elemTy, when string) {
-	if g.fnRules == nil || !g.holdsRule(elemTy) || g.dropRule(ruleKey{node: ex}, ex.Span) {
+	if g.fnRules == nil || !g.HoldsRule(elemTy) || g.dropRule(ruleKey{Node: ex}, ex.Span) {
 		return
 	}
 	z := g.plainTemp(g.zeroExprFor(elemTy), elemTy)
@@ -274,7 +274,7 @@ type around struct{ ptr, ty string }
 // noteAround is called for each struct that a `mut` place goes through; a plain variable is
 // left out because its next whole use is checked instead.
 func (g *cgen) noteAround(base Expr, ptr, ty string) {
-	if g.arounds == nil || g.ruledStruct(ty) == nil {
+	if g.arounds == nil || g.RuledStruct(ty) == nil {
 		return
 	}
 	if _, isVar := base.(*IdentExpr); isVar && !strings.HasPrefix(g.exprTy(base), "ref:") {
@@ -298,7 +298,7 @@ func (g *cgen) collectAround(f func()) []around {
 func (g *cgen) aroundChecks(key ruleKey, sp Span, as []around) []string {
 	var out []string
 	for i := len(as) - 1; i >= 0; i-- {
-		key.idx = i + 1
+		key.Idx = i + 1
 		if line := g.ownRule(as[i].ptr, as[i].ty, key, sp); line != "" {
 			out = append(out, line)
 		}
@@ -308,7 +308,7 @@ func (g *cgen) aroundChecks(key ruleKey, sp Span, as []around) []string {
 
 // afterBuiltin runs c, a builtin that changed a `mut` place, before testing the structs around it.
 func (g *cgen) afterBuiltin(ex *CallExpr, c string, as []around) string {
-	lines := g.aroundChecks(ruleKey{node: ex}, ex.Span, as)
+	lines := g.aroundChecks(ruleKey{Node: ex}, ex.Span, as)
 	if len(lines) == 0 {
 		return c
 	}
@@ -326,10 +326,10 @@ func (g *cgen) exitRules(buf *bytes.Buffer, indent string) {
 	}
 	for _, p := range g.fn.Params {
 		v := g.paramVars[p.Name]
-		if p.Mode != ModeMut || v == nil || v.ghost || !g.fnRules.vars[p.Name].written {
+		if p.Mode != ModeMut || v == nil || v.ghost || !g.fnRules.Vars[p.Name].Written {
 			continue
 		}
-		if line := g.ownRule(v.addr(), v.ty, ruleKey{node: g.fn, name: p.Name}, g.fn.Span); line != "" {
+		if line := g.ownRule(v.addr(), v.ty, ruleKey{Node: g.fn, Name: p.Name}, g.fn.Span); line != "" {
 			fmt.Fprintf(buf, "%s%s\n", indent, line)
 		}
 	}
@@ -340,12 +340,12 @@ func (g *cgen) refRules(st Stmt, indent string) {
 	if g.fnRules == nil {
 		return
 	}
-	for _, n := range g.fnRules.after[st] {
+	for _, n := range g.fnRules.After[st] {
 		v := g.find(n)
 		if v == nil || !strings.HasPrefix(v.ty, "ref:") {
 			continue
 		}
-		if line := g.ownRule(v.ref(), "struct:"+strings.TrimPrefix(v.ty, "ref:"), ruleKey{node: st, name: n}, st.StmtSpan()); line != "" {
+		if line := g.ownRule(v.ref(), "struct:"+strings.TrimPrefix(v.ty, "ref:"), ruleKey{Node: st, Name: n}, st.StmtSpan()); line != "" {
 			fmt.Fprintf(g.buf, "%s%s\n", indent, line)
 		}
 	}
@@ -356,13 +356,13 @@ func (g *cgen) withRules(s *WithStmt, sc *cscope, as []around) {
 	if g.fnRules == nil || !s.IsMut {
 		return
 	}
-	lines := g.aroundChecks(ruleKey{node: s}, s.Span, as)
+	lines := g.aroundChecks(ruleKey{Node: s}, s.Span, as)
 	for i := len(lines) - 1; i >= 0; i-- { // cleanup lines run last to first
 		sc.cleanupLines = append(sc.cleanupLines, lines[i])
 	}
 	v := sc.vars[s.Name]
-	if v != nil && g.fnRules.vars[s.Name].written {
-		if line := g.ownRule(v.addr(), v.ty, ruleKey{node: s}, s.Span); line != "" {
+	if v != nil && g.fnRules.Vars[s.Name].Written {
+		if line := g.ownRule(v.addr(), v.ty, ruleKey{Node: s}, s.Span); line != "" {
 			sc.cleanupLines = append(sc.cleanupLines, line)
 		}
 	}
@@ -374,7 +374,7 @@ func (g *cgen) captureRule(fl *FnLitExpr, v *cvar) {
 		g.preCheck(fmt.Sprintf("if (AION_UNLIKELY(!%s)) aion_fail(AION_MSG_UNINIT_ENUM);", v.okVar))
 	}
 	own, deep := g.wholeUse(&IdentExpr{Name: v.name}, v.ty)
-	key := ruleKey{node: fl, name: v.name}
+	key := ruleKey{Node: fl, Name: v.name}
 	if deep {
 		g.preCheck(g.deepRuleCheck(v.addr(), strings.Replace(v.ty, "structptr:", "struct:", 1), key, fl.Span))
 	} else if own {
@@ -384,8 +384,8 @@ func (g *cgen) captureRule(fl *FnLitExpr, v *cvar) {
 
 // lentToC remembers an object that C code may change during the call being emitted.
 func (g *cgen) lentToC(e Expr, ptr, ty string) string {
-	needRule := g.fnRules != nil && g.holdsRule(ty)
-	needEnum := g.valTyHasEnum(ty)
+	needRule := g.fnRules != nil && g.HoldsRule(ty)
+	needEnum := g.ValTyHasEnum(ty)
 	if !needRule && !needEnum {
 		return ptr
 	}
@@ -394,17 +394,17 @@ func (g *cgen) lentToC(e Expr, ptr, ty string) string {
 		g.lent = append(g.lent, fmt.Sprintf("if (AION_UNLIKELY(%s != NULL && !%s(%s))) aion_fail(AION_MSG_INVALID_ENUM_TAG);", p, enumValidFn(ty), p))
 	}
 	if needRule {
-		g.lent = append(g.lent, g.deepRuleCheck(p, ty, ruleKey{node: e, name: "C"}, e.ExprSpan()))
+		g.lent = append(g.lent, g.deepRuleCheck(p, ty, ruleKey{Node: e, Name: "C"}, e.ExprSpan()))
 	}
 	return p
 }
 
 // externCall emits a call to C code and checks every struct that C could have made or changed.
 func (g *cgen) externCall(fn *FnDecl, ex *CallExpr, c, retTy string, near []around) (string, string) {
-	lines := append(g.lent, g.aroundChecks(ruleKey{node: ex}, ex.Span, near)...)
+	lines := append(g.lent, g.aroundChecks(ruleKey{Node: ex}, ex.Span, near)...)
 	g.lent = nil
 	ty := retTy
-	hasEnumRet := g.valTyHasEnum(retTy)
+	hasEnumRet := g.ValTyHasEnum(retTy)
 	if len(lines) > 0 || hasEnumRet || g.isManagedRC(retTy) {
 		switch {
 		case g.isManagedRC(retTy):
@@ -491,18 +491,18 @@ func (g *cgen) ruleMayStop(e Expr) bool {
 			return own || deep
 		}
 	case *FieldExpr:
-		return g.fnRules.varOf(e, true).missing
+		return g.fnRules.VarOf(e, true).Missing
 	case *StructLitExpr:
-		sd := g.structs[x.TypeName]
-		return sd != nil && g.litNeedsRule(x, sd, nil)
+		sd := g.Structs[x.TypeName]
+		return sd != nil && g.LitNeedsRule(x, sd, nil)
 	case *FnLitExpr:
 		for _, ci := range x.Captures {
-			if r := g.fnRules.vars[ci.Name]; !ci.ByRef && (r.written || r.missing) {
+			if r := g.fnRules.Vars[ci.Name]; !ci.ByRef && (r.Written || r.Missing) {
 				return true
 			}
 		}
 	case *CallExpr:
-		return g.funcs[x.Callee] == nil && len(g.deepRule) > 0
+		return g.Funcs[x.Callee] == nil && g.HasDeepRules()
 	}
 	return false
 }

@@ -85,8 +85,8 @@ func settleTypes(f *File) *Diagnostic {
 	})
 	n.unit(func(imported bool) bool { return !imported })
 	n.own, n.owners = nil, nil // in a library each type is `pkg.T` by now
-	f.preludeUses = map[string]bool{}
-	n.prelude = f.preludeUses
+	f.PreludeUses = map[string]bool{}
+	n.prelude = f.PreludeUses
 	n.unit(func(imported bool) bool { return imported })
 	return n.err
 }

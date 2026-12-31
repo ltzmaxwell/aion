@@ -2120,19 +2120,19 @@ func (g *vipergen) floatLitExpr(ex *FloatLitExpr) string {
 }
 
 func (g *vipergen) constValToViper(cv constVal) (string, TypeRef) {
-	switch cv.kind {
+	switch cv.Kind {
 	case ckInt:
-		return strconv.FormatInt(cv.ival, 10), TypeRef{Name: "i64"}
+		return strconv.FormatInt(cv.IVal, 10), TypeRef{Name: "i64"}
 	case ckBool:
-		if cv.bval {
+		if cv.BVal {
 			return "true", TypeRef{Name: "bool"}
 		}
 		return "false", TypeRef{Name: "bool"}
 	case ckStr:
 		g.needStr = true
-		return g.emitStrLitExpr(cv.sval), TypeRef{Name: "str"}
+		return g.emitStrLitExpr(cv.SVal), TypeRef{Name: "str"}
 	case ckFloat:
-		ex, ty := cv.toExpr(Span{}), viperFloatLitTy
+		ex, ty := cv.ToExpr(Span{}), viperFloatLitTy
 		if ce, ok := ex.(*CallExpr); ok {
 			ex, ty = ce.Args[0].Expr, ce.Callee
 		}
@@ -2413,10 +2413,10 @@ func (g *vipergen) inferSpecExprType(e Expr) TypeRef {
 			return ty
 		}
 		if cv, ok := g.constVals[x.Name]; ok {
-			switch cv.kind {
+			switch cv.Kind {
 			case ckFloat:
-				if cv.typ != "" {
-					return TypeRef{Name: cv.typ}
+				if cv.Typ != "" {
+					return TypeRef{Name: cv.Typ}
 				}
 				return TypeRef{Name: viperFloatLitTy}
 			case ckStr:

@@ -508,15 +508,15 @@ func _aion_json_short_key(k str) str {
 `
 
 type deriveExpander struct {
-	f         *File
-	structs   map[string]*StructDecl
-	enums     map[string]*EnumDecl
-	funcs     map[string]*FnDecl
-	needFmt   bool
-	needJson  bool
-	snippets  []string // recorded pure-Aion source blocks for `aionc expand`
-	addedFns  int
-	tmpSeq    int
+	f        *File
+	structs  map[string]*StructDecl
+	enums    map[string]*EnumDecl
+	funcs    map[string]*FnDecl
+	needFmt  bool
+	needJson bool
+	snippets []string // recorded pure-Aion source blocks for `aionc expand`
+	addedFns int
+	tmpSeq   int
 }
 
 // label is a type's name in the text that derived code writes: `Box` for a.Box[i64].
@@ -592,43 +592,6 @@ func (de *deriveExpander) sliceElemType(ty TypeRef) (TypeRef, bool) {
 		return parseContainerElemKey(ty.DType, ty.Span), true
 	}
 	return TypeRef{}, false
-}
-
-// typeSourceSpell renders a TypeRef back into valid Aion source syntax.
-func typeSourceSpell(ty TypeRef) string {
-	switch ty.Name {
-	case "Slice":
-		if len(ty.Inner) == 1 && ty.Inner[0] != nil {
-			return "[]" + typeSourceSpell(*ty.Inner[0])
-		}
-		if ty.DType != "" {
-			return "[]" + typeSourceSpell(parseContainerElemKey(ty.DType, ty.Span))
-		}
-		return "[]u8"
-	case "Map":
-		return formatTypeRefShort(ty)
-	case "Ref":
-		if len(ty.Inner) == 1 && ty.Inner[0] != nil {
-			return "Ref[" + typeSourceSpell(*ty.Inner[0]) + "]"
-		}
-		return "Ref[" + ty.DType + "]"
-	case "Option":
-		if len(ty.TypeArgs) == 1 {
-			return "Option[" + typeSourceSpell(ty.TypeArgs[0]) + "]"
-		}
-	case "Result":
-		if len(ty.TypeArgs) == 2 {
-			return "Result[" + typeSourceSpell(ty.TypeArgs[0]) + ", " + typeSourceSpell(ty.TypeArgs[1]) + "]"
-		}
-	}
-	if len(ty.TypeArgs) > 0 {
-		args := make([]string, len(ty.TypeArgs))
-		for i, a := range ty.TypeArgs {
-			args[i] = typeSourceSpell(a)
-		}
-		return ty.Name + "[" + strings.Join(args, ", ") + "]"
-	}
-	return ty.Name
 }
 
 // checkDeriveSecurity performs early clear diagnostics for direct or transitive

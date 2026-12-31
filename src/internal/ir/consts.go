@@ -1,4 +1,4 @@
-package main
+package ir
 
 import (
 	"errors"
@@ -9,63 +9,63 @@ import (
 	"strings"
 )
 
-type constKind int
+type ConstKind int
 
 const (
-	ckInt constKind = iota
+	ckInt ConstKind = iota
 	ckFloat
 	ckStr
 	ckBool
 )
 
-// constVal is a compile-time value. typ is its run-time type; "" is an untyped literal,
+// ConstVal is a compile-time value. typ is its run-time type; "" is an untyped literal,
 // which is i64 (or f32/f64) unless the other operand or the declaration says otherwise.
-type constVal struct {
-	kind    constKind
-	num     *big.Int // exact integer value
-	ival    int64    // low 64 bits of num
-	fval    float64
-	ftext   string
-	fsource bool // ftext came directly from a source float literal (or its negation)
-	sval    string
-	bval    bool
-	typ     string
-	stops   bool // computing it fails at run time; see constStop
+type ConstVal struct {
+	Kind    ConstKind
+	Num     *big.Int // exact integer value
+	IVal    int64    // low 64 bits of num
+	FVal    float64
+	FText   string
+	FSource bool // FText came directly from a source float literal (or its negation)
+	SVal    string
+	BVal    bool
+	Typ     string
+	Stops   bool // computing it fails at run time; see constStop
 }
 
-func (v constVal) toExpr(sp Span) Expr {
+func (v ConstVal) toExpr(sp Span) Expr {
 	var base Expr
-	switch v.kind {
+	switch v.Kind {
 	case ckInt:
 		lit := &IntLitExpr{Span: sp}
-		if v.num.IsInt64() {
-			lit.Val = v.num.Int64()
+		if v.Num.IsInt64() {
+			lit.Val = v.Num.Int64()
 			lit.UVal = uint64(lit.Val)
-			lit.Typed = v.typ == "i64"
+			lit.Typed = v.Typ == "i64"
 		} else {
-			lit.UVal = v.num.Uint64()
+			lit.UVal = v.Num.Uint64()
 			lit.Val = int64(lit.UVal)
 			lit.Unsigned = true
 		}
 		base = lit
 	case ckFloat:
-		base = &FloatLitExpr{Val: v.fval, Text: v.ftext, Span: sp}
+		base = &FloatLitExpr{Val: v.FVal, Text: v.FText, Span: sp}
 	case ckStr:
-		return &StrLitExpr{Val: v.sval, Span: sp}
+		return &StrLitExpr{Val: v.SVal, Span: sp}
 	case ckBool:
-		return &BoolLitExpr{Val: v.bval, Span: sp}
+		return &BoolLitExpr{Val: v.BVal, Span: sp}
 	}
-	if v.typ == "" || v.typ == "i64" {
+	if v.Typ == "" || v.Typ == "i64" {
 		return base
 	}
-	return &CallExpr{Callee: v.typ, Args: []CallArg{{Mode: ModeValue, Expr: base, Span: sp}}, Span: sp}
+	return &CallExpr{Callee: v.Typ, Args: []CallArg{{Mode: ModeValue, Expr: base, Span: sp}}, Span: sp}
 }
 
-func (v constVal) typeName() string {
-	if v.typ != "" {
-		return v.typ
+func (v ConstVal) typeName() string {
+	if v.Typ != "" {
+		return v.Typ
 	}
-	return [...]string{"i64", "f64", "str", "bool"}[v.kind]
+	return [...]string{"i64", "f64", "str", "bool"}[v.Kind]
 }
 
 // floatText spells v so that it reads back as a float, never as an integer.
@@ -102,30 +102,30 @@ func computedFloatText(v float64) string {
 
 // constStop stands for a value whose computation fails, such as `1 / 0`. It keeps the type,
 // so that an expression which never runs it is still checked.
-func constStop(k constKind, typ string) constVal {
-	return constVal{kind: k, num: big.NewInt(1), ival: 1, fval: 1, typ: typ, stops: true}
+func constStop(k ConstKind, typ string) ConstVal {
+	return ConstVal{Kind: k, Num: big.NewInt(1), IVal: 1, FVal: 1, Typ: typ, Stops: true}
 }
 
 // carryStop is the outcome of an operation on a value that failed with the message failed.
-func carryStop(v constVal, msg, failed string) (constVal, string) {
-	if failed == "" || msg != "" && !v.stops {
+func carryStop(v ConstVal, msg, failed string) (ConstVal, string) {
+	if failed == "" || msg != "" && !v.Stops {
 		return v, msg
 	}
-	v.stops = true
+	v.Stops = true
 	return v, failed
 }
 
-func constInt(v *big.Int, typ string) (constVal, string) {
+func constInt(v *big.Int, typ string) (ConstVal, string) {
 	if typ == "" && !intFits(v, "i64") {
 		return constStop(ckInt, typ), fmt.Sprintf("constant %s overflows i64", v)
 	}
 	if typ != "" && !intFits(v, typ) {
 		return constStop(ckInt, typ), fmt.Sprintf("constant %s overflows %s", v, typ)
 	}
-	return constVal{kind: ckInt, num: v, ival: int64(wrapInt(v, "u64").Uint64()), typ: typ}, ""
+	return ConstVal{Kind: ckInt, Num: v, IVal: int64(wrapInt(v, "u64").Uint64()), Typ: typ}, ""
 }
 
-func constFloat(v float64, typ string) (constVal, string) {
+func constFloat(v float64, typ string) (ConstVal, string) {
 	if typ == "f32" {
 		v = float64(float32(v))
 	}
@@ -136,7 +136,7 @@ func constFloat(v float64, typ string) (constVal, string) {
 		}
 		return constStop(ckFloat, typ), "constant overflows " + in
 	}
-	return constVal{kind: ckFloat, fval: v, ftext: computedFloatText(v), typ: typ}, ""
+	return ConstVal{Kind: ckFloat, FVal: v, FText: computedFloatText(v), Typ: typ}, ""
 }
 
 // parseFloat32Text parses a source float literal directly to f32 (single rounding).
@@ -153,13 +153,13 @@ func parseFloat32Text(text string) (float32, bool) {
 }
 
 // float is v in the float type typ; a number that typ cannot hold exactly is rounded once.
-func (v constVal) float(typ string) float64 {
-	f := v.fval
-	if v.kind == ckInt {
-		f = intToFloat(v.num, typ)
+func (v ConstVal) float(typ string) float64 {
+	f := v.FVal
+	if v.Kind == ckInt {
+		f = intToFloat(v.Num, typ)
 	} else if typ == "f32" {
-		if v.typ == "" && v.fsource {
-			if f32, ok := parseFloat32Text(v.ftext); ok {
+		if v.Typ == "" && v.FSource {
+			if f32, ok := parseFloat32Text(v.FText); ok {
 				return float64(f32)
 			}
 		}
@@ -199,28 +199,28 @@ func floatLiteral(e Expr) float64 {
 }
 
 // cmpNums compares the exact values of two numbers.
-func cmpNums(l, r constVal) int {
-	rat := func(v constVal) *big.Rat {
-		if v.kind == ckInt {
-			return new(big.Rat).SetInt(v.num)
+func cmpNums(l, r ConstVal) int {
+	rat := func(v ConstVal) *big.Rat {
+		if v.Kind == ckInt {
+			return new(big.Rat).SetInt(v.Num)
 		}
-		return new(big.Rat).SetFloat64(v.fval)
+		return new(big.Rat).SetFloat64(v.FVal)
 	}
 	return rat(l).Cmp(rat(r))
 }
 
 // constCast applies the cast `typ(v)` the way the compiled program would.
-func constCast(v constVal, typ string) (constVal, string) {
-	if v.kind != ckInt && v.kind != ckFloat {
-		return constVal{}, fmt.Sprintf("cannot cast %s to %s", v.typeName(), typ)
+func constCast(v ConstVal, typ string) (ConstVal, string) {
+	if v.Kind != ckInt && v.Kind != ckFloat {
+		return ConstVal{}, fmt.Sprintf("cannot cast %s to %s", v.typeName(), typ)
 	}
 	if typ[0] == 'f' {
 		return constFloat(v.float(typ), typ)
 	}
-	if v.kind == ckInt {
-		return constInt(wrapInt(v.num, typ), typ)
+	if v.Kind == ckInt {
+		return constInt(wrapInt(v.Num, typ), typ)
 	}
-	n, _ := new(big.Float).SetFloat64(v.fval).Int(nil)
+	n, _ := new(big.Float).SetFloat64(v.FVal).Int(nil)
 	if !intFits(n, typ) {
 		n = new(big.Int)
 	}
@@ -228,42 +228,42 @@ func constCast(v constVal, typ string) (constVal, string) {
 }
 
 // constAs gives v the declared type typ, refusing any value that does not fit it.
-func constAs(v constVal, ty TypeRef) (constVal, string) {
+func constAs(v ConstVal, ty TypeRef) (ConstVal, string) {
 	bad := fmt.Sprintf("cannot use a %s value as %s", v.typeName(), formatTypeRefShort(ty))
 	switch {
-	case isIntType(ty.Name) && v.kind == ckInt:
-		return constInt(v.num, ty.Name)
-	case (ty.Name == "f32" || ty.Name == "f64") && (v.kind == ckInt || v.kind == ckFloat):
-		if v.typ == "f64" && ty.Name == "f32" {
-			return constVal{}, bad
+	case isIntType(ty.Name) && v.Kind == ckInt:
+		return constInt(v.Num, ty.Name)
+	case (ty.Name == "f32" || ty.Name == "f64") && (v.Kind == ckInt || v.Kind == ckFloat):
+		if v.Typ == "f64" && ty.Name == "f32" {
+			return ConstVal{}, bad
 		}
-		if v.kind == ckInt && !floatHolds(v.num, ty.Name) {
-			return constVal{}, fmt.Sprintf("%s cannot hold %s exactly", ty.Name, v.num)
+		if v.Kind == ckInt && !floatHolds(v.Num, ty.Name) {
+			return ConstVal{}, fmt.Sprintf("%s cannot hold %s exactly", ty.Name, v.Num)
 		}
 		return constFloat(v.float(ty.Name), ty.Name)
-	case ty.Name == "str" && v.kind == ckStr, ty.Name == "bool" && v.kind == ckBool:
+	case ty.Name == "str" && v.Kind == ckStr, ty.Name == "bool" && v.Kind == ckBool:
 		return v, ""
 	case !isNumType(ty.Name) && ty.Name != "str" && ty.Name != "bool":
-		return constVal{}, fmt.Sprintf("a constant cannot have type %s", formatTypeRefShort(ty))
+		return ConstVal{}, fmt.Sprintf("a constant cannot have type %s", formatTypeRefShort(ty))
 	}
-	return constVal{}, bad
+	return ConstVal{}, bad
 }
 
-func evalConstUnary(op string, v constVal) (constVal, string) {
+func evalConstUnary(op string, v ConstVal) (ConstVal, string) {
 	switch {
-	case op == "-" && v.kind == ckInt:
-		return constInt(new(big.Int).Neg(v.num), v.typ)
-	case op == "-" && v.kind == ckFloat:
-		cv, msg := constFloat(-v.fval, v.typ)
-		if msg == "" && v.typ == "" && v.fsource && v.ftext != "" {
-			cv.ftext = negateFloatText(v.ftext)
-			cv.fsource = true
+	case op == "-" && v.Kind == ckInt:
+		return constInt(new(big.Int).Neg(v.Num), v.Typ)
+	case op == "-" && v.Kind == ckFloat:
+		cv, msg := constFloat(-v.FVal, v.Typ)
+		if msg == "" && v.Typ == "" && v.FSource && v.FText != "" {
+			cv.FText = negateFloatText(v.FText)
+			cv.FSource = true
 		}
 		return cv, msg
-	case op == "!" && v.kind == ckBool:
-		return constVal{kind: ckBool, bval: !v.bval}, ""
+	case op == "!" && v.Kind == ckBool:
+		return ConstVal{Kind: ckBool, BVal: !v.BVal}, ""
 	}
-	return constVal{}, fmt.Sprintf("operator %s does not apply to %s", op, v.typeName())
+	return ConstVal{}, fmt.Sprintf("operator %s does not apply to %s", op, v.typeName())
 }
 
 // Compile-time strings are capped so a short file cannot make the compiler build huge ones
@@ -286,10 +286,10 @@ func (b *constBudget) take(n int) string {
 	return ""
 }
 
-func evalConstBinary(op string, l, r constVal, b *constBudget) (constVal, string) {
-	boolean := func(b bool) (constVal, string) { return constVal{kind: ckBool, bval: b}, "" }
+func evalConstBinary(op string, l, r ConstVal, b *constBudget) (ConstVal, string) {
+	boolean := func(b bool) (ConstVal, string) { return ConstVal{Kind: ckBool, BVal: b}, "" }
 	mismatch := fmt.Sprintf("operator %s does not apply to %s and %s", op, l.typeName(), r.typeName())
-	compare := func(c int) (constVal, string) {
+	compare := func(c int) (ConstVal, string) {
 		switch op {
 		case "==":
 			return boolean(c == 0)
@@ -304,61 +304,61 @@ func evalConstBinary(op string, l, r constVal, b *constBudget) (constVal, string
 		case ">=":
 			return boolean(c >= 0)
 		}
-		return constVal{}, mismatch
+		return ConstVal{}, mismatch
 	}
 	switch {
-	case l.kind == ckStr && r.kind == ckStr:
+	case l.Kind == ckStr && r.Kind == ckStr:
 		if op == "+" {
-			if n := len(l.sval) + len(r.sval); n > maxConstStrBytes {
-				return constVal{}, fmt.Sprintf("constant string longer than %d bytes", maxConstStrBytes)
+			if n := len(l.SVal) + len(r.SVal); n > maxConstStrBytes {
+				return ConstVal{}, fmt.Sprintf("constant string longer than %d bytes", maxConstStrBytes)
 			} else if msg := b.take(n); msg != "" {
-				return constVal{}, msg
+				return ConstVal{}, msg
 			}
-			return constVal{kind: ckStr, sval: l.sval + r.sval}, ""
+			return ConstVal{Kind: ckStr, SVal: l.SVal + r.SVal}, ""
 		}
-		return compare(strings.Compare(l.sval, r.sval))
-	case l.kind == ckBool && r.kind == ckBool:
+		return compare(strings.Compare(l.SVal, r.SVal))
+	case l.Kind == ckBool && r.Kind == ckBool:
 		switch op {
 		case "&&":
-			return boolean(l.bval && r.bval)
+			return boolean(l.BVal && r.BVal)
 		case "||":
-			return boolean(l.bval || r.bval)
+			return boolean(l.BVal || r.BVal)
 		case "==>":
-			return boolean(!l.bval || r.bval)
+			return boolean(!l.BVal || r.BVal)
 		case "==":
-			return boolean(l.bval == r.bval)
+			return boolean(l.BVal == r.BVal)
 		case "!=":
-			return boolean(l.bval != r.bval)
+			return boolean(l.BVal != r.BVal)
 		}
-		return constVal{}, mismatch
-	case l.kind == ckInt && r.kind == ckInt:
+		return ConstVal{}, mismatch
+	case l.Kind == ckInt && r.Kind == ckInt:
 		return evalConstInts(op, l, r, compare, mismatch)
-	case (l.kind == ckInt || l.kind == ckFloat) && (r.kind == ckInt || r.kind == ckFloat):
+	case (l.Kind == ckInt || l.Kind == ckFloat) && (r.Kind == ckInt || r.Kind == ckFloat):
 		typ := ""
-		if l.typ == "f64" || r.typ == "f64" {
+		if l.Typ == "f64" || r.Typ == "f64" {
 			typ = "f64"
-		} else if l.typ == "f32" || r.typ == "f32" {
+		} else if l.Typ == "f32" || r.Typ == "f32" {
 			typ = "f32"
-		} else if strings.Contains("+-*/", op) && (l.typ != "" || r.typ != "") {
+		} else if strings.Contains("+-*/", op) && (l.Typ != "" || r.Typ != "") {
 			typ = "f32"
 		}
 		in := typ
 		if in == "" {
 			in = "f64"
 		}
-		origRZero := (r.kind == ckInt && r.num.Sign() == 0) || (r.kind == ckFloat && r.fval == 0)
+		origRZero := (r.Kind == ckInt && r.Num.Sign() == 0) || (r.Kind == ckFloat && r.FVal == 0)
 		// A float literal takes the type of the other side.
-		for _, v := range []*constVal{&l, &r} {
-			if v.kind == ckFloat && v.typ == "" && in == "f32" && (l.kind == r.kind || strings.Contains("+-*/", op)) {
-				if v.fval = v.float(in); math.IsInf(v.fval, 0) {
-					return constVal{}, "constant overflows f32"
+		for _, v := range []*ConstVal{&l, &r} {
+			if v.Kind == ckFloat && v.Typ == "" && in == "f32" && (l.Kind == r.Kind || strings.Contains("+-*/", op)) {
+				if v.FVal = v.float(in); math.IsInf(v.FVal, 0) {
+					return ConstVal{}, "constant overflows f32"
 				}
 			}
 		}
 		if strings.Contains("+-*/", op) {
-			for _, v := range []constVal{l, r} {
-				if v.kind == ckInt && !floatHolds(v.num, in) {
-					return constVal{}, fmt.Sprintf("%s cannot hold %s exactly", in, v.num)
+			for _, v := range []ConstVal{l, r} {
+				if v.Kind == ckInt && !floatHolds(v.Num, in) {
+					return ConstVal{}, fmt.Sprintf("%s cannot hold %s exactly", in, v.Num)
 				}
 			}
 		}
@@ -397,21 +397,21 @@ func evalConstBinary(op string, l, r constVal, b *constBudget) (constVal, string
 		}
 		return compare(cmpNums(l, r))
 	}
-	return constVal{}, mismatch
+	return ConstVal{}, mismatch
 }
 
-func evalConstInts(op string, l, r constVal, compare func(int) (constVal, string), mismatch string) (constVal, string) {
+func evalConstInts(op string, l, r ConstVal, compare func(int) (ConstVal, string), mismatch string) (ConstVal, string) {
 	// A literal takes the other operand's type when it fits; two different types meet in i64.
-	typ := l.typ
+	typ := l.Typ
 	switch {
-	case l.typ == "" && r.typ != "" && intFits(l.num, r.typ):
-		typ = r.typ
-	case r.typ != l.typ && !(r.typ == "" && l.typ != "" && intFits(r.num, l.typ)):
+	case l.Typ == "" && r.Typ != "" && intFits(l.Num, r.Typ):
+		typ = r.Typ
+	case r.Typ != l.Typ && !(r.Typ == "" && l.Typ != "" && intFits(r.Num, l.Typ)):
 		typ = "i64"
 	}
 	bits := typ // of `&`, `|`, `^`, `<<` and `>>`, see bitType
-	if l.typ == "u64" || op == "<<" || op == ">>" {
-		bits = l.typ
+	if l.Typ == "u64" || op == "<<" || op == ">>" {
+		bits = l.Typ
 	}
 	resTyp := bits
 	if bits == "" {
@@ -425,29 +425,29 @@ func evalConstInts(op string, l, r constVal, compare func(int) (constVal, string
 	default:
 		at = ""
 	}
-	for _, v := range []constVal{l, r} {
-		if at != "" && !intFits(v.num, at) {
-			return constVal{}, fmt.Sprintf("operator %s works in %s here, which cannot hold %s", op, at, v.num)
+	for _, v := range []ConstVal{l, r} {
+		if at != "" && !intFits(v.Num, at) {
+			return ConstVal{}, fmt.Sprintf("operator %s works in %s here, which cannot hold %s", op, at, v.Num)
 		}
 	}
 	z := new(big.Int)
 	switch op {
 	case "+":
-		return constInt(z.Add(l.num, r.num), typ)
+		return constInt(z.Add(l.Num, r.Num), typ)
 	case "-":
-		return constInt(z.Sub(l.num, r.num), typ)
+		return constInt(z.Sub(l.Num, r.Num), typ)
 	case "*":
-		return constInt(z.Mul(l.num, r.num), typ)
+		return constInt(z.Mul(l.Num, r.Num), typ)
 	case "/", "%":
-		if r.num.Sign() == 0 {
+		if r.Num.Sign() == 0 {
 			return constStop(ckInt, typ), "division by zero in constant expression"
 		}
 		if op == "/" {
-			return constInt(z.Quo(l.num, r.num), typ)
+			return constInt(z.Quo(l.Num, r.Num), typ)
 		}
-		return constInt(z.Rem(l.num, r.num), typ)
+		return constInt(z.Rem(l.Num, r.Num), typ)
 	case "<<", ">>", "&", "|", "^":
-		a, b := wrapInt(l.num, bits), wrapInt(r.num, bits)
+		a, b := wrapInt(l.Num, bits), wrapInt(r.Num, bits)
 		switch op {
 		case "&":
 			return constInt(z.And(a, b), resTyp)
@@ -456,11 +456,11 @@ func evalConstInts(op string, l, r constVal, compare func(int) (constVal, string
 		case "^":
 			return constInt(z.Xor(a, b), resTyp)
 		}
-		if r.num.Sign() < 0 || r.num.Cmp(big.NewInt(64)) >= 0 {
-			return constStop(ckInt, resTyp), fmt.Sprintf("shift count %s is outside 0..63", r.num)
+		if r.Num.Sign() < 0 || r.Num.Cmp(big.NewInt(64)) >= 0 {
+			return constStop(ckInt, resTyp), fmt.Sprintf("shift count %s is outside 0..63", r.Num)
 		}
 		if op == "<<" {
-			z.Lsh(a, uint(r.num.Int64()))
+			z.Lsh(a, uint(r.Num.Int64()))
 			if intBits(bits) == 64 {
 				if resTyp == "" && !intFits(z, bits) {
 					resTyp = bits
@@ -469,12 +469,12 @@ func evalConstInts(op string, l, r constVal, compare func(int) (constVal, string
 			}
 			return constInt(z, resTyp)
 		}
-		return constInt(z.Rsh(a, uint(r.num.Int64())), resTyp)
+		return constInt(z.Rsh(a, uint(r.Num.Int64())), resTyp)
 	}
-	return compare(l.num.Cmp(r.num))
+	return compare(l.Num.Cmp(r.Num))
 }
 
-func evalConst(e Expr, env map[string]constVal, iotaVal int64, b *constBudget) (constVal, string) {
+func evalConst(e Expr, env map[string]ConstVal, iotaVal int64, b *constBudget) (ConstVal, string) {
 	switch ex := e.(type) {
 	case *IntLitExpr:
 		if ex.Unsigned {
@@ -485,11 +485,11 @@ func evalConst(e Expr, env map[string]constVal, iotaVal int64, b *constBudget) (
 		}
 		return constInt(big.NewInt(ex.Val), "")
 	case *FloatLitExpr:
-		return constVal{kind: ckFloat, fval: ex.Val, ftext: ex.Text, fsource: true}, ""
+		return ConstVal{Kind: ckFloat, FVal: ex.Val, FText: ex.Text, FSource: true}, ""
 	case *StrLitExpr:
-		return constVal{kind: ckStr, sval: ex.Val}, ""
+		return ConstVal{Kind: ckStr, SVal: ex.Val}, ""
 	case *BoolLitExpr:
-		return constVal{kind: ckBool, bval: ex.Val}, ""
+		return ConstVal{Kind: ckBool, BVal: ex.Val}, ""
 	case *IdentExpr:
 		if ex.Name == "iota" {
 			return constInt(big.NewInt(iotaVal), "")
@@ -497,74 +497,74 @@ func evalConst(e Expr, env map[string]constVal, iotaVal int64, b *constBudget) (
 		if cv, ok := env[ex.Name]; ok {
 			return cv, ""
 		}
-		return constVal{}, fmt.Sprintf("unresolved constant %q", ex.Name)
+		return ConstVal{}, fmt.Sprintf("unresolved constant %q", ex.Name)
 	case *FieldExpr:
 		if id, ok := ex.X.(*IdentExpr); ok {
 			if cv, ok2 := env[id.Name+"."+ex.Field]; ok2 {
 				return cv, ""
 			}
 		}
-		return constVal{}, fmt.Sprintf("unresolved qualified constant %q", ex.Field)
+		return ConstVal{}, fmt.Sprintf("unresolved qualified constant %q", ex.Field)
 	case *UnaryExpr:
 		sub, failed := evalConst(ex.X, env, iotaVal, b)
-		if failed != "" && !sub.stops {
+		if failed != "" && !sub.Stops {
 			return sub, failed
 		}
 		v, msg := evalConstUnary(ex.Op, sub)
 		return carryStop(v, msg, failed)
 	case *BinaryExpr:
 		lv, failed := evalConst(ex.Left, env, iotaVal, b)
-		if failed != "" && !lv.stops {
+		if failed != "" && !lv.Stops {
 			return lv, failed
 		}
 		rv, rfailed := evalConst(ex.Right, env, iotaVal, b)
-		if rfailed != "" && !rv.stops {
+		if rfailed != "" && !rv.Stops {
 			return rv, rfailed
 		}
 		logic := ex.Op == "&&" || ex.Op == "||" || ex.Op == "==>"
-		if failed == "" && !(logic && lv.kind == ckBool && lv.bval == (ex.Op == "||")) {
+		if failed == "" && !(logic && lv.Kind == ckBool && lv.BVal == (ex.Op == "||")) {
 			failed = rfailed // the right side runs, so its failure counts
 		}
 		v, msg := evalConstBinary(ex.Op, lv, rv, b)
 		return carryStop(v, msg, failed)
 	case *CallExpr:
 		if len(ex.TypeArgs) > 0 {
-			return constVal{}, notGenericText(ex.Callee, ex.TypeArgs)
+			return ConstVal{}, notGenericText(ex.Callee, ex.TypeArgs)
 		}
 		if len(ex.Args) == 1 && isNumType(ex.Callee) {
 			sub, failed := evalConst(ex.Args[0].Expr, env, iotaVal, b)
-			if failed != "" && !sub.stops {
+			if failed != "" && !sub.Stops {
 				return sub, failed
 			}
 			v, msg := constCast(sub, ex.Callee)
 			return carryStop(v, msg, failed)
 		}
 		if ex.Callee == sliceLit {
-			return constVal{}, "a slice is not a compile-time constant; use `var`"
+			return ConstVal{}, "a slice is not a compile-time constant; use `var`"
 		}
 		if ex.Callee == arrayLit {
-			return constVal{}, "an array is not a compile-time constant; use `var`"
+			return ConstVal{}, "an array is not a compile-time constant; use `var`"
 		}
-		return constVal{}, fmt.Sprintf("non-constant call %q in const", ex.Callee)
+		return ConstVal{}, fmt.Sprintf("non-constant call %q in const", ex.Callee)
 	}
-	return constVal{}, "expression is not a compile-time constant"
+	return ConstVal{}, "expression is not a compile-time constant"
 }
 
 // evalConstExpr is evalConst for callers that only need to know whether e is constant.
-func evalConstExpr(e Expr, env map[string]constVal, iotaVal int64, _ bool) (constVal, bool, string) {
+func evalConstExpr(e Expr, env map[string]ConstVal, iotaVal int64, _ bool) (ConstVal, bool, string) {
 	v, msg := evalConst(e, env, iotaVal, newConstBudget())
 	return v, msg == "", msg
 }
 
 // evalConstDecl evaluates one declaration, applying its declared type.
-func evalConstDecl(cd *ConstDecl, env map[string]constVal, b *constBudget) (constVal, string) {
+func evalConstDecl(cd *ConstDecl, env map[string]ConstVal, b *constBudget) (ConstVal, string) {
 	cv, msg := evalConst(cd.Init, env, cd.Iota, b)
 	if msg == "" && cd.Type != nil {
 		cv, msg = constAs(cv, *cd.Type)
 	}
-	if msg == "" && cv.kind == ckStr {
-		if m := b.take(len(cv.sval)); m != "" {
-			return constVal{}, m
+	if msg == "" && cv.Kind == ckStr {
+		if m := b.take(len(cv.SVal)); m != "" {
+			return ConstVal{}, m
 		}
 	}
 	return cv, msg
@@ -610,7 +610,7 @@ func resolveConsts(f *File) *Diagnostic {
 		}
 		seen[cd.Name] = true
 	}
-	pkgEnv := map[string]constVal{}
+	pkgEnv := map[string]ConstVal{}
 	budget := newConstBudget()
 	index := map[string]int{}
 	for i, cd := range f.Consts {
@@ -736,9 +736,9 @@ type constInliner struct {
 }
 
 // subst is the expression for a use of cv; every copy of a string counts against the budget.
-func (in *constInliner) subst(cv constVal, sp Span) Expr {
-	if cv.kind == ckStr {
-		if msg := in.budget.take(len(cv.sval)); msg != "" {
+func (in *constInliner) subst(cv ConstVal, sp Span) Expr {
+	if cv.Kind == ckStr {
+		if msg := in.budget.take(len(cv.SVal)); msg != "" {
 			in.fail(sp, msg)
 		}
 	}
@@ -751,7 +751,7 @@ func (in *constInliner) fail(sp Span, msg string) {
 	}
 }
 
-func (in *constInliner) contracts(cts []Contract, env map[string]constVal, shadow map[string]bool) {
+func (in *constInliner) contracts(cts []Contract, env map[string]ConstVal, shadow map[string]bool) {
 	for i := range cts {
 		cts[i].Expr = in.expr(cts[i].Expr, env, shadow)
 	}
@@ -759,11 +759,11 @@ func (in *constInliner) contracts(cts []Contract, env map[string]constVal, shado
 
 // typeRef turns a constant used as a type argument (`Buf[N]`) into its value and
 // resolves constants in contracts written on function types.
-func (in *constInliner) typeRef(t *TypeRef, env map[string]constVal, shadow map[string]bool) {
+func (in *constInliner) typeRef(t *TypeRef, env map[string]ConstVal, shadow map[string]bool) {
 	for i := range t.TypeArgs {
 		ta := &t.TypeArgs[i]
-		if cv, ok := env[ta.Name]; ok && cv.kind == ckInt && !shadow[ta.Name] {
-			*ta = TypeRef{Name: "#const:" + cv.num.String(), Span: ta.Span}
+		if cv, ok := env[ta.Name]; ok && cv.Kind == ckInt && !shadow[ta.Name] {
+			*ta = TypeRef{Name: "#const:" + cv.Num.String(), Span: ta.Span}
 			continue
 		}
 		in.typeRef(ta, env, shadow)
@@ -774,10 +774,10 @@ func (in *constInliner) typeRef(t *TypeRef, env map[string]constVal, shadow map[
 	if t.Name == "Array" {
 		if t.ArrayLenName != "" && !shadow[t.ArrayLenName] {
 			if cv, ok := env[t.ArrayLenName]; ok {
-				if cv.kind != ckInt || !cv.num.IsInt64() || cv.num.Sign() < 0 {
+				if cv.Kind != ckInt || !cv.Num.IsInt64() || cv.Num.Sign() < 0 {
 					in.fail(t.Span, fmt.Sprintf("array length constant %q must be a non-negative integer", t.ArrayLenName))
 				} else {
-					t.ArrayLen = cv.num.Int64()
+					t.ArrayLen = cv.Num.Int64()
 					t.ArrayLenName = ""
 				}
 			}
@@ -806,8 +806,8 @@ func (in *constInliner) typeRef(t *TypeRef, env map[string]constVal, shadow map[
 	}
 }
 
-func cloneConstEnv(src map[string]constVal) map[string]constVal {
-	out := make(map[string]constVal, len(src))
+func cloneConstEnv(src map[string]ConstVal) map[string]ConstVal {
+	out := make(map[string]ConstVal, len(src))
 	for k, v := range src {
 		out[k] = v
 	}
@@ -822,7 +822,7 @@ func cloneShadow(src map[string]bool) map[string]bool {
 	return out
 }
 
-func (in *constInliner) stmts(stmts []Stmt, env map[string]constVal, shadow map[string]bool) []Stmt {
+func (in *constInliner) stmts(stmts []Stmt, env map[string]ConstVal, shadow map[string]bool) []Stmt {
 	out := make([]Stmt, 0, len(stmts))
 	here := map[string]bool{} // constants declared in this block
 	for _, st := range stmts {
@@ -942,7 +942,7 @@ func (in *constInliner) stmts(stmts []Stmt, env map[string]constVal, shadow map[
 }
 
 // unshadowed drops the constants hidden by a variable of the same name.
-func unshadowed(env map[string]constVal, shadow map[string]bool) map[string]constVal {
+func unshadowed(env map[string]ConstVal, shadow map[string]bool) map[string]ConstVal {
 	out := cloneConstEnv(env)
 	for n := range shadow {
 		delete(out, n)
@@ -964,13 +964,13 @@ func writtenNumber(ex *BinaryExpr) Expr {
 		return ex
 	}
 	v, msg := evalConst(ex, nil, 0, nil)
-	if msg != "" || v.stops || !v.num.IsInt64() {
+	if msg != "" || v.Stops || !v.Num.IsInt64() {
 		return ex
 	}
 	return v.toExpr(ex.Span)
 }
 
-func (in *constInliner) expr(e Expr, env map[string]constVal, shadow map[string]bool) Expr {
+func (in *constInliner) expr(e Expr, env map[string]ConstVal, shadow map[string]bool) Expr {
 	if e == nil {
 		return nil
 	}
