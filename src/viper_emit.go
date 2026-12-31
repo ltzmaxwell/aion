@@ -1098,7 +1098,7 @@ func (g *vipergen) computeTerminationInfo(f *File) {
 				return
 			}
 			if dot := strings.IndexByte(c.Callee, '.'); dot > 0 {
-				if _, isEnum := g.enums[c.Callee[:dot]]; isEnum {
+				if _, _, isVar := g.enumVariantCall(c.Callee); isVar {
 					return
 				}
 				hasUnknownCall[fn.Name] = true
@@ -1168,13 +1168,32 @@ func (g *vipergen) bodyTerminates(fn *FnDecl, active map[string]bool) bool {
 			return
 		}
 		if dot := strings.IndexByte(c.Callee, '.'); dot > 0 {
-			_, isEnum := g.enums[c.Callee[:dot]]
-			ok = isEnum
+			_, _, ok = g.enumVariantCall(c.Callee)
 			return
 		}
 		ok = isViperTerminatingBuiltin(c.Callee) || isPureBuiltin(c.Callee)
 	}}.stmts(fn.Body)
 	return ok
+}
+
+// enumVariantCall returns the enum declaration and matching variant if callee is
+// an enum variant constructor `Enum.Variant` (and NOT a method declared on that enum).
+func (g *vipergen) enumVariantCall(callee string) (*EnumDecl, EnumVariant, bool) {
+	dot := strings.IndexByte(callee, '.')
+	if dot <= 0 {
+		return nil, EnumVariant{}, false
+	}
+	ed, ok := g.enums[callee[:dot]]
+	if !ok || ed == nil {
+		return nil, EnumVariant{}, false
+	}
+	vname := callee[dot+1:]
+	for _, v := range ed.Variants {
+		if v.Name == vname {
+			return ed, v, true
+		}
+	}
+	return nil, EnumVariant{}, false
 }
 
 func isViperTerminatingBuiltin(name string) bool {

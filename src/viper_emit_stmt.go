@@ -1466,15 +1466,13 @@ func (g *vipergen) exprMayMutate(e Expr) bool {
 			}
 			return false
 		}
-		if dot := strings.IndexByte(ex.Callee, '.'); dot > 0 {
-			if _, isEnum := g.enums[ex.Callee[:dot]]; isEnum {
-				for _, a := range ex.Args {
-					if g.exprMayMutate(a.Expr) {
-						return true
-					}
+		if _, _, isVar := g.enumVariantCall(ex.Callee); isVar {
+			for _, a := range ex.Args {
+				if g.exprMayMutate(a.Expr) {
+					return true
 				}
-				return false
 			}
+			return false
 		}
 		if fn, ok := g.funcs[ex.Callee]; ok && fn != nil && fn.Ghost && fn.Attr == "pure" {
 			for _, a := range ex.Args {

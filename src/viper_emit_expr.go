@@ -671,23 +671,17 @@ func (g *vipergen) evalBinaryExpr(buf *bytes.Buffer, ind string, ex *BinaryExpr)
 }
 
 func (g *vipergen) evalCallExpr(buf *bytes.Buffer, ind string, ex *CallExpr) (string, TypeRef) {
-	// 1. Enum payload constructor `Enum.Variant(val)`
-	if dot := strings.IndexByte(ex.Callee, '.'); dot > 0 {
-		ename := ex.Callee[:dot]
-		vname := ex.Callee[dot+1:]
-		if ed, ok := g.enums[ename]; ok {
-			g.keepEnums[ed.Name] = true
-			if len(ex.Args) == 1 {
-				av, aty := g.evalExpr(buf, ind, ex.Args[0].Expr)
-				for _, v := range ed.Variants {
-					if v.Name == vname && v.HasType {
-						av = g.flowInto(buf, ind, ex.Span, ex.Args[0].Expr, av, aty, v.Type)
-					}
-				}
-				return fmt.Sprintf("%s(%s)", viperEnumCtor(ed.Name, vname), av), TypeRef{Name: ed.Name}
+	// 1. Enum payload constructor `Enum.Variant(val)` (must match an actual variant, not an enum method!)
+	if ed, variant, ok := g.enumVariantCall(ex.Callee); ok {
+		g.keepEnums[ed.Name] = true
+		if len(ex.Args) == 1 {
+			av, aty := g.evalExpr(buf, ind, ex.Args[0].Expr)
+			if variant.HasType {
+				av = g.flowInto(buf, ind, ex.Span, ex.Args[0].Expr, av, aty, variant.Type)
 			}
-			return fmt.Sprintf("%s()", viperEnumCtor(ed.Name, vname)), TypeRef{Name: ed.Name}
+			return fmt.Sprintf("%s(%s)", viperEnumCtor(ed.Name, variant.Name), av), TypeRef{Name: ed.Name}
 		}
+		return fmt.Sprintf("%s()", viperEnumCtor(ed.Name, variant.Name)), TypeRef{Name: ed.Name}
 	}
 
 	// 2. Capability ticket or interface dot-calls (`r.range(1, 7)`, `os.io()`, `iface.area()`)
