@@ -59,4 +59,18 @@ func test_blake3_official_vectors() {
 
     var xof []u8 = Blake3Xof(str_to_bytes("abc"), 40)
     assert(b3_bytes_to_hex(xof) == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d851fb250ae7393f5d0", "BLAKE3 XOF 40B")
+
+    // Multi-block XOF (ctr=0,1,2) and all 1/2/3/4-byte tail branches must be exact prefixes of 131B XOF
+    var xof131 []u8 = Blake3Xof(str_to_bytes("abc"), 131)
+    assert(len(xof131) == 131, "BLAKE3 XOF 131B length")
+    assert(str_slice(b3_bytes_to_hex(xof131), 0, 80) == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d851fb250ae7393f5d0", "BLAKE3 XOF 131B prefix matches 40B vector")
+    for _, want_len := range []i64{0, 1, 2, 3, 4, 33, 63, 64, 65, 66, 67, 130, 131} {
+        got := Blake3Xof(str_to_bytes("abc"), want_len)
+        assert(len(got) == want_len, "BLAKE3 XOF exact length")
+        var idx i64 = 0
+        for idx < want_len {
+            assert(got[idx] == xof131[idx], "BLAKE3 XOF prefix byte mismatch")
+            idx++
+        }
+    }
 }

@@ -148,6 +148,29 @@ func TestDocDriftStdlibAndViperCounts(t *testing.T) {
 	if !strings.Contains(ciText, wantCI) {
 		t.Errorf(".github/workflows/ci.yml drifted: expected %q", wantCI)
 	}
+
+	nightlyBytes, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "release-nightly.yml"))
+	if err != nil {
+		t.Fatalf("read release-nightly.yml: %v", err)
+	}
+	wantNightly := fmt.Sprintf("full %d-package", nTotal)
+	if !strings.Contains(string(nightlyBytes), wantNightly) {
+		t.Errorf(".github/workflows/release-nightly.yml drifted: expected %q", wantNightly)
+	}
+
+	designBytes, err := os.ReadFile(filepath.Join(root, "DESIGN.md"))
+	if err != nil {
+		t.Fatalf("read DESIGN.md: %v", err)
+	}
+	designText := string(designBytes)
+	for _, tok := range []string{
+		fmt.Sprintf("%d stdlib packages (all %d with", nTotal, nTotal),
+		fmt.Sprintf("%d of %d whole-package Viper Silicon verified", nViper, nTotal),
+	} {
+		if !strings.Contains(designText, tok) {
+			t.Errorf("DESIGN.md drifted: expected to contain %q (actual counts: viper=%d total=%d)", tok, nViper, nTotal)
+		}
+	}
 }
 
 func TestDocDriftExampleCount(t *testing.T) {

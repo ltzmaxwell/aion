@@ -158,7 +158,7 @@ jobs:
           ls -la
           cat SHA256SUMS.txt
           COMMIT="$(git rev-parse --short=7 HEAD)"
-          NOTES="Rolling prebuilt \`aionc\` nightly binaries + full 51-package \`stdlib/\` from \`main\` (\`${COMMIT}\`, \`v0.1.0-dev\`).
+          NOTES="Rolling prebuilt \`aionc\` nightly binaries + full 60-package \`stdlib/\` from \`main\` (\`${COMMIT}\`, \`v0.1.0-dev\`).
 
           Install on macOS / Linux (verifies \`SHA256SUMS.txt\` automatically):
           \`\`\`sh

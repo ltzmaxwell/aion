@@ -214,6 +214,7 @@ func b3_chunk_output(key_words []i64, data []u8, start i64, chunk_len i64, chunk
     var off i64 = 0
     for true
         invariant off >= 0 && off < chunk_len && len(cv) == 8
+        decreases chunk_len - off
     {
         var rem i64 = chunk_len - off
         var take i64 = 64
@@ -372,24 +373,47 @@ func b3_hash_core(data []u8, key_words []i64, flags i64, out_len i64) []u8
         }
     }
     var want i64 = out_len
-    var out []u8 = make([]u8, 0)
+    if want < 0 || len(root.cv) < 8 || len(root.block) < 64 {
+        return make([]u8, 0)
+    }
+    var out []u8 = make([]u8, want)
+    var out_pos i64 = 0
     var ctr u64 = u64(0)
-    for len(out) < want {
-        if len(root.cv) < 8 || len(root.block) < 64 {
-            break
-        }
+    for out_pos < want
+        invariant out_pos >= 0 && out_pos <= want && len(out) == want
+        decreases want - out_pos
+    {
         var words []i64 = b3_compress(root.cv, root.block, ctr, root.block_len, root.flags | B3_FLAG_ROOT)
+        var before i64 = out_pos
         var wi i64 = 0
-        for wi < 16 && len(out) < want
-            invariant wi >= 0
+        for wi < 16 && out_pos < want
+            invariant wi >= 0 && wi <= 16
+            invariant out_pos >= before + wi && out_pos <= want && len(out) == want
         {
             var w i64 = words[wi]
-            if len(out) < want { push(mut out, u8(w & 255)) }
-            if len(out) < want { push(mut out, u8((w >> 8) & 255)) }
-            if len(out) < want { push(mut out, u8((w >> 16) & 255)) }
-            if len(out) < want { push(mut out, u8((w >> 24) & 255)) }
+            var rem i64 = want - out_pos
+            if rem >= 4 {
+                out[out_pos] = u8(w & 255)
+                out[out_pos + 1] = u8((w >> 8) & 255)
+                out[out_pos + 2] = u8((w >> 16) & 255)
+                out[out_pos + 3] = u8((w >> 24) & 255)
+                out_pos = out_pos + 4
+            } else if rem == 3 {
+                out[out_pos] = u8(w & 255)
+                out[out_pos + 1] = u8((w >> 8) & 255)
+                out[out_pos + 2] = u8((w >> 16) & 255)
+                out_pos = out_pos + 3
+            } else if rem == 2 {
+                out[out_pos] = u8(w & 255)
+                out[out_pos + 1] = u8((w >> 8) & 255)
+                out_pos = out_pos + 2
+            } else {
+                out[out_pos] = u8(w & 255)
+                out_pos = out_pos + 1
+            }
             wi++
         }
+        assert(out_pos > before, "blake3 xof progress")
         ctr = u64(wrap_add(i64(ctr), 1))
     }
     return out
