@@ -39,7 +39,7 @@ func TestProjectCannotBringItsOwnResults(t *testing.T) {
 		t.Fatal(d)
 	}
 	// Their aionc said "proven" about the right f; they file it under the wrong one.
-	raw, err := os.ReadFile((&IncStore{Root: mine}).provePath(buildDefGraph(good.File).ProveKey("f")))
+	raw, err := os.ReadFile((&IncStore{Root: mine}).ProvePath(buildDefGraph(good.File).ProveKey("f")))
 	if err != nil {
 		t.Fatalf("no saved result to copy: %v", err)
 	}

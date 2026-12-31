@@ -1,6 +1,7 @@
 package main
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
@@ -69,6 +70,12 @@ func TestArchitecturePackageBoundaries(t *testing.T) {
 			"aionc/internal/names":    true,
 			"aionc/internal/sandbox":  true,
 			"aionc/internal/syntax":   true,
+			"aionc/internal/toolutil": true,
+		},
+		"aionc/internal/incstore": {
+			"aionc/internal/ast":      true,
+			"aionc/internal/cert":     true,
+			"aionc/internal/ir":       true,
 			"aionc/internal/toolutil": true,
 		},
 		"aionc/proofcheck": {},
@@ -217,8 +224,17 @@ func TestArchitecturePackageBoundaries(t *testing.T) {
 		if strings.Contains(string(raw), "MarkProved") {
 			t.Errorf("soundness violation: unauthorized file %s references MarkProved", rel)
 		}
-		if strings.HasPrefix(rel, "internal/ir/") && strings.Contains(string(raw), ".proved") {
-			t.Errorf("soundness violation: internal/ir file %s touches private File.proved outside file.go", rel)
+		if strings.HasPrefix(rel, "internal/ir/") {
+			pf, perr := parser.ParseFile(fset, p, raw, 0)
+			if perr != nil {
+				t.Fatalf("parse %s: %v", rel, perr)
+			}
+			ast.Inspect(pf, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok && id.Name == "proved" {
+					t.Errorf("soundness violation: internal/ir file %s references identifier 'proved' outside file.go", rel)
+				}
+				return true
+			})
 		}
 		return nil
 	})

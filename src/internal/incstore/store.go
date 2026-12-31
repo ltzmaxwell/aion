@@ -1,4 +1,4 @@
-package main
+package incstore
 
 import (
 	"bytes"
@@ -66,10 +66,10 @@ func aionCompilerFingerprint() string {
 	return compilerFPVal
 }
 
-// resolveCacheRoot returns where results are remembered, or "" for nowhere: AION_CACHE_DIR, else
+// ResolveCacheRoot returns where results are remembered, or "" for nowhere: AION_CACHE_DIR, else
 // <UserCacheDir>/aion. Results never live inside the project, because anyone who can supply
 // project files could then supply "proven", or a program that is not the one in the source.
-func resolveCacheRoot(hintPath string) string {
+func ResolveCacheRoot(hintPath string, findModRoot func(string) (string, bool)) string {
 	root := strings.TrimSpace(os.Getenv("AION_CACHE_DIR"))
 	if root == "" {
 		uc, err := os.UserCacheDir()
@@ -84,7 +84,10 @@ func resolveCacheRoot(hintPath string) string {
 	if hintPath == "" {
 		hintPath = "."
 	}
-	if mod, ok := findAionMod(hintPath); ok && pathInside(root, mod.Root) {
+	if findModRoot == nil {
+		return "" // fail closed: cannot verify root is outside the project
+	}
+	if modRoot, ok := findModRoot(hintPath); ok && pathInside(root, modRoot) {
 		return ""
 	}
 	return root
@@ -96,32 +99,32 @@ type IncStore struct {
 	Root string
 }
 
-func openIncStore(hintPath string) *IncStore {
-	return openIncStoreWithCache(hintPath, true)
+func Open(hintPath string, findModRoot func(string) (string, bool)) *IncStore {
+	return OpenWithCache(hintPath, true, findModRoot)
 }
 
-func openIncStoreWithCache(hintPath string, enabled bool) *IncStore {
+func OpenWithCache(hintPath string, enabled bool, findModRoot func(string) (string, bool)) *IncStore {
 	if !enabled {
 		return nil
 	}
-	root := resolveCacheRoot(hintPath)
+	root := ResolveCacheRoot(hintPath, findModRoot)
 	if root == "" {
 		return nil
 	}
 	return &IncStore{Root: root}
 }
 
-type cachedLin struct {
+type CachedLin struct {
 	C map[string]int64 `json:"c,omitempty"`
 	K int64            `json:"k"`
 }
 
-type cachedEndCall struct {
+type CachedEndCall struct {
 	FnName string `json:"fn"`
 	Span   Span   `json:"span"`
 }
 
-type cachedKeptClause struct {
+type CachedKeptClause struct {
 	Callee string `json:"callee"`
 	Claim  string `json:"claim"`
 	Line   int    `json:"line"`
@@ -129,12 +132,12 @@ type cachedKeptClause struct {
 	Held   bool   `json:"held"`
 }
 
-type cachedFnEnd struct {
+type CachedFnEnd struct {
 	Valid     bool               `json:"valid"`
 	Recursive bool               `json:"recursive,omitempty"`
 	Gaps      []endGap           `json:"gaps,omitempty"`
-	Calls     []cachedEndCall    `json:"calls,omitempty"`
-	Kept      []cachedKeptClause `json:"kept,omitempty"`
+	Calls     []CachedEndCall    `json:"calls,omitempty"`
+	Kept      []CachedKeptClause `json:"kept,omitempty"`
 }
 
 // CachedProveEntry holds cached Tier-1 per-function proof obligations, optional
@@ -144,9 +147,9 @@ type CachedProveEntry struct {
 	Fn             string               `json:"fn"`
 	FnLine         int                  `json:"fn_line,omitempty"`
 	Obligations    []Obligation         `json:"obligations"`
-	FieldSummary   map[string]cachedLin `json:"field_summary,omitempty"`
+	FieldSummary   map[string]CachedLin `json:"field_summary,omitempty"`
 	HiddenPromises []HiddenPromise      `json:"hidden_promises,omitempty"`
-	EndSummary     *cachedFnEnd         `json:"end_summary,omitempty"`
+	EndSummary     *CachedFnEnd         `json:"end_summary,omitempty"`
 }
 
 // CachedViperEntry holds a verified Tier-2 Viper verdict for one function.
@@ -185,15 +188,15 @@ type IncStoreStats struct {
 	TotalBytes   int64  `json:"total_bytes"`
 }
 
-func (s *IncStore) provePath(key string) string {
+func (s *IncStore) ProvePath(key string) string {
 	return filepath.Join(s.Root, "store", "prove", key+".json")
 }
 
-func (s *IncStore) viperPath(key string) string {
+func (s *IncStore) ViperPath(key string) string {
 	return filepath.Join(s.Root, "store", "viper", key+".json")
 }
 
-func (s *IncStore) testPath(key string) string {
+func (s *IncStore) TestPath(key string) string {
 	return filepath.Join(s.Root, "store", "test", key+".json")
 }
 
@@ -201,7 +204,7 @@ func (s *IncStore) LookupProve(key string) (*CachedProveEntry, bool) {
 	if s == nil || key == "" {
 		return nil, false
 	}
-	raw, err := os.ReadFile(s.provePath(key))
+	raw, err := os.ReadFile(s.ProvePath(key))
 	if err != nil {
 		return nil, false
 	}
@@ -221,14 +224,14 @@ func (s *IncStore) PutProve(key string, e *CachedProveEntry) {
 	if err != nil {
 		return
 	}
-	_ = writeFileAtomic(s.provePath(key), b, 0o644)
+	_ = writeFileAtomic(s.ProvePath(key), b, 0o644)
 }
 
 func (s *IncStore) LookupViper(key string) (*CachedViperEntry, bool) {
 	if s == nil || key == "" {
 		return nil, false
 	}
-	raw, err := os.ReadFile(s.viperPath(key))
+	raw, err := os.ReadFile(s.ViperPath(key))
 	if err != nil {
 		return nil, false
 	}
@@ -248,14 +251,14 @@ func (s *IncStore) PutViper(key string, e *CachedViperEntry) {
 	if err != nil {
 		return
 	}
-	_ = writeFileAtomic(s.viperPath(key), b, 0o600)
+	_ = writeFileAtomic(s.ViperPath(key), b, 0o600)
 }
 
 func (s *IncStore) LookupTest(key string) (*CachedTestEntry, bool) {
 	if s == nil || key == "" {
 		return nil, false
 	}
-	raw, err := os.ReadFile(s.testPath(key))
+	raw, err := os.ReadFile(s.TestPath(key))
 	if err != nil {
 		return nil, false
 	}
@@ -275,7 +278,7 @@ func (s *IncStore) PutTest(key string, e *CachedTestEntry) {
 	if err != nil {
 		return
 	}
-	_ = writeFileAtomic(s.testPath(key), b, 0o644)
+	_ = writeFileAtomic(s.TestPath(key), b, 0o644)
 }
 
 func (s *IncStore) Stats() IncStoreStats {
@@ -342,7 +345,7 @@ func ccVersion(cc string) string {
 	return string(out)
 }
 
-func ensureRuntimePCH(ctx context.Context, cc string, flags []string, prelude string, cacheRoot string) (string, error) {
+func EnsureRuntimePCH(ctx context.Context, cc string, flags []string, prelude string, cacheRoot string) (string, error) {
 	if cacheRoot == "" || prelude == "" {
 		return "", nil
 	}

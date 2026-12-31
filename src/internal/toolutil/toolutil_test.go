@@ -1,6 +1,8 @@
 package toolutil
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -36,5 +38,27 @@ func TestCompilerConfigContextAndSalt(t *testing.T) {
 	}
 	if got.CacheSalt() == (CompilerConfig{}).CacheSalt() {
 		t.Fatalf("expected distinct CacheSalt")
+	}
+}
+
+func TestWriteFileAtomicAndPathInside(t *testing.T) {
+	tmp := t.TempDir()
+	dst := filepath.Join(tmp, "sub", "out.txt")
+	if err := WriteFileAtomic(dst, []byte("hello"), 0o644); err != nil {
+		t.Fatalf("WriteFileAtomic: %v", err)
+	}
+	raw, err := os.ReadFile(dst)
+	if err != nil || string(raw) != "hello" {
+		t.Fatalf("unexpected file contents: %q err=%v", string(raw), err)
+	}
+	if !PathInside(dst, tmp) {
+		t.Fatalf("expected %s inside %s", dst, tmp)
+	}
+	if !PathInside(tmp, tmp) {
+		t.Fatalf("expected %s inside itself", tmp)
+	}
+	other := t.TempDir()
+	if PathInside(other, tmp) {
+		t.Fatalf("did not expect %s inside %s", other, tmp)
 	}
 }

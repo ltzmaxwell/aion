@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"aionc/internal/toolutil"
 	"aionc/internal/viperrun"
 )
 
@@ -127,24 +128,7 @@ func viperResolveCacheDir(filePath string, cfg ViperConfig) string {
 
 // pathInside reports whether dir is project or below it, following symbolic links where possible.
 func pathInside(dir, project string) bool {
-	real := func(p string) string {
-		abs, err := filepath.Abs(p)
-		if err != nil {
-			return p
-		}
-		rest := ""
-		for cur := abs; ; cur = filepath.Dir(cur) {
-			if r, err := filepath.EvalSymlinks(cur); err == nil {
-				return filepath.Join(r, rest)
-			}
-			if cur == filepath.Dir(cur) {
-				return abs
-			}
-			rest = filepath.Join(filepath.Base(cur), rest)
-		}
-	}
-	rel, err := filepath.Rel(real(project), real(dir))
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	return toolutil.PathInside(dir, project)
 }
 
 // runViperVerify runs Aion's standalone native Viper verification pipeline on `f`,
