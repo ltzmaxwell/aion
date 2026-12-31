@@ -24,7 +24,7 @@ func TestSavedHeaderFollowsCompilerVersion(t *testing.T) {
 		if err := os.WriteFile(version, []byte(v), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		ccVersions.Delete(cc)
+		deleteCCVersion(cc)
 		p, err := ensureRuntimePCH(context.Background(), cc, nil, "typedef int aion_x;\n", filepath.Join(dir, "cache"))
 		if err != nil || p == "" {
 			t.Fatalf("no header: %q %v", p, err)

@@ -464,7 +464,7 @@ func TestIncStoreConcurrentAndCorruptRecovery(t *testing.T) {
 	const key = "deadbeefcafebabe0123456789abcdef"
 
 	// Truncated / corrupt JSON must fail closed as a cache miss.
-	p := store.provePath(key)
+	p := store.ProvePath(key)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
 	}
