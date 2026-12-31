@@ -28,6 +28,9 @@ func TestResolveCacheRootRejectsInsideProject(t *testing.T) {
 	}
 
 	t.Setenv("AION_CACHE_DIR", outside)
+	if got := ResolveCacheRoot(filepath.Join(proj, "main.ao"), nil); got != "" {
+		t.Fatalf("expected empty cache root when findModRoot is nil (fail-closed), got %q", got)
+	}
 	if got := ResolveCacheRoot(filepath.Join(proj, "main.ao"), findMod); got != outside {
 		t.Fatalf("ResolveCacheRoot = %q, want %q", got, outside)
 	}

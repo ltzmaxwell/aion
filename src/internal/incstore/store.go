@@ -84,10 +84,11 @@ func ResolveCacheRoot(hintPath string, findModRoot func(string) (string, bool)) 
 	if hintPath == "" {
 		hintPath = "."
 	}
-	if findModRoot != nil {
-		if modRoot, ok := findModRoot(hintPath); ok && pathInside(root, modRoot) {
-			return ""
-		}
+	if findModRoot == nil {
+		return "" // fail closed: cannot verify root is outside the project
+	}
+	if modRoot, ok := findModRoot(hintPath); ok && pathInside(root, modRoot) {
+		return ""
 	}
 	return root
 }
