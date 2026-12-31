@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+
+	"aionc/internal/toolutil"
 )
 
 const devBinCacheSchema = "aion-devbin-v1"
@@ -165,35 +167,10 @@ func strictCompilerHash() (string, bool) {
 	return hex.EncodeToString(h.Sum(nil)), true
 }
 
-// toolchainEnvVars lists every environment variable that can influence C compilation,
-// linking, stdlib resolution, or cache behavior.
-var toolchainEnvVars = []string{
-	"CC",
-	"AION_STDLIB",
-	"AION_PKG_CACHE",
-	"AION_OPENSSL_PREFIX",
-	"AION_NO_SEPARATE_BUILD",
-	"PATH",
-	"PKG_CONFIG_PATH",
-	"SDKROOT",
-	"DEVELOPER_DIR",
-	"MACOSX_DEPLOYMENT_TARGET",
-	"CPATH",
-	"C_INCLUDE_PATH",
-	"LIBRARY_PATH",
-	"COMPILER_PATH",
-	"CCC_OVERRIDE_OPTIONS",
-}
+var toolchainEnvVars = toolutil.ToolchainEnvVars
 
 func writeToolchainEnvHash(h interface{ Write([]byte) (int, error) }) {
-	for _, k := range toolchainEnvVars {
-		v, set := os.LookupEnv(k)
-		if set {
-			_, _ = h.Write([]byte(k + "=1:" + v + "\x00"))
-		} else {
-			_, _ = h.Write([]byte(k + "=0\x00"))
-		}
-	}
+	toolutil.WriteToolchainEnvHash(h)
 }
 
 // strictToolchainFingerprint hashes CC (path, strict --version, stat + wrapper bytes),

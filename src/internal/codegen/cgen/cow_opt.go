@@ -1,4 +1,4 @@
-package main
+package cgen
 
 import (
 	"sort"
@@ -54,6 +54,7 @@ func isFreshMakeSliceExpr(e Expr) bool {
 //   - IndexAssignStmt with Base == target
 //   - CallExpr{"len" | "cap", [IdentExpr{target}]}
 //   - CallExpr{simd_load_* | simd_store_*, [IdentExpr{target}, ...]}
+//
 // Returns false if `target` appears in ANY other position (alias, copy, reassignment, call arg,
 // subslice, closure capture, `with`, `defer`, shadowing decl, return, struct lit, etc.).
 func isNonAliasingSliceUse(target string, stmts []Stmt, extraExprs ...Expr) bool {
