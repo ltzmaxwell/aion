@@ -206,55 +206,6 @@ func (c *Checker) checkTypeKnown(t TypeRef, sp Span) *Diagnostic {
 
 // isFloatMixIntLit reports an untyped integer literal that mixes with a float
 // literal in f64 (matching evalConstBinary where both sides have typ == "").
-// mathBuiltinResultType returns the result float type ("f64" or "f32") of a
-// math builtin from its argument type names, or ("", false) for other names.
-func mathBuiltinResultType(name string, argTypes ...string) (string, bool) {
-	switch name {
-	case "sqrt", "rsqrt", "exp", "log", "cos", "sin":
-		if len(argTypes) >= 1 && argTypes[0] == "f64" {
-			return "f64", true
-		}
-		return "f32", true
-	case "pow":
-		if len(argTypes) >= 1 && argTypes[0] == "f64" || len(argTypes) >= 2 && argTypes[1] == "f64" {
-			return "f64", true
-		}
-		return "f32", true
-	}
-	return "", false
-}
-
-// arithType is the type the generated code computes `l op r` in.
-func arithType(l, r Expr, lt, rt string) string {
-	lf, rf := isFloatLit(l), isFloatLit(r)
-	switch {
-	case lt == "f64" || rt == "f64":
-		return "f64"
-	case lt == "f32" && !lf || rt == "f32" && !rf || lf || rf:
-		return "f32"
-	case lt == rt:
-		return lt
-	}
-	if lit, ok := r.(*IntLitExpr); ok && !lit.Unsigned && !lit.Typed && intLitFitsType(lit.Val, lt) {
-		return lt
-	}
-	if lit, ok := l.(*IntLitExpr); ok && !lit.Unsigned && !lit.Typed && intLitFitsType(lit.Val, rt) {
-		return rt
-	}
-	return "i64"
-}
-
-// bitType is the type of `l op r` for `&`, `|`, `^`, `<<` and `>>`, as in Go: that of both sides,
-// or of the left side of a shift.
-func bitType(op string, l, r Expr, lt, rt string) string {
-	switch {
-	case isIntType(lt) && (lt == "u64" || op == "<<" || op == ">>"):
-		return lt
-	case !isIntType(lt) || !isIntType(rt):
-		return "i64"
-	}
-	return arithType(l, r, lt, rt)
-}
 
 // boolHint says how to make a condition of a value of type name.
 func boolHint(name string) string {

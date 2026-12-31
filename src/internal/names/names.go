@@ -28,6 +28,15 @@ var (
 	copyWord     = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*_[A-Za-z0-9_]+`)
 )
 
+// WordSet splits s on whitespace and returns the set of words.
+func WordSet(s string) map[string]bool {
+	m := map[string]bool{}
+	for _, w := range strings.Fields(s) {
+		m[w] = true
+	}
+	return m
+}
+
 // Head returns the leading package or variable segment before the first dot,
 // or nm itself if there is no dot.
 func Head(nm string) string {

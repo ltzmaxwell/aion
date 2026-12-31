@@ -1,8 +1,11 @@
 package main
 
 import (
+	"math/big"
+
 	"aionc/internal/ast"
 	"aionc/internal/diag"
+	"aionc/internal/names"
 )
 
 type (
@@ -163,3 +166,26 @@ func precConflict(parent, child string, isRight bool) bool {
 	return ast.PrecConflict(parent, child, isRight)
 }
 func formatExprShort(e Expr) string { return ast.FormatExprShort(e) }
+func intLitFitsType(val int64, ty string) bool {
+	return ast.IntLitFitsType(val, ty)
+}
+func isNarrowOrUnsignedInt(ty string) bool { return ast.IsNarrowOrUnsignedInt(ty) }
+func intBits(typ string) uint              { return ast.IntBits(typ) }
+func intFits(v *big.Int, typ string) bool  { return ast.IntFits(v, typ) }
+func wrapInt(v *big.Int, typ string) *big.Int {
+	return ast.WrapInt(v, typ)
+}
+func intToFloat(n *big.Int, typ string) float64 { return ast.IntToFloat(n, typ) }
+func floatHolds(n *big.Int, typ string) bool    { return ast.FloatHolds(n, typ) }
+func mathBuiltinResultType(name string, argTypes ...string) (string, bool) {
+	return ast.MathBuiltinResultType(name, argTypes...)
+}
+func unify(a, b string) string                      { return ast.Unify(a, b) }
+func arithType(l, r Expr, lt, rt string) string     { return ast.ArithType(l, r, lt, rt) }
+func bitType(op string, l, r Expr, lt, rt string) string {
+	return ast.BitType(op, l, r, lt, rt)
+}
+func resolveBinArithType(op string, left, right Expr, lt, rt string) string {
+	return ast.ResolveBinArithType(op, left, right, lt, rt)
+}
+func wordSet(s string) map[string]bool { return names.WordSet(s) }

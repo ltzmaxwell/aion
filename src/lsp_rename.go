@@ -32,14 +32,6 @@ var cWords = wordSet(`
 var builtinFamily = regexp.MustCompile(
 	`^(chan|mutex|map|str|file|dir|tcp|net|thread|slice|make|sig|env|print|wrap|ed25519|f32|f64|aion|Aion)_|^Aion|^__|__s[0-9]+$|_(MAX|MIN)$`)
 
-func wordSet(s string) map[string]bool {
-	m := map[string]bool{}
-	for _, w := range strings.Fields(s) {
-		m[w] = true
-	}
-	return m
-}
-
 // badNewName says why name cannot be given to anything, or returns "".
 func (ws *LSPWorkspace) badNewName(name string) string {
 	toks := lex(name)

@@ -2388,36 +2388,6 @@ func (p *prover) paramTypes(fn *FnDecl) map[string]string {
 	return vt
 }
 
-func intLitFitsType(val int64, ty string) bool {
-	switch ty {
-	case "i8":
-		return val >= -128 && val <= 127
-	case "u8":
-		return val >= 0 && val <= 255
-	case "i16":
-		return val >= -32768 && val <= 32767
-	case "u16":
-		return val >= 0 && val <= 65535
-	case "i32":
-		return val >= -2147483648 && val <= 2147483647
-	case "u32":
-		return val >= 0 && val <= 4294967295
-	case "u64":
-		return val >= 0
-	case "i64":
-		return true
-	}
-	return false
-}
-
-func isNarrowOrUnsignedInt(ty string) bool {
-	switch ty {
-	case "i8", "i16", "i32", "u8", "u16", "u32", "u64":
-		return true
-	}
-	return false
-}
-
 func unifyBinIntType(lt, rt string, left, right Expr) string {
 	if lit, ok := right.(*IntLitExpr); ok && !lit.Unsigned && !lit.Typed && isNarrowOrUnsignedInt(lt) && intLitFitsType(lit.Val, lt) {
 		return lt
