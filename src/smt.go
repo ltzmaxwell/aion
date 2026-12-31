@@ -10,26 +10,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+
+	"aionc/internal/toolutil"
 )
 
-var (
-	z3PathOnce sync.Once
-	z3PathVal  string
-)
-
-func findZ3Binary() string {
-	z3PathOnce.Do(func() {
-		for _, cand := range []string{"z3", "/opt/homebrew/bin/z3", "/usr/local/bin/z3"} {
-			if p, err := exec.LookPath(cand); err == nil {
-				z3PathVal = p
-				return
-			}
-		}
-	})
-	return z3PathVal
-}
+func findZ3Binary() string { return toolutil.FindZ3Binary() }
 
 func smtIdent(v string) string {
 	if regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`).MatchString(v) {

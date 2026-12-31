@@ -1,4 +1,4 @@
-package main
+package viperrun
 
 import (
 	"encoding/json"
@@ -41,9 +41,9 @@ type ViperSkippedFn struct {
 }
 
 type rawViperLocEntry struct {
-	section string // "pre", "decl", "fn"
-	rawLine int    // 1-based line inside section
-	loc     ViperSourceLoc
+	Section string // "pre", "decl", "fn"
+	RawLine int    // 1-based line inside section
+	Loc     ViperSourceLoc
 }
 
 func buildViperSourceMap(preSrc, declSrc, fnSrc string, rawEntries []rawViperLocEntry, vprFnToAion, varToAion map[string]string) *ViperSourceMap {
@@ -66,15 +66,15 @@ func buildViperSourceMap(preSrc, declSrc, fnSrc string, rawEntries []rawViperLoc
 	allLines := strings.Split(preSrc+declSrc+fnSrc, "\n")
 
 	for _, e := range rawEntries {
-		line := e.rawLine
-		switch e.section {
+		line := e.RawLine
+		switch e.Section {
 		case "decl":
-			line = preLines + e.rawLine
+			line = preLines + e.RawLine
 		case "fn":
-			line = preLines + declLines + e.rawLine
+			line = preLines + declLines + e.RawLine
 		}
-		loc := e.loc
-		loc.SetAssumed(e.section != "fn")
+		loc := e.Loc
+		loc.SetAssumed(e.Section != "fn")
 		loc.VprLine = line
 		if line >= 1 && line <= len(allLines) {
 			loc.VprText = strings.TrimSpace(allLines[line-1])
@@ -225,7 +225,7 @@ func (sm *ViperSourceMap) ParseSiliconCarbonErrors(rawOutput, fallbackFile strin
 
 		cex := sm.ParseViperCounterexample(strings.Join(cexLines, "\n"))
 		cat, rule, hint := classifyViperFailure(ln, loc.Kind)
-		cleanMsg := sourceNames(sm.rewriteVprRefsInText(ln))
+		cleanMsg := sourceNames(sm.RewriteVprRefsInText(ln))
 
 		d := ViperMappedDiag{
 			Kind:           "verification_failure",
@@ -292,7 +292,7 @@ func (sm *ViperSourceMap) ParseViperCounterexample(block string) map[string]any 
 	return out
 }
 
-func (sm *ViperSourceMap) rewriteVprRefsInText(s string) string {
+func (sm *ViperSourceMap) RewriteVprRefsInText(s string) string {
 	if sm == nil {
 		return s
 	}

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"aionc/internal/viperrun"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -13,12 +15,12 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestViperServerHTTPClientAndEventStreamParsing(t *testing.T) {
-	origClient := viperDaemonHTTPClient
-	defer func() { viperDaemonHTTPClient = origClient }()
+	origClient := viperrun.SetDaemonHTTPClient(nil)
+	defer func() { viperrun.SetDaemonHTTPClient(origClient) }()
 
 	discarded := false
 	mode := "ok"
-	viperDaemonHTTPClient = &http.Client{
+	viperrun.SetDaemonHTTPClient(&http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			resp := func(code int, body string) *http.Response {
 				return &http.Response{
@@ -59,7 +61,7 @@ func TestViperServerHTTPClientAndEventStreamParsing(t *testing.T) {
 				return resp(http.StatusNotFound, `not found`), nil
 			}
 		}),
-	}
+	})
 
 	// 1. Success path
 	out, _, code, err := queryViperServerHTTP("http://127.0.0.1:65432", "/tmp/unit.vpr", "silicon", "/opt/homebrew/bin/z3")
