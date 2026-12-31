@@ -809,7 +809,7 @@ func main(os OS) i64 {
 
 	// 2. Static `io,dir-ro` sandbox policy MUST reject OpenInDirWithOptions with E108_SANDBOX_CAP_DENIED.
 	pRO := defaultSandboxPolicy()
-	if err := pRO.applyAllowCaps("io,dir-ro"); err != nil {
+	if err := pRO.ApplyAllowCaps("io,dir-ro"); err != nil {
 		t.Fatal(err)
 	}
 	pRO.DirRoot = dataDir

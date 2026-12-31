@@ -36,7 +36,7 @@ func TestSandboxMacOSMissingSeatbeltFailsClosed(t *testing.T) {
 // Hostname entries must not open raw UDP 53.
 func TestSandboxMacOSNetProfile(t *testing.T) {
 	p := defaultSandboxPolicy()
-	_ = p.applyAllowCaps("io,net")
+	_ = p.ApplyAllowCaps("io,net")
 	p.NetAllow = []string{"example.com:443", "93.184.216.34:80", "127.0.0.1:8080", "localhost:80"}
 	prof, err := buildMacOSSeatbeltProfile(p, filepath.Join(t.TempDir(), "prog"))
 	if err != nil {
@@ -65,7 +65,7 @@ func TestSandboxMacOSNetKernel(t *testing.T) {
 		t.Skip("Seatbelt is macOS-only")
 	}
 	p := defaultSandboxPolicy()
-	_ = p.applyAllowCaps("io,net")
+	_ = p.ApplyAllowCaps("io,net")
 	p.NetAllow = []string{"example.com:443"}
 	out := runSeatbeltProbe(t, p, `#include <stdio.h>
 #include <string.h>
@@ -126,7 +126,7 @@ func runSeatbeltProbeAs(t *testing.T, p *SandboxPolicy, name, src string, ccFlag
 // another IOKit service (AppleSMC) cannot be opened.
 func TestSandboxMacOSGPUIOKitScoped(t *testing.T) {
 	p := defaultSandboxPolicy()
-	_ = p.applyAllowCaps("io,gpu")
+	_ = p.ApplyAllowCaps("io,gpu")
 	prof, err := buildMacOSSeatbeltProfile(p, filepath.Join(t.TempDir(), "prog"))
 	if err != nil {
 		t.Fatal(err)
@@ -190,7 +190,7 @@ int main(void) {
 // --allow-caps=exec runs tools from /bin and /usr/bin only, not e.g. /usr/sbin or /sbin.
 func TestSandboxMacOSExecAllowList(t *testing.T) {
 	p := defaultSandboxPolicy()
-	_ = p.applyAllowCaps("io,exec")
+	_ = p.ApplyAllowCaps("io,exec")
 	prof, err := buildMacOSSeatbeltProfile(p, filepath.Join(t.TempDir(), "prog"))
 	if err != nil {
 		t.Fatal(err)

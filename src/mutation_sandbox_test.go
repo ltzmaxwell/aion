@@ -46,7 +46,7 @@ func TestSandboxMutCapMethodTable(t *testing.T) {
 			AllowClock: true, AllowRand: true, AllowSpawn: true, AllowGPU: true, AllowEnv: true, AllowExec: true}
 	}
 	for _, tc := range cases {
-		if d := (&SandboxPolicy{}).checkCapMethod(tc.capName, tc.meth, "a.ao", Span{}); d == nil || d.ErrorCode != "E108_SANDBOX_CAP_DENIED" {
+		if d := (&SandboxPolicy{}).CheckCapMethod(tc.capName, tc.meth, "a.ao", Span{}); d == nil || d.ErrorCode != "E108_SANDBOX_CAP_DENIED" {
 			t.Errorf("%s.%s allowed under a policy that grants nothing", tc.capName, tc.meth)
 		}
 		p := &SandboxPolicy{}
@@ -55,11 +55,11 @@ func TestSandboxMutCapMethodTable(t *testing.T) {
 		} else {
 			tc.grant(p)
 		}
-		if d := p.checkCapMethod(tc.capName, tc.meth, "a.ao", Span{}); (d == nil) != (tc.grant != nil) {
+		if d := p.CheckCapMethod(tc.capName, tc.meth, "a.ao", Span{}); (d == nil) != (tc.grant != nil) {
 			t.Errorf("%s.%s with its grant: %+v", tc.capName, tc.meth, d)
 		}
 	}
-	if d := (&SandboxPolicy{AllowDirRO: true}).checkCapMethod("Dir", "write_str", "a.ao", Span{}); d == nil {
+	if d := (&SandboxPolicy{AllowDirRO: true}).CheckCapMethod("Dir", "write_str", "a.ao", Span{}); d == nil {
 		t.Errorf("Dir.write_str allowed under read-only Dir")
 	}
 }
@@ -109,7 +109,7 @@ func TestStrictCapsMutPlainFunctionValue(t *testing.T) {
 }
 
 func TestSandboxMutPolicyInputs(t *testing.T) {
-	if err := (&SandboxPolicy{}).applyAllowCaps("io,nett"); err == nil {
+	if err := (&SandboxPolicy{}).ApplyAllowCaps("io,nett"); err == nil {
 		t.Errorf("unknown capability name accepted")
 	}
 	if d, err := canonicalDirRoot(filepath.Join(t.TempDir(), "missing")); err == nil {

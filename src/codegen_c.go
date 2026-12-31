@@ -482,7 +482,7 @@ func genCSplitInternal(f *File, libPrefix string, isCLib bool, isShared bool) (s
 		head.WriteString("#define AION_RC_STATS 1\n")
 	}
 	if g.sandbox != nil {
-		head.WriteString(g.sandbox.cDefines())
+		head.WriteString(g.sandbox.CDefines())
 	}
 	hasStructInvs := false
 	for _, sd := range f.Structs {

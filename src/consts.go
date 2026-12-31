@@ -100,30 +100,6 @@ func computedFloatText(v float64) string {
 	return exact
 }
 
-func intBits(typ string) uint {
-	n, _ := strconv.Atoi(typ[1:])
-	return uint(n)
-}
-
-// intFits reports whether v is a value of integer type typ.
-func intFits(v *big.Int, typ string) bool {
-	if typ[0] == 'u' {
-		return v.Sign() >= 0 && v.BitLen() <= int(intBits(typ))
-	}
-	lim := new(big.Int).Lsh(big.NewInt(1), intBits(typ)-1)
-	return v.Cmp(lim) < 0 && v.Cmp(new(big.Int).Neg(lim)) >= 0
-}
-
-// wrapInt keeps the low bits of v that fit in typ, as an integer cast does.
-func wrapInt(v *big.Int, typ string) *big.Int {
-	mod := new(big.Int).Lsh(big.NewInt(1), intBits(typ))
-	r := new(big.Int).Mod(v, mod)
-	if !intFits(r, typ) {
-		r.Sub(r, mod)
-	}
-	return r
-}
-
 // constStop stands for a value whose computation fails, such as `1 / 0`. It keeps the type,
 // so that an expression which never runs it is still checked.
 func constStop(k constKind, typ string) constVal {
@@ -190,22 +166,6 @@ func (v constVal) float(typ string) float64 {
 		f = float64(float32(f))
 	}
 	return f
-}
-
-func intToFloat(n *big.Int, typ string) float64 {
-	x := new(big.Float).SetInt(n)
-	if typ == "f32" {
-		f, _ := x.Float32()
-		return float64(f)
-	}
-	f, _ := x.Float64()
-	return f
-}
-
-// floatHolds reports whether the float type typ has exactly the value n.
-func floatHolds(n *big.Int, typ string) bool {
-	f := intToFloat(n, typ)
-	return !math.IsInf(f, 0) && new(big.Float).SetInt(n).Cmp(big.NewFloat(f)) == 0
 }
 
 // floatLiteral computes an expression of float literals as the compiled program does.

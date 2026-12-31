@@ -826,7 +826,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 									Message:   fmt.Sprintf("capability %q has no method %q", vi.ty.Name, methName),
 								}
 							}
-							if diag := c.sandbox.checkCapMethod(vi.ty.Name, methName, c.file, ex.Span); diag != nil {
+							if diag := c.sandbox.CheckCapMethod(vi.ty.Name, methName, c.file, ex.Span); diag != nil {
 								return TypeRef{}, diag
 							}
 							if len(ex.Args) != spec.nArgs {

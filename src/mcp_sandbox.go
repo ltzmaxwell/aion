@@ -98,7 +98,7 @@ func runMCPSandboxCLI(args []string) int {
 			fmt.Println("usage: aionc mcp-sandbox [--allow-caps=io,dir-ro] [--dir <path>] [--dir-ro <path>] [--allow-net host:port] [--max-mem-mb 64] [--timeout-ms 5000] [--dev] [--require-proven] [--print-config]")
 			return 0
 		}
-		extra, handled, err := policy.parsePolicyFlag(args, i)
+		extra, handled, err := policy.ParsePolicyFlag(args, i)
 		if handled {
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
@@ -113,7 +113,7 @@ func runMCPSandboxCLI(args []string) int {
 		fmt.Fprintf(os.Stderr, "unknown mcp-sandbox flag %q\n", args[i])
 		return 2
 	}
-	if err := policy.validate(); err != nil {
+	if err := policy.Validate(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
@@ -394,7 +394,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 		}
 		switch params.Name {
 		case "aion_sandbox_policy":
-			sm := policy.summaryMap()
+			sm := policy.SummaryMap()
 			if dr, ok := sm["dir_root"].(string); ok && dr != "" {
 				sm["dir_root"] = redactHostPaths(dr)
 			}
@@ -427,7 +427,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 			if err := validateMCPArgs(a.Args); err != nil {
 				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: err.Error()}}
 			}
-			pCopy := policy.clone()
+			pCopy := policy.Clone()
 			if a.RequireProven {
 				pCopy.RequireProven = true
 			}
@@ -460,7 +460,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 			if err := validateMCPCode(a.Code); err != nil {
 				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: err.Error()}}
 			}
-			res := runMCPCheckProof(a.Code, policy.clone())
+			res := runMCPCheckProof(a.Code, policy.Clone())
 			b, _ := json.MarshalIndent(res, "", "  ")
 			okVal, _ := res["ok"].(bool)
 			return &mcpResponse{
@@ -503,7 +503,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 					return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: "mutate_limit exceeds max (30)"}}
 				}
 			}
-			res := runMCPViperVerify(a.Code, a.Fn, backend, a.Mutate, mutLimit, policy.clone())
+			res := runMCPViperVerify(a.Code, a.Fn, backend, a.Mutate, mutLimit, policy.Clone())
 			b, _ := json.MarshalIndent(res, "", "  ")
 			okVal, _ := res["ok"].(bool)
 			return &mcpResponse{
@@ -538,7 +538,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 					return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: "mutate_limit exceeds max (30)"}}
 				}
 			}
-			res := runMCPViperAssist(a.Code, a.Fn, a.MutateSuggest, mutLimit, policy.clone())
+			res := runMCPViperAssist(a.Code, a.Fn, a.MutateSuggest, mutLimit, policy.Clone())
 			b, _ := json.MarshalIndent(res, "", "  ")
 			okVal, _ := res["ok"].(bool)
 			return &mcpResponse{

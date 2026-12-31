@@ -85,7 +85,7 @@ func collect(repo, file string, funcs *regexp.Regexp) ([]mutant, error) {
 			}
 			t := ft.Results.List[len(ft.Results.List)-1].Type
 			s := string(src[off(t.Pos()):off(t.End())])
-			return s == "error" || s == "*Diagnostic"
+			return s == "error" || s == "*Diagnostic" || s == "*diag.Diagnostic"
 		}
 		stack = append(stack, fd.Type)
 		var walk func(n ast.Node) bool

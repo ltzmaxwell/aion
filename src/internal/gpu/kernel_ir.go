@@ -1,4 +1,4 @@
-package main
+package gpu
 
 import (
 	"fmt"
@@ -769,7 +769,8 @@ func (p *accelPrinter) expr(x *kExpr) string {
 
 // refusedKernels lists `name: reason` for every kernel that has no GPU form. The emit commands use
 // it to fail; the generated text also carries each reason as an error so it cannot be built.
-func (mod *SSAModule) refusedKernels(f64ok, nestedOK bool) []string {
+// RefusedKernels returns reasons for any @kernel functions that cannot be emitted for a target.
+func (mod *SSAModule) RefusedKernels(f64ok, nestedOK bool) []string {
 	var out []string
 	for _, fn := range mod.Funcs {
 		if why := fn.refusal(f64ok, nestedOK); fn.Attr == "kernel" && why != "" {

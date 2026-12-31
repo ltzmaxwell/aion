@@ -43,11 +43,11 @@ func main(os OS) i64 {
 // Blind R4 (T1 High #1): SandboxPolicy.validate() must reject combining exec + net.
 func TestBlindR4_SandboxRejectsExecPlusNet(t *testing.T) {
 	p := defaultSandboxPolicy()
-	if err := p.applyAllowCaps("io,exec,net"); err != nil {
+	if err := p.ApplyAllowCaps("io,exec,net"); err != nil {
 		t.Fatalf("applyAllowCaps failed: %v", err)
 	}
 	p.NetAllow = []string{"example.com:443"}
-	err := p.validate()
+	err := p.Validate()
 	if err == nil || !strings.Contains(err.Error(), "exec") {
 		t.Fatalf("expected SandboxPolicy.validate() to reject exec+net, got: %v", err)
 	}

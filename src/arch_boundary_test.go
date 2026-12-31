@@ -39,6 +39,15 @@ func TestArchitecturePackageBoundaries(t *testing.T) {
 			"aionc/internal/names":  true,
 			"aionc/internal/syntax": true,
 		},
+		"aionc/internal/gpu": {
+			"aionc/internal/ast":   true,
+			"aionc/internal/diag":  true,
+			"aionc/internal/names": true,
+		},
+		"aionc/internal/sandbox": {
+			"aionc/internal/diag":     true,
+			"aionc/internal/toolutil": true,
+		},
 		"aionc/proofcheck": {},
 		"aionc/go2ao":      {},
 	}

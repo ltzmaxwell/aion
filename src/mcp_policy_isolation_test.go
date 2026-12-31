@@ -36,7 +36,7 @@ func TestMCPSandboxConcurrentPolicyIsolation(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < 8; i++ {
-				if res := runMCPCheckProof(clockSrc, clockPol.clone()); res["ok"] != true {
+				if res := runMCPCheckProof(clockSrc, clockPol.Clone()); res["ok"] != true {
 					errs <- fmt.Sprintf("clock program refused under a policy that grants the clock: %v", res)
 				}
 			}

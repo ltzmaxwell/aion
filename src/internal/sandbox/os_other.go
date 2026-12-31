@@ -1,17 +1,17 @@
 //go:build !unix
 
-package main
+package sandbox
 
 import (
 	"context"
 	"os/exec"
 )
 
-func prepareSandboxExec(policy *SandboxPolicy, tmpDir, binPath string, runArgs []string) (*exec.Cmd, string, error) {
+func PrepareExec(policy *Policy, tmpDir, binPath string, runArgs []string) (*exec.Cmd, string, error) {
 	return exec.Command(binPath, runArgs...), "none", nil
 }
 
-func runSandboxCmd(ctx context.Context, cmd *exec.Cmd) (bool, error) {
+func RunCmd(ctx context.Context, cmd *exec.Cmd) (bool, error) {
 	if err := cmd.Start(); err != nil {
 		return false, err
 	}

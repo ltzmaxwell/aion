@@ -785,23 +785,6 @@ func isCastBuiltin(callee string) bool {
 	return false
 }
 
-// resolveBinArithType computes the unified type for +, -, *, /, % once for all tools.
-func resolveBinArithType(op string, left, right Expr, lt, rt string) string {
-	if (op == "+" || op == "-" || op == "*" || op == "/") &&
-		(lt == "flit" && isFloatMixIntLit(right) || rt == "flit" && isFloatMixIntLit(left)) {
-		return "flit"
-	}
-	ty := unify(lt, rt)
-	if op == "+" || op == "-" || op == "*" || op == "/" || op == "%" {
-		if lit, ok := right.(*IntLitExpr); ok && !lit.Unsigned && !lit.Typed && isNarrowOrUnsignedInt(lt) && intLitFitsType(lit.Val, lt) {
-			ty = lt
-		} else if lit, ok := left.(*IntLitExpr); ok && !lit.Unsigned && !lit.Typed && isNarrowOrUnsignedInt(rt) && intLitFitsType(lit.Val, rt) {
-			ty = rt
-		}
-	}
-	return ty
-}
-
 // classifyCastMode decides how converting srcTy -> dstTy behaves under exactMode.
 func classifyCastMode(srcTy, dstTy string, exactMode bool) CastMode {
 	if isIntType(dstTy) {

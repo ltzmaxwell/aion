@@ -174,7 +174,7 @@ func TestSqliteDirSandboxRejectsTraversalSymlinkAndReadOnly(t *testing.T) {
 
 	// 1. Parent traversal `../escape.db` rejected by both SaveToDir and LoadFromDir
 	pRW := defaultSandboxPolicy()
-	if err := pRW.applyAllowCaps("io,dir"); err != nil {
+	if err := pRW.ApplyAllowCaps("io,dir"); err != nil {
 		t.Fatal(err)
 	}
 	pRW.DirRoot = root
@@ -247,7 +247,7 @@ func main(os OS) i64 {
 
 	// 3. Read-only Dir (`io,dir-ro`) refuses SaveToDir (either static E108_SANDBOX_CAP_DENIED or runtime sandbox abort)
 	pRO := defaultSandboxPolicy()
-	if err := pRO.applyAllowCaps("io,dir-ro"); err != nil {
+	if err := pRO.ApplyAllowCaps("io,dir-ro"); err != nil {
 		t.Fatal(err)
 	}
 	pRO.DirRoot = root

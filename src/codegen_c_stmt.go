@@ -1256,22 +1256,6 @@ func (g *cgen) val(c, t, want string) string {
 	return fmt.Sprintf("((%s)%s)", cType(want), c)
 }
 
-func unify(a, b string) string {
-	switch {
-	case a == "f64" || b == "f64":
-		return "f64"
-	case a == "f32" || b == "f32":
-		return "f32"
-	case a == "flit" && b == "flit":
-		return "flit"
-	case a == "flit" || b == "flit":
-		return "f32"
-	case a == b && (a == "i8" || a == "i16" || a == "i32" || a == "u8" || a == "u16" || a == "u32" || a == "u64"):
-		return a
-	}
-	return "i64"
-}
-
 func (g *cgen) unknownVar(sp Span, what, name string) {
 	if g.inDefer {
 		g.fail(sp, "a deferred statement runs when the function returns, where %q no longer exists: declare it outside the inner block", name)

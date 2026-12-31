@@ -314,7 +314,7 @@ func main(os OS) i64 {
 }
 `
 	p := defaultSandboxPolicy()
-	if err := p.applyAllowCaps("io,exec"); err != nil {
+	if err := p.ApplyAllowCaps("io,exec"); err != nil {
 		t.Fatal(err)
 	}
 	p.MaxMemBytes = 32 << 20

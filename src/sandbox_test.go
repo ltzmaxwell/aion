@@ -141,7 +141,7 @@ func main(os OS) i64 {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := defaultSandboxPolicy()
-			if err := p.applyAllowCaps(tc.caps); err != nil {
+			if err := p.ApplyAllowCaps(tc.caps); err != nil {
 				t.Fatalf("applyAllowCaps: %v", err)
 			}
 			if tc.needDir {
@@ -167,7 +167,7 @@ func TestSandboxDirIsolationAndSymlinkEscape(t *testing.T) {
 
 	// 1. Legitimate read succeeds
 	p := defaultSandboxPolicy()
-	_ = p.applyAllowCaps("io,dir-ro")
+	_ = p.ApplyAllowCaps("io,dir-ro")
 	p.DirRoot = root
 	res := runSandboxSnippet(t, `package main
 func main(os OS) i64 {
@@ -216,7 +216,7 @@ func main(os OS) i64 {
 
 func TestSandboxNetAllowlist(t *testing.T) {
 	p := defaultSandboxPolicy()
-	_ = p.applyAllowCaps("io,net")
+	_ = p.ApplyAllowCaps("io,net")
 	p.NetAllow = []string{"127.0.0.1:19999"}
 	res := runSandboxSnippet(t, `package main
 func main(os OS) i64 {
@@ -283,7 +283,7 @@ func TestMCPSandboxServerProtocol(t *testing.T) {
 	root := t.TempDir()
 	_ = os.WriteFile(filepath.Join(root, "data.txt"), []byte("mcp-data-42"), 0o644)
 	p := defaultSandboxPolicy()
-	_ = p.applyAllowCaps("io,dir-ro")
+	_ = p.ApplyAllowCaps("io,dir-ro")
 	p.DirRoot = root
 
 	reqs := []map[string]any{
@@ -516,7 +516,7 @@ func TestSandboxTask32RuntimeAndMCPHardening(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(root, "note.txt"), []byte("hello-fd"), 0o644)
 
 	pRO := defaultSandboxPolicy()
-	_ = pRO.applyAllowCaps("io,dir-ro")
+	_ = pRO.ApplyAllowCaps("io,dir-ro")
 	pRO.DirRoot = root
 
 	resForged := executeSandboxed(filepath.Join("..", "eval", "tests", "fail_sandbox_3_2_forged_dir_fd.ao"), pRO, nil, nil)
@@ -557,7 +557,7 @@ func main(os OS) i64 {
 
 	// 4. Legitimate Dir.open + fd_write + fd_seek + fd_read + fd_close succeeds with 0 leaks.
 	pRW := defaultSandboxPolicy()
-	_ = pRW.applyAllowCaps("io,dir-rw")
+	_ = pRW.ApplyAllowCaps("io,dir-rw")
 	pRW.DirRoot = root
 	resFD := runSandboxSnippet(t, `package main
 func main(os OS) i64 {
@@ -585,7 +585,7 @@ func main(os OS) i64 {
 		t.Fatal(err)
 	}
 	pMmap := defaultSandboxPolicy()
-	_ = pMmap.applyAllowCaps("io,dir-ro")
+	_ = pMmap.ApplyAllowCaps("io,dir-ro")
 	pMmap.DirRoot = root
 	pMmap.MaxMemBytes = 1 * 1024 * 1024 // 1 MiB < 2 MiB file
 	resMmap := runSandboxSnippet(t, `package main
@@ -601,7 +601,7 @@ func main(os OS) i64 {
 
 	// 6. Network hardening: unix_connect denied, DNS exfil denied, UDP send_to allowlist enforced, forged socket fd trapped.
 	pNet := defaultSandboxPolicy()
-	_ = pNet.applyAllowCaps("io,net")
+	_ = pNet.ApplyAllowCaps("io,net")
 	pNet.NetAllow = []string{"127.0.0.1:19999"}
 
 	resUnix := runSandboxSnippet(t, `package main
@@ -632,7 +632,7 @@ func main(os OS) i64 {
 	}
 
 	pNetListen := defaultSandboxPolicy()
-	_ = pNetListen.applyAllowCaps("io,net-listen")
+	_ = pNetListen.ApplyAllowCaps("io,net-listen")
 	pNetListen.NetAllow = []string{"127.0.0.1:19999"}
 	resUDP := runSandboxSnippet(t, `package main
 func main(os OS) i64 {
@@ -691,7 +691,7 @@ func main(os OS) i64 {
 	pFlags := defaultSandboxPolicy()
 	flagArgs := []string{"--allow-caps=io,net", "--allow-net=127.0.0.1:8080", "--max-mem-mb=32", "--timeout-ms=1500", "--max-output=4096", "--require-proven"}
 	for i := 0; i < len(flagArgs); i++ {
-		extra, handled, err := pFlags.parsePolicyFlag(flagArgs, i)
+		extra, handled, err := pFlags.ParsePolicyFlag(flagArgs, i)
 		if !handled || err != nil {
 			t.Fatalf("flag %s failed: handled=%v err=%v", flagArgs[i], handled, err)
 		}

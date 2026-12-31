@@ -78,13 +78,13 @@ func TestMCPSandboxProtocolValidationAndPrintConfig(t *testing.T) {
 	// Verify --dir-ro precedes --allow-caps=io,dir and STILL enforces read-only!
 	flags := []string{"--dir-ro", dir, "--allow-caps=io,dir", "--dev", "--max-mem-mb", "16", "--timeout-ms", "2000"}
 	for i := 0; i < len(flags); i++ {
-		extra, handled, err := pol.parsePolicyFlag(flags, i)
+		extra, handled, err := pol.ParsePolicyFlag(flags, i)
 		if !handled || err != nil {
 			t.Fatalf("parsePolicyFlag(%q) failed: handled=%v err=%v", flags[i], handled, err)
 		}
 		i += extra
 	}
-	if err := pol.validate(); err != nil {
+	if err := pol.Validate(); err != nil {
 		t.Fatalf("policy.validate failed: %v", err)
 	}
 	if !pol.AllowDirRO || pol.AllowDirRW || !pol.DevBuild {
@@ -328,7 +328,7 @@ func main(os OS) i64 {
 	}
 
 	// 12. Infinite loop timeout (short 400ms timeout)
-	tPol := pol.clone()
+	tPol := pol.Clone()
 	tPol.TimeoutMs = 400
 	loopCode := `package main
 func main(os OS) i64 {

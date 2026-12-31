@@ -51,7 +51,7 @@ int main(void) {
 %s
     return 0;
 }
-`, extra, p.cDefines(), aionCSandboxOSRuntime, body)
+`, extra, p.CDefines(), aionCSandboxOSRuntime, body)
 	c := filepath.Join(dir, "probe.c")
 	bin := filepath.Join(dir, "probe")
 	if err := os.WriteFile(c, []byte(src), 0o600); err != nil {
@@ -216,7 +216,7 @@ func TestSandboxLinuxDirReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := defaultSandboxPolicy()
-	_ = p.applyAllowCaps("io,dir-ro")
+	_ = p.ApplyAllowCaps("io,dir-ro")
 	p.DirRoot = root
 	out, _ := linuxProbe(t, p, "", fmt.Sprintf(`
     CHECK("read_in", open(%[1]s "/in.txt", O_RDONLY));
@@ -274,7 +274,7 @@ func TestSandboxLinuxDirSymlinkRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := defaultSandboxPolicy()
-	_ = p.applyAllowCaps("io,dir-ro")
+	_ = p.ApplyAllowCaps("io,dir-ro")
 	p.DirRoot = link
 	out, st := linuxProbe(t, p, "", `CHECK("ran", 0);`)
 	if strings.Contains(out, "ran 0") || st.ExitStatus() != 1 {

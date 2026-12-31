@@ -110,7 +110,7 @@ func main(os OS) i64 {
 	}
 	run := func(host string, allow ...string) SandboxResult {
 		p := defaultSandboxPolicy()
-		_ = p.applyAllowCaps("io,net")
+		_ = p.ApplyAllowCaps("io,net")
 		p.NetAllow = allow
 		return runSandboxSnippet(t, prog(host), p)
 	}
