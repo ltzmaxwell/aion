@@ -101,6 +101,16 @@ func TestArchitecturePackageBoundaries(t *testing.T) {
 			"aionc/internal/viperrun": true,
 			"aionc/proofcheck":        true,
 		},
+		"aionc/internal/codegen/gnogen": {
+			"aionc/internal/ast":     true,
+			"aionc/internal/cert":    true,
+			"aionc/internal/checker": true,
+			"aionc/internal/diag":    true,
+			"aionc/internal/ir":      true,
+			"aionc/internal/names":   true,
+			"aionc/internal/prover":  true,
+			"aionc/internal/syntax":  true,
+		},
 		"aionc/proofcheck": {},
 		"aionc/go2ao":      {},
 	}

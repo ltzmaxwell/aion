@@ -1,4 +1,4 @@
-package main
+package gnogen
 
 import (
 	"encoding/json"
