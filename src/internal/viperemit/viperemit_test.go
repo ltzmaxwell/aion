@@ -53,16 +53,17 @@ func credit(bal i64, amt i64) i64
 	}
 
 	smtRes, err := ExportSMT2Dir(f, filepath.Join(t.TempDir(), "smt2"))
-	if err != nil || smtRes == nil {
+	if err != nil || smtRes == nil || len(smtRes.Files) != 1 || len(smtRes.Skipped) != 0 {
 		t.Fatalf("ExportSMT2Dir failed: res=%+v err=%v", smtRes, err)
 	}
 
 	leanPath := filepath.Join(t.TempDir(), "ledger.lean")
-	if _, err := ExportLeanFile(f, leanPath); err != nil {
-		t.Fatalf("ExportLeanFile failed: %v", err)
+	leanSum, err := ExportLeanFileWithOptions(f, leanPath, true)
+	if err != nil || leanSum == nil || leanSum.ProvedCount != 1 || leanSum.SorryCount != 0 {
+		t.Fatalf("ExportLeanFileWithOptions failed: summary=%+v err=%v", leanSum, err)
 	}
 	leanBytes, err := os.ReadFile(leanPath)
-	if err != nil || !strings.Contains(string(leanBytes), "theorem") {
-		t.Fatalf("ExportLeanFile output missing theorem: err=%v len=%d", err, len(leanBytes))
+	if err != nil || !strings.Contains(string(leanBytes), "theorem ") {
+		t.Fatalf("ExportLeanFile output missing theorem declaration: err=%v len=%d", err, len(leanBytes))
 	}
 }
