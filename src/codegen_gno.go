@@ -1899,3 +1899,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 		}
 	}
 }
+
+func (g *gnogen) typeHasZero(ty TypeRef) bool {
+	return typeRefHasZero(g.structs, g.enums, ty, nil)
+}

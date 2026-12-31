@@ -199,32 +199,6 @@ func (c *Checker) checkSqliteBuiltinCall(ex *CallExpr, argTypes []TypeRef) (Type
 	return sqliteTypeRef(spec.ret, ex.Span), nil
 }
 
-func (g *cgen) emitSqliteBuiltinCall(ex *CallExpr, argv func(int) (string, string)) (string, string, bool) {
-	spec, ok := sqliteBuiltins[ex.Callee]
-	if !ok {
-		return "", "", false
-	}
-	if len(ex.Args) != len(spec.params) {
-		g.fail(ex.Span, "%s expects %d argument(s)", ex.Callee, len(spec.params))
-		return "0", spec.ret, true
-	}
-	var cargs []string
-	for i, want := range spec.params {
-		ac, at := argv(i)
-		switch want {
-		case "i64", "f64":
-			cargs = append(cargs, g.val(ac, at, want))
-		default:
-			cargs = append(cargs, ac)
-		}
-	}
-	call := fmt.Sprintf("%s(%s)", spec.cFunc, strings.Join(cargs, ", "))
-	if spec.hoistOwned {
-		return g.hoistTemp(call, spec.ret), spec.ret, true
-	}
-	return call, spec.ret, true
-}
-
 // fileUsesSqlite reports whether any function in `f` (including imported
 // `std/sqlite` functions) invokes a `sqlite_*` runtime builtin.
 func fileUsesSqlite(f *File) bool {

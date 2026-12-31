@@ -2542,3 +2542,7 @@ func collectAssigned(stmts []Stmt, out map[string]bool) {
 		}
 	}
 }
+
+func (p *prover) typeHasZero(ty TypeRef) bool {
+	return typeRefHasZero(p.structs, p.enums, ty, nil)
+}
