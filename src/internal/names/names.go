@@ -37,6 +37,14 @@ func WordSet(s string) map[string]bool {
 	return m
 }
 
+// IsPublic is Go's visibility rule: other packages can use a name only if it starts with an ASCII capital letter.
+func IsPublic(name string) bool { return name != "" && name[0] >= 'A' && name[0] <= 'Z' }
+
+// IsTestName reports whether name matches the `test_*` or `Test*` test function convention.
+func IsTestName(name string) bool {
+	return strings.HasPrefix(name, "test_") || strings.HasPrefix(name, "Test")
+}
+
 // Head returns the leading package or variable segment before the first dot,
 // or nm itself if there is no dot.
 func Head(nm string) string {

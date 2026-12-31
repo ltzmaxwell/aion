@@ -1,4 +1,4 @@
-package main
+package lsp
 
 import (
 	"encoding/json"
@@ -18,15 +18,6 @@ type LSPServer struct {
 	diagOn   bool
 	pending  []recheck         // files to check once the input is idle
 	sent     map[string]string // URI -> errors last sent for it
-}
-
-func runLSPServer() int {
-	srv := &LSPServer{
-		tr:     newLSPTransport(os.Stdin, os.Stdout),
-		ws:     newLSPWorkspace(""),
-		diagOn: true,
-	}
-	return srv.Serve()
 }
 
 func (s *LSPServer) Serve() int {
@@ -240,7 +231,12 @@ func (s *LSPServer) handleInitialize(raw json.RawMessage) map[string]any {
 	} else if wd, err := os.Getwd(); err == nil {
 		root = wd
 	}
+	var bridge CompilerBridge
+	if s.ws != nil {
+		bridge = s.ws.bridge
+	}
 	s.ws = newLSPWorkspace(root)
+	s.ws.bridge = bridge
 
 	return map[string]any{
 		"capabilities": map[string]any{
@@ -410,12 +406,12 @@ func (s *LSPServer) publishDiagnostics(doc *LSPDoc, always bool) {
 	s.ws.mu.RUnlock()
 
 	diags := make([]LSPDiagnostic, 0)
-	var merged *File
 	var checkDiag *Diagnostic
+	var hintsFn func() map[string]LSPFnProofSummary
 	if parseDiag != nil {
 		diags = append(diags, compilerDiagToLSP(docLines, parseDiag))
-	} else {
-		merged, checkDiag = s.checkDocCertFreeWithFile(doc)
+	} else if s.ws.bridge != nil {
+		checkDiag, hintsFn = s.ws.bridge.CheckDoc(s.ws, doc, true)
 		if checkDiag != nil {
 			// Only surface diagnostics belonging to this file (or when file matches/is dir)
 			for _, d := range checkDiag.Each() {
@@ -438,8 +434,8 @@ func (s *LSPServer) publishDiagnostics(doc *LSPDoc, always bool) {
 	}
 
 	// Publish Tier-1 proof & check-elision summary after diagnostics (private copy, no Z3).
-	if parseDiag == nil && checkDiag == nil && merged != nil {
-		hints := computeLSPProofHints(merged, docPath)
+	if parseDiag == nil && checkDiag == nil && hintsFn != nil {
+		hints := hintsFn()
 		if hints != nil {
 			s.ws.mu.Lock()
 			if cur := s.ws.docs[docPath]; cur == doc && cur.Version == docVer {
@@ -690,8 +686,10 @@ func (s *LSPServer) defToLocationLocked(def *SymDef) *LSPLocation {
 
 func (s *LSPServer) handleDefinition(raw json.RawMessage) []LSPLocationLink {
 	var p struct {
-		TextDocument struct{ URI string `json:"uri"` } `json:"textDocument"`
-		Position     LSPPosition                      `json:"position"`
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
+		Position LSPPosition `json:"position"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil
@@ -721,8 +719,10 @@ func (s *LSPServer) handleDefinition(raw json.RawMessage) []LSPLocationLink {
 
 func (s *LSPServer) handleTypeDefinition(raw json.RawMessage) []LSPLocationLink {
 	var p struct {
-		TextDocument struct{ URI string `json:"uri"` } `json:"textDocument"`
-		Position     LSPPosition                      `json:"position"`
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
+		Position LSPPosition `json:"position"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil
@@ -812,8 +812,10 @@ func (s *LSPServer) structSatisfiesInterfaceLocked(structDef *SymDef, ifaceDef *
 
 func (s *LSPServer) handleImplementation(raw json.RawMessage) []LSPLocation {
 	var p struct {
-		TextDocument struct{ URI string `json:"uri"` } `json:"textDocument"`
-		Position     LSPPosition                      `json:"position"`
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
+		Position LSPPosition `json:"position"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil
@@ -894,9 +896,11 @@ func (s *LSPServer) handleImplementation(raw json.RawMessage) []LSPLocation {
 
 func (s *LSPServer) handleReferences(raw json.RawMessage) []LSPLocation {
 	var p struct {
-		TextDocument struct{ URI string `json:"uri"` } `json:"textDocument"`
-		Position     LSPPosition                      `json:"position"`
-		Context      struct {
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
+		Position LSPPosition `json:"position"`
+		Context  struct {
 			IncludeDeclaration bool `json:"includeDeclaration"`
 		} `json:"context"`
 	}
@@ -953,8 +957,10 @@ func (s *LSPServer) handleReferences(raw json.RawMessage) []LSPLocation {
 
 func (s *LSPServer) handleHover(raw json.RawMessage) *LSPHover {
 	var p struct {
-		TextDocument struct{ URI string `json:"uri"` } `json:"textDocument"`
-		Position     LSPPosition                      `json:"position"`
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
+		Position LSPPosition `json:"position"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil
@@ -1045,7 +1051,9 @@ func (s *LSPServer) handleHover(raw json.RawMessage) *LSPHover {
 
 func (s *LSPServer) handleDocumentSymbol(raw json.RawMessage) []LSPDocumentSymbol {
 	var p struct {
-		TextDocument struct{ URI string `json:"uri"` } `json:"textDocument"`
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil
@@ -1311,8 +1319,10 @@ func symKindToLSP(k SymKind) int {
 
 func (s *LSPServer) handleDocumentHighlight(raw json.RawMessage) []LSPDocumentHighlight {
 	var p struct {
-		TextDocument struct{ URI string `json:"uri"` } `json:"textDocument"`
-		Position     LSPPosition                      `json:"position"`
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
+		Position LSPPosition `json:"position"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil
@@ -1379,8 +1389,10 @@ func (s *LSPServer) defToCallHierarchyItemLocked(def *SymDef) *LSPCallHierarchyI
 
 func (s *LSPServer) handlePrepareCallHierarchy(raw json.RawMessage) []LSPCallHierarchyItem {
 	var p struct {
-		TextDocument struct{ URI string `json:"uri"` } `json:"textDocument"`
-		Position     LSPPosition                      `json:"position"`
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
+		Position LSPPosition `json:"position"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil
@@ -1504,8 +1516,10 @@ func (s *LSPServer) handleOutgoingCalls(raw json.RawMessage) []LSPCallHierarchyO
 
 func (s *LSPServer) handleCompletion(raw json.RawMessage) LSPCompletionList {
 	var p struct {
-		TextDocument struct{ URI string `json:"uri"` } `json:"textDocument"`
-		Position     LSPPosition                      `json:"position"`
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
+		Position LSPPosition `json:"position"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return LSPCompletionList{Items: []LSPCompletionItem{}}
@@ -1861,8 +1875,10 @@ func extractDotChain(prefix string) (chain []string, partial string, ok bool) {
 
 func (s *LSPServer) handleSignatureHelp(raw json.RawMessage) *LSPSignatureHelp {
 	var p struct {
-		TextDocument struct{ URI string `json:"uri"` } `json:"textDocument"`
-		Position     LSPPosition                      `json:"position"`
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
+		Position LSPPosition `json:"position"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil
@@ -1982,8 +1998,10 @@ func (s *LSPServer) handleSignatureHelp(raw json.RawMessage) *LSPSignatureHelp {
 
 func (s *LSPServer) handleInlayHint(raw json.RawMessage) []LSPInlayHint {
 	var p struct {
-		TextDocument struct{ URI string `json:"uri"` } `json:"textDocument"`
-		Range        LSPRange                         `json:"range"`
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
+		Range LSPRange `json:"range"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil
@@ -2055,8 +2073,10 @@ func (s *LSPServer) handleInlayHint(raw json.RawMessage) []LSPInlayHint {
 
 func (s *LSPServer) handlePrepareRename(raw json.RawMessage) (*LSPPrepareRenameResult, string) {
 	var p struct {
-		TextDocument struct{ URI string `json:"uri"` } `json:"textDocument"`
-		Position     LSPPosition                      `json:"position"`
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
+		Position LSPPosition `json:"position"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, "invalid prepareRename params"
@@ -2084,9 +2104,11 @@ func (s *LSPServer) handlePrepareRename(raw json.RawMessage) (*LSPPrepareRenameR
 
 func (s *LSPServer) handleRename(raw json.RawMessage) (*LSPWorkspaceEdit, string) {
 	var p struct {
-		TextDocument struct{ URI string `json:"uri"` } `json:"textDocument"`
-		Position     LSPPosition                      `json:"position"`
-		NewName      string                           `json:"newName"`
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
+		Position LSPPosition `json:"position"`
+		NewName  string      `json:"newName"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, "invalid rename params"
@@ -2098,7 +2120,9 @@ func (s *LSPServer) handleRename(raw json.RawMessage) (*LSPWorkspaceEdit, string
 
 func (s *LSPServer) handleFoldingRange(raw json.RawMessage) []LSPFoldingRange {
 	var p struct {
-		TextDocument struct{ URI string `json:"uri"` } `json:"textDocument"`
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil
@@ -2216,7 +2240,9 @@ func fnHasViperSpec(fn *FnDecl) bool {
 
 func (s *LSPServer) handleCodeLens(raw json.RawMessage) []LSPCodeLens {
 	var p struct {
-		TextDocument struct{ URI string `json:"uri"` } `json:"textDocument"`
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil
@@ -2301,15 +2327,10 @@ func (s *LSPServer) handleExecuteCommand(raw json.RawMessage) map[string]any {
 				mutSugg = bArg
 			}
 		}
-		opts := ProveAssistOptions{
-			Backend:       "silicon",
-			MutateSuggest: mutSugg,
-			OnlyFns:       map[string]bool{},
+		if s.ws.bridge == nil {
+			return map[string]any{"ok": false, "error": "compiler bridge not configured"}
 		}
-		if fnName != "" {
-			opts.OnlyFns[fnName] = true
-		}
-		res, err := runProveAssistSource(doc.Path, doc.Text, opts)
+		res, err := s.ws.bridge.RunProveAssist(doc.Path, doc.Text, fnName, mutSugg)
 		if err != nil {
 			return map[string]any{"ok": false, "error": err.Error()}
 		}
@@ -2348,7 +2369,10 @@ func (s *LSPServer) handleExecuteCommand(raw json.RawMessage) map[string]any {
 			"message":    doc.ParseDiag.Message,
 		}
 	}
-	checked, cd := s.checkDocCertFreeWithFile(doc)
+	if s.ws.bridge == nil {
+		return map[string]any{"ok": false, "error": "compiler bridge not configured"}
+	}
+	cd, vinfo, vdiag, ok := s.ws.bridge.VerifyDocViper(s.ws, doc, fnName)
 	if cd != nil {
 		if s.diagOn {
 			var diags []LSPDiagnostic
@@ -2367,17 +2391,9 @@ func (s *LSPServer) handleExecuteCommand(raw json.RawMessage) map[string]any {
 			"message":    messageText(cd.Message),
 		}
 	}
-	if checked == nil {
+	if !ok {
 		return map[string]any{"ok": false, "error": "failed to typecheck document"}
 	}
-
-	vcfg := defaultViperConfig()
-	vcfg.Enabled = true
-	vcfg.Incremental = true
-	if fnName != "" {
-		vcfg.OnlyFns = map[string]bool{fnName: true}
-	}
-	_, vinfo, _, vdiag := runViperVerify(checked, vcfg)
 
 	lspDiags := make([]LSPDiagnostic, 0)
 	if vinfo != nil && len(vinfo.Diagnostics) > 0 {

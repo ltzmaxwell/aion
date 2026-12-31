@@ -1,6 +1,7 @@
 package main
 
 import (
+	"aionc/internal/names"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -334,9 +335,7 @@ type testFn struct {
 	span Span
 }
 
-func isTestName(name string) bool {
-	return strings.HasPrefix(name, "test_") || strings.HasPrefix(name, "Test")
-}
+func isTestName(name string) bool { return names.IsTestName(name) }
 
 // checkTestSignature refuses a test the runner could not call, or whose result it would drop.
 func checkTestSignature(file string, fn *FnDecl) *Diagnostic {

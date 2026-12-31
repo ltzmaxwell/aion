@@ -1,10 +1,13 @@
 package main
 
-import "fmt"
+import (
+	"aionc/internal/ast"
+	"fmt"
+)
 
 // zeroBuiltin is the synthetic call `zero[T]()` becomes after monomorphization:
 // MakeType is the concrete type T, Args is empty. No source identifier can start with `#`.
-const zeroBuiltin = "#zero"
+const zeroBuiltin = ast.ZeroBuiltin
 
 // checkZeroInitializable is the single canonical checker predicate shared by `zero[T]()`
 // and zero-initialized fixed-size stack arrays `[N]T{}` (SPEC §2.2).

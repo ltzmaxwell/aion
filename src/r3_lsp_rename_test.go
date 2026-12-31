@@ -13,23 +13,23 @@ import (
 // edited text, or the reason for the refusal.
 func renameIn(t *testing.T, root string, open map[string]string, file, needle, newName string) (map[string]string, string) {
 	t.Helper()
-	srv := &LSPServer{ws: newLSPWorkspace(root)}
-	srv.ws.IndexWorkspace()
+	srv := newLSPServer(nil, newLSPWorkspace(root), false)
+	srv.WS().IndexWorkspace()
 	for name, text := range open {
-		srv.ws.OpenOrUpdateDoc(filepath.Join(root, name), text, 1, true)
+		srv.WS().OpenOrUpdateDoc(filepath.Join(root, name), text, 1, true)
 	}
 	path := filepath.Join(root, file)
-	doc := srv.ws.docs[path]
+	doc := srv.WS().Doc(path)
 	if doc == nil {
 		t.Fatalf("%s is not indexed", file)
 	}
-	edit, why := srv.rename(doc.URI, findPosInText(t, doc.Text, needle), newName)
+	edit, why := srv.Rename(doc.URI, findPosInText(t, doc.Text, needle), newName)
 	if why != "" {
 		return nil, why
 	}
 	out := map[string]string{}
 	for uri, es := range edit.Changes {
-		d := srv.ws.docs[uriToPath(uri)]
+		d := srv.WS().Doc(uriToPath(uri))
 		rel, _ := filepath.Rel(root, d.Path)
 		out[rel] = applyTextEdits(t, d, es)
 	}
@@ -164,18 +164,18 @@ func main() i64 {
 			old := strings.ReplaceAll(tc.src, "@", "thing")
 			want := strings.ReplaceAll(tc.src, "@", "renamed")
 			dir := writeTree(t, map[string]string{"a.ao": old})
-			srv := &LSPServer{ws: newLSPWorkspace(dir)}
-			srv.ws.IndexWorkspace()
-			doc := srv.ws.docs[filepath.Join(dir, "a.ao")]
+			srv := newLSPServer(nil, newLSPWorkspace(dir), false)
+			srv.WS().IndexWorkspace()
+			doc := srv.WS().Doc(filepath.Join(dir, "a.ao"))
 			if doc.ParseDiag != nil {
 				t.Fatal(doc.ParseDiag)
 			}
 			// Every spelling must be usable as the starting point.
-			for _, tok := range doc.Toks.list {
+			for _, tok := range doc.Toks.List() {
 				if tok.Text != "thing" {
 					continue
 				}
-				edit, why := srv.rename(doc.URI, spanToLSPRange(doc.Lines, tok.Span).Start, "renamed")
+				edit, why := srv.Rename(doc.URI, spanToLSPRange(doc.Lines, tok.Span).Start, "renamed")
 				if why != "" {
 					t.Fatalf("from line %d: refused: %s", tok.Span.Line, why)
 				}
@@ -393,9 +393,9 @@ func main() i64 {
 }
 `
 	dir := writeTree(t, map[string]string{"a.ao": src})
-	srv := &LSPServer{ws: newLSPWorkspace(dir)}
-	srv.ws.IndexWorkspace()
-	doc := srv.ws.docs[filepath.Join(dir, "a.ao")]
+	srv := newLSPServer(nil, newLSPWorkspace(dir), false)
+	srv.WS().IndexWorkspace()
+	doc := srv.WS().Doc(filepath.Join(dir, "a.ao"))
 	if doc.ParseDiag != nil {
 		t.Fatal(doc.ParseDiag)
 	}
@@ -405,9 +405,9 @@ func main() i64 {
 		if isImplicitSym(o.SymID) || o.Name == "main" || o.Name == "result" {
 			continue
 		}
-		i, _ := doc.Toks.at(o.Span)
+		i, _ := doc.Toks.At(o.Span)
 		for _, nm := range names {
-			edit, why := srv.rename(doc.URI, spanToLSPRange(doc.Lines, o.Span).Start, nm)
+			edit, why := srv.Rename(doc.URI, spanToLSPRange(doc.Lines, o.Span).Start, nm)
 			if why != "" || nm == o.Name {
 				if nm == "fresh" {
 					t.Errorf("line %d: %s -> fresh refused: %s", o.Span.Line, o.Name, why)
@@ -416,9 +416,9 @@ func main() i64 {
 			}
 			accepted++
 			text := applyTextEdits(t, doc, edit.Changes[doc.URI])
-			back := &LSPServer{ws: newLSPWorkspace("")}
-			d := back.ws.OpenOrUpdateDoc(doc.Path, text, 1, true)
-			edit, why = back.rename(d.URI, spanToLSPRange(d.Lines, d.Toks.list[i].Span).Start, o.Name)
+			back := newLSPServer(nil, newLSPWorkspace(""), false)
+			d := back.WS().OpenOrUpdateDoc(doc.Path, text, 1, true)
+			edit, why = back.Rename(d.URI, spanToLSPRange(d.Lines, d.Toks.List()[i].Span).Start, o.Name)
 			if why != "" {
 				t.Errorf("line %d: %s -> %s cannot be undone: %s\n%s", o.Span.Line, o.Name, nm, why, text)
 				continue
@@ -444,7 +444,7 @@ func TestRenameAnswersWithTheReason(t *testing.T) {
 			"textDocument": map[string]any{"uri": pathToURI(path)},
 			"position":     map[string]any{"line": line, "character": col}, "newName": name,
 		}
-		if err := h.client.writePayload(map[string]any{"jsonrpc": "2.0", "id": h.nextID, "method": method, "params": params}); err != nil {
+		if err := h.client.WritePayload(map[string]any{"jsonrpc": "2.0", "id": h.nextID, "method": method, "params": params}); err != nil {
 			t.Fatal(err)
 		}
 		for m := range h.msgs {

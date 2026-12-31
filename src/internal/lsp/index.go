@@ -1,4 +1,4 @@
-package main
+package lsp
 
 import (
 	"fmt"
@@ -127,9 +127,9 @@ type LSPDoc struct {
 	AST          *File
 	LastGood     *File
 	ParseDiag    *Diagnostic
-	GoodText     string                       // text LastGood was parsed from
-	DocMap       map[int]string               // 1-based decl line -> doc comment above it
-	Toks         docTokens                    // tokens of Text
+	GoodText     string         // text LastGood was parsed from
+	DocMap       map[int]string // 1-based decl line -> doc comment above it
+	Toks         docTokens      // tokens of Text
 	Analysis     *FileAnalysis
 	ProofHints   map[string]LSPFnProofSummary // fn.Name -> read-only Tier-1 proof & elision summary
 	ProofVersion int
@@ -168,6 +168,7 @@ type LSPWorkspace struct {
 	builtins map[string]*SymDef
 	capTypes map[string]*SymDef
 	capMeths map[string]*SymDef
+	bridge   CompilerBridge
 }
 
 func newLSPWorkspace(rootDir string) *LSPWorkspace {
@@ -339,7 +340,12 @@ func (ws *LSPWorkspace) resolveImportDirWS(baseDir, impPath string) string {
 			}
 		}
 	}
-	dir := resolveImportDir(baseDir, impPath)
+	var dir string
+	if ws.bridge != nil {
+		dir = ws.bridge.ResolveImportDir(baseDir, impPath)
+	} else {
+		dir = filepath.Join(baseDir, impPath)
+	}
 	if abs, err := filepath.Abs(dir); err == nil {
 		return abs
 	}
@@ -691,7 +697,17 @@ func (ws *LSPWorkspace) buildPackageStructLocked(key string, docs []*LSPDoc) *LS
 	}
 
 	seenImp := map[string]bool{}
-	constEnv := make(map[string]constVal)
+	var allConsts []*ConstDecl
+	for _, doc := range docs {
+		if ast := doc.effectiveAST(); ast != nil {
+			allConsts = append(allConsts, ast.Consts...)
+		}
+	}
+	var constInfos []*ConstInfo
+	if ws.bridge != nil && len(allConsts) > 0 {
+		constInfos = ws.bridge.EvalConsts(allConsts)
+	}
+	constIdx := 0
 	for _, doc := range docs {
 		pkg.Files[doc.Path] = doc
 		own, _ := pkgKeyForDoc(doc)
@@ -716,22 +732,16 @@ func (ws *LSPWorkspace) buildPackageStructLocked(key string, docs []*LSPDoc) *LS
 			if cd.Type != nil {
 				ty = *cd.Type
 			}
-			if cv, ok, _ := evalConstExpr(cd.Init, constEnv, cd.Iota, true); ok {
-				constEnv[cd.Name] = cv
-				sig = formatConstValSig(cd, cv)
-				if cd.Type == nil {
-					switch cv.kind {
-					case ckInt:
-						ty = TypeRef{Name: "i64"}
-					case ckFloat:
-						ty = TypeRef{Name: "f64"}
-					case ckStr:
-						ty = TypeRef{Name: "str"}
-					case ckBool:
-						ty = TypeRef{Name: "bool"}
-					}
+			if constIdx < len(constInfos) && constInfos[constIdx] != nil {
+				ci := constInfos[constIdx]
+				if ci.Sig != "" {
+					sig = ci.Sig
+				}
+				if cd.Type == nil && ci.TypeName != "" {
+					ty = TypeRef{Name: ci.TypeName}
 				}
 			}
+			constIdx++
 			def := &SymDef{
 				ID:        id,
 				Kind:      SymConst,
@@ -958,14 +968,14 @@ func (ws *LSPWorkspace) buildPackageStructLocked(key string, docs []*LSPDoc) *LS
 					if pkg.Funcs[mKey] == nil {
 						mid := fmt.Sprintf("pkg:%s#func:%s", own, mKey)
 						fn := &FnDecl{
-							Name:    mKey,
-							Recv:    &Param{Name: "s", Type: self},
-							Params:  []Param{{Name: "s", Type: self}},
-							RetType: TypeRef{Name: "str"},
-							Span:    targetSp,
-							NameSpan: targetSp,
-							EndSpan: targetSp,
-							Derived: true,
+							Name:       mKey,
+							Recv:       &Param{Name: "s", Type: self},
+							Params:     []Param{{Name: "s", Type: self}},
+							RetType:    TypeRef{Name: "str"},
+							Span:       targetSp,
+							NameSpan:   targetSp,
+							EndSpan:    targetSp,
+							Derived:    true,
 							TypeParams: typeParams,
 						}
 						mdef := &SymDef{
@@ -994,13 +1004,13 @@ func (ws *LSPWorkspace) buildPackageStructLocked(key string, docs []*LSPDoc) *LS
 						fid := fmt.Sprintf("pkg:%s#func:%s", own, fjName)
 						retTy := TypeRef{Name: "Result", TypeArgs: []TypeRef{self, {Name: "str"}}}
 						fn := &FnDecl{
-							Name:    fjName,
-							Params:  []Param{{Name: "raw", Type: TypeRef{Name: "str"}}},
-							RetType: retTy,
-							Span:    targetSp,
-							NameSpan: targetSp,
-							EndSpan: targetSp,
-							Derived: true,
+							Name:       fjName,
+							Params:     []Param{{Name: "raw", Type: TypeRef{Name: "str"}}},
+							RetType:    retTy,
+							Span:       targetSp,
+							NameSpan:   targetSp,
+							EndSpan:    targetSp,
+							Derived:    true,
 							TypeParams: typeParams,
 						}
 						fdef := &SymDef{
@@ -1028,14 +1038,14 @@ func (ws *LSPWorkspace) buildPackageStructLocked(key string, docs []*LSPDoc) *LS
 					if pkg.Funcs[mKey] == nil {
 						mid := fmt.Sprintf("pkg:%s#func:%s", own, mKey)
 						fn := &FnDecl{
-							Name:    mKey,
-							Recv:    &Param{Name: "s", Type: self},
-							Params:  []Param{{Name: "s", Type: self}},
-							RetType: TypeRef{Name: "str"},
-							Span:    targetSp,
-							NameSpan: targetSp,
-							EndSpan: targetSp,
-							Derived: true,
+							Name:       mKey,
+							Recv:       &Param{Name: "s", Type: self},
+							Params:     []Param{{Name: "s", Type: self}},
+							RetType:    TypeRef{Name: "str"},
+							Span:       targetSp,
+							NameSpan:   targetSp,
+							EndSpan:    targetSp,
+							Derived:    true,
 							TypeParams: typeParams,
 						}
 						mdef := &SymDef{
@@ -2442,8 +2452,10 @@ func (a *fileAnalyzer) methodCall(ex *CallExpr, recv TypeRef, name string, sp Sp
 		if cm, ok := a.ws.capMeths[recv.Name+"."+name]; ok {
 			return call(cm, cm.Type)
 		}
-		if spec, ok := capMethodLookup(recv.Name, name, ex.Span); ok {
-			return spec.ret
+		if a.ws.bridge != nil {
+			if ret, ok := a.ws.bridge.CapMethodReturn(recv.Name, name, ex.Span); ok {
+				return ret
+			}
 		}
 		return TypeRef{}
 	}
@@ -2719,29 +2731,6 @@ func formatInterfaceHeader(iface *InterfaceDecl) string {
 	}
 	sb.WriteByte('}')
 	return sb.String()
-}
-
-func formatConstValSig(cd *ConstDecl, cv constVal) string {
-	ty := ""
-	if cd.Type != nil {
-		ty = " " + formatTypeRef(*cd.Type)
-	}
-	var val string
-	switch cv.kind {
-	case ckInt:
-		val = fmt.Sprintf(" = %d", cv.ival)
-	case ckFloat:
-		if cv.ftext != "" {
-			val = " = " + cv.ftext
-		} else {
-			val = fmt.Sprintf(" = %g", cv.fval)
-		}
-	case ckStr:
-		val = fmt.Sprintf(" = %q", cv.sval)
-	case ckBool:
-		val = fmt.Sprintf(" = %v", cv.bval)
-	}
-	return fmt.Sprintf("const %s%s%s", cd.Name, ty, val)
 }
 
 func formatConstSig(cd *ConstDecl) string {

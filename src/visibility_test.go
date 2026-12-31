@@ -123,18 +123,18 @@ func checkBox(t *testing.T, decls, body string) *Diagnostic {
 		"box/box.ao": boxPkg,
 		"main.ao":    "package main\n\nimport \"./box\"\n" + decls + "\nfunc main(os OS) {\n    out := os.io()\n    dir := os.dir(\".\")\n    _ = out\n    _ = dir\n" + body + "\n}\n",
 	})
-	s := &LSPServer{ws: newLSPWorkspace(dir)}
-	s.ws.IndexWorkspace()
+	s := newLSPServer(nil, newLSPWorkspace(dir), false)
+	s.WS().IndexWorkspace()
 	p := filepath.Join(dir, "main.ao")
 	raw, err := os.ReadFile(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc := s.ws.OpenOrUpdateDoc(p, string(raw), 1, false)
+	doc := s.WS().OpenOrUpdateDoc(p, string(raw), 1, false)
 	if doc == nil {
 		t.Fatal("no document")
 	}
-	return s.checkDocCertFree(doc)
+	return checkDocCertFree(s.WS(), doc)
 }
 
 func TestPrivateNamesStayInTheirPackage(t *testing.T) {
