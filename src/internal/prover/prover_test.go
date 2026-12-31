@@ -215,3 +215,22 @@ func TestBoxRngOrderIndependent(t *testing.T) {
 		}
 	}
 }
+
+func TestSettleNopanicFailsClosedWithoutViperHost(t *testing.T) {
+	SetHost(Host{})
+	defer SetHost(Host{})
+	f := parseCheckForProverTest(t, `package main
+func div_unsafe(a i64, b i64) i64 nopanic {
+	return a / b
+}
+func main() i64 { return div_unsafe(10, 2) }
+`)
+	obs, d := ProveFile(f)
+	if d != nil {
+		t.Fatalf("unexpected ProveFile diag: %+v", d)
+	}
+	cfg := ViperConfig{Backend: "silicon"}
+	if nd := SettleNopanic(f, obs, &cfg); nd == nil || nd.ErrorCode != "E314_NOPANIC_UNPROVEN" {
+		t.Fatalf("expected E314_NOPANIC_UNPROVEN when Viper Host is unset, got %+v", nd)
+	}
+}

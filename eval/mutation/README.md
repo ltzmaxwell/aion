@@ -14,11 +14,15 @@ unset AION_CACHE_DIR
 /tmp/mutate -repo . -scratch /tmp/mut -files "$CF" -lines "$CL" -run "$C" -short=false -n 110 -seed 1 > cert.tsv
 /tmp/mutate -repo . -scratch /tmp/mut -files "$SF" -lines "$SL" -run "$S" -n 120 -seed 1 > sandbox.tsv
 /tmp/mutate -repo . -scratch /tmp/mut -files "$PF" -run "$P1" -run2 "$P2" -cover cov.out -n 60 -seed 1 > prover.tsv
+# Rerun prover survivors against white-box unit tests inside internal/prover:
+/tmp/mutate -repo . -scratch /tmp/mut -files "$PF" -keys survivors.txt -pkg ./internal/prover -run . > prover_unit.tsv
 /tmp/mutate -repo . -scratch /tmp/mut -files "$KF" -pkg ./proofcheck -run . > checker.tsv
 ```
 
 Each output line is `killed|survived|uncovered|invalid <file:line:col func kind> <test>`.
-Recheck a list of survivors with `-keys file`. `-cover` skips lines no test
+Recheck a list of survivors with `-keys file`. When generating `cov.out`, pass
+`-coverpkg=./...` (e.g., `go test -C src -coverpkg=./... -coverprofile=../cov.out ./...`)
+so mutants in `src/internal/...` are covered instead of skipped as `uncovered`. `-cover` skips lines no test
 reaches in-process; many tests run a freshly built `aionc` as a subprocess, so
 recheck "uncovered" with `-keys` before trusting it. `-short=false` runs the
 live Viper tests (cert Tier-2 checks need them).
