@@ -784,15 +784,6 @@ func viperSkipsMain(f *File, fn *FnDecl) bool {
 
 // asksUncheckedByCode reports whether fn asks its callers for something the built program never
 // checks: a clause only a prover can read, or a `preserves`.
-func asksUncheckedByCode(fn *FnDecl, funcs map[string]*FnDecl) bool {
-	ghosts := collectFnGhostVars(fn)
-	for _, ct := range fn.Contracts {
-		if ct.Kind == "preserves" || (ct.Kind == "requires" && (isSpecOnlyExpr(ct.Expr) || exprHasGhostRef(ct.Expr, funcs, ghosts))) {
-			return true
-		}
-	}
-	return false
-}
 
 // emitContractedClosureCallStub emits a contract-bearing Viper stub for an indirect call `cb(args...)`
 // where `cb`'s Func type carries `requires`/`ensures` contracts (`FnContracts`).

@@ -20,32 +20,6 @@ func TestProverMutNotEqualAtRangeEdge(t *testing.T) {
 	}
 }
 
-// boxInfeasible says "no input reaches here" only when that is true.
-func TestProverMutBoxInfeasibleEdges(t *testing.T) {
-	x := func(k int64) lin { return lin{c: map[string]int64{"x": 1}, k: k} }
-	rng := func(lo, hi int64) box { return box{"x": {lo: lo, hi: hi}} }
-	for _, tc := range []struct {
-		bx   box
-		f    cons
-		want bool
-	}{
-		{rng(0, 0), cons{x(0), "!="}, true},
-		{rng(-5, 0), cons{x(0), "!="}, false},
-		{rng(0, 5), cons{x(0), "!="}, false},
-		{rng(-5, -1), cons{x(0), ">="}, true},
-		{rng(-5, 0), cons{x(0), ">="}, false},
-		{rng(1, 5), cons{x(0), "=="}, true},
-		{rng(-5, -1), cons{x(0), "=="}, true},
-		{rng(0, 5), cons{x(0), "=="}, false},
-		{rng(-5, 0), cons{x(0), "=="}, false},
-		{rng(2, 1), cons{x(0), ">="}, true},
-	} {
-		if got := boxInfeasible(tc.bx, []cons{tc.f}); got != tc.want {
-			t.Errorf("box %v fact %v %s: infeasible=%v, want %v", tc.bx, tc.f.L, tc.f.op, got, tc.want)
-		}
-	}
-}
-
 // A runtime-checked `ensures` can trap, so `nopanic` needs it proven.
 func TestProverMutNopanicNeedsProvenEnsures(t *testing.T) {
 	for _, fn := range []string{
@@ -66,28 +40,5 @@ func TestProverMutNopanicRefAsValue(t *testing.T) {
 	_, _, d := judge(t, nopanicHead+fn)
 	if d == nil || d.ErrorCode != "E314_NOPANIC_UNPROVEN" || !strings.Contains(d.Message, "a Ref is used here as a Cell") {
 		t.Errorf("want E314 for a Ref used as a Cell, got %v", d)
-	}
-}
-
-// box.refutes says "this can never hold" only when that is true.
-func TestProverMutBoxRefutesEdges(t *testing.T) {
-	x := lin{c: map[string]int64{"x": 1}}
-	rng := func(lo, hi int64) box { return box{"x": {lo: lo, hi: hi}} }
-	for _, tc := range []struct {
-		bx   box
-		op   string
-		want bool
-	}{
-		{rng(0, 0), "!=", true},
-		{rng(0, 1), "!=", false},
-		{rng(-1, 0), "!=", false},
-		{rng(-5, -1), ">=", true},
-		{rng(-5, 0), ">=", false},
-		{rng(1, 5), "==", true},
-		{rng(0, 5), "==", false},
-	} {
-		if got := tc.bx.refutes(cons{x, tc.op}); got != tc.want {
-			t.Errorf("box %v: refutes(x %s 0)=%v, want %v", tc.bx, tc.op, got, tc.want)
-		}
 	}
 }

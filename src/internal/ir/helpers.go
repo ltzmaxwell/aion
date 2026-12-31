@@ -85,6 +85,160 @@ func Conjuncts(e Expr) []Expr {
 	return []Expr{e}
 }
 
+func UsedTemplates(f *File) map[*FnDecl]bool {
+	used := map[*FnDecl]bool{}
+	for _, fn := range f.Funcs {
+		if fn.Template != nil {
+			used[fn.Template] = true
+		}
+	}
+	return used
+}
+
+func CollectFnGhostVars(fn *FnDecl) map[string]bool {
+	out := map[string]bool{}
+	if fn == nil {
+		return out
+	}
+	for _, p := range fn.Params {
+		if p.Ghost || fn.Ghost {
+			out[p.Name] = true
+		}
+	}
+	var walk func([]Stmt)
+	walk = func(ss []Stmt) {
+		for _, st := range ss {
+			switch s := st.(type) {
+			case *VarDeclStmt:
+				if s.Ghost {
+					out[s.Name] = true
+				}
+			case *IfStmt:
+				walk(s.Then)
+				walk(s.Else)
+			case *WhileStmt:
+				walk(s.Body)
+			case *RegionStmt:
+				walk(s.Body)
+			case *WithStmt:
+				walk(s.Body)
+			case *MatchStmt:
+				for _, arm := range s.Arms {
+					walk(arm.Body)
+				}
+			case *SwitchStmt:
+				for _, sc := range s.Cases {
+					walk(sc.Body)
+				}
+			}
+		}
+	}
+	walk(fn.Body)
+	return out
+}
+
+func FnFirstDecreases(fn *FnDecl) Expr {
+	if fn == nil {
+		return nil
+	}
+	for _, ct := range fn.Contracts {
+		if ct.Kind == "decreases" && ct.Expr != nil {
+			return ct.Expr
+		}
+	}
+	return nil
+}
+
+func AsksUncheckedByCode(fn *FnDecl, funcs map[string]*FnDecl) bool {
+	ghosts := CollectFnGhostVars(fn)
+	for _, ct := range fn.Contracts {
+		if ct.Kind == "preserves" || (ct.Kind == "requires" && (isSpecOnlyExpr(ct.Expr) || exprHasGhostRef(ct.Expr, funcs, ghosts))) {
+			return true
+		}
+	}
+	return false
+}
+
+func SplitMapKeyVal(dtype string) (string, string) {
+	if dtype == "" {
+		return "str", "i64"
+	}
+	// Handle nested Map/Slice/Ref in value part: key is always a comparable primitive/struct/str.
+	idx := strings.IndexByte(dtype, ':')
+	if idx < 0 {
+		return "str", "i64"
+	}
+	return dtype[:idx], dtype[idx+1:]
+}
+
+func ParseElemKeyToTypeRef(key string) TypeRef {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return TypeRef{Name: "i64"}
+	}
+	if strings.HasPrefix(key, "Ref:") {
+		inner := ParseElemKeyToTypeRef(strings.TrimPrefix(key, "Ref:"))
+		return TypeRef{Name: "Ref", DType: strings.TrimPrefix(key, "Ref:"), Inner: []*TypeRef{&inner}}
+	}
+	if strings.HasPrefix(key, "Slice:") {
+		inner := ParseElemKeyToTypeRef(strings.TrimPrefix(key, "Slice:"))
+		return TypeRef{Name: "Slice", DType: strings.TrimPrefix(key, "Slice:"), Inner: []*TypeRef{&inner}}
+	}
+	if strings.HasPrefix(key, "Map:") {
+		rest := strings.TrimPrefix(key, "Map:")
+		k, v := SplitMapKeyVal(rest)
+		kt := ParseElemKeyToTypeRef(k)
+		vt := ParseElemKeyToTypeRef(v)
+		return TypeRef{Name: "Map", DType: rest, Inner: []*TypeRef{&kt, &vt}}
+	}
+	if strings.HasPrefix(key, "Chan:") {
+		rest := strings.TrimPrefix(key, "Chan:")
+		inner := ParseElemKeyToTypeRef(rest)
+		return TypeRef{Name: "Chan", DType: rest, Inner: []*TypeRef{&inner}}
+	}
+	if strings.HasPrefix(key, "Mutex:") {
+		rest := strings.TrimPrefix(key, "Mutex:")
+		inner := ParseElemKeyToTypeRef(rest)
+		return TypeRef{Name: "Mutex", DType: rest, Inner: []*TypeRef{&inner}}
+	}
+	return TypeRef{Name: key}
+}
+
+func ViperSanitizeRaw(s string) string {
+	if s == "" {
+		return "anon"
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 4)
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' {
+			b.WriteByte(ch)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := b.String()
+	if out == "" || (out[0] >= '0' && out[0] <= '9') {
+		out = "n_" + out
+	}
+	return out
+}
+
+func ViperStructInvFn(structName string) string {
+	return "__aion_inv_" + ViperSanitizeRaw(structName)
+}
+
+func HasIndex(e Expr) bool {
+	switch ex := e.(type) {
+	case *IndexExpr:
+		return true
+	case *FieldExpr:
+		return HasIndex(ex.X)
+	}
+	return false
+}
+
 func WalkExprCalls(e Expr, f func(*CallExpr)) {
 	if e == nil {
 		return

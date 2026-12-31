@@ -63,15 +63,6 @@ func computeTrustSummary(f *File, obs []Obligation) *TrustSummary {
 
 // usedTemplates are the generic functions that a use here gave types to: each such instance is
 // judged and listed by itself.
-func usedTemplates(f *File) map[*FnDecl]bool {
-	used := map[*FnDecl]bool{}
-	for _, fn := range f.Funcs {
-		if fn.Template != nil {
-			used[fn.Template] = true
-		}
-	}
-	return used
-}
 
 // importedUses lists the imported functions that f's own code and promises call.
 func importedUses(f *File) (out []string) {

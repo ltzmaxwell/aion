@@ -1068,8 +1068,8 @@ func TestR3Z3LimitedByWork(t *testing.T) {
 	} else if answer, _, err := askZ3(context.Background(), z3, hard); answer != "unknown" || err != nil {
 		t.Errorf("a check ended by the work limit: answer %q, error %v", answer, err)
 	}
-	defer func(d time.Duration) { z3TimeLimit = d }(z3TimeLimit)
-	z3TimeLimit = time.Microsecond
+	prevLimit := setZ3TimeLimit(time.Microsecond)
+	defer setZ3TimeLimit(prevLimit)
 	obs, d, _ := parseCheckProve(t, "package testz3\n"+z3OnlyFn)
 	if d != nil || len(obs) != 1 || obs[0].Status != "unknown" || !strings.Contains(obs[0].Formula, z3StoppedNote) {
 		t.Errorf("a check ended by the clock must be reported: %v %+v", d, obs)

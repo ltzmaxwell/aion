@@ -340,3 +340,14 @@ func walkCalls(stmts []Stmt, f func(*CallExpr)) { ir.WalkCalls(stmts, f) }
 func walkRuntimeCalls(stmts []Stmt, funcs map[string]*FnDecl, f func(*CallExpr)) {
 	ir.WalkRuntimeCalls(stmts, funcs, f)
 }
+func usedTemplates(f *File) map[*FnDecl]bool        { return ir.UsedTemplates(f) }
+func collectFnGhostVars(fn *FnDecl) map[string]bool { return ir.CollectFnGhostVars(fn) }
+func fnFirstDecreases(fn *FnDecl) Expr              { return ir.FnFirstDecreases(fn) }
+func asksUncheckedByCode(fn *FnDecl, funcs map[string]*FnDecl) bool {
+	return ir.AsksUncheckedByCode(fn, funcs)
+}
+func splitMapKeyVal(dtype string) (string, string) { return ir.SplitMapKeyVal(dtype) }
+func parseElemKeyToTypeRef(key string) TypeRef     { return ir.ParseElemKeyToTypeRef(key) }
+func viperSanitizeRaw(s string) string             { return ir.ViperSanitizeRaw(s) }
+func viperStructInvFn(structName string) string    { return ir.ViperStructInvFn(structName) }
+func hasIndex(e Expr) bool                         { return ir.HasIndex(e) }

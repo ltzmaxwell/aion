@@ -2,17 +2,12 @@ package main
 
 import (
 	"encoding/json"
-	"math"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
 func TestZ3SolverPath(t *testing.T) {
-	if smtInt(math.MinInt64) != "(- 9223372036854775808)" {
-		t.Fatalf("smtInt(MinInt64) = %q, want (- 9223372036854775808)", smtInt(math.MinInt64))
-	}
-
 	z3 := findZ3Binary()
 	if z3 == "" {
 		if os.Getenv("CI") != "" {
@@ -21,27 +16,8 @@ func TestZ3SolverPath(t *testing.T) {
 		t.Skip("z3 not installed locally; skipping Z3 solver path test")
 	}
 
-	// 1. Direct Z3 check: proven (unsat) on 3-variable LIA system.
-	// a + b >= 10, b + c >= 10, a + c >= 10 |= a + b + c >= 15
-	facts := []cons{
-		{L: lin{c: map[string]int64{"a": 1, "b": 1}, k: -10}, op: ">="},
-		{L: lin{c: map[string]int64{"b": 1, "c": 1}, k: -10}, op: ">="},
-		{L: lin{c: map[string]int64{"a": 1, "c": 1}, k: -10}, op: ">="},
-	}
-	targetTrue := cons{L: lin{c: map[string]int64{"a": 1, "b": 1, "c": 1}, k: -15}, op: ">="}
-	proven, refuted, cex, used := tryZ3Check(box{}, facts, targetTrue)
-	if !used || !proven || refuted {
-		t.Fatalf("expected Z3 to prove 3-var LIA obligation, got proven=%v refuted=%v used=%v cex=%v", proven, refuted, used, cex)
-	}
-
-	// 2. Direct Z3 check: refuted (sat + counterexample) on false strengthening (>= 16).
-	targetFalse := cons{L: lin{c: map[string]int64{"a": 1, "b": 1, "c": 1}, k: -16}, op: ">="}
-	proven, refuted, cex, used = tryZ3Check(box{}, facts, targetFalse)
-	if !used || proven || !refuted || len(cex) == 0 {
-		t.Fatalf("expected Z3 to refute a+b+c>=16 with counterexample, got proven=%v refuted=%v used=%v cex=%v", proven, refuted, used, cex)
-	}
-
-	// 3. End-to-end Aion program: proveFile exercises Z3 on eval/tests/pass_prover_1_7_z3.ao.
+	// End-to-end Aion program: proveFile exercises Z3 on eval/tests/pass_prover_1_7_z3.ao.
+	// (Direct smtInt / tryZ3Check unit checks live in internal/prover/prover_test.go.)
 	srcPath := filepath.Join("..", "eval", "tests", "pass_prover_1_7_z3.ao")
 	u, diag, err := loadUnit(srcPath, nil)
 	if err != nil || diag != nil {
