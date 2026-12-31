@@ -351,3 +351,4 @@ func parseElemKeyToTypeRef(key string) TypeRef     { return ir.ParseElemKeyToTyp
 func viperSanitizeRaw(s string) string             { return ir.ViperSanitizeRaw(s) }
 func viperStructInvFn(structName string) string    { return ir.ViperStructInvFn(structName) }
 func hasIndex(e Expr) bool                         { return ir.HasIndex(e) }
+func walkIdentRefs(stmts []Stmt, f func(string))   { ir.WalkIdentRefs(stmts, f) }

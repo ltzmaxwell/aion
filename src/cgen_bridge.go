@@ -56,5 +56,4 @@ func buildCLibCtx(ctx context.Context, f *File, outPath string, cSources []strin
 func parseCoverTSV(path string, baseDir string) (*CoverReport, error) {
 	return cgen.ParseCoverTSV(path, baseDir)
 }
-func visitExprs(stmts []Stmt, f func(Expr))      { cgen.VisitExprs(stmts, f) }
-func walkIdentRefs(stmts []Stmt, f func(string)) { cgen.WalkIdentRefs(stmts, f) }
+func visitExprs(stmts []Stmt, f func(Expr)) { cgen.VisitExprs(stmts, f) }

@@ -239,6 +239,99 @@ func HasIndex(e Expr) bool {
 	return false
 }
 
+func WalkIdentRefs(stmts []Stmt, f func(string)) {
+	var expr func(e Expr)
+	expr = func(e Expr) {
+		if e == nil {
+			return
+		}
+		switch ex := e.(type) {
+		case *IdentExpr:
+			f(ex.Name)
+		case *CallExpr:
+			for _, a := range ex.Args {
+				expr(a.Expr)
+			}
+		case *BinaryExpr:
+			expr(ex.Left)
+			expr(ex.Right)
+		case *UnaryExpr:
+			expr(ex.X)
+		case *IndexExpr:
+			expr(ex.BaseExpr)
+			expr(ex.Index)
+			for _, r := range ex.Rest {
+				expr(r)
+			}
+		case *FieldExpr:
+			expr(ex.X)
+		case *SliceExpr:
+			expr(ex.Lo)
+			expr(ex.Hi)
+		case *StructLitExpr:
+			for _, fld := range ex.Fields {
+				expr(fld.Value)
+			}
+		case *FnLitExpr:
+			WalkIdentRefs(ex.Body, f)
+		}
+	}
+	for _, st := range stmts {
+		switch s := st.(type) {
+		case *VarDeclStmt:
+			expr(s.Init)
+		case *MultiVarDeclStmt:
+			expr(s.Init)
+		case *AssignStmt:
+			expr(s.Value)
+		case *MultiAssignStmt:
+			expr(s.Init)
+		case *FieldAssignStmt:
+			expr(s.Value)
+		case *IndexAssignStmt:
+			expr(s.Index)
+			for _, r := range s.Rest {
+				expr(r)
+			}
+			expr(s.Value)
+		case *ReturnStmt:
+			expr(s.Value)
+			for _, v := range s.Values {
+				expr(v)
+			}
+		case *ExprStmt:
+			expr(s.Expr)
+		case *IfStmt:
+			expr(s.Cond)
+			WalkIdentRefs(s.Then, f)
+			WalkIdentRefs(s.Else, f)
+		case *WhileStmt:
+			expr(s.Cond)
+			WalkIdentRefs(s.Body, f)
+		case *SwitchStmt:
+			expr(s.Expr)
+			for _, sc := range s.Cases {
+				for _, v := range sc.Values {
+					expr(v)
+				}
+				WalkIdentRefs(sc.Body, f)
+			}
+		case *MatchStmt:
+			expr(s.Expr)
+			for _, arm := range s.Arms {
+				WalkIdentRefs(arm.Body, f)
+			}
+		case *RegionStmt:
+			WalkIdentRefs(s.Body, f)
+		case *DeferStmt:
+			WalkIdentRefs([]Stmt{s.Stmt}, f)
+		case *WithStmt:
+			expr(s.Target)
+			WalkIdentRefs(s.Body, f)
+		}
+	}
+}
+
 func WalkExprCalls(e Expr, f func(*CallExpr)) {
 	if e == nil {
 		return

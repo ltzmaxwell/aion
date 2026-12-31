@@ -1,0 +1,68 @@
+package viperemit
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"aionc/internal/checker"
+	"aionc/internal/ir"
+	"aionc/internal/prover"
+	"aionc/internal/syntax"
+)
+
+func parseCheckProveForViperTest(t *testing.T, src string) *ir.File {
+	t.Helper()
+	af, d := syntax.ParseFile("viper_test.ao", src)
+	if d != nil {
+		t.Fatalf("parse failed: %+v", d)
+	}
+	f := &ir.File{File: *af}
+	if d := checker.LowerUnit(f); d != nil {
+		t.Fatalf("LowerUnit failed: %+v", d)
+	}
+	if d := checker.CheckAndLower(f); d != nil {
+		t.Fatalf("CheckAndLower failed: %+v", d)
+	}
+	if _, d := prover.ProveFile(f); d != nil {
+		t.Fatalf("ProveFile failed: %+v", d)
+	}
+	return f
+}
+
+func TestEmitViperSourceMapAndExports(t *testing.T) {
+	f := parseCheckProveForViperTest(t, `package ledger
+
+func credit(bal i64, amt i64) i64
+	requires bal >= 0 && amt > 0 && bal <= 1000000 && amt <= 1000000
+	ensures result == bal + amt
+{
+	return bal + amt
+}
+`)
+	res, err := EmitWithSourceMap(f, ViperEmitOptions{})
+	if err != nil {
+		t.Fatalf("EmitWithSourceMap failed: %v", err)
+	}
+	if res == nil || res.SourceMap == nil || !strings.Contains(res.Source, "method ") || !strings.Contains(res.Source, "credit") {
+		t.Fatalf("unexpected Viper emit result: %+v", res)
+	}
+	if len(res.SourceMap.ByFunc["credit"]) == 0 {
+		t.Fatalf("expected SourceMap.ByFunc[\"credit\"] entries, got none")
+	}
+
+	smtRes, err := ExportSMT2Dir(f, filepath.Join(t.TempDir(), "smt2"))
+	if err != nil || smtRes == nil {
+		t.Fatalf("ExportSMT2Dir failed: res=%+v err=%v", smtRes, err)
+	}
+
+	leanPath := filepath.Join(t.TempDir(), "ledger.lean")
+	if _, err := ExportLeanFile(f, leanPath); err != nil {
+		t.Fatalf("ExportLeanFile failed: %v", err)
+	}
+	leanBytes, err := os.ReadFile(leanPath)
+	if err != nil || !strings.Contains(string(leanBytes), "theorem") {
+		t.Fatalf("ExportLeanFile output missing theorem: err=%v len=%d", err, len(leanBytes))
+	}
+}

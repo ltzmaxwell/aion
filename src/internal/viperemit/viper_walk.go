@@ -1,4 +1,4 @@
-package main
+package viperemit
 
 // astWalk visits every statement and expression below stmts, parents first. Closure bodies are
 // entered only when intoClosures is set; nil callbacks are skipped.
