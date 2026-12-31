@@ -82,15 +82,33 @@ func main() i64 {
 }
 
 func TestCheckerSqliteFailClosedWithoutHost(t *testing.T) {
-	// Even if a file path looks like stdlib/sqlite, with no Host registered it fails closed.
+	// Even if fn.File looks like stdlib/sqlite, with no Host registered it fails closed.
 	SetHost(Host{})
-	f := parseIR(t, `package main
+	defer SetHost(Host{})
+	mkFile := func() *ir.File {
+		f := parseIR(t, `package main
 func main() i64 {
 	return sqlite_open_mem()
 }
 `)
-	f.Path = "/fake/stdlib/sqlite/db.ao"
-	if d := CheckFile(f); d == nil || !strings.Contains(d.Message, "std/sqlite") {
+		f.Path = "/fake/stdlib/sqlite/db.ao"
+		for _, fn := range f.Funcs {
+			fn.File = f.Path
+		}
+		return f
+	}
+	if d := CheckFile(mkFile()); d == nil || !strings.Contains(d.Message, "std/sqlite") {
 		t.Fatalf("expected std/sqlite restriction error when Host is unset, got %+v", d)
+	}
+	SetHost(Host{
+		CanonicalStdlibRel: func(p string) (string, bool) {
+			if p == "/fake/stdlib/sqlite/db.ao" {
+				return "sqlite/db.ao", true
+			}
+			return "", false
+		},
+	})
+	if d := CheckFile(mkFile()); d != nil {
+		t.Fatalf("expected std/sqlite call accepted when Host resolves sqlite/db.ao, got %+v", d)
 	}
 }
