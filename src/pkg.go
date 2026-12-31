@@ -246,6 +246,10 @@ func diagAt(file string, sp Span, code, msg string) *Diagnostic {
 // loadPackage parses every non-test .ao file in dir into one File; the hash covers
 // names relative to dir plus bytes, so a relocated copy hashes the same.
 func loadPackage(dir string) (*File, string, *Diagnostic) {
+	return loadPackageTraced(dir, nil)
+}
+
+func loadPackageTraced(dir string, trace *devLoadTrace) (*File, string, *Diagnostic) {
 	paths, err := packageSources(dir, false)
 	if err != nil {
 		code := "E307_PKG_INVALID"
@@ -258,6 +262,7 @@ func loadPackage(dir string) (*File, string, *Diagnostic) {
 	if len(paths) == 0 {
 		return nil, "", diagAt(dir, Span{}, "E307_PKG_INVALID", "package directory has no .ao files")
 	}
+	trace.recordPkgDir(dir, paths)
 	name := filepath.Base(filepath.Clean(dir))
 	pkg := newFile(dir, name)
 	h := sha256.New()
@@ -267,6 +272,7 @@ func loadPackage(dir string) (*File, string, *Diagnostic) {
 		if err != nil {
 			return nil, "", diagAt(p, Span{}, "E307_PKG_INVALID", err.Error())
 		}
+		trace.recordFile(p, raw)
 		fmt.Fprintf(h, "%s\x00%d\x00", filepath.Base(p), len(raw))
 		h.Write(raw)
 		f, d := parseFile(p, string(raw))
@@ -339,6 +345,8 @@ type DepTrust struct {
 	Viper  *ViperConfig      // the importing unit's Viper run: dep Tier-2 claims must be as strong
 	// inLockCheck: loading a locked package while its aion.lock is checked; skip the lock gate.
 	inLockCheck bool
+	// trace records exact loader filesystem observations for fail-closed --dev binary caching.
+	trace *devLoadTrace
 }
 
 // provedHere holds the cert_hash of every proven certificate this process built from its own
@@ -480,10 +488,16 @@ func loadUnitIn(path string, depCerts []string, pol *SandboxPolicy) (*Unit, *Dia
 // loadUnitTrusted is loadUnitIn that also takes dep certs signed with trust.PubKey.
 func loadUnitTrusted(path string, depCerts []string, pol *SandboxPolicy, trust DepTrust) (*Unit, *Diagnostic, error) {
 	u := &Unit{}
+	if trust.trace != nil {
+		findAionModTraced(path, trust.trace)
+		if inModuleCache(path) {
+			trust.trace.ineligible = true
+		}
+	}
 	if st, err := os.Stat(path); err != nil {
 		return nil, nil, err
 	} else if st.IsDir() {
-		f, hash, d := loadPackage(path)
+		f, hash, d := loadPackageTraced(path, trust.trace)
 		if d != nil {
 			return nil, d, nil
 		}
@@ -493,6 +507,7 @@ func loadUnitTrusted(path string, depCerts []string, pol *SandboxPolicy, trust D
 		if err != nil {
 			return nil, nil, err
 		}
+		trust.trace.recordFile(path, raw)
 		f, d := parseFile(path, string(raw))
 		if d != nil {
 			return nil, d, nil
@@ -545,8 +560,14 @@ func loadUnitTrusted(path string, depCerts []string, pol *SandboxPolicy, trust D
 			}
 		} else {
 			var rerr error
-			if depDir, rerr = resolveImportDirChecked(impBase, imp.Path); rerr != nil {
+			if depDir, rerr = resolveImportDirCheckedTraced(impBase, imp.Path, trust.trace); rerr != nil {
 				return diagAt(u.File.Path, imp.Span, "E307_PKG_INVALID", rerr.Error())
+			}
+			if trust.trace != nil {
+				if inModuleCache(depDir) {
+					trust.trace.ineligible = true
+				}
+				findAionModTraced(depDir, trust.trace)
 			}
 			if !trust.inLockCheck {
 				if d := lockGate(depDir); d != nil {
@@ -567,7 +588,7 @@ func loadUnitTrusted(path string, depCerts []string, pol *SandboxPolicy, trust D
 			}
 			return nil
 		}
-		dep, hash, d := loadPackage(depDir)
+		dep, hash, d := loadPackageTraced(depDir, trust.trace)
 		if d != nil {
 			return d
 		}
@@ -708,6 +729,10 @@ func checkFileCaps(f *File, strict bool) *Diagnostic {
 
 // findAionMod walks upward from targetPath looking for `aion.mod`.
 func findAionMod(targetPath string) (*AionMod, bool) {
+	return findAionModTraced(targetPath, nil)
+}
+
+func findAionModTraced(targetPath string, trace *devLoadTrace) (*AionMod, bool) {
 	abs, err := filepath.Abs(targetPath)
 	if err != nil {
 		return nil, false
@@ -720,6 +745,9 @@ func findAionMod(targetPath string) (*AionMod, bool) {
 	up := -1
 	snap, inCache := cachedModuleSnapshot(dir)
 	if inCache {
+		if trace != nil {
+			trace.ineligible = true
+		}
 		rel, _ := filepath.Rel(snap, realPath(dir))
 		up = 0
 		if rel != "." {
@@ -729,6 +757,15 @@ func findAionMod(targetPath string) (*AionMod, bool) {
 	for {
 		cand := filepath.Join(dir, "aion.mod")
 		if raw, err := os.ReadFile(cand); err == nil {
+			trace.recordModFile(cand, raw)
+			lockPath := filepath.Join(dir, "aion.lock")
+			if lraw, lerr := os.ReadFile(lockPath); lerr == nil {
+				trace.recordModFile(lockPath, lraw)
+			} else if os.IsNotExist(lerr) {
+				trace.recordMissing(lockPath)
+			} else if trace != nil {
+				trace.ineligible = true
+			}
 			m := &AionMod{Root: dir, AutoCerts: true, Replaces: map[string]string{}}
 			for _, line := range strings.Split(string(raw), "\n") {
 				line = strings.TrimSpace(line)
@@ -778,7 +815,14 @@ func findAionMod(targetPath string) (*AionMod, bool) {
 			if inCache {
 				m.Replaces = map[string]string{}
 			}
+			if trace != nil && (len(m.Requires) > 0 || m.BadRequire != "") {
+				trace.ineligible = true
+			}
 			return m, true
+		} else if os.IsNotExist(err) {
+			trace.recordMissing(cand)
+		} else if trace != nil {
+			trace.ineligible = true
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir || up == 0 {
@@ -1220,6 +1264,10 @@ func cleanSubpath(impPath, rel string) error {
 // from a fetched module (in the package cache) must stay inside that module's snapshot or be
 // a locked package; absolute imports and its own replace directives are not honoured there.
 func resolveImportDirChecked(base, impPath string) (string, error) {
+	return resolveImportDirCheckedTraced(base, impPath, nil)
+}
+
+func resolveImportDirCheckedTraced(base, impPath string, trace *devLoadTrace) (string, error) {
 	if strings.HasPrefix(impPath, "std/") {
 		rel := strings.TrimPrefix(impPath, "std/")
 		if err := cleanSubpath(impPath, rel); err != nil {
@@ -1251,11 +1299,18 @@ func resolveImportDirChecked(base, impPath string) (string, error) {
 		for _, c := range candidates {
 			if st, err := os.Stat(c); err == nil && st.IsDir() {
 				return c, nil
+			} else if os.IsNotExist(err) {
+				trace.recordMissing(c)
+			} else if trace != nil {
+				trace.ineligible = true
 			}
 		}
 		return filepath.Join("src", "stdlib", rel), nil
 	}
 	snap, inCache := cachedModuleSnapshot(base)
+	if inCache && trace != nil {
+		trace.ineligible = true
+	}
 	if filepath.IsAbs(impPath) {
 		if inCache {
 			return "", fmt.Errorf("absolute import %q is not allowed in a fetched module", impPath)
@@ -1263,7 +1318,7 @@ func resolveImportDirChecked(base, impPath string) (string, error) {
 		return impPath, nil
 	}
 	dir := filepath.Join(base, impPath)
-	if mod, ok := findAionMod(base); ok {
+	if mod, ok := findAionModTraced(base, trace); ok {
 		// Longest matching `replace` prefix wins (findAionMod drops them for fetched modules).
 		bestPref := ""
 		bestDir := ""
@@ -1292,6 +1347,9 @@ func resolveImportDirChecked(base, impPath string) (string, error) {
 			}
 			dir = filepath.Join(mod.Root, filepath.FromSlash(rel))
 		} else if lockedDir, okL := resolveLockedImportDir(mod, impPath); okL {
+			if trace != nil {
+				trace.ineligible = true
+			}
 			return lockedDir, nil // confined to its own snapshot by resolveLockedPkgDir
 		}
 	}

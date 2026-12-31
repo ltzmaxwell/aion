@@ -786,16 +786,28 @@ func main() {
 		cfg.StrictCaps = true
 	}
 
+	var devBC *devBinCacheContext
+	if cmd == "build" && devBinArgsAllowed(args) {
+		if bc, ok := prepareDevBinCache(filePath, cfg, resolveCacheRoot(filePath)); ok {
+			if tryDevBinCacheHit(bc, outBin) {
+				os.Exit(0)
+			}
+			devBC = bc
+			trust.trace = newDevLoadTrace()
+		}
+	}
+
 	cleanupDeps := func() {}
 	mod, hasMod := findAionMod(filePath)
 	autoMod := hasMod && mod.AutoCerts
+	autoCertDir := ""
+	if autoMod {
+		autoCertDir = filepath.Join(mod.Root, ".aion", "certs")
+	}
 	// A --dep-cert not signed with --pubkey is only taken after its package is proved again.
 	needsCerts := cmd == "check" || cmd == "build" || cmd == "emit-c" || cmd == "emit-smt" || cmd == "emit-gno" || cmd == "emit-vpr"
 	if cmd == "run" || !noAutoCerts && (len(depCerts) > 0 || needsCerts) {
-		cacheDir := ""
-		if autoMod {
-			cacheDir = filepath.Join(mod.Root, ".aion", "certs")
-		}
+		cacheDir := autoCertDir
 		proveCtx := withCompilerConfig(context.Background(), cfg)
 		if cmd != "run" && len(depCerts) == 0 && !autoMod {
 			proveCtx = context.WithValue(proveCtx, stdOnlyKey{}, true) // other packages need a certificate or a module
@@ -1171,6 +1183,9 @@ func main() {
 		if err := buildNative(f, outBin, cSources); err != nil {
 			printDiagnostic(buildDiagnostic(f, err), asJSON)
 			os.Exit(1)
+		}
+		if devBC != nil && trust.trace != nil {
+			storeDevBinCache(devBC, trust.trace, f, outBin, autoCertDir, depCerts)
 		}
 		if cfg.ReportElided && f.Elisions != nil {
 			fmt.Println(formatElisionReport(f.Elisions.Stats, asJSON))

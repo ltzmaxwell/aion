@@ -79,8 +79,14 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 		if im == nil || im.Check == nil || !im.Check.IsProven() {
 			return true
 		}
-		if ex.BaseExpr == nil && ex.Base != "" {
-			if ty, ok := g.lookupOpt(ex.Base); ok && (strings.HasPrefix(ty, "slice:") || ty == "str") {
+		baseName := ex.Base
+		if baseName == "" {
+			if id, ok := ex.BaseExpr.(*IdentExpr); ok {
+				baseName = id.Name
+			}
+		}
+		if baseName != "" {
+			if ty, ok := g.lookupOpt(baseName); ok && (strings.HasPrefix(ty, "slice:") || ty == "str") {
 				return false
 			}
 		}
@@ -95,12 +101,31 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 			}
 		}
 		// Value-struct field read on a proven-safe slice index (e.g. `receipts[k].fee`) cannot trap.
-		if ix, ok := ex.X.(*IndexExpr); ok && ix.BaseExpr == nil && ix.Base != "" {
-			if ty, found := g.lookupOpt(ix.Base); found && strings.HasPrefix(ty, "slice:struct:") {
-				return false
+		if ix, ok := ex.X.(*IndexExpr); ok {
+			baseName := ix.Base
+			if baseName == "" {
+				if id, ok := ix.BaseExpr.(*IdentExpr); ok {
+					baseName = id.Name
+				}
+			}
+			if baseName != "" {
+				if ty, found := g.lookupOpt(baseName); found && strings.HasPrefix(ty, "slice:") && strings.HasPrefix(g.sliceElemValTy(ty), "struct:") {
+					return false
+				}
 			}
 		}
 		return true
+	case *StructLitExpr:
+		sd := g.structs[ex.TypeName]
+		if sd == nil || (g.rules != nil && len(g.rules.partsOf(sd).run) > 0) {
+			return true
+		}
+		for _, fld := range ex.Fields {
+			if g.exprCanTrapOrCall(fld.Value) {
+				return true
+			}
+		}
+		return false
 	case *CallExpr:
 		if !g.isPurePrimitiveCall(ex.Callee, len(ex.Args)) {
 			return true
@@ -159,6 +184,56 @@ func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
 			return false
 		}
 		return g.exprCanTrapOrCall(s.Value)
+	case *FieldAssignStmt:
+		if g.isGhostVar(s.Base) {
+			return false
+		}
+		if g.fnRules != nil {
+			for _, rn := range g.fnRules.after[s] {
+				if rv := g.find(rn); rv != nil && strings.HasPrefix(rv.ty, "ref:") {
+					return true
+				}
+			}
+		}
+		if v := g.find(s.Base); v == nil || v.okVar != "" {
+			return true
+		}
+		bt, ok := g.lookupOpt(s.Base)
+		if !ok || (!strings.HasPrefix(bt, "struct:") && !strings.HasPrefix(bt, "structptr:")) {
+			return true
+		}
+		return g.exprCanTrapOrCall(s.Value)
+	case *IndexAssignStmt:
+		if len(s.Rest) > 0 {
+			return true
+		}
+		if v := g.find(s.Base); v == nil || v.okVar != "" {
+			return true
+		}
+		bt, ok := g.lookupOpt(s.Base)
+		if !ok || !strings.HasPrefix(bt, "slice:") {
+			return true
+		}
+		im := g.meaning.Indexes[s]
+		if im == nil || im.Check == nil || !im.Check.IsProven() {
+			return true
+		}
+		// Only omit trace line when CoW copy is elided (guaranteed no heap allocation/OOM trap).
+		if g.cfg.NoProofOpt || !g.cowKnownUnique[s.Base] {
+			return true
+		}
+		// Conservatively keep trace line if element type is a struct with runtime invariants or interface.
+		et := g.sliceElemValTy(bt)
+		if strings.HasPrefix(et, "iface:") {
+			return true
+		}
+		if strings.HasPrefix(et, "struct:") {
+			sn := strings.TrimPrefix(et, "struct:")
+			if sd := g.structs[sn]; sd == nil || (g.rules != nil && len(g.rules.partsOf(sd).run) > 0) {
+				return true
+			}
+		}
+		return g.exprCanTrapOrCall(s.Index) || g.exprCanTrapOrCall(s.Value)
 	case *IfStmt:
 		return g.exprCanTrapOrCall(s.Cond)
 	case *WhileStmt:

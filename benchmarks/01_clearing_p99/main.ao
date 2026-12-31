@@ -43,6 +43,7 @@ func run_clearing(n_batches i64, txs_per_batch i64, clk Clock) (i64, i64, i64)
     var b i64 = 0
     for b < n_batches
         invariant b >= 0 && b <= n_batches
+        invariant total_fees >= 0 && total_fees <= b * 204800000
     {
         t0 := clk.now_ms()
         region batch_arena {
@@ -50,6 +51,7 @@ func run_clearing(n_batches i64, txs_per_batch i64, clk Clock) (i64, i64, i64)
             var t i64 = 0
             for t < txs_per_batch
                 invariant t >= 0 && t <= txs_per_batch
+                invariant total_fees >= 0 && total_fees <= b * 204800000 + t * 1024
             {
                 // SplitMix64 step (identical across Aion/Go/Rust/C)
                 rng = wrap_add(rng, u64(0x9e3779b97f4a7c15))
