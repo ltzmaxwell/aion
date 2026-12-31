@@ -106,4 +106,48 @@ func main() i64 {
 	}
 	check("enum_method_mut_ok.ao", mutProg("12"), false)
 	check("enum_method_mut_fail.ao", mutProg("22"), true)
+
+	// Slice of enum carrying []u8 payload, struct containing []Enum, and loop pushing into []Enum.
+	check("enum_slice_blob_bounds.ao", `package main
+enum Val {
+    Null
+    Int(i64)
+    Blob([]u8)
+}
+
+type Row struct {
+    Vals []Val
+}
+
+func first_val(rows []Row) Val {
+    if len(rows) == 0 || len(rows[0].Vals) == 0 {
+        return Val.Null
+    }
+    return rows[0].Vals[0]
+}
+
+func build_vals(n i64) []Val
+    requires n >= 0 && n <= 4
+{
+    var out []Val = make([]Val, 0)
+    var i i64 = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        var b []u8 = make([]u8, 1)
+        b[0] = u8(i)
+        push(mut out, Val.Blob(b))
+        i = i + 1
+    }
+    return out
+}
+
+func main() i64 {
+    vs := build_vals(2)
+    var rs []Row = make([]Row, 1)
+    rs[0] = Row{Vals: vs}
+    _ = first_val(rs)
+    return 0
+}
+`, false)
 }

@@ -2474,6 +2474,23 @@ func (g *vipergen) valueTypeBoundsClausesOpts(t TypeRef, expr string, seen map[s
 						out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int :: { %s[__tj] } 0 <= __ti && __ti < |%s| && 0 <= __tj && __tj < |%s| ==> %s(%s[__tj]))", fe, expr, fe, wp, fe))
 					} else if fld.Type.DType == "str" {
 						out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int, __tk: Int :: { %s[__tj][__tk] } 0 <= __ti && __ti < |%s| && 0 <= __tj && __tj < |%s| && 0 <= __tk && __tk < |%s[__tj]| ==> inU8(%s[__tj][__tk]))", fe, expr, fe, fe, fe))
+					} else if elemED, ok := g.enums[fld.Type.DType]; ok {
+						for _, v := range elemED.Variants {
+							if !v.HasType {
+								continue
+							}
+							ctor := viperEnumCtor(elemED.Name, v.Name)
+							pe := fmt.Sprintf("%s[__tj].%s", fe, viperEnumPayload(elemED.Name, v.Name))
+							if wp := viperIntWidthPred(v.Type.Name); wp != "" {
+								out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int :: { %s[__tj] } 0 <= __ti && __ti < |%s| && 0 <= __tj && __tj < |%s| && %s[__tj].is%s ==> %s(%s))", fe, expr, fe, fe, ctor, wp, pe))
+							} else if v.Type.Name == "str" {
+								out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int, __tk: Int :: { %s[__tk] } 0 <= __ti && __ti < |%s| && 0 <= __tj && __tj < |%s| && %s[__tj].is%s && 0 <= __tk && __tk < |%s| ==> inU8(%s[__tk]))", pe, expr, fe, fe, ctor, pe, pe))
+							} else if v.Type.Name == "Slice" {
+								if wp := viperIntWidthPred(v.Type.DType); wp != "" {
+									out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int, __tk: Int :: { %s[__tk] } 0 <= __ti && __ti < |%s| && 0 <= __tj && __tj < |%s| && %s[__tj].is%s && 0 <= __tk && __tk < |%s| ==> %s(%s[__tk]))", pe, expr, fe, fe, ctor, pe, wp, pe))
+								}
+							}
+						}
 					}
 				}
 			}
@@ -2488,6 +2505,10 @@ func (g *vipergen) valueTypeBoundsClausesOpts(t TypeRef, expr string, seen map[s
 					out = append(out, fmt.Sprintf("(forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| && %s[__ti].is%s ==> %s(%s))", expr, expr, expr, ctor, wp, pe))
 				} else if v.Type.Name == "str" {
 					out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int :: { %s[__tj] } 0 <= __ti && __ti < |%s| && %s[__ti].is%s && 0 <= __tj && __tj < |%s| ==> inU8(%s[__tj]))", pe, expr, expr, ctor, pe, pe))
+				} else if v.Type.Name == "Slice" {
+					if wp := viperIntWidthPred(v.Type.DType); wp != "" {
+						out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int :: { %s[__tj] } 0 <= __ti && __ti < |%s| && %s[__ti].is%s && 0 <= __tj && __tj < |%s| ==> %s(%s[__tj]))", pe, expr, expr, ctor, pe, wp, pe))
+					}
 				}
 			}
 		}
@@ -2511,6 +2532,10 @@ func (g *vipergen) valueTypeBoundsClausesOpts(t TypeRef, expr string, seen map[s
 					out = append(out, fmt.Sprintf("(forall __mk: %s :: { %s[__mk] } (__mk in domain(%s)) && %s[__mk].is%s ==> %s(%s))", vk, expr, expr, expr, ctor, wp, pe))
 				} else if v.Type.Name == "str" {
 					out = append(out, fmt.Sprintf("(forall __mk: %s, __tj: Int :: { %s[__tj] } (__mk in domain(%s)) && %s[__mk].is%s && 0 <= __tj && __tj < |%s| ==> inU8(%s[__tj]))", vk, pe, expr, expr, ctor, pe, pe))
+				} else if v.Type.Name == "Slice" {
+					if wp := viperIntWidthPred(v.Type.DType); wp != "" {
+						out = append(out, fmt.Sprintf("(forall __mk: %s, __tj: Int :: { %s[__tj] } (__mk in domain(%s)) && %s[__mk].is%s && 0 <= __tj && __tj < |%s| ==> %s(%s[__tj]))", vk, pe, expr, expr, ctor, pe, wp, pe))
+					}
 				}
 			}
 		} else if elemSD, ok := g.structs[vTy.Name]; ok {

@@ -474,12 +474,23 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 					for _, cl := range g.valueTypeBoundsClauses(entry.ty, entry.vName) {
 						fmt.Fprintf(buf, "%s  invariant %s\n", ind, cl)
 					}
+				} else if _, isEnum := g.enums[entry.ty.DType]; isEnum {
+					for _, cl := range g.valueTypeBoundsClauses(entry.ty, entry.vName) {
+						fmt.Fprintf(buf, "%s  invariant %s\n", ind, cl)
+					}
 				}
 			} else if entry.ty.Name == "Map" {
 				for _, cl := range g.valueTypeBoundsClauses(entry.ty, entry.vName) {
 					fmt.Fprintf(buf, "%s  invariant %s\n", ind, cl)
 				}
 			} else if _, isStruct := g.structs[entry.ty.Name]; isStruct {
+				for _, cl := range g.valueTypeBoundsClauses(entry.ty, entry.vName) {
+					if entry.okVar != "" {
+						cl = fmt.Sprintf("(%s ==> (%s))", entry.okVar, cl)
+					}
+					fmt.Fprintf(buf, "%s  invariant %s\n", ind, cl)
+				}
+			} else if _, isEnum := g.enums[entry.ty.Name]; isEnum {
 				for _, cl := range g.valueTypeBoundsClauses(entry.ty, entry.vName) {
 					if entry.okVar != "" {
 						cl = fmt.Sprintf("(%s ==> (%s))", entry.okVar, cl)
