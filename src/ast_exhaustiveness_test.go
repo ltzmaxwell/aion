@@ -151,8 +151,8 @@ func TestASTWalkerExhaustiveness(t *testing.T) {
 		{file: filepath.Join("internal", "ast", "tree.go"), recv: "", fn: "CopyStmt", switchIdx: 0, kind: "Stmt", want: stmtTypes},
 		{file: filepath.Join("internal", "syntax", "range_loop.go"), recv: "freeScope", fn: "expr", switchIdx: 0, kind: "Expr", want: exprTypes},
 		{file: filepath.Join("internal", "syntax", "range_loop.go"), recv: "freeScope", fn: "stmt", switchIdx: 0, kind: "Stmt", want: stmtTypes},
-		{file: "viper_walk.go", recv: "astWalk", fn: "oneExpr", switchIdx: 0, kind: "Expr", want: exprTypes},
-		{file: "viper_walk.go", recv: "astWalk", fn: "stmts", switchIdx: 0, kind: "Stmt", want: stmtTypes},
+		{file: filepath.Join("internal", "viperemit", "viper_walk.go"), recv: "astWalk", fn: "oneExpr", switchIdx: 0, kind: "Expr", want: exprTypes},
+		{file: filepath.Join("internal", "viperemit", "viper_walk.go"), recv: "astWalk", fn: "stmts", switchIdx: 0, kind: "Stmt", want: stmtTypes},
 		{file: filepath.Join("internal", "ir", "sqlite.go"), recv: "", fn: "FileUsesSqlite", switchIdx: 0, kind: "Expr", want: exprTypes},
 		{file: filepath.Join("internal", "ir", "sqlite.go"), recv: "", fn: "FileUsesSqlite", switchIdx: 1, kind: "Stmt", want: stmtTypes},
 	}

@@ -401,6 +401,7 @@ func walkRuntimeCalls(stmts []Stmt, funcs map[string]*FnDecl, f func(*CallExpr))
 }
 func collectFnGhostVars(fn *FnDecl) map[string]bool { return ir.CollectFnGhostVars(fn) }
 func hasIndex(e Expr) bool                          { return ir.HasIndex(e) }
+func walkIdentRefs(stmts []Stmt, f func(string))    { ir.WalkIdentRefs(stmts, f) }
 func fileUsesSqlite(f *File) bool                   { return ir.FileUsesSqlite(f, isStdSqliteFile) }
 func floatLiteral(e Expr) float64                   { return ir.FloatLiteral(e) }
 func parseFloat32Text(text string) (float32, bool)  { return ir.ParseFloat32Text(text) }

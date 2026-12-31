@@ -39,7 +39,7 @@ func leanPremisesFor(path string, f *File) (*ViperLeanInfo, error) {
 	if err != nil || info.Manifest() == nil {
 		return info, err
 	}
-	text, err := info.Manifest().(*leanManifest).checkedByLean(f)
+	text, err := info.Manifest().(*leanManifest).CheckedByLean(f)
 	if err != nil {
 		return nil, fmt.Errorf("Lean manifest %s: %w", path, err)
 	}

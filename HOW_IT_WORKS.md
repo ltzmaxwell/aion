@@ -8,15 +8,15 @@ Aion (`aionc`) is a Go program without third-party dependencies ([`src/`](src/))
 
 ```mermaid
 flowchart LR
-    SRC[".ao Source / Package Dir"] --> LEX["Lexer + Parser<br/>src/lexer.go · src/parser.go"]
+    SRC[".ao Source / Package Dir"] --> LEX["Lexer + Parser<br/>src/internal/syntax/"]
     LEX --> PKG["Package Loader &<br/>Dep Cert Verifier<br/>src/pkg.go · src/cert.go"]
-    PKG --> CHK["Type, Borrow, Alias &<br/>Capability Checker<br/>src/checker.go"]
-    CHK --> PRV["Tier-1 Inline Prover<br/>(Box + Relational +<br/>Loop Invariants)<br/>src/prover.go"]
+    PKG --> CHK["Type, Borrow, Alias &<br/>Capability Checker<br/>src/internal/checker/"]
+    CHK --> PRV["Tier-1 Inline Prover<br/>(Box + Relational +<br/>Loop Invariants)<br/>src/internal/prover/"]
 
     PRV --> CERT["SHA-256 Proof Cert<br/>--emit-cert / verify-cert"]
-    PRV --> B1["Native C11 + C compiler -O2<br/>Perceus RC<br/>src/codegen_c.go"]
-    PRV --> B2["Second proof step<br/>Viper text / gnoprove<br/>src/viper_emit.go<br/>src/codegen_gno.go"]
-    PRV --> B3["Experimental: @kernel text<br/>Metal, CUDA, MLIR<br/>src/kernel_ir.go"]
+    PRV --> B1["Native C11 + C compiler -O2<br/>Perceus RC<br/>src/internal/codegen/cgen/"]
+    PRV --> B2["Second proof step<br/>Viper text / gnoprove<br/>src/internal/viperemit/<br/>src/internal/codegen/gnogen/"]
+    PRV --> B3["Experimental: @kernel text<br/>Metal, CUDA, MLIR<br/>src/internal/gpu/"]
 ```
 
 ---
@@ -25,11 +25,11 @@ flowchart LR
 
 | Output | Command | What you get | Source |
 | :--- | :--- | :--- | :--- |
-| **Native program** | `aionc build`, `run`, `test` | C11 compiled with the local C compiler. Reference counts free memory, and a leak at exit is an error | [src/codegen_c.go](src/codegen_c.go) |
-| **Gno** | `aionc emit-gno` | `.gno` text with `// @` contract lines for `gnoprove` | [src/codegen_gno.go](src/codegen_gno.go) |
-| **Viper** | `aionc emit-vpr`, `check --viper` | Viper text for the second proof step | [src/viper_emit.go](src/viper_emit.go) |
-| **GPU text** *(experimental)* | `aionc emit-metal`, `emit-cuda`, `emit-mlir` | Text of the `@kernel` functions only. `aionc` does not build or start them | [src/kernel_ir.go](src/kernel_ir.go) |
-| **Metal build** *(experimental, macOS)* | `aionc build --target=metal` | The native program, plus hand-written Metal routines for large `GPU` ticket operations such as `gpu.sgemm`. Small ones stay on the CPU. Your own `@kernel` functions still run on the CPU | [src/codegen_metal.go](src/codegen_metal.go), [src/runtime_gpu.go](src/runtime_gpu.go) |
+| **Native program** | `aionc build`, `run`, `test` | C11 compiled with the local C compiler. Reference counts free memory, and a leak at exit is an error | [src/internal/codegen/cgen/codegen_c.go](src/internal/codegen/cgen/codegen_c.go) |
+| **Gno** | `aionc emit-gno` | `.gno` text with `// @` contract lines for `gnoprove` | [src/internal/codegen/gnogen/codegen_gno.go](src/internal/codegen/gnogen/codegen_gno.go) |
+| **Viper** | `aionc emit-vpr`, `check --viper` | Viper text for the second proof step | [src/internal/viperemit/viper_emit.go](src/internal/viperemit/viper_emit.go) |
+| **GPU text** *(experimental)* | `aionc emit-metal`, `emit-cuda`, `emit-mlir` | Text of the `@kernel` functions only. `aionc` does not build or start them | [src/internal/gpu/kernel_ir.go](src/internal/gpu/kernel_ir.go) |
+| **Metal build** *(experimental, macOS)* | `aionc build --target=metal` | The native program, plus hand-written Metal routines for large `GPU` ticket operations such as `gpu.sgemm`. Small ones stay on the CPU. Your own `@kernel` functions still run on the CPU | [src/internal/gpu/codegen_metal.go](src/internal/gpu/codegen_metal.go), [src/internal/cruntime/runtime_gpu.go](src/internal/cruntime/runtime_gpu.go) |
 
 `aionc emit-ssa` prints the intermediate form that the GPU text is made from, with a line for each loop that says whether it can run in parallel.
 
@@ -99,7 +99,7 @@ When a program violates mutability or aliasing, `aionc check --json` returns str
 
 ### B. Inline Proofs, Loop Invariants, Counterexamples & SHA-256 Proof Certificates
 
-Aion's built-in Tier-1 prover ([src/prover.go](src/prover.go)) verifies `requires`, `ensures`, and `for ... invariant` **at compile time in milliseconds** using interval bounds, relational linear inequalities, path-sensitive `if` branches, inductive loop verification (base case + step), and modular struct-field summaries:
+Aion's built-in Tier-1 prover ([src/internal/prover/prover.go](src/internal/prover/prover.go)) verifies `requires`, `ensures`, and `for ... invariant` **at compile time in milliseconds** using interval bounds, relational linear inequalities, path-sensitive `if` branches, inductive loop verification (base case + step), and modular struct-field summaries:
 
 ```aion
 func clamp(x, lo, hi i64) i64
@@ -294,12 +294,12 @@ Built with `aionc build --c-src helper.c -o bench main.ao`. An `extern "C"` call
 
 | File | Role |
 | :--- | :--- |
-| [src/lexer.go](src/lexer.go) · [src/ast.go](src/ast.go) · [src/parser.go](src/parser.go) | Tokenizer, AST, Go/Gno-style parser, older spellings included |
+| [src/internal/syntax/lexer.go](src/internal/syntax/lexer.go) · [src/internal/ast/ast.go](src/internal/ast/ast.go) · [src/internal/syntax/parser.go](src/internal/syntax/parser.go) | Tokenizer, AST, Go/Gno-style parser, older spellings included |
 | [src/pkg.go](src/pkg.go) · [src/cert.go](src/cert.go) | Multi-file package loader, `std/*` resolution, SHA-256 proof certificates |
-| [src/checker.go](src/checker.go) · [src/diag.go](src/diag.go) | Types, borrows, moves, aliases and capabilities (`E100`–`E109`, `E200`–`E209`), JSON diagnostics |
-| [src/prover.go](src/prover.go) | Tier-1 linear/interval/relational prover, path-sensitive `if`, inductive loop invariants, struct-field summaries |
-| [src/codegen_c.go](src/codegen_c.go) · [src/runtime_gpu.go](src/runtime_gpu.go) | Native C11 output, reference counting, the `GPU` ticket on the CPU |
-| [src/ssa.go](src/ssa.go) · [src/ssa_loops.go](src/ssa_loops.go) · [src/kernel_ir.go](src/kernel_ir.go) | Intermediate form, the test for independent loops, and the checked form of a `@kernel` |
-| [src/codegen_metal.go](src/codegen_metal.go) · [src/codegen_cuda.go](src/codegen_cuda.go) · [src/codegen_mlir.go](src/codegen_mlir.go) | Text of `@kernel` functions; Metal routines for `--target=metal` |
-| [src/codegen_gno.go](src/codegen_gno.go) | `aionc emit-gno` (`gofmt`-clean `gnoprove` lowering) |
+| [src/internal/checker/checker.go](src/internal/checker/checker.go) · [src/internal/diag/diag.go](src/internal/diag/diag.go) | Types, borrows, moves, aliases and capabilities (`E100`–`E109`, `E200`–`E209`), JSON diagnostics |
+| [src/internal/prover/prover.go](src/internal/prover/prover.go) | Tier-1 linear/interval/relational prover, path-sensitive `if`, inductive loop invariants, struct-field summaries |
+| [src/internal/codegen/cgen/codegen_c.go](src/internal/codegen/cgen/codegen_c.go) · [src/internal/cruntime/runtime_gpu.go](src/internal/cruntime/runtime_gpu.go) | Native C11 output, reference counting, the `GPU` ticket on the CPU |
+| [src/internal/gpu/ssa.go](src/internal/gpu/ssa.go) · [src/internal/gpu/ssa_loops.go](src/internal/gpu/ssa_loops.go) · [src/internal/gpu/kernel_ir.go](src/internal/gpu/kernel_ir.go) | Intermediate form, the test for independent loops, and the checked form of a `@kernel` |
+| [src/internal/gpu/codegen_metal.go](src/internal/gpu/codegen_metal.go) · [src/internal/gpu/codegen_cuda.go](src/internal/gpu/codegen_cuda.go) · [src/internal/gpu/codegen_mlir.go](src/internal/gpu/codegen_mlir.go) | Text of `@kernel` functions; Metal routines for `--target=metal` |
+| [src/internal/codegen/gnogen/codegen_gno.go](src/internal/codegen/gnogen/codegen_gno.go) | `aionc emit-gno` (`gofmt`-clean `gnoprove` lowering) |
 | [src/port_eval.go](src/port_eval.go) · [src/main.go](src/main.go) | Python differential test harness, CLI entry point |
