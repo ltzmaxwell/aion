@@ -38,6 +38,26 @@ func TestEvalConstAndCapLookup(t *testing.T) {
 	if BuiltinEffect("push") != BuiltinMutates || BuiltinEffect("len") != BuiltinPure {
 		t.Fatalf("unexpected BuiltinEffect classifications")
 	}
+	// Pin exact BuiltinEffect boundaries (CP29 regression guard):
+	for _, pure := range []string{"args_len", "args_get", "len", "append", "assert", "old", "declassify", "simd_load_u8x16", "make_slice_i64"} {
+		if got := BuiltinEffect(pure); got != BuiltinPure {
+			t.Fatalf("BuiltinEffect(%q) = %v, want BuiltinPure", pure, got)
+		}
+	}
+	for _, mut := range []string{"push", "map_set", "map_del", "idmap_put", "simd_store_u8x16"} {
+		if got := BuiltinEffect(mut); got != BuiltinMutates {
+			t.Fatalf("BuiltinEffect(%q) = %v, want BuiltinMutates", mut, got)
+		}
+	}
+	for _, opaque := range []string{WeakGet, WeakNew, "cap", "view", "ite", "unchanged", "has", "owns", "reads", "ownsAll", "readsAll", "time_ms", "print_str"} {
+		if got := BuiltinEffect(opaque); got != BuiltinOpaque {
+			t.Fatalf("BuiltinEffect(%q) = %v, want BuiltinOpaque", opaque, got)
+		}
+	}
+	// Pin IsFloatTy / IsNumTy on untyped float literals ("flit"):
+	if !IsFloatTy("flit") || !IsNumTy("flit") || !IsFloatTy("f32") || !IsFloatTy("f64") || IsFloatTy("i64") {
+		t.Fatalf("IsFloatTy/IsNumTy mismatch on flit/f32/f64/i64")
+	}
 	if !IsSimdBuiltin("simd_load_u8x16") || !IsSimdStoreBuiltin("simd_store_u8x16") {
 		t.Fatalf("expected SIMD builtins registered")
 	}

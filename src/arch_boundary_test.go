@@ -214,8 +214,11 @@ func TestArchitecturePackageBoundaries(t *testing.T) {
 		if rerr != nil {
 			return rerr
 		}
-		if strings.Contains(string(raw), "MarkProved(") {
-			t.Errorf("soundness violation: unauthorized file %s calls MarkProved", rel)
+		if strings.Contains(string(raw), "MarkProved") {
+			t.Errorf("soundness violation: unauthorized file %s references MarkProved", rel)
+		}
+		if strings.HasPrefix(rel, "internal/ir/") && strings.Contains(string(raw), ".proved") {
+			t.Errorf("soundness violation: internal/ir file %s touches private File.proved outside file.go", rel)
 		}
 		return nil
 	})

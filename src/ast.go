@@ -79,8 +79,6 @@ const (
 	ModeSink   = ast.ModeSink
 )
 
-// File is a compiler compilation unit: the parsed syntax tree (`ast.File`) plus
-// compiler-analysis, lowering, proving, and sandbox state attached during compilation.
 // Thin delegation helpers preserving package-main internal call sites while
 // keeping the authoritative implementations in `aionc/internal/ast`.
 func isSpecOnlyExpr(e Expr) bool { return ast.IsSpecOnlyExpr(e) }

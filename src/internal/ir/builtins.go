@@ -85,16 +85,13 @@ func BuiltinEffect(callee string) BuiltinKind {
 		return BuiltinMutates
 	case "new", "is_nil", "str_cmp", "rsqrt", "sqrt", "exp", "log", "cos", "sin", "pow",
 		"f32", "f64", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
-		"f32_to_bits", "f32_from_bits", "f64_to_bits", "f64_from_bits",
-		"f64_to_str", "str_to_f64", "f64_is_nan", "f64_is_inf", "f64_nan", "f64_inf",
-		"str_eq", "str_concat", "str_slice", "str_find", "str_byte",
-		"i64_to_str", "str_to_i64", "str_to_bytes", "bytes_to_str", "len", "cap",
-		"sha256_hex", "ed25519_pubkey", "ed25519_sign", "ed25519_verify",
-		"make_map_str_i64", "make_map_str_str", "map_get", "map_has", "map_keys",
-		"idmap_new", "idmap_get", "idmap_len",
-		"wrap_add", "wrap_sub", "wrap_mul", "append", "declassify", "old", "assert",
-		"proof_assert", "unfold", "fold", "ite", "unchanged", "has", "owns", "reads",
-		"ownsAll", "readsAll", "view", WeakNew, WeakGet, sliceLit, arrayLit, zeroBuiltin:
+		"f32_to_bits", "f32_from_bits", "f64_to_bits", "f64_from_bits", "f64_to_str", "str_to_f64",
+		"f64_is_nan", "f64_is_inf", "f64_nan", "f64_inf", "args_len", "args_get",
+		"str_eq", "str_concat", "str_slice", "str_find", "str_byte", "i64_to_str", "str_to_i64",
+		"str_to_bytes", "bytes_to_str", "len", "sha256_hex", "ed25519_pubkey", "ed25519_sign", "ed25519_verify",
+		"make_map_str_i64", "make_map_str_str", "map_get", "map_has", "map_keys", "append",
+		sliceLit, arrayLit, zeroBuiltin, "idmap_new", "idmap_get", "idmap_len",
+		"proof_assert", "unfold", "fold", "declassify", "old", "wrap_add", "wrap_sub", "wrap_mul", "assert":
 		return BuiltinPure
 	}
 	for _, p := range []string{"make_slice_", "make_map:", "make_chan:", "make_mutex:"} {
@@ -464,7 +461,7 @@ func IsWideningIntCast(srcTy, dstTy string) bool {
 	return slo.Cmp(dlo) >= 0 && shi.Cmp(dhi) <= 0
 }
 
-func IsFloatTy(ty string) bool { return ty == "f32" || ty == "f64" }
+func IsFloatTy(ty string) bool { return ty == "f32" || ty == "f64" || ty == "flit" }
 func IsNumTy(ty string) bool   { return isIntType(ty) || IsFloatTy(ty) }
 
 func F64Holds(e Expr, ty string) bool {
