@@ -1265,15 +1265,15 @@ func main() {
 	case "emit-metal":
 		mod := buildSSAModule(f)
 		fmt.Print(emitMetalFromSSA(mod))
-		exitKernels(mod.refusedKernels(false, true))
+		exitKernels(mod.RefusedKernels(false, true))
 	case "emit-mlir":
 		mod := buildSSAModule(f)
 		fmt.Print(emitMLIRFromSSA(mod))
-		exitKernels(mod.refusedKernels(true, false))
+		exitKernels(mod.RefusedKernels(true, false))
 	case "emit-cuda":
 		mod := buildSSAModule(f)
 		fmt.Print(emitCUDAFromSSA(mod))
-		exitKernels(mod.refusedKernels(true, true))
+		exitKernels(mod.RefusedKernels(true, true))
 	case "port-eval":
 		if len(pos) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: aionc port-eval [--tol 1e-5] [--dep-cert c.json] [--json] [--py-arg arg] <file.ao> <ref.py>")
