@@ -2281,9 +2281,9 @@ func (g *vipergen) markVprLineAt(buf *bytes.Buffer, section, file string, sp Spa
 	}
 	rawLine := bytes.Count(buf.Bytes(), []byte{'\n'}) + 1
 	g.rawLocs = append(g.rawLocs, rawViperLocEntry{
-		section: section,
-		rawLine: rawLine,
-		loc: ViperSourceLoc{
+		Section: section,
+		RawLine: rawLine,
+		Loc: ViperSourceLoc{
 			File:    file,
 			Line:    sp.Line,
 			Col:     maxInt(1, sp.Col),

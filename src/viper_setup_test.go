@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"aionc/internal/viperrun"
 )
 
 func TestViperSetupAdoptiumURLAndTarGzSafeExtract(t *testing.T) {
@@ -222,10 +224,10 @@ func TestViperNativeCarbonAndDualBackend(t *testing.T) {
 	}
 
 	// 4. ViperServer HTTP client passes `--boogieExe=...` for Carbon
-	origClient := viperDaemonHTTPClient
-	defer func() { viperDaemonHTTPClient = origClient }()
+	origClient := viperrun.SetDaemonHTTPClient(nil)
+	defer func() { viperrun.SetDaemonHTTPClient(origClient) }()
 	gotCarbonArg := ""
-	viperDaemonHTTPClient = &http.Client{
+	viperrun.SetDaemonHTTPClient(&http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			resp := func(code int, body string) *http.Response {
 				return &http.Response{
@@ -251,7 +253,7 @@ func TestViperNativeCarbonAndDualBackend(t *testing.T) {
 				return resp(http.StatusNotFound, `not found`), nil
 			}
 		}),
-	}
+	})
 	out, _, code, err := queryViperServerHTTPWithBoogie("http://127.0.0.1:65432", "/tmp/unit.vpr", "carbon", "/opt/homebrew/bin/z3", boogieBin)
 	if err != nil || code != 0 || !strings.Contains(out, "found 0 errors") {
 		t.Fatalf("queryViperServerHTTPWithBoogie(carbon): code=%d err=%v out=%q", code, err, out)
@@ -259,7 +261,7 @@ func TestViperNativeCarbonAndDualBackend(t *testing.T) {
 	if !strings.Contains(gotCarbonArg, "carbon") || !strings.Contains(gotCarbonArg, "--boogieExe="+boogieBin) {
 		t.Fatalf("expected carbon + --boogieExe in ViperServer request, got %q", gotCarbonArg)
 	}
-	viperDaemonHTTPClient = origClient
+	viperrun.SetDaemonHTTPClient(origClient)
 
 	// 5. LIVE zero-Docker dual-backend (`silicon+carbon`) positive + negative soundness check
 	if testing.Short() {

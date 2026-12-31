@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"aionc/internal/toolutil"
 )
 
 // GnoproveConfig controls Tier-2 formal verification via ltzmaxwell/gnoprove (Viper/Silicon + Carbon + Z3).
@@ -218,21 +220,7 @@ func runGnoproveVerify(f *File, cfg GnoproveConfig) ([]Obligation, *GnoproveInfo
 	return obs, info, nil
 }
 
-func gnoproveEnv() []string {
-	curPath := os.Getenv("PATH")
-	extraPath := "/usr/local/bin:/opt/homebrew/bin"
-	if curPath != "" {
-		extraPath = extraPath + ":" + curPath
-	}
-	env := os.Environ()
-	for i, kv := range env {
-		if strings.HasPrefix(kv, "PATH=") {
-			env[i] = "PATH=" + extraPath
-			return env
-		}
-	}
-	return append(env, "PATH="+extraPath)
-}
+func gnoproveEnv() []string { return toolutil.SolverEnv() }
 
 // runGnoproveDoctor delegates `aionc gnoprove-doctor` directly to `gnoprove -doctor`.
 func runGnoproveDoctor(explicitBin string) int {

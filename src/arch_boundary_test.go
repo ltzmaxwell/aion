@@ -48,6 +48,13 @@ func TestArchitecturePackageBoundaries(t *testing.T) {
 			"aionc/internal/diag":     true,
 			"aionc/internal/toolutil": true,
 		},
+		"aionc/internal/viperrun": {
+			"aionc/internal/cert":     true,
+			"aionc/internal/diag":     true,
+			"aionc/internal/names":    true,
+			"aionc/internal/sandbox":  true,
+			"aionc/internal/toolutil": true,
+		},
 		"aionc/proofcheck": {},
 		"aionc/go2ao":      {},
 	}
