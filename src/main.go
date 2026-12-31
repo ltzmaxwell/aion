@@ -134,7 +134,7 @@ func checkArgs(cmd string, args []string) error {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if name == "sandbox" {
-			if extra, handled, _ := new(SandboxPolicy).parsePolicyFlag(args, i); handled || strings.HasPrefix(a, "--dep-cert=") {
+			if extra, handled, _ := new(SandboxPolicy).ParsePolicyFlag(args, i); handled || strings.HasPrefix(a, "--dep-cert=") {
 				i += extra
 				continue
 			}

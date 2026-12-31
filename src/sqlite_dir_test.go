@@ -583,7 +583,7 @@ func TestSqliteOpenInDirReadOnlyAndSandbox(t *testing.T) {
 
 	// 1. Writable sandbox (`io,dir`) runs OpenInDir CRUD + commit cleanly (also tests Linux seccomp allowlist!).
 	pRW := defaultSandboxPolicy()
-	if err := pRW.applyAllowCaps("io,dir"); err != nil {
+	if err := pRW.ApplyAllowCaps("io,dir"); err != nil {
 		t.Fatal(err)
 	}
 	pRW.DirRoot = root
@@ -614,7 +614,7 @@ func main(os OS) i64 {
 
 	// 2. Read-only sandbox (`io,dir-ro`) statically DENIES sqlite.OpenInDir with E108_SANDBOX_CAP_DENIED.
 	pRO := defaultSandboxPolicy()
-	if err := pRO.applyAllowCaps("io,dir-ro"); err != nil {
+	if err := pRO.ApplyAllowCaps("io,dir-ro"); err != nil {
 		t.Fatal(err)
 	}
 	pRO.DirRoot = root

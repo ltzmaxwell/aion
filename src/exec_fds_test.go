@@ -134,7 +134,7 @@ func main(os OS) i64 {
 // The new calls (SOCK_CLOEXEC sockets, fchdir, closing fds in the Exec child) work under OS confinement.
 func TestSandboxCloexecSocketsAndExecDir(t *testing.T) {
 	pNet := defaultSandboxPolicy()
-	if err := pNet.applyAllowCaps("io,net-listen"); err != nil {
+	if err := pNet.ApplyAllowCaps("io,net-listen"); err != nil {
 		t.Fatal(err)
 	}
 	res := runSandboxSnippet(t, `package main
@@ -161,7 +161,7 @@ func main(os OS) i64 {
 		t.Fatal(err)
 	}
 	pExec := defaultSandboxPolicy()
-	if err := pExec.applyAllowCaps("io,exec,dir-rw"); err != nil {
+	if err := pExec.ApplyAllowCaps("io,exec,dir-rw"); err != nil {
 		t.Fatal(err)
 	}
 	pExec.DirRoot = root

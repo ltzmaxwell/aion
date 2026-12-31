@@ -92,7 +92,7 @@ func main(os OS) i64 {
 `
 	root := t.TempDir()
 	p := defaultSandboxPolicy()
-	if err := p.applyAllowCaps("io,dir-rw"); err != nil {
+	if err := p.ApplyAllowCaps("io,dir-rw"); err != nil {
 		t.Fatal(err)
 	}
 	p.DirRoot = root

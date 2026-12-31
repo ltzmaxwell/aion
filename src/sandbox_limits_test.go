@@ -237,7 +237,7 @@ func main(os OS) i64 {
 }
 `, port)
 	p := defaultSandboxPolicy()
-	if err := p.applyAllowCaps("io,net-listen"); err != nil {
+	if err := p.ApplyAllowCaps("io,net-listen"); err != nil {
 		t.Fatal(err)
 	}
 	p.NetAllow = []string{fmt.Sprintf("127.0.0.1:%d", port)}
@@ -339,7 +339,7 @@ func parsedPolicy(t *testing.T, args ...string) *SandboxPolicy {
 	t.Helper()
 	p := defaultSandboxPolicy()
 	for i := 0; i < len(args); i++ {
-		extra, ok, err := p.parsePolicyFlag(args, i)
+		extra, ok, err := p.ParsePolicyFlag(args, i)
 		if !ok || err != nil {
 			t.Fatalf("flag %q: %v", args[i], err)
 		}
@@ -352,13 +352,13 @@ func parsedPolicy(t *testing.T, args ...string) *SandboxPolicy {
 func TestSandboxLimitsPolicyDropsUnusedGrants(t *testing.T) {
 	dir := t.TempDir()
 	p := parsedPolicy(t, "--allow-net", "127.0.0.1:80", "--dir", dir, "--allow-caps=io")
-	if err := p.validate(); err != nil {
+	if err := p.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	if len(p.NetAllow) != 0 || p.AllowNetListen || p.DirRoot != "" {
 		t.Fatalf("net list or dir kept without their capability: %+v", p)
 	}
-	if s := p.summaryMap(); s["dir_root"] != "" || len(s["net_allow"].([]string)) != 0 {
+	if s := p.SummaryMap(); s["dir_root"] != "" || len(s["net_allow"].([]string)) != 0 {
 		t.Fatalf("summary shows grants that are off: %+v", s)
 	}
 }
@@ -379,7 +379,7 @@ func TestSandboxLimitsNetAllowSyntax(t *testing.T) {
 		p := defaultSandboxPolicy()
 		p.AllowNet = true
 		p.NetAllow = []string{bad}
-		if err := p.validate(); err == nil {
+		if err := p.Validate(); err == nil {
 			t.Errorf("%q accepted as %q", bad, p.NetAllow[0])
 		}
 	}
@@ -405,7 +405,7 @@ func TestSandboxLimitsExecuteValidatesPolicy(t *testing.T) {
 // An IPv6 allowlist entry [::1]:port matches a connect to "::1".
 func TestSandboxLimitsNetAllowIPv6Match(t *testing.T) {
 	p := defaultSandboxPolicy()
-	if err := p.applyAllowCaps("io,net"); err != nil {
+	if err := p.ApplyAllowCaps("io,net"); err != nil {
 		t.Fatal(err)
 	}
 	p.NetAllow = []string{"[0::1]:9"}

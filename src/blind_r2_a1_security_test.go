@@ -251,7 +251,7 @@ func safe_clamp_plus(x i64) i64
 }
 
 // R2-F4 & R2-F5 & R2-F6: Stdlib imports (std/fs under dir-ro, std/time under clock, std/net under net),
-// UTF-8 --dir escaping (\ooo octal instead of \xHH), policy.validate() on CLI, and memory limits.
+// UTF-8 --dir escaping (\ooo octal instead of \xHH), policy.Validate() on CLI, and memory limits.
 func TestBlindR2A1_StdlibSandboxUTF8AndMemAccounting(t *testing.T) {
 	// 1. UTF-8 dir path containing non-ASCII bytes followed by hex digit ('a') must compile & run cleanly.
 	tmp := t.TempDir()

@@ -40,7 +40,7 @@ func TestSandboxThreadLimits(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := defaultSandboxPolicy()
-			_ = p.applyAllowCaps("io,spawn")
+			_ = p.ApplyAllowCaps("io,spawn")
 			p.MaxMemBytes = c.mem
 			res := runSandboxSnippet(t, manyThreadsProgram, p)
 			if res.OK || strings.Contains(res.Stdout, "all started") || !strings.Contains(res.Stderr, c.want) {

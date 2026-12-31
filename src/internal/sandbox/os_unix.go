@@ -1,6 +1,6 @@
 //go:build unix
 
-package main
+package sandbox
 
 import (
 	"context"
@@ -13,9 +13,11 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"aionc/internal/toolutil"
 )
 
-func sbplQuote(s string) (string, error) {
+func SBPLQuote(s string) (string, error) {
 	var b strings.Builder
 	b.WriteByte('"')
 	for i := 0; i < len(s); i++ {
@@ -32,7 +34,7 @@ func sbplQuote(s string) (string, error) {
 	return b.String(), nil
 }
 
-func canonicalSandboxPath(p string) (string, error) {
+func CanonicalPath(p string) (string, error) {
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		return "", err
@@ -43,7 +45,7 @@ func canonicalSandboxPath(p string) (string, error) {
 	return abs, nil
 }
 
-func appendAncestorLiterals(seen map[string]bool, out *[]string, p string) {
+func AppendAncestorLiterals(seen map[string]bool, out *[]string, p string) {
 	cur := filepath.Clean(p)
 	for {
 		if !seen[cur] {
@@ -62,12 +64,12 @@ func appendAncestorLiterals(seen map[string]bool, out *[]string, p string) {
 // profile tailored to the exact SandboxPolicy and compiled binary path.
 // It deliberately imports only Apple's minimal dyld-support.sb (never system.sb or
 // bsd.sb, which grant ambient reads of /private/etc/passwd).
-func buildMacOSSeatbeltProfile(policy *SandboxPolicy, binPath string) (string, error) {
-	realBin, err := canonicalSandboxPath(binPath)
+func BuildMacOSSeatbeltProfile(policy *Policy, binPath string) (string, error) {
+	realBin, err := CanonicalPath(binPath)
 	if err != nil {
 		return "", fmt.Errorf("canonicalize sandbox binary: %w", err)
 	}
-	qBin, err := sbplQuote(realBin)
+	qBin, err := SBPLQuote(realBin)
 	if err != nil {
 		return "", err
 	}
@@ -93,32 +95,32 @@ func buildMacOSSeatbeltProfile(policy *SandboxPolicy, binPath string) (string, e
 	// so dyld and getcwd() can resolve the binary and working directory.
 	seenAnc := map[string]bool{}
 	var ancestors []string
-	appendAncestorLiterals(seenAnc, &ancestors, realBin)
+	AppendAncestorLiterals(seenAnc, &ancestors, realBin)
 	var realDir string
 	if policy.DirRoot != "" {
-		realDir, err = canonicalSandboxPath(policy.DirRoot)
+		realDir, err = CanonicalPath(policy.DirRoot)
 		if err != nil {
 			return "", fmt.Errorf("canonicalize sandbox DirRoot: %w", err)
 		}
-		appendAncestorLiterals(seenAnc, &ancestors, realDir)
+		AppendAncestorLiterals(seenAnc, &ancestors, realDir)
 	}
-	var sslCfg openSSLConfig
+	var sslCfg toolutil.OpenSSLConfig
 	var hasOpenSSL bool
 	if policy.AllowNet {
-		if c, serr := resolveOpenSSLConfig(); serr == nil {
+		if c, serr := toolutil.ResolveOpenSSLConfig(); serr == nil {
 			sslCfg = c
 			hasOpenSSL = true
 			for _, d := range sslCfg.LibDirs {
-				appendAncestorLiterals(seenAnc, &ancestors, d)
+				AppendAncestorLiterals(seenAnc, &ancestors, d)
 			}
 			for _, ca := range sslCfg.CAPaths {
-				appendAncestorLiterals(seenAnc, &ancestors, ca)
+				AppendAncestorLiterals(seenAnc, &ancestors, ca)
 			}
 		}
 	}
 	b.WriteString("(allow file-read-metadata\n")
 	for _, anc := range ancestors {
-		q, qerr := sbplQuote(anc)
+		q, qerr := SBPLQuote(anc)
 		if qerr != nil {
 			return "", qerr
 		}
@@ -144,7 +146,7 @@ func buildMacOSSeatbeltProfile(policy *SandboxPolicy, binPath string) (string, e
 
 	// Policy-gated filesystem access: ONLY inside DirRoot.
 	if realDir != "" && (policy.AllowDirRO || policy.AllowDirRW) {
-		qDir, qerr := sbplQuote(realDir)
+		qDir, qerr := SBPLQuote(realDir)
 		if qerr != nil {
 			return "", qerr
 		}
@@ -163,12 +165,12 @@ func buildMacOSSeatbeltProfile(policy *SandboxPolicy, binPath string) (string, e
 		// the platform CA bundle when networking is permitted.
 		if hasOpenSSL {
 			for _, d := range sslCfg.LibDirs {
-				if qLib, qerr := sbplQuote(d); qerr == nil {
+				if qLib, qerr := SBPLQuote(d); qerr == nil {
 					fmt.Fprintf(&b, "(allow file-read* file-map-executable (subpath %s))\n", qLib)
 				}
 			}
 			for _, ca := range sslCfg.CAPaths {
-				if qCA, qerr := sbplQuote(ca); qerr == nil {
+				if qCA, qerr := SBPLQuote(ca); qerr == nil {
 					fmt.Fprintf(&b, "(allow file-read* (literal %s))\n", qCA)
 				}
 			}
@@ -221,14 +223,14 @@ func buildMacOSSeatbeltProfile(policy *SandboxPolicy, binPath string) (string, e
 	return b.String(), nil
 }
 
-const macOSSandboxExec = "/usr/bin/sandbox-exec"
+const MacOSSandboxExec = "/usr/bin/sandbox-exec"
 
-func prepareSandboxExec(policy *SandboxPolicy, tmpDir, binPath string, runArgs []string) (*exec.Cmd, string, error) {
-	return prepareSandboxExecWith(macOSSandboxExec, policy, tmpDir, binPath, runArgs)
+func PrepareExec(policy *Policy, tmpDir, binPath string, runArgs []string) (*exec.Cmd, string, error) {
+	return PrepareExecWith(MacOSSandboxExec, policy, tmpDir, binPath, runArgs)
 }
 
 // prepareSandboxExecWith takes the sandbox-exec path so tests can simulate its absence.
-func prepareSandboxExecWith(sandboxExec string, policy *SandboxPolicy, tmpDir, binPath string, runArgs []string) (*exec.Cmd, string, error) {
+func PrepareExecWith(sandboxExec string, policy *Policy, tmpDir, binPath string, runArgs []string) (*exec.Cmd, string, error) {
 	var cmd *exec.Cmd
 	label := "posix-rlimit+pgid"
 
@@ -237,7 +239,7 @@ func prepareSandboxExecWith(sandboxExec string, policy *SandboxPolicy, tmpDir, b
 		if _, err := os.Stat(sandboxExec); err != nil {
 			return nil, "", fmt.Errorf("macOS Seatbelt unavailable (%v); refusing to run the program unconfined", err)
 		}
-		profile, perr := buildMacOSSeatbeltProfile(policy, binPath)
+		profile, perr := BuildMacOSSeatbeltProfile(policy, binPath)
 		if perr != nil {
 			return nil, "", perr
 		}
@@ -263,7 +265,7 @@ func prepareSandboxExecWith(sandboxExec string, policy *SandboxPolicy, tmpDir, b
 	return cmd, label, nil
 }
 
-func runSandboxCmd(ctx context.Context, cmd *exec.Cmd) (bool, error) {
+func RunCmd(ctx context.Context, cmd *exec.Cmd) (bool, error) {
 	if err := cmd.Start(); err != nil {
 		return false, err
 	}

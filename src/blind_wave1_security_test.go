@@ -410,13 +410,13 @@ func TestBlindW1_FlagOrderDirROAndNoDirRootLeak(t *testing.T) {
 	pol := defaultSandboxPolicy()
 	pol.DirRoot = roDir
 	pol.ForceDirRO = true
-	if err := pol.applyAllowCaps("none"); err != nil {
+	if err := pol.ApplyAllowCaps("none"); err != nil {
 		t.Fatalf("applyAllowCaps failed: %v", err)
 	}
 	if pol.AllowDirRO || pol.AllowDirRW {
 		t.Fatalf("ForceDirRO must not re-enable Dir access when --allow-caps=none (got RO=%v RW=%v)", pol.AllowDirRO, pol.AllowDirRW)
 	}
-	defs := pol.cDefines()
+	defs := pol.CDefines()
 	if strings.Contains(defs, "AION_SANDBOX_DIR_ROOT") {
 		t.Fatalf("cDefines leaked AION_SANDBOX_DIR_ROOT without Dir capability:\n%s", defs)
 	}

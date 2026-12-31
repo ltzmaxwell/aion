@@ -45,7 +45,7 @@ func main(os OS) i64 {
 
 	// 2. Verify Spawn (pthread_create) works cleanly under OS confinement without process-fork.
 	pSpawn := defaultSandboxPolicy()
-	_ = pSpawn.applyAllowCaps("io,spawn")
+	_ = pSpawn.ApplyAllowCaps("io,spawn")
 	resSpawn := runSandboxSnippet(t, `package main
 func main(os OS) i64 {
     sp := os.spawn()
@@ -82,7 +82,7 @@ func main(os OS) i64 {
 		_, _ = conn.Write([]byte("PONG_CONFINED"))
 	}()
 	pNet := defaultSandboxPolicy()
-	_ = pNet.applyAllowCaps("io,net")
+	_ = pNet.ApplyAllowCaps("io,net")
 	pNet.NetAllow = []string{"127.0.0.1:" + portStr}
 	resNetOK := runSandboxSnippet(t, fmt.Sprintf(`package main
 func main(os OS) i64 {
@@ -155,7 +155,7 @@ int main(void) {
     if (rc.rlim_cur != 0 || rf.rlim_cur != 0) return 11;
     return 0;
 }
-`, pPure.cDefines(), aionCSandboxOSRuntime, cEscapeString(outsideFile))
+`, pPure.CDefines(), aionCSandboxOSRuntime, cEscapeString(outsideFile))
 
 	probeCA := filepath.Join(probeTmp, "probe_a.c")
 	probeBinA := filepath.Join(probeTmp, "probe_a")
@@ -189,7 +189,7 @@ int main(void) {
 		t.Fatal(err)
 	}
 	pRO := defaultSandboxPolicy()
-	_ = pRO.applyAllowCaps("io,dir-ro")
+	_ = pRO.ApplyAllowCaps("io,dir-ro")
 	pRO.DirRoot = roRoot
 
 	probeSrcB := fmt.Sprintf(`#define _GNU_SOURCE
@@ -217,7 +217,7 @@ int main(void) {
     if (f_wr >= 0 || f_hosts >= 0 || pid >= 0) return 21;
     return 0;
 }
-`, pRO.cDefines(), aionCSandboxOSRuntime,
+`, pRO.CDefines(), aionCSandboxOSRuntime,
 		cEscapeString(filepath.Join(roRoot, "allowed.txt")),
 		cEscapeString(filepath.Join(roRoot, "pwn.txt")))
 
@@ -251,7 +251,7 @@ int main(void) {
 		pgDir = real
 	}
 	pExec := defaultSandboxPolicy()
-	_ = pExec.applyAllowCaps("io,exec,dir-rw")
+	_ = pExec.ApplyAllowCaps("io,exec,dir-rw")
 	pExec.DirRoot = pgDir
 	pExec.TimeoutMs = 2000
 	pidFile := filepath.Join(pgDir, "gpid.txt")

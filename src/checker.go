@@ -2084,16 +2084,16 @@ func (c *Checker) checkImportedSandboxCaps(fn *FnDecl) *Diagnostic {
 			recv := ce.Callee[:dot]
 			meth := ce.Callee[dot+1:]
 			if rty, ok := localTypes[recv]; ok && isCapType(rty.Name) {
-				if diag := c.sandbox.checkCapMethod(rty.Name, meth, c.file, ce.Span); diag != nil {
+				if diag := c.sandbox.CheckCapMethod(rty.Name, meth, c.file, ce.Span); diag != nil {
 					found = diag
 				}
 			}
 		} else if ce.Callee == "sqlite_open_dir" || ce.Callee == "sqlite_open_dir_opts" {
-			if diag := c.sandbox.checkCapMethod("Dir", "write_bytes", c.file, ce.Span); diag != nil {
+			if diag := c.sandbox.CheckCapMethod("Dir", "write_bytes", c.file, ce.Span); diag != nil {
 				found = diag
 			}
 		} else if ce.Callee == "sqlite_open_dir_ro" {
-			if diag := c.sandbox.checkCapMethod("Dir", "read_bytes", c.file, ce.Span); diag != nil {
+			if diag := c.sandbox.CheckCapMethod("Dir", "read_bytes", c.file, ce.Span); diag != nil {
 				found = diag
 			}
 		}
