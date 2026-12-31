@@ -88,7 +88,6 @@ type (
 	CompilerConfig = toolutil.CompilerConfig
 	openSSLConfig  = toolutil.OpenSSLConfig
 	SandboxPolicy  = sandbox.Policy
-	SSAModule      = gpu.SSAModule
 
 	File              = ir.File
 	TypeEnv           = ir.TypeEnv
@@ -264,7 +263,6 @@ const (
 )
 
 var (
-	builtinSigs       = ir.BuiltinSigs
 	simdBuiltinSigs   = ir.SimdBuiltinSigs()
 	checkKindTable    = ir.CheckKindTable()
 	cABIReservedNames = ir.CABIReservedNames
@@ -297,10 +295,6 @@ func ensureRuntimePCH(ctx context.Context, cc string, flags []string, prelude st
 }
 func ccVersion(cc string) string        { return incstore.CCVersion(cc) }
 func getPCHLock(key string) *sync.Mutex { return incstore.GetPCHLock(key) }
-
-func buildSSAModule(f *File) *SSAModule      { return gpu.BuildSSAModule(&f.File) }
-func emitMetalFromSSA(mod *SSAModule) string { return gpu.EmitMetalFromSSA(mod) }
-func emitCUDAFromSSA(mod *SSAModule) string  { return gpu.EmitCUDAFromSSA(mod) }
 
 func isSpecOnlyExpr(e Expr) bool { return ast.IsSpecOnlyExpr(e) }
 func exprHasGhostRef(e Expr, funcs map[string]*FnDecl, ghostVars map[string]bool) bool {
@@ -430,7 +424,6 @@ func ghostParam(fn *FnDecl) *Param        { return checker.GhostParam(fn) }
 func hasDefer(stmts []Stmt) bool          { return checker.HasDefer(stmts) }
 func isPureBuiltin(name string) bool      { return checker.IsPureBuiltin(name) }
 func isPublic(name string) bool           { return checker.IsPublic(name) }
-func sourceType(name string) string       { return checker.SourceType(name) }
 func plainTypeName(name string) string    { return checker.PlainTypeName(name) }
 func longTypeName(name string) string     { return checker.LongTypeName(name) }
 func isScalarKey(name string) bool        { return checker.IsScalarKey(name) }
@@ -438,7 +431,6 @@ func ifaceNeedsRef(funcs map[string]*FnDecl, sn string, id *InterfaceDecl) (*FnD
 	return checker.IfaceNeedsRef(funcs, sn, id)
 }
 
-func collectAssigned(stmts []Stmt, out map[string]bool)      { prover.CollectAssigned(stmts, out) }
 func collectByRefCaptures(stmts []Stmt, out map[string]bool) { prover.CollectByRefCaptures(stmts, out) }
 func nonNegBitMask(e Expr) (int64, bool)                     { return prover.NonNegBitMask(e) }
 func isVoidFn(fn *FnDecl) bool                               { return prover.IsVoidFn(fn) }

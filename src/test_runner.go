@@ -749,13 +749,6 @@ func openPromises(f *File, obs []Obligation, dispDir string, notInPkg map[string
 	return fmt.Sprintf("another package cannot import %s without --viper, since the built-in prover leaves %d of its promises open (first: %s)", dispDir, n, first)
 }
 
-// The generated entry point has its own name while the program is loaded, since
-// the package may have a `main` too. swapMain then makes it the real one.
-const (
-	harnessMainName = "aion_test_main"
-	ownMainName     = "main__prog"
-)
-
 // swapMain renames the package's own main, with every use of it, and turns the
 // generated entry point into `main`. It returns that entry point.
 func swapMain(f *File) *FnDecl {

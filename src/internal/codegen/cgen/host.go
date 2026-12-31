@@ -46,15 +46,17 @@ func findAionMod(hintPath string) (*modInfo, bool) {
 	return &modInfo{Root: root, Module: mod}, true
 }
 
-func findModRoot(hintPath string) (string, bool) {
-	if m, ok := findAionMod(hintPath); ok {
-		return m.Root, true
-	}
-	return "", false
-}
-
 func resolveCacheRoot(hintPath string) string {
-	return incstore.ResolveCacheRoot(hintPath, findModRoot)
+	hostMu.RLock()
+	fn := host.FindModInfo
+	hostMu.RUnlock()
+	if fn == nil {
+		return incstore.ResolveCacheRoot(hintPath, nil) // fail closed
+	}
+	return incstore.ResolveCacheRoot(hintPath, func(p string) (string, bool) {
+		root, _, ok := fn(p)
+		return root, ok
+	})
 }
 
 func canonicalStdlibRel(filePath string) (string, bool) {

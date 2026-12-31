@@ -24,6 +24,11 @@ func init() {
 	})
 }
 
+const (
+	harnessMainName = cgen.HarnessMainName
+	ownMainName     = cgen.OwnMainName
+)
+
 type (
 	CoverFuncReport    = cgen.CoverFuncReport
 	CoverReport        = cgen.CoverReport

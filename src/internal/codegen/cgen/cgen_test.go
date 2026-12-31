@@ -70,3 +70,19 @@ func main() i64 {
 		t.Fatalf("unexpected freestanding C output")
 	}
 }
+
+func TestResolveCacheRootFailsClosedWithoutHost(t *testing.T) {
+	SetHost(Host{})
+	defer SetHost(Host{})
+	cacheDir := t.TempDir()
+	t.Setenv("AION_CACHE_DIR", cacheDir)
+	if got := resolveCacheRoot("/some/project/main.ao"); got != "" {
+		t.Fatalf("expected empty cache root when FindModInfo host is unset (fail-closed), got %q", got)
+	}
+	SetHost(Host{
+		FindModInfo: func(string) (string, string, bool) { return "/some/project", "demo", true },
+	})
+	if got := resolveCacheRoot("/some/project/main.ao"); got != cacheDir {
+		t.Fatalf("expected cacheDir %q when FindModInfo reports outside project, got %q", cacheDir, got)
+	}
+}

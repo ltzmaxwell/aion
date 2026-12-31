@@ -5,6 +5,11 @@ import "context"
 // Exported entry points for C11 code generation, native builds, C-ABI export,
 // separate compilation, and coverage report parsing.
 
+const (
+	HarnessMainName = harnessMainName
+	OwnMainName     = ownMainName
+)
+
 func GenC(f *File) (string, error)                          { return genC(f) }
 func GenCSplit(f *File) (string, string, error)             { return genCSplit(f) }
 func GenCFreestanding(f *File, noMain bool) (string, error) { return genCFreestanding(f, noMain) }
