@@ -62,6 +62,29 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 			e.isGhost = true
 			sc[s.Name] = e
 		}
+		if ty.Name == "Ref" {
+			if fe, isFE := s.Init.(*FieldExpr); isFE {
+				if baseID, isID := fe.X.(*IdentExpr); isID {
+					if baseEntry, okB := g.lookupVarEntry(baseID.Name); okB {
+						if baseEntry.isRef {
+							if bsd, okS := g.structs[baseEntry.refType]; okS && !g.refUsesPredicate(bsd) {
+								sc := g.scopes[len(g.scopes)-1]
+								e := sc[s.Name]
+								e.refFieldBase = baseEntry.vName
+								e.refFieldHeap = viperHeapField(bsd.Name, fe.Field)
+								sc[s.Name] = e
+							}
+						} else if bsd, okS := g.structs[baseEntry.ty.Name]; okS {
+							sc := g.scopes[len(g.scopes)-1]
+							e := sc[s.Name]
+							e.refFieldBase = baseEntry.vName
+							e.refFieldHeap = viperADTField(bsd.Name, fe.Field)
+							sc[s.Name] = e
+						}
+					}
+				}
+			}
+		}
 		g.markVprLine(buf, "fn", s.Span, "stmt", "", s)
 		fmt.Fprintf(buf, "%svar %s: %s\n", ind, vn, vt)
 		fmt.Fprintf(buf, "%s%s := %s\n", ind, vn, valExpr)
@@ -141,6 +164,27 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 		}
 
 	case *AssignStmt:
+		assignedVName := ""
+		for si := len(g.scopes) - 1; si >= 0; si-- {
+			if e, ok := g.scopes[si][s.Name]; ok {
+				assignedVName = e.vName
+				e.refFieldBase = ""
+				e.refFieldHeap = ""
+				g.scopes[si][s.Name] = e
+				break
+			}
+		}
+		if assignedVName != "" {
+			for si := range g.scopes {
+				for nm, e := range g.scopes[si] {
+					if e.refFieldBase == assignedVName {
+						e.refFieldBase = ""
+						e.refFieldHeap = ""
+						g.scopes[si][nm] = e
+					}
+				}
+			}
+		}
 		if fl, isFl := s.Value.(*FnLitExpr); isFl {
 			g.fnLitBindings[s.Name] = fl
 			g.snapshotClosureByValCaptures(buf, ind, s.Name, fl)
@@ -168,6 +212,25 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 			return
 		}
 		g.markVprLine(buf, "fn", s.Span, "stmt", "", s)
+		// Invalidate ANY local Ref alias linked to this reassigned field, regardless of base var name (L3).
+		{
+			heapFld := ""
+			adtFld := ""
+			if entry.isRef {
+				heapFld = viperHeapField(entry.refType, s.Field)
+			} else {
+				adtFld = viperADTField(entry.ty.Name, s.Field)
+			}
+			for si := range g.scopes {
+				for nm, e := range g.scopes[si] {
+					if e.refFieldHeap != "" && (e.refFieldHeap == heapFld || e.refFieldHeap == adtFld) {
+						e.refFieldBase = ""
+						e.refFieldHeap = ""
+						g.scopes[si][nm] = e
+					}
+				}
+			}
+		}
 		if entry.isRef {
 			if sd, okS := g.structs[entry.refType]; okS {
 				for _, fld := range sd.Fields {
@@ -443,13 +506,90 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 		}
 		if entry.isRef {
 			if sd, ok := g.structs[entry.refType]; ok && len(sd.Fields) > 0 {
+				// If this local Ref is an alias of a flat outer Ref's field (e.g. `rc := c.raw_conn`),
+				// link it to the outer field instead of emitting a duplicate permission invariant.
+				if entry.refFieldBase != "" && !loopMod[entry.aionName] {
+					baseVisible := false
+					baseIsRef := false
+					baseAion := ""
+					baseStruct := ""
+					for _, oe := range visibleVars {
+						if oe.vName == entry.refFieldBase && !loopMod[oe.aionName] {
+							baseVisible = true
+							baseIsRef = oe.isRef
+							baseAion = oe.aionName
+							if oe.isRef {
+								baseStruct = oe.refType
+							} else {
+								baseStruct = oe.ty.Name
+							}
+							break
+						}
+					}
+					if baseVisible {
+						fieldChanged := false
+						astWalk{stmt: func(st Stmt) {
+							if fa, okFA := st.(*FieldAssignStmt); okFA && baseStruct != "" {
+								if baseIsRef && viperHeapField(baseStruct, fa.Field) == entry.refFieldHeap {
+									fieldChanged = true
+								} else if !baseIsRef && viperADTField(baseStruct, fa.Field) == entry.refFieldHeap {
+									fieldChanged = true
+								}
+							}
+						}, expr: func(ex Expr) {
+							if ce, okCE := ex.(*CallExpr); okCE {
+								for _, a := range ce.Args {
+									if a.Mode == ModeMut {
+										if id, okID := a.Expr.(*IdentExpr); okID && id.Name == baseAion {
+											fieldChanged = true
+										}
+									}
+								}
+							}
+						}}.stmts(s.Body)
+						if !fieldChanged {
+							if baseIsRef {
+								// Outer Ref already carries the nested child's heap permission; link only.
+								fmt.Fprintf(buf, "%s  invariant %s != null ==> %s == %s.%s\n", ind, entry.refFieldBase, entry.vName, entry.refFieldBase, entry.refFieldHeap)
+								continue
+							}
+							// Outer value struct does not emit its own Ref permission invariant;
+							// emit the link equality AND fall through to carry `entry`'s Ref permissions!
+							fmt.Fprintf(buf, "%s  invariant %s == %s.%s\n", ind, entry.vName, entry.refFieldBase, entry.refFieldHeap)
+						}
+					}
+				}
 				p := Param{Name: entry.aionName, Type: entry.ty, Mode: ModeBorrow}
+				isParam := false
 				if g.curFn != nil {
 					for _, fp := range g.curFn.Params {
 						if fp.Name == entry.aionName {
 							p.Mode = fp.Mode
+							isParam = true
 							break
 						}
+					}
+				}
+				if !isParam && !g.refUsesPredicate(sd) {
+					// Freshly owned local Ref[T] mutated or passed `mut` in the loop needs write permission.
+					mutLocal := false
+					astWalk{stmt: func(st Stmt) {
+						if fa, okFA := st.(*FieldAssignStmt); okFA && fa.Base == entry.aionName {
+							mutLocal = true
+						}
+					}, expr: func(ex Expr) {
+						if ce, okCE := ex.(*CallExpr); okCE {
+							for _, a := range ce.Args {
+								if a.Mode == ModeMut {
+									if id, okID := a.Expr.(*IdentExpr); okID && id.Name == entry.aionName {
+										mutLocal = true
+									}
+								}
+							}
+						}
+					}}.stmts(s.Body)
+					if mutLocal {
+						p.Mode = ModeMut
 					}
 				}
 				cls := g.refParamPermClauses(p, entry.vName)

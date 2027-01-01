@@ -156,17 +156,96 @@ func (g *vipergen) collectRefStructs(f *File) {
 	}
 }
 
-// isRecursiveRefStruct reports whether sd has any field of type Ref[U] pointing to a struct U.
+// isRecursiveRefStruct reports whether sd sits on a cycle in the full type graph
+// (walking struct fields, enum variant payloads, Ref, Slice, and Map inner types).
+// Only cyclic structs need the RefInv_<T> separation-logic predicate; acyclic Ref
+// wrappers (e.g. Conn -> Ref[net.Conn]) use flat nested permissions so callers can
+// borrow and frame child Refs directly without unfold/fold or double-permission conflicts.
 func (g *vipergen) isRecursiveRefStruct(sd *StructDecl) bool {
 	if sd == nil {
 		return false
 	}
-	for _, fld := range sd.Fields {
-		if fld.Type.Name == "Ref" {
-			dt := strings.TrimPrefix(fld.Type.DType, "Ref:")
-			if child, ok := g.structs[dt]; ok && len(child.Fields) > 0 {
+	target := sd.Name
+	visited := map[string]bool{}
+	var reaches func(t TypeRef) bool
+	reaches = func(t TypeRef) bool {
+		switch t.Name {
+		case "Ref":
+			dt := strings.TrimPrefix(t.DType, "Ref:")
+			if dt == "" && len(t.Inner) > 0 && t.Inner[0] != nil {
+				dt = t.Inner[0].Name
+			}
+			if dt == target {
 				return true
 			}
+			if dt != "" && !visited["S:"+dt] {
+				visited["S:"+dt] = true
+				if csd, ok := g.structs[dt]; ok {
+					for _, f := range csd.Fields {
+						if reaches(f.Type) {
+							return true
+						}
+					}
+				}
+			}
+			return false
+		case "Slice":
+			if strings.HasPrefix(t.DType, "Ref:") {
+				return reaches(TypeRef{Name: "Ref", DType: strings.TrimPrefix(t.DType, "Ref:")})
+			}
+			for _, in := range t.Inner {
+				if in != nil && reaches(*in) {
+					return true
+				}
+			}
+			if t.DType != "" {
+				return reaches(TypeRef{Name: t.DType})
+			}
+			return false
+		case "Map":
+			for _, in := range t.Inner {
+				if in != nil && reaches(*in) {
+					return true
+				}
+			}
+			if k, v, ok := strings.Cut(t.DType, ":"); ok {
+				if reaches(TypeRef{Name: k}) || reaches(TypeRef{Name: v}) {
+					return true
+				}
+			}
+			return false
+		}
+		if t.Name == target {
+			return true
+		}
+		if csd, ok := g.structs[t.Name]; ok && !visited["S:"+t.Name] {
+			visited["S:"+t.Name] = true
+			for _, f := range csd.Fields {
+				if reaches(f.Type) {
+					return true
+				}
+			}
+			return false
+		}
+		if ed, ok := g.enums[t.Name]; ok && !visited["E:"+t.Name] {
+			visited["E:"+t.Name] = true
+			for _, vr := range ed.Variants {
+				if vr.HasType && reaches(vr.Type) {
+					return true
+				}
+			}
+			return false
+		}
+		for _, in := range t.Inner {
+			if in != nil && reaches(*in) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, f := range sd.Fields {
+		if reaches(f.Type) {
+			return true
 		}
 	}
 	return false
@@ -254,10 +333,59 @@ func (g *vipergen) emitRefHeapDecls(buf *bytes.Buffer) {
 	}
 }
 
+// flatRefPermParts emits flat field permissions, integer/slice/string bounds, and
+// nested child Ref[U] permissions for an acyclic struct sd rooted at vExpr.
+// Any nested Ref[U] whose struct name appears in skipNestedTypes is omitted here
+// so callers (such as refReturnPermClauses) can emit an alias-safe link or guard
+// instead of a duplicate write permission.
+func (g *vipergen) flatRefPermParts(sd *StructDecl, vExpr, perm string, skipNestedTypes map[string]bool, visited map[string]bool) []string {
+	var parts []string
+	for _, fld := range sd.Fields {
+		pl := vExpr + "." + viperHeapField(sd.Name, fld.Name)
+		if perm == "" || perm == "write" {
+			parts = append(parts, "acc("+pl+")")
+		} else {
+			parts = append(parts, fmt.Sprintf("acc(%s, %s)", pl, perm))
+		}
+		if wp := viperIntWidthPred(fld.Type.Name); wp != "" {
+			parts = append(parts, fmt.Sprintf("%s(%s)", wp, pl))
+		}
+		if fld.Type.Name == "Ref" {
+			childName := strings.TrimPrefix(fld.Type.DType, "Ref:")
+			if childName == "" && len(fld.Type.Inner) > 0 && fld.Type.Inner[0] != nil {
+				childName = fld.Type.Inner[0].Name
+			}
+			if childSD, ok := g.structs[childName]; ok && len(childSD.Fields) > 0 && g.refStructs[childName] {
+				if skipNestedTypes[childName] || visited[childName] {
+					continue
+				}
+				if g.refUsesPredicate(childSD) {
+					if g.persistentRefStructs[childName] {
+						parts = append(parts, fmt.Sprintf("acc(%s(%s), wildcard)", viperRefInvName(childName), pl))
+					} else if perm == "" || perm == "write" {
+						parts = append(parts, fmt.Sprintf("(%s != null ==> %s(%s))", pl, viperRefInvName(childName), pl))
+					} else {
+						parts = append(parts, fmt.Sprintf("acc(%s(%s), %s != null ? %s : none)", viperRefInvName(childName), pl, pl, perm))
+					}
+				} else {
+					visited[childName] = true
+					cparts := g.flatRefPermParts(childSD, pl, perm, skipNestedTypes, visited)
+					delete(visited, childName)
+					if len(cparts) > 0 {
+						parts = append(parts, fmt.Sprintf("(%s != null ==> (%s))", pl, strings.Join(cparts, " && ")))
+					}
+				}
+			}
+		}
+	}
+	return parts
+}
+
 // refParamPermClauses builds separation-logic permission clauses for a `Ref[T]` parameter,
 // mirroring Aion's Law of Exclusivity (`mut` = full write, read-only = 1/2 shared read).
 func (g *vipergen) refParamPermClauses(p Param, vName string) []string {
-	sd, ok := g.structs[p.Type.DType]
+	dt := strings.TrimPrefix(p.Type.DType, "Ref:")
+	sd, ok := g.structs[dt]
 	if !ok || len(sd.Fields) == 0 {
 		return nil
 	}
@@ -265,8 +393,8 @@ func (g *vipergen) refParamPermClauses(p Param, vName string) []string {
 	if p.Mode == ModeMut || p.Mode == ModeSink {
 		perm = "write"
 	}
-	// If auto-fold is enabled or the struct is recursive, use RefInv_<T>.
-	// Persistent immutable recursive Ref[T] structs use duplicable `wildcard` permission.
+	// If auto-fold is enabled or the struct is cyclic, use RefInv_<T>.
+	// Persistent immutable cyclic Ref[T] structs use duplicable `wildcard` permission.
 	if g.refUsesPredicate(sd) {
 		if g.persistentRefStructs[sd.Name] {
 			return []string{fmt.Sprintf("acc(%s(%s), wildcard)", viperRefInvName(sd.Name), vName)}
@@ -276,45 +404,537 @@ func (g *vipergen) refParamPermClauses(p Param, vName string) []string {
 		}
 		return []string{fmt.Sprintf("%s != null ==> acc(%s(%s), %s)", vName, viperRefInvName(sd.Name), vName, perm)}
 	}
-	var clauses []string
-	var fieldPerms []string
-	for _, fld := range sd.Fields {
-		hf := viperHeapField(sd.Name, fld.Name)
-		if perm == "write" {
-			fieldPerms = append(fieldPerms, fmt.Sprintf("acc(%s.%s)", vName, hf))
-		} else {
-			fieldPerms = append(fieldPerms, fmt.Sprintf("acc(%s.%s, %s)", vName, hf, perm))
-		}
-		if wp := viperIntWidthPred(fld.Type.Name); wp != "" {
-			fieldPerms = append(fieldPerms, fmt.Sprintf("%s(%s.%s)", wp, vName, hf))
-		}
-	}
-	clauses = append(clauses, fmt.Sprintf("%s != null ==> (%s)", vName, strings.Join(fieldPerms, " && ")))
-	return clauses
-}
-
-// refReturnPermClauses returns exit permission clauses for a function returning `Ref[T]`.
-// Constructors (returning freshly allocated Ref[T] with no shared read-only Ref[T] param of the same type)
-// transfer full write permission to callers; structs with invariants/recursion return RefInv_<T>.
-func (g *vipergen) refReturnPermClauses(fn *FnDecl, rt TypeRef, rn string) []string {
-	rsd, ok := g.structs[rt.DType]
-	if !ok || len(rsd.Fields) == 0 {
+	fieldPerms := g.flatRefPermParts(sd, vName, perm, nil, map[string]bool{sd.Name: true})
+	if len(fieldPerms) == 0 {
 		return nil
 	}
-	if g.refUsesPredicate(rsd) {
-		if g.persistentRefStructs[rsd.Name] {
-			return []string{fmt.Sprintf("acc(%s(%s), wildcard)", viperRefInvName(rsd.Name), rn)}
+	return []string{fmt.Sprintf("%s != null ==> (%s)", vName, strings.Join(fieldPerms, " && "))}
+}
+
+// collectReachableRefTypes populates dst with every Ref[U] struct name transitively
+// reachable from type t (through Ref, Slice, Map, struct fields, and enum variants).
+func (g *vipergen) collectReachableRefTypes(t TypeRef, dst map[string]bool, seen map[string]bool) {
+	switch t.Name {
+	case "Ref":
+		dt := strings.TrimPrefix(t.DType, "Ref:")
+		if dt == "" && len(t.Inner) > 0 && t.Inner[0] != nil {
+			dt = t.Inner[0].Name
 		}
-		return []string{fmt.Sprintf("%s != null ==> %s(%s)", rn, viperRefInvName(rsd.Name), rn)}
+		if dt != "" {
+			dst[dt] = true
+			if !seen["S:"+dt] {
+				seen["S:"+dt] = true
+				if csd, ok := g.structs[dt]; ok {
+					for _, f := range csd.Fields {
+						g.collectReachableRefTypes(f.Type, dst, seen)
+					}
+				}
+			}
+		}
+		return
+	case "Slice":
+		if strings.HasPrefix(t.DType, "Ref:") {
+			g.collectReachableRefTypes(TypeRef{Name: "Ref", DType: strings.TrimPrefix(t.DType, "Ref:")}, dst, seen)
+		}
+		for _, in := range t.Inner {
+			if in != nil {
+				g.collectReachableRefTypes(*in, dst, seen)
+			}
+		}
+		if t.DType != "" {
+			g.collectReachableRefTypes(TypeRef{Name: t.DType}, dst, seen)
+		}
+		return
+	case "Map":
+		for _, in := range t.Inner {
+			if in != nil {
+				g.collectReachableRefTypes(*in, dst, seen)
+			}
+		}
+		if k, v, ok := strings.Cut(t.DType, ":"); ok {
+			g.collectReachableRefTypes(TypeRef{Name: k}, dst, seen)
+			g.collectReachableRefTypes(TypeRef{Name: v}, dst, seen)
+		}
+		return
 	}
-	// Only return full write field perms when fn does not also borrow a read-only Ref[T] param of the same type
-	// (avoiding aliasing/double-permission conflicts on read-only traversal helpers).
-	for _, p := range fn.Params {
-		if p.Type.Name == "Ref" && p.Type.DType == rt.DType && p.Mode != ModeSink {
-			return nil
+	if csd, ok := g.structs[t.Name]; ok && !seen["S:"+t.Name] {
+		seen["S:"+t.Name] = true
+		for _, f := range csd.Fields {
+			g.collectReachableRefTypes(f.Type, dst, seen)
+		}
+		return
+	}
+	if ed, ok := g.enums[t.Name]; ok && !seen["E:"+t.Name] {
+		seen["E:"+t.Name] = true
+		for _, vr := range ed.Variants {
+			if vr.HasType {
+				g.collectReachableRefTypes(vr.Type, dst, seen)
+			}
+		}
+		return
+	}
+	for _, in := range t.Inner {
+		if in != nil {
+			g.collectReachableRefTypes(*in, dst, seen)
 		}
 	}
-	return g.refParamPermClauses(Param{Type: rt, Mode: ModeMut}, rn)
+}
+
+// linkedParamForReturnedField checks whether every return in fn that constructs structName
+// (directly when variantName == "" or inside enumName.variantName) initializes fieldName
+// with the exact same unmodified Ref parameter p. Viper still proves the emitted equality.
+func (g *vipergen) linkedParamForReturnedField(fn *FnDecl, enumName, variantName, structName, fieldName string, directParams []Param) (Param, bool) {
+	if fn == nil || fn.ExternABI != "" || len(fn.Body) == 0 || len(directParams) == 0 {
+		return Param{}, false
+	}
+	paramByName := map[string]Param{}
+	for _, p := range directParams {
+		paramByName[p.Name] = p
+	}
+	// Reject if the parameter variable itself is reassigned anywhere in fn.Body.
+	reassigned := map[string]bool{}
+	astWalk{stmt: func(st Stmt) {
+		switch s := st.(type) {
+		case *AssignStmt:
+			reassigned[s.Name] = true
+		case *MultiAssignStmt:
+			for _, nm := range s.Names {
+				reassigned[nm] = true
+			}
+		}
+	}}.stmts(fn.Body)
+
+	var matched string
+	okAll := true
+	sawAny := false
+	astWalk{stmt: func(st Stmt) {
+		r, ok := st.(*ReturnStmt)
+		if !ok || r.Value == nil {
+			return
+		}
+		valExpr := r.Value
+		if enumName != "" {
+			ce, isCall := valExpr.(*CallExpr)
+			if !isCall {
+				okAll = false
+				return
+			}
+			ed, vr, isVar := g.enumVariantCall(ce.Callee)
+			if !isVar || ed.Name != enumName {
+				okAll = false
+				return
+			}
+			if vr.Name != variantName {
+				return // e.g. Err(...) return doesn't construct Ok
+			}
+			if len(ce.Args) != 1 {
+				okAll = false
+				return
+			}
+			valExpr = ce.Args[0].Expr
+		}
+		newCall, isNew := valExpr.(*CallExpr)
+		if !isNew || newCall.Callee != "new" || len(newCall.Args) != 1 {
+			okAll = false
+			return
+		}
+		sl, isSL := newCall.Args[0].Expr.(*StructLitExpr)
+		if !isSL || sl.TypeName != structName {
+			okAll = false
+			return
+		}
+		foundField := ""
+		for _, sf := range sl.Fields {
+			if sf.Name == fieldName {
+				if id, isID := sf.Value.(*IdentExpr); isID {
+					if _, isP := paramByName[id.Name]; isP && !reassigned[id.Name] {
+						foundField = id.Name
+					}
+				}
+				break
+			}
+		}
+		if foundField == "" {
+			okAll = false
+			return
+		}
+		sawAny = true
+		if matched == "" {
+			matched = foundField
+		} else if matched != foundField {
+			okAll = false
+		}
+	}}.stmts(fn.Body)
+	if !sawAny || !okAll || matched == "" {
+		return Param{}, false
+	}
+	return paramByName[matched], true
+}
+
+// refReturnPermClauses returns exit permission clauses for a function returning `Ref[T]`
+// or an enum (such as `Result[Ref[T], E]` or `Option[Ref[T]]`) carrying a `Ref[T]` payload.
+// It checks ALL Ref types transitively reachable from every non-sink parameter to prevent
+// double-write-permission contradictions (e.g. `Accept(mut rc) -> Result[Ref[Conn], Error]`
+// or `get_raw(mut c Ref[Conn]) -> Ref[net.Conn]`).
+func (g *vipergen) refReturnPermClauses(fn *FnDecl, rt TypeRef, rn string) []string {
+	// Never emit unproved return permissions for extern or body-less functions.
+	if fn == nil || fn.ExternABI != "" || len(fn.Body) == 0 {
+		return nil
+	}
+	type retTarget struct {
+		enumName    string
+		variantName string
+		guard       string
+		refExpr     string
+		structName  string
+	}
+	var targets []retTarget
+	if rt.Name == "Ref" {
+		dt := strings.TrimPrefix(rt.DType, "Ref:")
+		if dt == "" && len(rt.Inner) > 0 && rt.Inner[0] != nil {
+			dt = rt.Inner[0].Name
+		}
+		if dt != "" {
+			targets = append(targets, retTarget{refExpr: rn, structName: dt})
+		}
+	} else if ed, ok := g.enums[rt.Name]; ok {
+		for _, vr := range ed.Variants {
+			if !vr.HasType || vr.Type.Name != "Ref" {
+				continue
+			}
+			dt := strings.TrimPrefix(vr.Type.DType, "Ref:")
+			if dt == "" && len(vr.Type.Inner) > 0 && vr.Type.Inner[0] != nil {
+				dt = vr.Type.Inner[0].Name
+			}
+			if dt == "" {
+				continue
+			}
+			g.keepEnums[ed.Name] = true
+			targets = append(targets, retTarget{
+				enumName:    ed.Name,
+				variantName: vr.Name,
+				guard:       fmt.Sprintf("%s.is%s", rn, viperEnumCtor(ed.Name, vr.Name)),
+				refExpr:     fmt.Sprintf("%s.%s", rn, viperEnumPayload(ed.Name, vr.Name)),
+				structName:  dt,
+			})
+		}
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+
+	// Collect all Ref types transitively reachable from any non-sink parameter.
+	reachableFromParams := map[string]bool{}
+	directRefParamsByType := map[string][]Param{}
+	deeperRefTypes := map[string]bool{}
+	if fn != nil {
+		for _, p := range fn.Params {
+			if p.Mode == ModeSink {
+				continue
+			}
+			pReach := map[string]bool{}
+			g.collectReachableRefTypes(p.Type, pReach, map[string]bool{})
+			pDirect := ""
+			if p.Type.Name == "Ref" {
+				pDirect = strings.TrimPrefix(p.Type.DType, "Ref:")
+				if pDirect != "" {
+					directRefParamsByType[pDirect] = append(directRefParamsByType[pDirect], p)
+				}
+			}
+			for rnm := range pReach {
+				reachableFromParams[rnm] = true
+				if rnm != pDirect {
+					deeperRefTypes[rnm] = true
+				}
+			}
+		}
+	}
+
+	var out []string
+	wrapGuard := func(guard, cl string) string {
+		if guard == "" {
+			return cl
+		}
+		return fmt.Sprintf("(%s ==> (%s))", guard, cl)
+	}
+
+	for _, tgt := range targets {
+		rsd, ok := g.structs[tgt.structName]
+		if !ok || len(rsd.Fields) == 0 {
+			continue
+		}
+		// Persistent immutable cyclic Ref[T] uses duplicable `wildcard` permission.
+		if g.refUsesPredicate(rsd) {
+			if g.persistentRefStructs[rsd.Name] {
+				out = append(out, wrapGuard(tgt.guard, fmt.Sprintf("acc(%s(%s), wildcard)", viperRefInvName(rsd.Name), tgt.refExpr)))
+				continue
+			}
+			if reachableFromParams[rsd.Name] {
+				continue
+			}
+			out = append(out, wrapGuard(tgt.guard, fmt.Sprintf("%s != null ==> %s(%s)", tgt.refExpr, viperRefInvName(rsd.Name), tgt.refExpr)))
+			continue
+		}
+		// Top-level flat Ref[S] aliases a type reachable from a non-sink parameter -> omit to prevent double write permission.
+		if reachableFromParams[rsd.Name] {
+			continue
+		}
+		parts := g.flatRefPermParts(rsd, tgt.refExpr, "write", reachableFromParams, map[string]bool{rsd.Name: true})
+		// Handle nested Ref[U] fields whose type U is reachable from a non-sink parameter (e.g. Accept's `raw_conn: rc`).
+		for _, fld := range rsd.Fields {
+			if fld.Type.Name != "Ref" {
+				continue
+			}
+			childName := strings.TrimPrefix(fld.Type.DType, "Ref:")
+			if !reachableFromParams[childName] {
+				continue
+			}
+			childSD, okC := g.structs[childName]
+			if !okC || len(childSD.Fields) == 0 || !g.refStructs[childName] {
+				continue
+			}
+			pl := tgt.refExpr + "." + viperHeapField(rsd.Name, fld.Name)
+			if linkedP, okLink := g.linkedParamForReturnedField(fn, tgt.enumName, tgt.variantName, rsd.Name, fld.Name, directRefParamsByType[childName]); okLink {
+				// Emit exact link equality (`v.raw_conn == rc`) with ZERO second write permission.
+				parts = append(parts, fmt.Sprintf("%s == %s", pl, g.paramSpecInName(linkedP.Name)))
+			} else if !deeperRefTypes[childName] && len(directRefParamsByType[childName]) > 0 {
+				// Sound fallback when child may or may not equal a direct Ref[U] param:
+				// only grant child write permissions when distinct from every such param.
+				var neqs []string
+				neqs = append(neqs, fmt.Sprintf("%s != null", pl))
+				for _, dp := range directRefParamsByType[childName] {
+					neqs = append(neqs, fmt.Sprintf("%s != %s", pl, g.paramSpecInName(dp.Name)))
+				}
+				var cperm string
+				if g.refUsesPredicate(childSD) {
+					if g.persistentRefStructs[childName] {
+						cperm = fmt.Sprintf("acc(%s(%s), wildcard)", viperRefInvName(childName), pl)
+					} else {
+						cperm = fmt.Sprintf("%s(%s)", viperRefInvName(childName), pl)
+					}
+				} else {
+					cparts := g.flatRefPermParts(childSD, pl, "write", reachableFromParams, map[string]bool{rsd.Name: true, childName: true})
+					if len(cparts) > 0 {
+						cperm = "(" + strings.Join(cparts, " && ") + ")"
+					}
+				}
+				if cperm != "" {
+					parts = append(parts, fmt.Sprintf("((%s) ==> %s)", strings.Join(neqs, " && "), cperm))
+				}
+			}
+		}
+		if len(parts) > 0 {
+			out = append(out, wrapGuard(tgt.guard, fmt.Sprintf("%s != null ==> (%s)", tgt.refExpr, strings.Join(parts, " && "))))
+		}
+	}
+	return out
+}
+
+// alwaysNewInVariant reports whether every return of fn that produces enumName.variantName
+// constructs a non-null Ref[T] via `new(...)` or forwards a call with the same property.
+// Viper proves the emitted `is_Variant(res) ==> payload(res) != null` clause on fn's body.
+func (g *vipergen) alwaysNewInVariant(fn *FnDecl, enumName, variantName string, seen map[string]bool) bool {
+	if fn == nil || fn.ExternABI != "" || len(fn.Body) == 0 || seen[fn.Name] {
+		return false
+	}
+	seen[fn.Name] = true
+	// Track locals initialized exclusively from `new(...)` or alwaysNew calls (and never reassigned).
+	nonNullLocals := map[string]bool{}
+	reassigned := map[string]bool{}
+	astWalk{stmt: func(st Stmt) {
+		switch s := st.(type) {
+		case *AssignStmt:
+			reassigned[s.Name] = true
+		case *MultiAssignStmt:
+			for _, nm := range s.Names {
+				reassigned[nm] = true
+			}
+		case *VarDeclStmt:
+			if c, ok := s.Init.(*CallExpr); ok {
+				if c.Callee == "new" || g.alwaysNew(g.funcs[c.Callee], map[string]bool{}) {
+					nonNullLocals[s.Name] = true
+				}
+			}
+		}
+	}}.stmts(fn.Body)
+
+	sawVariantOrForward := false
+	allOK := true
+	astWalk{stmt: func(st Stmt) {
+		r, ok := st.(*ReturnStmt)
+		if !ok || r.Value == nil {
+			return
+		}
+		ce, isCall := r.Value.(*CallExpr)
+		if !isCall {
+			allOK = false
+			return
+		}
+		if ed, vr, isVar := g.enumVariantCall(ce.Callee); isVar && ed.Name == enumName {
+			if vr.Name != variantName {
+				return // e.g. Err(...) or None
+			}
+			sawVariantOrForward = true
+			if len(ce.Args) != 1 {
+				allOK = false
+				return
+			}
+			arg := ce.Args[0].Expr
+			if ac, isAC := arg.(*CallExpr); isAC && (ac.Callee == "new" || g.alwaysNew(g.funcs[ac.Callee], map[string]bool{})) {
+				return
+			}
+			if id, isID := arg.(*IdentExpr); isID && nonNullLocals[id.Name] && !reassigned[id.Name] {
+				return
+			}
+			allOK = false
+			return
+		}
+		// Forwarding return (e.g. `return Accept(...)` or `return listener_from(...)`).
+		if callee := g.funcs[ce.Callee]; callee != nil {
+			sawVariantOrForward = true
+			if !g.alwaysNewInVariant(callee, enumName, variantName, seen) {
+				allOK = false
+			}
+			return
+		}
+		allOK = false
+	}}.stmts(fn.Body)
+	return sawVariantOrForward && allOK
+}
+
+// refReturnNonNullClauses emits `is_Variant(rn) ==> payload(rn) != null` for enum returns
+// whose Ref[T] payload is guaranteed non-null by alwaysNewInVariant.
+func (g *vipergen) refReturnNonNullClauses(fn *FnDecl, rt TypeRef, rn string) []string {
+	ed, ok := g.enums[rt.Name]
+	if !ok || fn == nil {
+		return nil
+	}
+	var out []string
+	for _, vr := range ed.Variants {
+		if !vr.HasType || vr.Type.Name != "Ref" {
+			continue
+		}
+		if g.alwaysNewInVariant(fn, ed.Name, vr.Name, map[string]bool{}) {
+			g.keepEnums[ed.Name] = true
+			guard := fmt.Sprintf("%s.is%s", rn, viperEnumCtor(ed.Name, vr.Name))
+			refExpr := fmt.Sprintf("%s.%s", rn, viperEnumPayload(ed.Name, vr.Name))
+			out = append(out, fmt.Sprintf("(%s ==> %s != null)", guard, refExpr))
+		}
+	}
+	return out
+}
+
+// valueStructRefFieldPermClauses emits separation-logic permission clauses for any `Ref[U]`
+// fields nested inside a value-struct parameter (such as method receiver `(c mut Conn)`).
+func (g *vipergen) valueStructRefFieldPermClauses(p Param, vExpr string) []string {
+	sd, ok := g.structs[p.Type.Name]
+	if !ok || len(sd.Fields) == 0 {
+		return nil
+	}
+	var out []string
+	for _, fld := range sd.Fields {
+		if fld.Type.Name != "Ref" {
+			continue
+		}
+		fldExpr := vExpr + "." + viperADTField(sd.Name, fld.Name)
+		out = append(out, g.refParamPermClauses(Param{Name: p.Name, Type: fld.Type, Mode: p.Mode}, fldExpr)...)
+	}
+	return out
+}
+
+// valueStructRefFieldFrameClauses emits `outName.<fld> == inName.<fld>` for a `mut` value-struct
+// parameter whose nested `Ref[U]` field `fld` is never modified by fn.
+func (g *vipergen) valueStructRefFieldFrameClauses(fn *FnDecl, p Param, inName, outName string) []string {
+	if fn == nil || fn.ExternABI != "" || len(fn.Body) == 0 || p.Mode != ModeMut {
+		return nil
+	}
+	sd, ok := g.structs[p.Type.Name]
+	if !ok || len(sd.Fields) == 0 {
+		return nil
+	}
+	mutatedFields := map[string]bool{}
+	reassignedOrPassedMut := false
+	astWalk{stmt: func(st Stmt) {
+		switch s := st.(type) {
+		case *AssignStmt:
+			if s.Name == p.Name {
+				reassignedOrPassedMut = true
+			}
+		case *FieldAssignStmt:
+			if s.Base == p.Name {
+				mutatedFields[s.Field] = true
+			}
+		}
+	}, expr: func(ex Expr) {
+		if ce, ok := ex.(*CallExpr); ok {
+			for _, a := range ce.Args {
+				if a.Mode == ModeMut {
+					if id, isID := a.Expr.(*IdentExpr); isID && id.Name == p.Name {
+						reassignedOrPassedMut = true
+					}
+				}
+			}
+		}
+	}}.stmts(fn.Body)
+	if reassignedOrPassedMut || g.bodyMayCallIndirect(fn.Body) {
+		return nil
+	}
+	var out []string
+	for _, fld := range sd.Fields {
+		if fld.Type.Name != "Ref" || mutatedFields[fld.Name] {
+			continue
+		}
+		af := viperADTField(sd.Name, fld.Name)
+		out = append(out, fmt.Sprintf("%s.%s == %s.%s", outName, af, inName, af))
+	}
+	return out
+}
+
+// refParamFrameClauses emits `inName != null ==> inName.H_S_fld == old(inName.H_S_fld)`
+// for flat `mut` Ref[S] parameters whose nested Ref[U] field `fld` is never assigned by fn.
+// Viper proves this postcondition on fn's body, allowing callers to preserve child identity.
+func (g *vipergen) refParamFrameClauses(fn *FnDecl, p Param, inName string) []string {
+	if fn == nil || fn.ExternABI != "" || len(fn.Body) == 0 || p.Type.Name != "Ref" || p.Mode != ModeMut {
+		return nil
+	}
+	dt := strings.TrimPrefix(p.Type.DType, "Ref:")
+	sd, ok := g.structs[dt]
+	if !ok || len(sd.Fields) == 0 || g.refUsesPredicate(sd) {
+		return nil
+	}
+	// Check whether fn's body may mutate any nested Ref field of sd directly,
+	// via passing p as `mut` to another function, or via an indirect call.
+	mutatedFields := map[string]bool{}
+	passedMutOrIndirect := false
+	astWalk{stmt: func(st Stmt) {
+		if fa, ok := st.(*FieldAssignStmt); ok {
+			mutatedFields[fa.Field] = true
+		}
+	}, expr: func(ex Expr) {
+		ce, ok := ex.(*CallExpr)
+		if !ok {
+			return
+		}
+		for _, a := range ce.Args {
+			if a.Mode == ModeMut {
+				if id, isID := a.Expr.(*IdentExpr); isID && id.Name == p.Name {
+					passedMutOrIndirect = true
+				}
+			}
+		}
+	}}.stmts(fn.Body)
+	if passedMutOrIndirect || g.bodyMayCallIndirect(fn.Body) {
+		return nil
+	}
+	var out []string
+	for _, fld := range sd.Fields {
+		if fld.Type.Name != "Ref" || mutatedFields[fld.Name] {
+			continue
+		}
+		hf := viperHeapField(sd.Name, fld.Name)
+		out = append(out, fmt.Sprintf("%s != null ==> %s.%s == old(%s.%s)", inName, inName, hf, inName, hf))
+	}
+	return out
 }
 
 // alwaysNew reports whether every return of fn gives `new(…)` or the result of such a function, so that
@@ -446,14 +1066,25 @@ func (g *vipergen) bundleParts(sd *StructDecl, r, perm string) []string {
 		} else if fld.Type.Name == "Slice" {
 			parts = append(parts, fmt.Sprintf("inI64(|%s|)", pl))
 		}
-		if child := g.childBundle(fld); child != "" {
-			if g.persistentRefStructs[sd.Name] && g.persistentRefStructs[strings.TrimPrefix(fld.Type.DType, "Ref:")] {
-				parts = append(parts, child+"("+pl+")")
-			} else if perm == "" {
-				parts = append(parts, fmt.Sprintf("(%s != null ==> %s(%s))", pl, child, pl))
-			} else {
-				// A share of none for a missing child: `==>` would split the proof in two each time.
-				parts = append(parts, fmt.Sprintf("acc(%s(%s), %s != null ? %s : none)", child, pl, pl, perm))
+		if fld.Type.Name == "Ref" {
+			childName := strings.TrimPrefix(fld.Type.DType, "Ref:")
+			if childSD, ok := g.structs[childName]; ok && len(childSD.Fields) > 0 && g.refStructs[childName] {
+				if g.refUsesPredicate(childSD) {
+					child := viperRefInvName(childName)
+					if g.persistentRefStructs[sd.Name] && g.persistentRefStructs[childName] {
+						parts = append(parts, child+"("+pl+")")
+					} else if perm == "" {
+						parts = append(parts, fmt.Sprintf("(%s != null ==> %s(%s))", pl, child, pl))
+					} else {
+						// A share of none for a missing child: `==>` would split the proof in two each time.
+						parts = append(parts, fmt.Sprintf("acc(%s(%s), %s != null ? %s : none)", child, pl, pl, perm))
+					}
+				} else {
+					cparts := g.flatRefPermParts(childSD, pl, perm, nil, map[string]bool{sd.Name: true, childName: true})
+					if len(cparts) > 0 {
+						parts = append(parts, fmt.Sprintf("(%s != null ==> (%s))", pl, strings.Join(cparts, " && ")))
+					}
+				}
 			}
 		}
 	}
@@ -469,13 +1100,13 @@ func (g *vipergen) bundleParts(sd *StructDecl, r, perm string) []string {
 	return parts
 }
 
-// childBundle names the bundle an object holds for one of its Ref fields, or "".
+// childBundle names the RefInv_<T> bundle an object holds for one of its cyclic/predicate Ref fields, or "".
 func (g *vipergen) childBundle(f StructField) string {
 	if f.Type.Name != "Ref" {
 		return ""
 	}
 	child := strings.TrimPrefix(f.Type.DType, "Ref:")
-	if sd, ok := g.structs[child]; ok && len(sd.Fields) > 0 && g.refStructs[child] {
+	if sd, ok := g.structs[child]; ok && len(sd.Fields) > 0 && g.refStructs[child] && g.refUsesPredicate(sd) {
 		return viperRefInvName(child)
 	}
 	return ""
