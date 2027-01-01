@@ -581,6 +581,36 @@ func DialTls(fd i64) Result[Ref[TlsConn], i64] {
 			}
 		}
 
+		// Case 2 (missing --dep-cert): importing rawpkg without a dep-cert MUST be rejected with E306_DEP_CERT_MISSING!
+		_, noCertDiag, noCertErr := loadUnit(tlsDir, nil)
+		if noCertErr == nil && (noCertDiag == nil || noCertDiag.ErrorCode != "E306_DEP_CERT_MISSING") {
+			t.Fatalf("expected missing --dep-cert to be rejected with E306_DEP_CERT_MISSING, got diag=%+v err=%v", noCertDiag, noCertErr)
+		}
+
+		// Case 1 (fresh cert, skipped/unproved function): a source-matching cert that omits DialRaw
+		// from ProverInfo.Viper.VerifiedFns MUST be rejected by loadUnitTrusted(Viper:&vcfg)!
+		if hasLiveNativeSilicon(t) {
+			skippedPI := *rawCert.ProverInfo
+			if skippedPI.Viper != nil {
+				vc := *skippedPI.Viper
+				vc.VerifiedFns = nil
+				vc.NotChecked = []string{"DialRaw"}
+				skippedPI.Viper = &vc
+			}
+			skippedCert := certForWithTier2(uRaw, rawCert.Obligations, nil, skippedPI.Viper)
+			skippedPath := filepath.Join(dir, "rawpkg_skipped.cert.json")
+			sb, _ := json.MarshalIndent(skippedCert, "", "  ")
+			if err := os.WriteFile(skippedPath, sb, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			vcfgSkip := defaultViperConfig()
+			vcfgSkip.Enabled = true
+			_, skipDiag, skipErr := loadUnitTrusted(tlsDir, []string{skippedPath}, nil, DepTrust{Viper: &vcfgSkip})
+			if skipErr == nil && (skipDiag == nil || (skipDiag.ErrorCode != "E304_CERT_INVALID" && skipDiag.ErrorCode != "E305_CERT_UNPROVEN")) {
+				t.Fatalf("expected skipped-fn dep-cert to be rejected with E304/E305, got diag=%+v err=%v", skipDiag, skipErr)
+			}
+		}
+
 		// Verify stale dep-cert is REJECTED by loadUnit if raw.ao changes after cert emission!
 		if err := os.WriteFile(filepath.Join(rawDir, "raw.ao"), []byte(rawSrc+"\n// tampered\n"), 0o644); err != nil {
 			t.Fatal(err)
