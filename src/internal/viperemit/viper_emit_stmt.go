@@ -212,12 +212,18 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 			return
 		}
 		g.markVprLine(buf, "fn", s.Span, "stmt", "", s)
-		// Invalidate any local Ref alias linked to this reassigned field (L3).
-		for si := range g.scopes {
-			for nm, e := range g.scopes[si] {
-				if e.refFieldBase == entry.vName {
-					if (entry.isRef && viperHeapField(entry.refType, s.Field) == e.refFieldHeap) ||
-						(!entry.isRef && viperADTField(entry.ty.Name, s.Field) == e.refFieldHeap) {
+		// Invalidate ANY local Ref alias linked to this reassigned field, regardless of base var name (L3).
+		{
+			heapFld := ""
+			adtFld := ""
+			if entry.isRef {
+				heapFld = viperHeapField(entry.refType, s.Field)
+			} else {
+				adtFld = viperADTField(entry.ty.Name, s.Field)
+			}
+			for si := range g.scopes {
+				for nm, e := range g.scopes[si] {
+					if e.refFieldHeap != "" && (e.refFieldHeap == heapFld || e.refFieldHeap == adtFld) {
 						e.refFieldBase = ""
 						e.refFieldHeap = ""
 						g.scopes[si][nm] = e
@@ -523,11 +529,21 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 					if baseVisible {
 						fieldChanged := false
 						astWalk{stmt: func(st Stmt) {
-							if fa, okFA := st.(*FieldAssignStmt); okFA && fa.Base == baseAion && baseStruct != "" {
+							if fa, okFA := st.(*FieldAssignStmt); okFA && baseStruct != "" {
 								if baseIsRef && viperHeapField(baseStruct, fa.Field) == entry.refFieldHeap {
 									fieldChanged = true
 								} else if !baseIsRef && viperADTField(baseStruct, fa.Field) == entry.refFieldHeap {
 									fieldChanged = true
+								}
+							}
+						}, expr: func(ex Expr) {
+							if ce, okCE := ex.(*CallExpr); okCE {
+								for _, a := range ce.Args {
+									if a.Mode == ModeMut {
+										if id, okID := a.Expr.(*IdentExpr); okID && id.Name == baseAion {
+											fieldChanged = true
+										}
+									}
 								}
 							}
 						}}.stmts(s.Body)

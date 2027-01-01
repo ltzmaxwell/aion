@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -577,6 +578,112 @@ func DialTls(fd i64) Result[Ref[TlsConn], i64] {
 			_, vInfo, _, vd := runViperVerify(uTls.File, vcfg)
 			if vd != nil || vInfo == nil || vInfo.Verdict != "verified" {
 				t.Fatalf("runViperVerify(tlsDir): diag=%+v info=%+v\nVPR:\n%s", vd, vInfo, emTls.Source)
+			}
+		}
+
+		// Verify stale dep-cert is REJECTED by loadUnit if raw.ao changes after cert emission!
+		if err := os.WriteFile(filepath.Join(rawDir, "raw.ao"), []byte(rawSrc+"\n// tampered\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, staleDiag, staleErr := loadUnit(tlsDir, []string{rawCertPath})
+		if staleErr == nil && (staleDiag == nil || staleDiag.ErrorCode != "E303_CERT_STALE") {
+			t.Fatalf("expected stale dep-cert to be rejected with E303_CERT_STALE, got diag=%+v err=%v", staleDiag, staleErr)
+		}
+	})
+
+	// 12 (L3): Reassigning a field via a second alias (`b := a; b.raw_conn = y`) before a loop
+	// clears the stale refFieldBase alias so Silicon never falsely rejects a valid loop.
+	t.Run("l3_field_reassigned_via_alias_before_loop", func(t *testing.T) {
+		src := baseDecls + `
+func alias_field_update(fd1 i64, fd2 i64) i64 {
+	var a Ref[TlsConn] = new(TlsConn{
+		raw_conn: new(RawConn{fd: fd1, closed: false}),
+		handle:   1,
+		closed:   false,
+	})
+	var x Ref[RawConn] = a.raw_conn
+	var b Ref[TlsConn] = a
+	b.raw_conn = new(RawConn{fd: fd2, closed: false})
+	var i i64 = 0
+	for i < 3 {
+		i++
+	}
+	_ = x
+	return b.handle
+}
+`
+		vInfo, vDiag, vpr := runLiveSiliconLoweredSrc(t, "heap_l3_alias_field_update.ao", src)
+		if hasLiveNativeSilicon(t) {
+			if vDiag != nil || vInfo == nil || vInfo.Verdict != "verified" {
+				t.Fatalf("expected valid alias field update before loop to PASS, got diag=%+v info=%+v\nVPR:\n%s", vDiag, vInfo, vpr)
+			}
+		}
+	})
+
+	// 13 (H2): Compiled runtime test proving aliased `a := conn; b := conn; a.F(mut b)` traps
+	// with `"exclusivity violation"` BEFORE F's first side effect for BOTH `mut` and read-only receivers!
+	t.Run("h2_compiled_runtime_exclusivity_trap", func(t *testing.T) {
+		root := repoRootFromSrc(t)
+		aioncBin := filepath.Join(root, "bin", "aionc")
+		if _, err := os.Stat(aioncBin); err != nil {
+			t.Skip("bin/aionc not built yet; skipping compiled runtime exclusivity check")
+		}
+		tmp := t.TempDir()
+		cases := []struct {
+			name    string
+			marker  string
+			src     string
+		}{
+			{
+				name:   "mut_receiver_aliased_mut_ref",
+				marker: "ENTERED_MUT",
+				src: `package main
+type Box struct { n i64 }
+func (c mut Box) MutWithRef(mut r Ref[Box]) i64 {
+	_ = print_str("ENTERED_MUT\n")
+	r.n = 99
+	return c.n
+}
+func main() {
+	var a Ref[Box] = new(Box{n: 1})
+	var b Ref[Box] = a
+	_ = a.MutWithRef(mut b)
+}
+`,
+			},
+			{
+				name:   "ro_receiver_aliased_mut_ref",
+				marker: "ENTERED_RO",
+				src: `package main
+type Box struct { n i64 }
+func (c Box) RoWithRef(mut r Ref[Box]) i64 {
+	_ = print_str("ENTERED_RO\n")
+	r.n = 99
+	return c.n
+}
+func main() {
+	var a Ref[Box] = new(Box{n: 1})
+	var b Ref[Box] = a
+	_ = a.RoWithRef(mut b)
+}
+`,
+			},
+		}
+		for _, tc := range cases {
+			p := filepath.Join(tmp, tc.name+".ao")
+			if err := os.WriteFile(p, []byte(tc.src), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			out, err := exec.Command(aioncBin, "run", p).CombinedOutput()
+			if err == nil {
+				t.Fatalf("%s: expected runtime exclusivity trap, but program exited 0; output:\n%s", tc.name, string(out))
+			}
+			s := string(out)
+			if !strings.Contains(s, "exclusivity violation") {
+				t.Fatalf("%s: expected 'exclusivity violation' in output, got:\n%s", tc.name, s)
+			}
+			if strings.Contains(s, tc.marker) {
+				t.Fatalf("%s: method body executed (%q printed) before exclusivity trap! output:\n%s", tc.name, tc.marker, s)
 			}
 		}
 	})
