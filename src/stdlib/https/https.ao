@@ -17,7 +17,42 @@ const (
     TLS_CONN_IN_WORKER = 2
     TLS_CONN_CLOSING = 3
     TLS_READ_BUF = 16384
+    HTTPS_MAX_I64 = 9223372036854775807
+    HTTPS_MIN_I64 = -9223372036854775807 - 1
 )
+
+func sat_add_i64(a i64, b i64) i64 {
+    if b > 0 {
+        if a > HTTPS_MAX_I64 - b {
+            return HTTPS_MAX_I64
+        }
+        return a + b
+    }
+    if b < 0 {
+        if a < HTTPS_MIN_I64 - b {
+            return HTTPS_MIN_I64
+        }
+        return a + b
+    }
+    return a
+}
+
+func sat_inc(x i64) i64 {
+    if x >= HTTPS_MAX_I64 {
+        return HTTPS_MAX_I64
+    }
+    return x + 1
+}
+
+func sat_add_nonneg(a i64, b i64) i64 {
+    if b <= 0 {
+        return a
+    }
+    if a > HTTPS_MAX_I64 - b {
+        return HTTPS_MAX_I64
+    }
+    return a + b
+}
 
 func host_header(host str, port i64) str {
     if str_find(host, ":") >= 0 {
@@ -45,6 +80,9 @@ func should_keep_alive_for_framer(req http.Request, is_http10 bool, next_count i
 }
 
 func read_https_response(mut conn Ref[sys.Conn], is_head bool) Result[http.Response, errors.Error] {
+    if conn == nil {
+        return Result[http.Response, errors.Error].Err(errors.Closed())
+    }
     var f http.HttpFramer = http.ResponseFramer(http.MAX_RESPONSE_BODY, is_head)
     for true {
         r := f.Advance(false)
@@ -114,6 +152,9 @@ func Do(
 // --- CP7a: Blocking / Threaded HTTPS Server ---
 
 func write_https_refuse(mut conn Ref[sys.Conn], status i64) {
+    if conn == nil {
+        return
+    }
     var h = make(Map[str, str])
     map_set(mut h, "Content-Type", "text/plain")
     map_set(mut h, "Connection", "close")
@@ -122,6 +163,9 @@ func write_https_refuse(mut conn Ref[sys.Conn], status i64) {
 }
 
 func read_https_request_blocking(mut conn Ref[sys.Conn], mut f http.HttpFramer) i64 {
+    if conn == nil {
+        return 0
+    }
     for true {
         r := f.Advance(false)
         if r != 0 {
@@ -142,29 +186,63 @@ func read_https_request_blocking(mut conn Ref[sys.Conn], mut f http.HttpFramer) 
     return 0
 }
 
+type httpsReplyStep struct {
+    wire str
+    keep bool
+}
+
+func dispatch_https_request(r http.Router, mut f http.HttpFramer, count i64, limit i64) httpsReplyStep {
+    req := f.Request()
+    resp := http.RouterDispatch(r, req)
+    keep := should_keep_alive_for_framer(req, f.IsHTTP10(), count, limit)
+    wire := http.ResponseWire(req, resp, keep)
+    if keep {
+        f.Next()
+    }
+    return httpsReplyStep{wire: wire, keep: keep}
+}
+
+// serve_one_tls_request handles one HTTP/1.1 request on an accepted TLS connection.
+// Returns 0 if no request was served (EOF/error/refused), 1 if served & keep-alive,
+// or 2 if served & connection should close.
+func serve_one_tls_request(mut conn Ref[sys.Conn], mut f http.HttpFramer, r http.Router, next_count i64, limit i64) i64 {
+    if conn == nil {
+        return 0
+    }
+    got := read_https_request_blocking(mut conn, mut f)
+    if got == 0 {
+        return 0
+    }
+    if got != 1 {
+        write_https_refuse(mut conn, got)
+        return 0
+    }
+    step := dispatch_https_request(r, mut f, next_count, limit)
+    wr := conn.Write(str_to_bytes(step.wire))
+    if errors.IsErr(wr.Err) || !step.keep {
+        return 2
+    }
+    return 1
+}
+
 func serve_accepted_tls_conn(mut conn Ref[sys.Conn], r http.Router, limit i64) i64 {
+    if conn == nil {
+        return 0
+    }
     _ = conn.SetTimeout(http.IDLE_TIMEOUT_MS)
     var f http.HttpFramer = http.RequestFramer(http.MAX_REQUEST_BODY)
     var count i64 = 0
-    for count < limit {
-        got := read_https_request_blocking(mut conn, mut f)
-        if got == 0 {
+    for count < limit
+        invariant count >= 0
+    {
+        st := serve_one_tls_request(mut conn, mut f, r, count + 1, limit)
+        if st == 0 {
             break
         }
-        if got != 1 {
-            write_https_refuse(mut conn, got)
-            break
-        }
-        req := f.Request()
-        resp := http.RouterDispatch(r, req)
         count++
-        keep := should_keep_alive_for_framer(req, f.IsHTTP10(), count, limit)
-        wire := http.ResponseWire(req, resp, keep)
-        wr := conn.Write(str_to_bytes(wire))
-        if errors.IsErr(wr.Err) || !keep {
+        if st != 1 {
             break
         }
-        f.Next()
     }
     _ = conn.Close()
     return count
@@ -198,7 +276,7 @@ func ServeTLS(n Net, sp Spawn, clk Clock, listen_fd i64, tls_cfg sys.ServerConfi
     for chan_select(0, stop_ch) != 0 {
         for chan_select(0, done) == 0 {
             id, _ := chan_recv(done)
-            served = served + sp.join(map_get(threads, id))
+            served = sat_add_nonneg(served, sp.join(map_get(threads, id)))
             map_del(mut threads, id)
         }
         if len(threads) >= http.MAX_VISITORS {
@@ -209,7 +287,7 @@ func ServeTLS(n Net, sp Spawn, clk Clock, listen_fd i64, tls_cfg sys.ServerConfi
         if fd < 0 {
             continue
         }
-        count = count + 1
+        count = sat_inc(count)
         id := count
         map_set(mut threads, id, sp.run(func() i64 {
             answered := ServeConnTLS(n, clk, fd, tls_cfg, r, 16)
@@ -218,7 +296,7 @@ func ServeTLS(n Net, sp Spawn, clk Clock, listen_fd i64, tls_cfg sys.ServerConfi
         }))
     }
     for _, id := range map_keys(threads) {
-        served = served + sp.join(map_get(threads, id))
+        served = sat_add_nonneg(served, sp.join(map_get(threads, id)))
     }
     return served
 }
@@ -282,19 +360,31 @@ func drain_session_to_outbuf(n Net, mut e tlsConnEntry) {
 // Returns false on hard write error.
 func flush_outbuf(n Net, fd i64, mut e tlsConnEntry, now i64, write_tmo i64) bool {
     var progressed bool = false
-    for e.out_off < len(e.out_buf) {
+    if e.out_off < 0 {
+        e.out_off = 0
+    }
+    if e.out_off > len(e.out_buf) {
+        e.out_off = len(e.out_buf)
+    }
+    for e.out_off < len(e.out_buf)
+        invariant e.out_off >= 0 && e.out_off <= len(e.out_buf)
+    {
         var rem []u8 = e.out_buf[e.out_off:len(e.out_buf)]
         tw := net.TryWriteFd(n, fd, rem)
         if tw.WouldBlock {
             if progressed && e.reply_pending {
-                e.deadline_ms = now + write_tmo
+                e.deadline_ms = sat_add_i64(now, write_tmo)
             }
             return true
         }
         if !errors.IsOK(tw.Err) || tw.N <= 0 {
             return false
         }
-        e.out_off = e.out_off + tw.N
+        if tw.N > len(e.out_buf) - e.out_off {
+            e.out_off = len(e.out_buf)
+        } else {
+            e.out_off = e.out_off + tw.N
+        }
         progressed = true
     }
     if e.out_off >= len(e.out_buf) {
@@ -302,7 +392,7 @@ func flush_outbuf(n Net, fd i64, mut e tlsConnEntry, now i64, write_tmo i64) boo
         e.out_off = 0
     }
     if progressed && e.reply_pending {
-        e.deadline_ms = now + write_tmo
+        e.deadline_ms = sat_add_i64(now, write_tmo)
     }
     return true
 }
@@ -311,12 +401,18 @@ func encrypt_all_to_outbuf(n Net, mut e tlsConnEntry, data []u8) bool {
     sess := sys.SessionFromHandle(n, e.tls_handle)
     var off i64 = 0
     var total i64 = len(data)
-    for off < total {
+    for off < total
+        invariant off >= 0 && off <= total
+    {
         var rem []u8 = data[off:total]
         wn := sess.TryWrite(rem)
         drain_session_to_outbuf(n, mut e)
         if wn > 0 {
-            off = off + wn
+            if wn > total - off {
+                off = total
+            } else {
+                off = off + wn
+            }
             continue
         }
         if wn == sys.WRITE_WANT_WRITE {
@@ -380,7 +476,7 @@ func start_tls_close(n Net, poller net.Poller, mut conns Map[i64, tlsConnEntry],
     _ = sess.Shutdown()
     drain_session_to_outbuf(n, mut e)
     e.reply_pending = true
-    e.deadline_ms = now + write_tmo
+    e.deadline_ms = sat_add_i64(now, write_tmo)
     ok := flush_outbuf(n, fd, mut e, now, write_tmo)
     if !ok || e.out_off >= len(e.out_buf) {
         close_tls_entry(n, poller, mut conns, fd)
@@ -403,6 +499,56 @@ func queue_tls_refuse(n Net, poller net.Poller, mut conns Map[i64, tlsConnEntry]
     start_tls_close(n, poller, mut conns, fd, mut e, now, write_tmo)
 }
 
+// try_advance_tls_framer runs one HTTP framing advance step on `e.framer`:
+// returns 0 if more plaintext is needed, 1 if a request was dispatched to a worker,
+// or -1 if the connection was refused or closed.
+func try_advance_tls_framer(
+    n Net,
+    poller net.Poller,
+    mut conns Map[i64, tlsConnEntry],
+    work_ch Chan[tlsWorkJob],
+    fd i64,
+    mut e tlsConnEntry,
+    now i64,
+    body_tmo i64,
+    max_hdr i64,
+    max_keep i64,
+) i64 {
+    adv := e.framer.Advance(false)
+    if (adv == 0 && e.framer.Stage() == http.STAGE_HEAD && e.framer.BufferedLen() > max_hdr) || (e.framer.Stage() != http.STAGE_HEAD && e.framer.HeadLen() > max_hdr) {
+        queue_tls_refuse(n, poller, mut conns, fd, mut e, 431, now, body_tmo)
+        return -1
+    }
+    if !e.in_body && e.framer.Stage() != http.STAGE_HEAD {
+        e.in_body = true
+        e.deadline_ms = sat_add_i64(now, body_tmo)
+    }
+    if e.framer.TakeExpectContinue() {
+        if !encrypt_all_to_outbuf(n, mut e, str_to_bytes("HTTP/1.1 100 Continue\r\n\r\n")) || !flush_outbuf(n, fd, mut e, now, body_tmo) {
+            close_tls_entry(n, poller, mut conns, fd)
+            return -1
+        }
+    }
+    if adv == 1 {
+        req := e.framer.Request()
+        keep := should_keep_alive_for_framer(req, e.framer.IsHTTP10(), sat_inc(e.reqs_served), max_keep)
+        if chan_try_send(work_ch, tlsWorkJob{fd: fd, req: req, keep: keep}) == 1 {
+            e.state = TLS_CONN_IN_WORKER
+            e.needs_drain = false
+            remove_from_poller(poller, fd, mut e)
+            map_set(mut conns, fd, e)
+            return 1
+        }
+        queue_tls_refuse(n, poller, mut conns, fd, mut e, 503, now, body_tmo)
+        return -1
+    }
+    if adv != 0 {
+        queue_tls_refuse(n, poller, mut conns, fd, mut e, adv, now, body_tmo)
+        return -1
+    }
+    return 0
+}
+
 // drive_active_tls advances an active connection's TLS read + HTTP framing loop.
 // Never starts a new pipelined request while `out_buf` still has unsent ciphertext,
 // checks `MaxHeaderBytes` only after `Advance(false) == 0` in `STAGE_HEAD` (avoiding false 431),
@@ -419,7 +565,7 @@ func drive_active_tls(
     body_tmo i64,
     max_hdr i64,
     max_keep i64,
-) i64{
+) i64 {
     // Output backpressure: wait until previous reply finishes flushing before handling next request.
     if e.out_off < len(e.out_buf) {
         update_poller_interest(poller, fd, mut e)
@@ -434,42 +580,17 @@ func drive_active_tls(
     e.needs_drain = false
 
     var dloop i64 = 0
-    for dloop < 32 {
+    for dloop < 32
+        invariant dloop >= 0
+    {
         dloop++
-        adv0 := e.framer.Advance(false)
-        if (adv0 == 0 && e.framer.Stage() == http.STAGE_HEAD && e.framer.BufferedLen() > max_hdr) || (e.framer.Stage() != http.STAGE_HEAD && e.framer.HeadLen() > max_hdr) {
-            queue_tls_refuse(n, poller, mut conns, fd, mut e, 431, now, body_tmo)
-            closed_now = true
+        st0 := try_advance_tls_framer(n, poller, mut conns, work_ch, fd, mut e, now, body_tmo, max_hdr, max_keep)
+        if st0 == 1 {
+            in_flight_delta = 1
+            dispatched = true
             break
         }
-        if !e.in_body && e.framer.Stage() != http.STAGE_HEAD {
-            e.in_body = true
-            e.deadline_ms = now + body_tmo
-        }
-        if e.framer.TakeExpectContinue() {
-            if !encrypt_all_to_outbuf(n, mut e, str_to_bytes("HTTP/1.1 100 Continue\r\n\r\n")) || !flush_outbuf(n, fd, mut e, now, body_tmo) {
-                close_tls_entry(n, poller, mut conns, fd)
-                closed_now = true
-                break
-            }
-        }
-        if adv0 == 1 {
-            req := e.framer.Request()
-            keep := should_keep_alive_for_framer(req, e.framer.IsHTTP10(), e.reqs_served + 1, max_keep)
-            if chan_try_send(work_ch, tlsWorkJob{fd: fd, req: req, keep: keep}) == 1 {
-                in_flight_delta = 1
-                e.state = TLS_CONN_IN_WORKER
-                e.needs_drain = false
-                remove_from_poller(poller, fd, mut e)
-                map_set(mut conns, fd, e)
-                dispatched = true
-            } else {
-                queue_tls_refuse(n, poller, mut conns, fd, mut e, 503, now, body_tmo)
-                closed_now = true
-            }
-            break
-        } else if adv0 != 0 {
-            queue_tls_refuse(n, poller, mut conns, fd, mut e, adv0, now, body_tmo)
+        if st0 < 0 {
             closed_now = true
             break
         }
@@ -483,40 +604,13 @@ func drive_active_tls(
         }
         if ro.Kind == sys.READ_DATA && len(ro.Data) > 0 {
             e.framer.Feed(ro.Data)
-            adv := e.framer.Advance(false)
-            if (adv == 0 && e.framer.Stage() == http.STAGE_HEAD && e.framer.BufferedLen() > max_hdr) || (e.framer.Stage() != http.STAGE_HEAD && e.framer.HeadLen() > max_hdr) {
-                queue_tls_refuse(n, poller, mut conns, fd, mut e, 431, now, body_tmo)
-                closed_now = true
+            st1 := try_advance_tls_framer(n, poller, mut conns, work_ch, fd, mut e, now, body_tmo, max_hdr, max_keep)
+            if st1 == 1 {
+                in_flight_delta = 1
+                dispatched = true
                 break
             }
-            if !e.in_body && e.framer.Stage() != http.STAGE_HEAD {
-                e.in_body = true
-                e.deadline_ms = now + body_tmo
-            }
-            if e.framer.TakeExpectContinue() {
-                if !encrypt_all_to_outbuf(n, mut e, str_to_bytes("HTTP/1.1 100 Continue\r\n\r\n")) || !flush_outbuf(n, fd, mut e, now, body_tmo) {
-                    close_tls_entry(n, poller, mut conns, fd)
-                    closed_now = true
-                    break
-                }
-            }
-            if adv == 1 {
-                req := e.framer.Request()
-                keep := should_keep_alive_for_framer(req, e.framer.IsHTTP10(), e.reqs_served + 1, max_keep)
-                if chan_try_send(work_ch, tlsWorkJob{fd: fd, req: req, keep: keep}) == 1 {
-                    in_flight_delta = 1
-                    e.state = TLS_CONN_IN_WORKER
-                    e.needs_drain = false
-                    remove_from_poller(poller, fd, mut e)
-                    map_set(mut conns, fd, e)
-                    dispatched = true
-                } else {
-                    queue_tls_refuse(n, poller, mut conns, fd, mut e, 503, now, body_tmo)
-                    closed_now = true
-                }
-                break
-            } else if adv != 0 {
-                queue_tls_refuse(n, poller, mut conns, fd, mut e, adv, now, body_tmo)
+            if st1 < 0 {
                 closed_now = true
                 break
             }
@@ -573,6 +667,9 @@ func ServeConcurrentTLS(
     if max_workers <= 0 {
         max_workers = http.DEFAULT_MAX_WORKERS
     }
+    if max_workers > 4096 {
+        max_workers = 4096
+    }
     var max_conns i64 = raw_cfg.MaxConns
     if max_conns <= 0 {
         max_conns = http.DEFAULT_MAX_CONNS
@@ -613,46 +710,8 @@ func ServeConcurrentTLS(
     }
 }
 
-func serve_concurrent_tls_with_poller(
-    n Net,
-    sp Spawn,
-    clk Clock,
-    listen_fd i64,
-    tls_cfg sys.ServerConfig,
-    r http.Router,
-    poller net.Poller,
-    max_workers i64,
-    max_conns i64,
-    max_keep i64,
-    hdr_tmo i64,
-    body_tmo i64,
-    idle_tmo i64,
-    max_hdr i64,
-    max_body i64,
-    stop_ch Chan[i64],
-) i64{
-    _ = n.set_nonblocking(listen_fd, true)
-    match poller.Add(listen_fd, net.POLL_READ) {
-        Ok(_) => {}
-        Err(_) => {
-            _ = poller.Close()
-            return 0
-        }
-    }
-    var listen_armed bool = true
-
-    var work_cap i64 = max_workers * 4
-    if work_cap < 16 {
-        work_cap = 16
-    }
-    work_ch := make(Chan[tlsWorkJob], work_cap)
-    done_ch := make(Chan[tlsDoneJob], work_cap * 2)
-
-    // Use `stop_flag` + `watcher_quit` so stopping by EITHER closing `stop_ch` OR sending
-    // a value on `stop_ch` wakes the loop cleanly and never hangs on teardown.
-    stop_flag := make(Mutex[bool], false)
-    watcher_quit := make(Chan[i64], 1)
-    stop_watcher := sp.run(func() i64 {
+func spawn_tls_stop_watcher(sp Spawn, poller net.Poller, stop_ch Chan[i64], stop_flag Mutex[bool], watcher_quit Chan[i64]) i64 {
+    return sp.run(func() i64 {
         for true {
             sel := chan_select(25, stop_ch, watcher_quit)
             if sel == 0 {
@@ -668,11 +727,14 @@ func serve_concurrent_tls_with_poller(
         }
         return 0
     })
+}
 
-    // Spawn bounded handler worker pool.
+func spawn_tls_workers(sp Spawn, r http.Router, poller net.Poller, work_ch Chan[tlsWorkJob], done_ch Chan[tlsDoneJob], max_workers i64) []i64 {
     var workers []i64 = make([]i64, 0)
     var w i64 = 0
-    for w < max_workers {
+    for w < max_workers
+        invariant w >= 0
+    {
         tid := sp.run(func() i64 {
             for true {
                 job, ok := chan_recv(work_ch)
@@ -694,288 +756,322 @@ func serve_concurrent_tls_with_poller(
         push(mut workers, tid)
         w++
     }
+    return workers
+}
 
-    var conns = make(Map[i64, tlsConnEntry])
-    var served i64 = 0
-    var in_flight i64 = 0
+type tlsLoopCounters struct {
+    served i64
+    in_flight i64
+}
 
-    for !mutex_get(stop_flag) {
-        // 1. Drain completed handler responses from worker pool.
-        var done_now i64 = clk.now_ms()
-        for chan_select(0, done_ch) == 0 {
-            dj, ok := chan_recv(done_ch)
-            if !ok {
-                break
-            }
-            in_flight = in_flight - 1
-            if !map_has(conns, dj.fd) {
-                continue
-            }
-            var e tlsConnEntry = map_get(conns, dj.fd)
-            if !encrypt_all_to_outbuf(n, mut e, str_to_bytes(dj.wire)) {
-                close_tls_entry(n, poller, mut conns, dj.fd)
-                continue
-            }
-            served = served + dj.reqs_inc
-            e.reqs_served = e.reqs_served + 1
-            if !dj.keep || e.reqs_served >= max_keep {
-                start_tls_close(n, poller, mut conns, dj.fd, mut e, done_now, body_tmo)
-                continue
-            }
-            e.reply_pending = true
-            e.deadline_ms = done_now + body_tmo
-            if !flush_outbuf(n, dj.fd, mut e, done_now, body_tmo) {
-                close_tls_entry(n, poller, mut conns, dj.fd)
-                continue
-            }
-            e.framer.Next()
-            e.state = TLS_CONN_ACTIVE
-            e.in_body = false
-            if e.out_off < len(e.out_buf) {
-                // Keep fresh write deadline while response ciphertext is still draining;
-                // do not start next pipelined request until out_buf is empty.
-                e.deadline_ms = done_now + body_tmo
-                e.needs_drain = false
-            } else {
-                e.reply_pending = false
-                e.deadline_ms = done_now + idle_tmo
-                e.needs_drain = true
-            }
-            update_poller_interest(poller, dj.fd, mut e)
-            map_set(mut conns, dj.fd, e)
+func drain_tls_done_jobs(
+    n Net,
+    poller net.Poller,
+    mut conns Map[i64, tlsConnEntry],
+    done_ch Chan[tlsDoneJob],
+    done_now i64,
+    body_tmo i64,
+    idle_tmo i64,
+    max_keep i64,
+    mut ctr tlsLoopCounters,
+) {
+    for chan_select(0, done_ch) == 0 {
+        dj, ok := chan_recv(done_ch)
+        if !ok {
+            break
         }
-
-        // 2. Drive any connections that still have buffered TLS/HTTP bytes (`needs_drain`).
-        var has_more_pending bool = false
-        var drain_now i64 = clk.now_ms()
-        var dks []i64 = map_keys(conns)
-        var dki i64 = 0
-        for dki < len(dks) {
-            dfd := dks[dki]
-            dki++
-            if !map_has(conns, dfd) {
-                continue
-            }
-            var de tlsConnEntry = map_get(conns, dfd)
-            if de.state == TLS_CONN_ACTIVE && de.needs_drain && de.out_off >= len(de.out_buf) {
-                delta := drive_active_tls(n, poller, mut conns, work_ch, dfd, mut de, false, drain_now, body_tmo, max_hdr, max_keep)
-                in_flight = in_flight + delta
-                if map_has(conns, dfd) {
-                    var de2 tlsConnEntry = map_get(conns, dfd)
-                    if de2.state == TLS_CONN_ACTIVE && de2.needs_drain && de2.out_off >= len(de2.out_buf) {
-                        has_more_pending = true
-                    }
-                }
-            }
+        if ctr.in_flight > 0 {
+            ctr.in_flight = ctr.in_flight - 1
         }
-
-        // Pause listener at MaxConns so kernel doesn't busy-spin on unaccepted connections.
-        if listen_armed && len(conns) >= max_conns {
-            _ = poller.Del(listen_fd)
-            listen_armed = false
-        } else if !listen_armed && len(conns) < max_conns {
-            match poller.Add(listen_fd, net.POLL_READ) {
-                Ok(_) => { listen_armed = true }
-                Err(_) => {}
-            }
+        if !map_has(conns, dj.fd) {
+            continue
         }
-
-        // 3. Wait for kernel I/O or wake events (non-blocking poll when buffered TLS records remain).
-        var wait_ms i64 = 50
-        if has_more_pending {
-            wait_ms = 0
+        var e tlsConnEntry = map_get(conns, dj.fd)
+        if !encrypt_all_to_outbuf(n, mut e, str_to_bytes(dj.wire)) {
+            close_tls_entry(n, poller, mut conns, dj.fd)
+            continue
         }
-        var evs []net.PollEvent = make([]net.PollEvent, 0)
-        match poller.Wait(64, wait_ms) {
-            Ok(list) => { evs = list }
-            Err(_) => { break }
+        ctr.served = sat_add_nonneg(ctr.served, dj.reqs_inc)
+        e.reqs_served = sat_inc(e.reqs_served)
+        if !dj.keep || e.reqs_served >= max_keep {
+            start_tls_close(n, poller, mut conns, dj.fd, mut e, done_now, body_tmo)
+            continue
         }
-
-        var now i64 = clk.now_ms()
-        var ei i64 = 0
-        for ei < len(evs) {
-            ev := evs[ei]
-            ei++
-            if (ev.Events & net.POLL_WAKE) != 0 {
-                continue
-            }
-            if ev.Fd == listen_fd {
-                // Accept pending connections up to MaxConns.
-                for len(conns) < max_conns {
-                    cfd := n.try_accept(listen_fd)
-                    if cfd <= 0 {
-                        break
-                    }
-                    _ = n.set_nonblocking(cfd, true)
-                    match sys.NewServerSession(n, tls_cfg) {
-                        Ok(sess) => {
-                            var entry tlsConnEntry = tlsConnEntry{
-                                tls_handle: sess.Handle(),
-                                state: TLS_CONN_HANDSHAKE,
-                                framer: http.RequestFramer(max_body),
-                                out_buf: make([]u8, 0),
-                                out_off: 0,
-                                reqs_served: 0,
-                                deadline_ms: now + hdr_tmo,
-                                in_body: false,
-                                in_poller: false,
-                                want_write: false,
-                                needs_drain: false,
-                                reply_pending: false,
-                            }
-                            set_poller_interest(poller, cfd, mut entry, net.POLL_READ)
-                            map_set(mut conns, cfd, entry)
-                        }
-                        Err(_) => {
-                            _ = n.close(cfd)
-                        }
-                    }
-                }
-                continue
-            }
-
-            if !map_has(conns, ev.Fd) {
-                continue
-            }
-            var e tlsConnEntry = map_get(conns, ev.Fd)
-            if e.state == TLS_CONN_IN_WORKER {
-                continue
-            }
-            e_sess := sys.SessionFromHandle(n, e.tls_handle)
-
-            // Flush any queued outgoing ciphertext first (extends write deadline on progress).
-            var had_out bool = e.out_off < len(e.out_buf)
-            if had_out {
-                if !flush_outbuf(n, ev.Fd, mut e, now, body_tmo) {
-                    close_tls_entry(n, poller, mut conns, ev.Fd)
-                    continue
-                }
-                if e.state == TLS_CONN_CLOSING {
-                    if e.out_off >= len(e.out_buf) {
-                        close_tls_entry(n, poller, mut conns, ev.Fd)
-                    } else {
-                        map_set(mut conns, ev.Fd, e)
-                    }
-                    continue
-                }
-                if e.out_off < len(e.out_buf) {
-                    // Still flushing prior reply: keep POLL_WRITE only, do not read more input.
-                    update_poller_interest(poller, ev.Fd, mut e)
-                    map_set(mut conns, ev.Fd, e)
-                    continue
-                }
-                // Prior reply just finished flushing: clear reply_pending and reset idle deadline.
-                if e.state == TLS_CONN_ACTIVE && e.reply_pending {
-                    e.reply_pending = false
-                    e.deadline_ms = now + idle_tmo
-                }
-            }
-
-            // Read available ciphertext from socket ONLY when rbio is not backlogged (`!e.needs_drain`).
-            var tcp_eof bool = false
-            var tcp_err bool = false
-            if !e.needs_drain && (ev.Events & (net.POLL_READ | net.POLL_ERR)) != 0 {
-                var rloop i64 = 0
-                for rloop < 8 {
-                    rloop++
-                    tr := net.TryReadFd(n, ev.Fd, TLS_READ_BUF)
-                    if tr.WouldBlock {
-                        break
-                    }
-                    if tr.EOF {
-                        tcp_eof = true
-                        break
-                    }
-                    if !errors.IsOK(tr.Err) {
-                        tcp_err = true
-                        break
-                    }
-                    if len(tr.Data) > 0 {
-                        if e_sess.Feed(tr.Data) < 0 {
-                            tcp_err = true
-                            break
-                        }
-                    }
-                }
-            }
-            if tcp_err {
-                close_tls_entry(n, poller, mut conns, ev.Fd)
-                continue
-            }
-
-            // Drive TLS handshake state if still handshaking.
-            if e.state == TLS_CONN_HANDSHAKE {
-                st := e_sess.StepHandshake()
-                drain_session_to_outbuf(n, mut e)
-                if st < 0 {
-                    _ = flush_outbuf(n, ev.Fd, mut e, now, body_tmo)
-                    close_tls_entry(n, poller, mut conns, ev.Fd)
-                    continue
-                }
-                if !flush_outbuf(n, ev.Fd, mut e, now, body_tmo) {
-                    close_tls_entry(n, poller, mut conns, ev.Fd)
-                    continue
-                }
-                if st == sys.HANDSHAKE_DONE {
-                    e.state = TLS_CONN_ACTIVE
-                    e.want_write = false
-                    e.deadline_ms = now + hdr_tmo
-                } else {
-                    e.want_write = (st == sys.HANDSHAKE_WANT_WRITE)
-                    if tcp_eof {
-                        close_tls_entry(n, poller, mut conns, ev.Fd)
-                        continue
-                    }
-                    update_poller_interest(poller, ev.Fd, mut e)
-                    map_set(mut conns, ev.Fd, e)
-                    continue
-                }
-            }
-
-            // Drive active TLS application-data reading & HTTP framing.
-            if e.state == TLS_CONN_ACTIVE {
-                delta := drive_active_tls(n, poller, mut conns, work_ch, ev.Fd, mut e, tcp_eof, now, body_tmo, max_hdr, max_keep)
-                in_flight = in_flight + delta
-            }
+        e.reply_pending = true
+        e.deadline_ms = sat_add_i64(done_now, body_tmo)
+        if !flush_outbuf(n, dj.fd, mut e, done_now, body_tmo) {
+            close_tls_entry(n, poller, mut conns, dj.fd)
+            continue
         }
+        e.framer.Next()
+        e.state = TLS_CONN_ACTIVE
+        e.in_body = false
+        if e.out_off < len(e.out_buf) {
+            // Keep fresh write deadline while response ciphertext is still draining;
+            // do not start next pipelined request until out_buf is empty.
+            e.deadline_ms = sat_add_i64(done_now, body_tmo)
+            e.needs_drain = false
+        } else {
+            e.reply_pending = false
+            e.deadline_ms = sat_add_i64(done_now, idle_tmo)
+            e.needs_drain = true
+        }
+        update_poller_interest(poller, dj.fd, mut e)
+        map_set(mut conns, dj.fd, e)
+    }
+}
 
-        // 4. Enforce handshake/header/body/write/idle deadlines.
-        var sweep_now i64 = clk.now_ms()
-        var ks []i64 = map_keys(conns)
-        var ki i64 = 0
-        for ki < len(ks) {
-            cfd := ks[ki]
-            ki++
-            if !map_has(conns, cfd) {
-                continue
-            }
-            var ce tlsConnEntry = map_get(conns, cfd)
-            if ce.state != TLS_CONN_IN_WORKER && sweep_now >= ce.deadline_ms {
-                close_tls_entry(n, poller, mut conns, cfd)
+func drive_tls_pending_conns(
+    n Net,
+    poller net.Poller,
+    mut conns Map[i64, tlsConnEntry],
+    work_ch Chan[tlsWorkJob],
+    drain_now i64,
+    body_tmo i64,
+    max_hdr i64,
+    max_keep i64,
+    mut ctr tlsLoopCounters,
+) bool {
+    var has_more_pending bool = false
+    var dks []i64 = map_keys(conns)
+    var dki i64 = 0
+    for dki < len(dks)
+        invariant dki >= 0
+    {
+        dfd := dks[dki]
+        dki++
+        if !map_has(conns, dfd) {
+            continue
+        }
+        var de tlsConnEntry = map_get(conns, dfd)
+        if de.state == TLS_CONN_ACTIVE && de.needs_drain && de.out_off >= len(de.out_buf) {
+            delta := drive_active_tls(n, poller, mut conns, work_ch, dfd, mut de, false, drain_now, body_tmo, max_hdr, max_keep)
+            ctr.in_flight = sat_add_nonneg(ctr.in_flight, delta)
+            if map_has(conns, dfd) {
+                var de2 tlsConnEntry = map_get(conns, dfd)
+                if de2.state == TLS_CONN_ACTIVE && de2.needs_drain && de2.out_off >= len(de2.out_buf) {
+                    has_more_pending = true
+                }
             }
         }
     }
+    return has_more_pending
+}
 
+func handle_tls_poll_event(
+    n Net,
+    poller net.Poller,
+    mut conns Map[i64, tlsConnEntry],
+    work_ch Chan[tlsWorkJob],
+    listen_fd i64,
+    tls_cfg sys.ServerConfig,
+    ev net.PollEvent,
+    now i64,
+    max_conns i64,
+    max_keep i64,
+    hdr_tmo i64,
+    body_tmo i64,
+    idle_tmo i64,
+    max_hdr i64,
+    max_body i64,
+    mut ctr tlsLoopCounters,
+) {
+    if (ev.Events & net.POLL_WAKE) != 0 {
+        return
+    }
+    if ev.Fd == listen_fd {
+        // Accept pending connections up to MaxConns.
+        for len(conns) < max_conns {
+            cfd := n.try_accept(listen_fd)
+            if cfd <= 0 {
+                break
+            }
+            _ = n.set_nonblocking(cfd, true)
+            match sys.NewServerSession(n, tls_cfg) {
+                Ok(sess) => {
+                    var entry tlsConnEntry = tlsConnEntry{
+                        tls_handle: sess.Handle(),
+                        state: TLS_CONN_HANDSHAKE,
+                        framer: http.RequestFramer(max_body),
+                        out_buf: make([]u8, 0),
+                        out_off: 0,
+                        reqs_served: 0,
+                        deadline_ms: sat_add_i64(now, hdr_tmo),
+                        in_body: false,
+                        in_poller: false,
+                        want_write: false,
+                        needs_drain: false,
+                        reply_pending: false,
+                    }
+                    set_poller_interest(poller, cfd, mut entry, net.POLL_READ)
+                    map_set(mut conns, cfd, entry)
+                }
+                Err(_) => {
+                    _ = n.close(cfd)
+                }
+            }
+        }
+        return
+    }
+
+    if !map_has(conns, ev.Fd) {
+        return
+    }
+    var e tlsConnEntry = map_get(conns, ev.Fd)
+    if e.state == TLS_CONN_IN_WORKER {
+        return
+    }
+    e_sess := sys.SessionFromHandle(n, e.tls_handle)
+
+    // Flush any queued outgoing ciphertext first (extends write deadline on progress).
+    var had_out bool = e.out_off < len(e.out_buf)
+    if had_out {
+        if !flush_outbuf(n, ev.Fd, mut e, now, body_tmo) {
+            close_tls_entry(n, poller, mut conns, ev.Fd)
+            return
+        }
+        if e.state == TLS_CONN_CLOSING {
+            if e.out_off >= len(e.out_buf) {
+                close_tls_entry(n, poller, mut conns, ev.Fd)
+            } else {
+                map_set(mut conns, ev.Fd, e)
+            }
+            return
+        }
+        if e.out_off < len(e.out_buf) {
+            // Still flushing prior reply: keep POLL_WRITE only, do not read more input.
+            update_poller_interest(poller, ev.Fd, mut e)
+            map_set(mut conns, ev.Fd, e)
+            return
+        }
+        // Prior reply just finished flushing: clear reply_pending and reset idle deadline.
+        if e.state == TLS_CONN_ACTIVE && e.reply_pending {
+            e.reply_pending = false
+            e.deadline_ms = sat_add_i64(now, idle_tmo)
+        }
+    }
+
+    // Read available ciphertext from socket ONLY when rbio is not backlogged (`!e.needs_drain`).
+    var tcp_eof bool = false
+    var tcp_err bool = false
+    if !e.needs_drain && (ev.Events & (net.POLL_READ | net.POLL_ERR)) != 0 {
+        var rloop i64 = 0
+        for rloop < 8
+            invariant rloop >= 0
+        {
+            rloop++
+            tr := net.TryReadFd(n, ev.Fd, TLS_READ_BUF)
+            if tr.WouldBlock {
+                break
+            }
+            if tr.EOF {
+                tcp_eof = true
+                break
+            }
+            if !errors.IsOK(tr.Err) {
+                tcp_err = true
+                break
+            }
+            if len(tr.Data) > 0 {
+                if e_sess.Feed(tr.Data) < 0 {
+                    tcp_err = true
+                    break
+                }
+            }
+        }
+    }
+    if tcp_err {
+        close_tls_entry(n, poller, mut conns, ev.Fd)
+        return
+    }
+
+    // Drive TLS handshake state if still handshaking.
+    if e.state == TLS_CONN_HANDSHAKE {
+        st := e_sess.StepHandshake()
+        drain_session_to_outbuf(n, mut e)
+        if st < 0 {
+            _ = flush_outbuf(n, ev.Fd, mut e, now, body_tmo)
+            close_tls_entry(n, poller, mut conns, ev.Fd)
+            return
+        }
+        if !flush_outbuf(n, ev.Fd, mut e, now, body_tmo) {
+            close_tls_entry(n, poller, mut conns, ev.Fd)
+            return
+        }
+        if st == sys.HANDSHAKE_DONE {
+            e.state = TLS_CONN_ACTIVE
+            e.want_write = false
+            e.deadline_ms = sat_add_i64(now, hdr_tmo)
+        } else {
+            e.want_write = (st == sys.HANDSHAKE_WANT_WRITE)
+            if tcp_eof {
+                close_tls_entry(n, poller, mut conns, ev.Fd)
+                return
+            }
+            update_poller_interest(poller, ev.Fd, mut e)
+            map_set(mut conns, ev.Fd, e)
+            return
+        }
+    }
+
+    // Drive active TLS application-data reading & HTTP framing.
+    if e.state == TLS_CONN_ACTIVE {
+        delta := drive_active_tls(n, poller, mut conns, work_ch, ev.Fd, mut e, tcp_eof, now, body_tmo, max_hdr, max_keep)
+        ctr.in_flight = sat_add_nonneg(ctr.in_flight, delta)
+    }
+}
+
+func sweep_tls_deadlines(n Net, poller net.Poller, mut conns Map[i64, tlsConnEntry], sweep_now i64) {
+    var ks []i64 = map_keys(conns)
+    var ki i64 = 0
+    for ki < len(ks)
+        invariant ki >= 0
+    {
+        cfd := ks[ki]
+        ki++
+        if !map_has(conns, cfd) {
+            continue
+        }
+        var ce tlsConnEntry = map_get(conns, cfd)
+        if ce.state != TLS_CONN_IN_WORKER && sweep_now >= ce.deadline_ms {
+            close_tls_entry(n, poller, mut conns, cfd)
+        }
+    }
+}
+
+func teardown_tls_server(
+    n Net,
+    sp Spawn,
+    clk Clock,
+    poller net.Poller,
+    mut conns Map[i64, tlsConnEntry],
+    work_ch Chan[tlsWorkJob],
+    done_ch Chan[tlsDoneJob],
+    workers []i64,
+    watcher_quit Chan[i64],
+    stop_watcher i64,
+    mut ctr tlsLoopCounters,
+) i64 {
     // Graceful deadlock-free teardown:
     // 1) Close `work_ch` so workers exit after their current job.
     // 2) Drain `done_ch` until all `in_flight` jobs finish, sending each completed reply
     //    (with a brief non-blocking flush) before closing its connection.
     // 3) Join all workers and the stop watcher, then free every remaining TLS session & socket.
     chan_close(work_ch)
-    for in_flight > 0 {
+    for ctr.in_flight > 0 {
         dj, ok := chan_recv(done_ch)
         if !ok {
             break
         }
-        in_flight = in_flight - 1
+        ctr.in_flight = ctr.in_flight - 1
         if map_has(conns, dj.fd) {
             var e tlsConnEntry = map_get(conns, dj.fd)
             if encrypt_all_to_outbuf(n, mut e, str_to_bytes(dj.wire)) {
-                served = served + dj.reqs_inc
+                ctr.served = sat_add_nonneg(ctr.served, dj.reqs_inc)
                 sess := sys.SessionFromHandle(n, e.tls_handle)
                 _ = sess.Shutdown()
                 drain_session_to_outbuf(n, mut e)
-                var flush_deadline i64 = clk.now_ms() + 200
+                var flush_deadline i64 = sat_add_i64(clk.now_ms(), 200)
                 for e.out_off < len(e.out_buf) && clk.now_ms() < flush_deadline {
                     if !flush_outbuf(n, dj.fd, mut e, clk.now_ms(), 200) {
                         break
@@ -989,7 +1085,9 @@ func serve_concurrent_tls_with_poller(
         }
     }
     var wi i64 = 0
-    for wi < len(workers) {
+    for wi < len(workers)
+        invariant wi >= 0
+    {
         _ = sp.join(workers[wi])
         wi++
     }
@@ -998,12 +1096,14 @@ func serve_concurrent_tls_with_poller(
 
     // Give connections that already have unsent reply ciphertext a shared bounded drain window
     // so replies partway through sending finish cleanly instead of being truncated on stop.
-    var drain_deadline i64 = clk.now_ms() + 500
+    var drain_deadline i64 = sat_add_i64(clk.now_ms(), 500)
     for clk.now_ms() < drain_deadline {
         var any_left bool = false
         var fds_rem []i64 = map_keys(conns)
         var fi i64 = 0
-        for fi < len(fds_rem) {
+        for fi < len(fds_rem)
+            invariant fi >= 0
+        {
             rfd := fds_rem[fi]
             fi++
             if !map_has(conns, rfd) {
@@ -1029,10 +1129,113 @@ func serve_concurrent_tls_with_poller(
 
     var rem_fds []i64 = map_keys(conns)
     var ri i64 = 0
-    for ri < len(rem_fds) {
+    for ri < len(rem_fds)
+        invariant ri >= 0
+    {
         close_tls_entry(n, poller, mut conns, rem_fds[ri])
         ri++
     }
     _ = poller.Close()
-    return served
+    return ctr.served
+}
+
+func serve_concurrent_tls_with_poller(
+    n Net,
+    sp Spawn,
+    clk Clock,
+    listen_fd i64,
+    tls_cfg sys.ServerConfig,
+    r http.Router,
+    poller net.Poller,
+    max_workers i64,
+    max_conns i64,
+    max_keep i64,
+    hdr_tmo i64,
+    body_tmo i64,
+    idle_tmo i64,
+    max_hdr i64,
+    max_body i64,
+    stop_ch Chan[i64],
+) i64 {
+    _ = n.set_nonblocking(listen_fd, true)
+    match poller.Add(listen_fd, net.POLL_READ) {
+        Ok(_) => {}
+        Err(_) => {
+            _ = poller.Close()
+            return 0
+        }
+    }
+    var listen_armed bool = true
+
+    var mw i64 = max_workers
+    if mw <= 0 {
+        mw = 1
+    }
+    if mw > 4096 {
+        mw = 4096
+    }
+    var work_cap i64 = mw * 4
+    if work_cap < 16 {
+        work_cap = 16
+    }
+    work_ch := make(Chan[tlsWorkJob], work_cap)
+    done_ch := make(Chan[tlsDoneJob], work_cap * 2)
+
+    // Use `stop_flag` + `watcher_quit` so stopping by EITHER closing `stop_ch` OR sending
+    // a value on `stop_ch` wakes the loop cleanly and never hangs on teardown.
+    stop_flag := make(Mutex[bool], false)
+    watcher_quit := make(Chan[i64], 1)
+    stop_watcher := spawn_tls_stop_watcher(sp, poller, stop_ch, stop_flag, watcher_quit)
+    workers := spawn_tls_workers(sp, r, poller, work_ch, done_ch, mw)
+
+    var conns = make(Map[i64, tlsConnEntry])
+    var ctr tlsLoopCounters = tlsLoopCounters{served: 0, in_flight: 0}
+
+    for !mutex_get(stop_flag) {
+        // 1. Drain completed handler responses from worker pool.
+        drain_tls_done_jobs(n, poller, mut conns, done_ch, clk.now_ms(), body_tmo, idle_tmo, max_keep, mut ctr)
+
+        // 2. Drive any connections that still have buffered TLS/HTTP bytes (`needs_drain`).
+        has_more_pending := drive_tls_pending_conns(n, poller, mut conns, work_ch, clk.now_ms(), body_tmo, max_hdr, max_keep, mut ctr)
+
+        // Pause listener at MaxConns so kernel doesn't busy-spin on unaccepted connections.
+        if listen_armed && len(conns) >= max_conns {
+            _ = poller.Del(listen_fd)
+            listen_armed = false
+        } else if !listen_armed && len(conns) < max_conns {
+            match poller.Add(listen_fd, net.POLL_READ) {
+                Ok(_) => { listen_armed = true }
+                Err(_) => {}
+            }
+        }
+
+        // 3. Wait for kernel I/O or wake events (non-blocking poll when buffered TLS records remain).
+        var wait_ms i64 = 50
+        if has_more_pending {
+            wait_ms = 0
+        }
+        var evs []net.PollEvent = make([]net.PollEvent, 0)
+        match poller.Wait(64, wait_ms) {
+            Ok(list) => { evs = list }
+            Err(_) => { break }
+        }
+
+        var now i64 = clk.now_ms()
+        var ei i64 = 0
+        for ei < len(evs)
+            invariant ei >= 0
+        {
+            ev := evs[ei]
+            ei++
+            handle_tls_poll_event(
+                n, poller, mut conns, work_ch, listen_fd, tls_cfg, ev, now,
+                max_conns, max_keep, hdr_tmo, body_tmo, idle_tmo, max_hdr, max_body, mut ctr,
+            )
+        }
+
+        // 4. Enforce handshake/header/body/write/idle deadlines.
+        sweep_tls_deadlines(n, poller, mut conns, clk.now_ms())
+    }
+
+    return teardown_tls_server(n, sp, clk, poller, mut conns, work_ch, done_ch, workers, watcher_quit, stop_watcher, mut ctr)
 }

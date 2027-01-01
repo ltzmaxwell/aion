@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Whole-package native Viper verification of every concrete function across 55 core stdlib packages.
+# Whole-package native Viper verification of every concrete function across 57 core stdlib packages.
 # ZERO `--viper-fn` filtering: every concrete function in every listed package is verified
 # with overflow=true, vacuity=true, strict_ai=true, status=proven, unknown=0, dropped=0,
 # zero unsafe/trusted_nopanic/unproven_calls/hidden_promises/unlisted-assumed functions,
@@ -39,7 +39,7 @@ fi
 TMP_CERTS="$(mktemp -d)"
 trap 'rm -rf "$TMP_CERTS"' EXIT
 
-# Topological order across 55 whole stdlib packages (Tier 0 -> Tier 1 -> Tier 2 -> Tier 3).
+# Topological order across 57 whole stdlib packages (Tier 0 -> Tier 1 -> Tier 2 -> Tier 3 -> Tier 4).
 # Each package emits its Viper-verified certificate into $TMP_CERTS so downstream
 # packages consume genuine Silicon-certified `--dep-cert` contracts.
 PKGS=(
@@ -98,10 +98,13 @@ PKGS=(
     "bytes"
     "bufio"
     "net"
-    # Tier 3: imports Tier 0 + Tier 1 + Tier 2 packages (3 packages)
+    # Tier 3: imports Tier 0 + Tier 1 + Tier 2 packages (4 packages)
     "cap"
     "sqlite"
     "http"
+    "tls/sys"
+    # Tier 4: imports Tier 0..3 packages (1 package)
+    "https"
 )
 
 cert_path_for() {

@@ -226,9 +226,9 @@ func runViperFns(f *File, cfg ViperConfig) ([]Obligation, *ViperInfo, *ViperEmit
 		return obs, info, emitRes, nil
 	}
 
-	// Automatic batching for very large function selections (>48 for Silicon / native parallel Carbon,
+	// Automatic batching for large function selections (>20 for Silicon / native parallel Carbon,
 	// >8 for legacy Docker Carbon so Boogie stays well within its memory envelope).
-	maxBatch := 48
+	maxBatch := 20
 	if cfg.Backend == "carbon" {
 		_, _, _, _, nativeCarbonOK := viperHasNativeCarbon(cfg)
 		if cfg.ForceDocker || !nativeCarbonOK {
@@ -275,6 +275,7 @@ func runViperFns(f *File, cfg ViperConfig) ([]Obligation, *ViperInfo, *ViperEmit
 			}
 			subCfg := cfg
 			subCfg.Mutate = false
+			subCfg.StubOtherLocalFns = len(cfg.OnlyFns) == 0
 			subCfg.OnlyFns = map[string]bool{}
 			for _, nm := range allNames[start:end] {
 				subCfg.OnlyFns[nm] = true
@@ -440,10 +441,11 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 		backend = "silicon"
 	}
 	emitted, err := emitViperWithSourceMap(f, ViperEmitOptions{
-		OnlyFns:       cfg.OnlyFns,
-		ForVerify:     true,
-		CheckOverflow: cfg.CheckOverflow,
-		AutoFold:      cfg.AutoFold,
+		OnlyFns:           cfg.OnlyFns,
+		ForVerify:         true,
+		CheckOverflow:     cfg.CheckOverflow,
+		AutoFold:          cfg.AutoFold,
+		StubOtherLocalFns: cfg.StubOtherLocalFns,
 	})
 	if err != nil {
 		return nil, &ViperInfo{Available: true, Backend: backend, Verdict: "lower_failed"}, nil, &Diagnostic{
@@ -576,10 +578,11 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 					dirtySet[nm] = true
 				}
 				if subEmitted, serr := emitViperWithSourceMap(f, ViperEmitOptions{
-					OnlyFns:       dirtySet,
-					ForVerify:     true,
-					CheckOverflow: cfg.CheckOverflow,
-					AutoFold:      cfg.AutoFold,
+					OnlyFns:           dirtySet,
+					ForVerify:         true,
+					CheckOverflow:     cfg.CheckOverflow,
+					AutoFold:          cfg.AutoFold,
+					StubOtherLocalFns: true,
 				}); serr == nil && len(subEmitted.SkippedFns) == 0 {
 					solveSrc = subEmitted.Source
 					sm = subEmitted.SourceMap

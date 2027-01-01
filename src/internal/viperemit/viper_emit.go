@@ -18,6 +18,11 @@ type ViperEmitOptions struct {
 	CheckOverflow bool
 	// AutoFold uses RefInv_<T> predicates for Ref[T] structs that declare invariants.
 	AutoFold bool
+	// StubOtherLocalFns, when true with non-empty OnlyFns, emits transitive same-package
+	// non-@pure callees outside OnlyFns as bodiless stubs with their exact signature and
+	// contracts (used by internal whole-package batching and per-function incremental
+	// re-verification where every local function is verified in its own batch/cache entry).
+	StubOtherLocalFns bool
 }
 
 type makeSeqSpec struct {
@@ -283,7 +288,13 @@ func emitViperWithSourceMap(f *File, opts ViperEmitOptions) (*ViperEmitResult, e
 		if fn.Ghost && fn.Attr == "pure" {
 			// @pure ghost func is emitted & verified as a Viper `function pfn_<name>` with its body + decreases!
 			g.pureSpecFns[fn.Name] = fn
-			g.emittedFns = append(g.emittedFns, fn.Name)
+			if !g.opts.StubOtherLocalFns || len(g.opts.OnlyFns) == 0 || g.opts.OnlyFns[fn.Name] {
+				g.emittedFns = append(g.emittedFns, fn.Name)
+			}
+			continue
+		}
+		if g.opts.StubOtherLocalFns && len(g.opts.OnlyFns) > 0 && !g.opts.OnlyFns[fn.Name] {
+			g.emitLocalFnStub(&fnBuf, fn)
 			continue
 		}
 		g.emitFn(&fnBuf, fn)
@@ -1939,6 +1950,19 @@ func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool)
 func (g *vipergen) emitImportedFnStub(buf *bytes.Buffer, fn *FnDecl) {
 	g.emitFnSignature(buf, fn, true)
 	g.curFn = nil
+}
+
+// emitLocalFnStub emits a same-package function as a bodiless Viper method using the exact
+// non-bodiless signature & contract clauses (matching its verified body character-for-character).
+func (g *vipergen) emitLocalFnStub(buf *bytes.Buffer, fn *FnDecl) {
+	prevGhost := g.inGhost
+	g.inGhost = fn.Ghost
+	defer func() {
+		g.inGhost = prevGhost
+		g.curFn = nil
+	}()
+	g.emitFnSignature(buf, fn, false)
+	buf.WriteString("\n")
 }
 
 func (g *vipergen) emitFn(buf *bytes.Buffer, fn *FnDecl) {

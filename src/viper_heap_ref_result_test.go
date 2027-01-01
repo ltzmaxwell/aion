@@ -927,4 +927,99 @@ func main() {
 			}
 		}
 	})
+
+	// 14 (PR 7B-2): __aion_forget_flat_* and loopHeldPerms soundness for flat nested Ref[Outer -> Ref[Inner]].
+	// Verifies: (a) indirect calls inside a loop keep nested Ref permissions, (b) assert(false)
+	// after the indirect call/loop is still rejected (no contradiction), and (c) indirect call
+	// genuinely havocs Outer.inner / Inner.v so stale values cannot be assumed across it.
+	t.Run("flat_nested_ref_indirect_forget_and_loop_soundness", func(t *testing.T) {
+		if !hasLiveNativeSilicon(t) {
+			t.Skip("live native Silicon required")
+		}
+		header := `package main
+
+type Inner struct {
+	v i64
+}
+
+type Outer struct {
+	inner Ref[Inner]
+	tag   i64
+}
+
+func mutate_outer_via_cb(mut o Ref[Outer], mut cb func() i64) i64 {
+	if o == nil {
+		return 0
+	}
+	var i i64 = 0
+	for i < 3
+		invariant i >= 0
+	{
+		_ = cb()
+		i++
+	}
+	if o.inner == nil {
+		return o.tag
+	}
+	return o.inner.v
+}
+`
+		// (a) Valid indirect call inside loop with a closure that mutates Outer.inner passes cleanly.
+		okSrc := header + `
+func make_mutator(mut x Ref[Outer]) func() i64 {
+	return func() i64 {
+		if x != nil {
+			x.inner = new(Inner{v: 99})
+		}
+		return 1
+	}
+}
+`
+		info, diag, vpr := runLiveSiliconLoweredSrc(t, "flat_forget_ok.ao", okSrc)
+		if diag != nil || info == nil || info.Verdict != "verified" {
+			t.Fatalf("(a) valid flat nested Ref loop+indirect call failed: diag=%+v info=%+v\nVPR:\n%s", diag, info, vpr)
+		}
+		if !strings.Contains(vpr, "__aion_forget_flat_Outer") {
+			t.Fatalf("(a) expected __aion_forget_flat_Outer in VPR:\n%s", vpr)
+		}
+
+		// (b) assert(false) after the indirect call inside the loop MUST fail (no contradiction!).
+		falseSrc := okSrc + `
+func check_no_contradiction(mut o Ref[Outer], mut cb func() i64) {
+	if o == nil {
+		return
+	}
+	var i i64 = 0
+	for i < 2
+		invariant i >= 0
+	{
+		_ = cb()
+		i++
+	}
+	proof_assert(false)
+}
+`
+		infoB, diagB, _ := runLiveSiliconLoweredSrc(t, "flat_forget_false.ao", falseSrc)
+		if diagB == nil && (infoB == nil || infoB.Verdict == "verified") {
+			t.Fatalf("(b) expected proof_assert(false) after flat nested Ref forget+loop to FAIL, but it passed!")
+		}
+
+		// (c) Stale value assumption after indirect call MUST fail (havoc is genuine!).
+		staleSrc := okSrc + `
+func check_havoc_genuine(mut o Ref[Outer], mut cb func() i64) {
+	if o == nil || o.inner == nil {
+		return
+	}
+	o.inner.v = 42
+	_ = cb()
+	if o.inner != nil {
+		proof_assert(o.inner.v == 42)
+	}
+}
+`
+		infoC, diagC, _ := runLiveSiliconLoweredSrc(t, "flat_forget_stale.ao", staleSrc)
+		if diagC == nil && (infoC == nil || infoC.Verdict == "verified") {
+			t.Fatalf("(c) expected stale o.inner.v == 42 after indirect call to FAIL, but it passed!")
+		}
+	})
 }
