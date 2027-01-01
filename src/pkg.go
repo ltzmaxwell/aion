@@ -700,9 +700,14 @@ func loadUnitTrusted(path string, depCerts []string, pol *SandboxPolicy, trust D
 	return u, nil, nil
 }
 
-// depViperFnCoverageGap checks that every concrete non-extern non-ghost function in dep's
-// source appears in vp.VerifiedFns, closing the gap where a crafted cert leaves a function
-// absent from both VerifiedFns and NotChecked.
+// depViperFnCoverageGap checks that every concrete non-extern function in dep's source
+// (including methods on value/Ref receivers, lemmas, and @pure ghost functions) appears in
+// vp.VerifiedFns, matching viper_emit.go's exact emission set and closing the gap where a
+// crafted cert leaves a function absent from both VerifiedFns and NotChecked.
+// Generic templates (len(fn.TypeParams) > 0, which parser.go populates for both generic
+// functions and generic-receiver methods) are skipped because they are never emitted as
+// templates and every monomorphized instantiation in an importer gets Imported=false
+// (generics.go) and is verified by the importer itself.
 func depViperFnCoverageGap(dep *File, vp *ViperInfo) string {
 	if dep == nil || vp == nil {
 		return ""
@@ -711,33 +716,19 @@ func depViperFnCoverageGap(dep *File, vp *ViperInfo) string {
 	for _, nm := range vp.VerifiedFns {
 		verified[nm] = true
 	}
-	genTypes := make(map[string]bool)
-	for _, sd := range dep.Structs {
-		if len(sd.TypeParams) > 0 {
-			genTypes[sd.Name] = true
-		}
-	}
-	for _, ed := range dep.Enums {
-		if len(ed.TypeParams) > 0 {
-			genTypes[ed.Name] = true
-		}
-	}
 	var missing []string
 	for _, fn := range dep.Funcs {
-		if fn.Imported || fn.ExternABI != "" || fn.Ghost || len(fn.TypeParams) > 0 {
+		if fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 {
 			continue
 		}
-		if fn.Name == "main" && len(fn.Contracts) == 0 {
-			continue
-		}
-		if fn.Recv != nil && (genTypes[fn.Recv.Type.Name] || len(fn.Recv.Type.Inner) > 0) {
+		if viperSkipsMain(dep, fn) {
 			continue
 		}
 		name := fn.Name
 		if fn.Recv != nil && !strings.Contains(name, ".") {
-			name = fn.Recv.Type.Name + "." + name
+			name = methodName(fn.Recv.Type, name)
 		}
-		if !verified[name] && !verified[fn.Name] {
+		if !verified[name] {
 			missing = append(missing, name)
 		}
 	}

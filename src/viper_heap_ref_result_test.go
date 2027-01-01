@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -641,6 +642,193 @@ func DialTls(fd i64) Result[Ref[TlsConn], i64] {
 		if staleErr == nil && (staleDiag == nil || staleDiag.ErrorCode != "E303_CERT_STALE") {
 			t.Fatalf("expected stale dep-cert to be rejected with E303_CERT_STALE, got diag=%+v err=%v", staleDiag, staleErr)
 		}
+	})
+
+	// 11b (CP37 Round 6/7): depViperFnCoverageGap closes method/plain-fn collision (1c),
+	// ghost/lemma omission (1d), Ref[T]-receiver method omission (1e), and proves imported
+	// generic templates are verified on instantiation in the importer (1f, generics.go:917).
+	t.Run("dep_cert_coverage_gap_methods_ghost_ref_and_generics", func(t *testing.T) {
+		if !hasLiveNativeSilicon(t) {
+			t.Skip("live native Silicon required for dep-cert coverage checks")
+		}
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "aion.mod"), []byte("module xpkgtest2\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		depDir := filepath.Join(dir, "dep2")
+		impDir := filepath.Join(dir, "imp2")
+		impBadDir := filepath.Join(dir, "imp2_bad")
+		for _, p := range []string{depDir, impDir, impBadDir} {
+			if err := os.MkdirAll(p, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		depSrc := `package dep2
+
+type Box struct {
+	V i64
+}
+
+func Get() i64
+	ensures result == 7
+{
+	return 7
+}
+
+func (b Box) Get() i64
+	ensures result == b.V
+{
+	return b.V
+}
+
+func (r Ref[Box]) Peek() i64
+	requires r != nil
+	ensures result == r.V
+{
+	return r.V
+}
+
+lemma lem_pos(x i64)
+	requires x > 0
+	ensures x >= 1
+{
+}
+
+@pure ghost func spec_inc(x i64) i64 {
+	return x + 1
+}
+
+func Id[T](x T) T {
+	return x
+}
+
+func BadGen[T](x i64) i64
+	ensures result > x
+{
+	return x
+}
+`
+		impSrc := `package imp2
+
+import "xpkgtest2/dep2"
+
+func use_ok(b dep2.Box) i64 {
+	var a i64 = dep2.Get()
+	var x i64 = dep2.Id[i64](a)
+	return x + (b.Get() - b.V)
+}
+`
+		impBadSrc := `package imp2_bad
+
+import "xpkgtest2/dep2"
+
+func call_bad_generic() i64 {
+	return dep2.BadGen[i64](1)
+}
+`
+		if err := os.WriteFile(filepath.Join(depDir, "dep2.ao"), []byte(depSrc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(impDir, "imp2.ao"), []byte(impSrc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(impBadDir, "imp2_bad.ao"), []byte(impBadSrc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Produce genuine Silicon cert for dep2
+		uDep, d, err := loadUnit(depDir, nil)
+		if err != nil || d != nil {
+			t.Fatalf("loadUnit(dep2): err=%v diag=%+v", err, d)
+		}
+		if cd := checkFile(uDep.File); cd != nil {
+			t.Fatalf("checkFile(dep2): %+v", cd)
+		}
+		t1Obs, pd := proveFile(uDep.File)
+		if pd != nil {
+			t.Fatalf("proveFile(dep2): %+v", pd)
+		}
+		vcfg := defaultViperConfig()
+		vcfg.Enabled = true
+		vObs, vInfo, _, vd := runViperVerify(uDep.File, vcfg)
+		if vd != nil || vInfo == nil || vInfo.Verdict != "verified" {
+			t.Fatalf("runViperVerify(dep2): diag=%+v info=%+v", vd, vInfo)
+		}
+		depCert := certForWithTier2(uDep, applyTier2Discharge(t1Obs, vInfo.VerifiedFns, "viper-"+vInfo.Backend, vObs), nil, vInfo)
+		depCertPath := filepath.Join(dir, "dep2.cert.json")
+		cb, _ := json.MarshalIndent(depCert, "", "  ")
+		if err := os.WriteFile(depCertPath, cb, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Control: genuine cert loads cleanly and imp2 verifies end-to-end (including Id[i64]!)
+		uImp, okDiag, okErr := loadUnitTrusted(impDir, []string{depCertPath}, nil, DepTrust{Viper: &vcfg})
+		if okErr != nil || okDiag != nil {
+			t.Fatalf("control loadUnitTrusted(imp2): diag=%+v err=%v", okDiag, okErr)
+		}
+		if cd := checkFile(uImp.File); cd != nil {
+			t.Fatalf("checkFile(imp2): %+v", cd)
+		}
+		if _, vi, _, vdiag := runViperVerify(uImp.File, vcfg); vdiag != nil || vi == nil || vi.Verdict != "verified" {
+			t.Fatalf("runViperVerify(imp2): diag=%+v info=%+v", vdiag, vi)
+		}
+
+		// Helper: write cert with one function stripped from VerifiedFns (and NotChecked empty)
+		// and assert loadUnitTrusted rejects with E305_CERT_UNPROVEN naming that exact function.
+		assertOmitRejected := func(label, omitFn string) {
+			t.Helper()
+			vc := *depCert.ProverInfo.Viper
+			var kept []string
+			found := false
+			for _, nm := range vc.VerifiedFns {
+				if nm == omitFn {
+					found = true
+					continue
+				}
+				kept = append(kept, nm)
+			}
+			if !found {
+				t.Fatalf("%s: expected %q in genuine VerifiedFns %v", label, omitFn, vc.VerifiedFns)
+			}
+			vc.VerifiedFns = kept
+			vc.NotChecked = nil
+			crafted := certForWithTier2(uDep, depCert.Obligations, nil, &vc)
+			p := filepath.Join(dir, "crafted_"+label+".cert.json")
+			b, _ := json.MarshalIndent(crafted, "", "  ")
+			if err := os.WriteFile(p, b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, diag, err := loadUnitTrusted(impDir, []string{p}, nil, DepTrust{Viper: &vcfg})
+			wantSub := fmt.Sprintf("did not verify function %q", omitFn)
+			if err != nil || diag == nil || diag.ErrorCode != "E305_CERT_UNPROVEN" || !strings.Contains(diag.Message, wantSub) {
+				t.Fatalf("%s: expected E305_CERT_UNPROVEN containing %q, got diag=%+v err=%v", label, wantSub, diag, err)
+			}
+			t.Logf("%s rejected cleanly: [%s] %s", label, diag.ErrorCode, diag.Message)
+		}
+
+		// (1c) Plain func Get() stays verified, method Box.Get() silently omitted -> REJECTED!
+		assertOmitRejected("1c_method_box_get", "Box.Get")
+		// (1d) Lemma & @pure ghost func silently omitted -> REJECTED!
+		assertOmitRejected("1d_lemma_lem_pos", "lem_pos")
+		assertOmitRejected("1d_pure_ghost_spec_inc", "spec_inc")
+		// (1e) Non-generic Ref[Box] receiver method silently omitted -> REJECTED!
+		assertOmitRejected("1e_ref_receiver_peek", "Ref_Box.Peek")
+
+		// (1f) Generic template BadGen[T] skipped in dep2's cert MUST be verified (and REJECTED!)
+		// when instantiated in imp2_bad because monomorphization sets Imported=false.
+		uBad, bDiag, bErr := loadUnitTrusted(impBadDir, []string{depCertPath}, nil, DepTrust{Viper: &vcfg})
+		if bErr != nil || bDiag != nil {
+			t.Fatalf("loadUnitTrusted(imp2_bad): diag=%+v err=%v", bDiag, bErr)
+		}
+		if cd := checkFile(uBad.File); cd != nil {
+			t.Fatalf("checkFile(imp2_bad): %+v", cd)
+		}
+		_, badInfo, _, badDiag := runViperVerify(uBad.File, vcfg)
+		if badDiag == nil && (badInfo == nil || badInfo.Verdict == "verified") {
+			t.Fatalf("1f: expected imp2_bad calling unproved generic BadGen[i64] to FAIL Silicon verification, but it passed!")
+		}
+		t.Logf("1f generic instantiation verified & rejected by importer Silicon: verdict=%v diag=%v",
+			badInfo != nil && badInfo.Verdict == "failed", badDiag != nil)
 	})
 
 	// 12 (L3): Reassigning a field via a second alias (`b := a; b.raw_conn = y`) before a loop
