@@ -164,12 +164,25 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 		}
 
 	case *AssignStmt:
+		assignedVName := ""
 		for si := len(g.scopes) - 1; si >= 0; si-- {
 			if e, ok := g.scopes[si][s.Name]; ok {
+				assignedVName = e.vName
 				e.refFieldBase = ""
 				e.refFieldHeap = ""
 				g.scopes[si][s.Name] = e
 				break
+			}
+		}
+		if assignedVName != "" {
+			for si := range g.scopes {
+				for nm, e := range g.scopes[si] {
+					if e.refFieldBase == assignedVName {
+						e.refFieldBase = ""
+						e.refFieldHeap = ""
+						g.scopes[si][nm] = e
+					}
+				}
 			}
 		}
 		if fl, isFl := s.Value.(*FnLitExpr); isFl {
@@ -199,6 +212,19 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 			return
 		}
 		g.markVprLine(buf, "fn", s.Span, "stmt", "", s)
+		// Invalidate any local Ref alias linked to this reassigned field (L3).
+		for si := range g.scopes {
+			for nm, e := range g.scopes[si] {
+				if e.refFieldBase == entry.vName {
+					if (entry.isRef && viperHeapField(entry.refType, s.Field) == e.refFieldHeap) ||
+						(!entry.isRef && viperADTField(entry.ty.Name, s.Field) == e.refFieldHeap) {
+						e.refFieldBase = ""
+						e.refFieldHeap = ""
+						g.scopes[si][nm] = e
+					}
+				}
+			}
+		}
 		if entry.isRef {
 			if sd, okS := g.structs[entry.refType]; okS {
 				for _, fld := range sd.Fields {

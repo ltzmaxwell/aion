@@ -484,7 +484,7 @@ func (g *vipergen) collectReachableRefTypes(t TypeRef, dst map[string]bool, seen
 // (directly when variantName == "" or inside enumName.variantName) initializes fieldName
 // with the exact same unmodified Ref parameter p. Viper still proves the emitted equality.
 func (g *vipergen) linkedParamForReturnedField(fn *FnDecl, enumName, variantName, structName, fieldName string, directParams []Param) (Param, bool) {
-	if fn == nil || len(directParams) == 0 {
+	if fn == nil || fn.ExternABI != "" || len(fn.Body) == 0 || len(directParams) == 0 {
 		return Param{}, false
 	}
 	paramByName := map[string]Param{}
@@ -577,6 +577,10 @@ func (g *vipergen) linkedParamForReturnedField(fn *FnDecl, enumName, variantName
 // double-write-permission contradictions (e.g. `Accept(mut rc) -> Result[Ref[Conn], Error]`
 // or `get_raw(mut c Ref[Conn]) -> Ref[net.Conn]`).
 func (g *vipergen) refReturnPermClauses(fn *FnDecl, rt TypeRef, rn string) []string {
+	// Never emit unproved return permissions for extern or body-less functions.
+	if fn == nil || fn.ExternABI != "" || len(fn.Body) == 0 {
+		return nil
+	}
 	type retTarget struct {
 		enumName    string
 		variantName string
@@ -730,7 +734,7 @@ func (g *vipergen) refReturnPermClauses(fn *FnDecl, rt TypeRef, rn string) []str
 // constructs a non-null Ref[T] via `new(...)` or forwards a call with the same property.
 // Viper proves the emitted `is_Variant(res) ==> payload(res) != null` clause on fn's body.
 func (g *vipergen) alwaysNewInVariant(fn *FnDecl, enumName, variantName string, seen map[string]bool) bool {
-	if fn == nil || seen[fn.Name] {
+	if fn == nil || fn.ExternABI != "" || len(fn.Body) == 0 || seen[fn.Name] {
 		return false
 	}
 	seen[fn.Name] = true
@@ -841,7 +845,7 @@ func (g *vipergen) valueStructRefFieldPermClauses(p Param, vExpr string) []strin
 // valueStructRefFieldFrameClauses emits `outName.<fld> == inName.<fld>` for a `mut` value-struct
 // parameter whose nested `Ref[U]` field `fld` is never modified by fn.
 func (g *vipergen) valueStructRefFieldFrameClauses(fn *FnDecl, p Param, inName, outName string) []string {
-	if fn == nil || p.Mode != ModeMut {
+	if fn == nil || fn.ExternABI != "" || len(fn.Body) == 0 || p.Mode != ModeMut {
 		return nil
 	}
 	sd, ok := g.structs[p.Type.Name]
@@ -890,7 +894,7 @@ func (g *vipergen) valueStructRefFieldFrameClauses(fn *FnDecl, p Param, inName, 
 // for flat `mut` Ref[S] parameters whose nested Ref[U] field `fld` is never assigned by fn.
 // Viper proves this postcondition on fn's body, allowing callers to preserve child identity.
 func (g *vipergen) refParamFrameClauses(fn *FnDecl, p Param, inName string) []string {
-	if fn == nil || p.Type.Name != "Ref" || p.Mode != ModeMut {
+	if fn == nil || fn.ExternABI != "" || len(fn.Body) == 0 || p.Type.Name != "Ref" || p.Mode != ModeMut {
 		return nil
 	}
 	dt := strings.TrimPrefix(p.Type.DType, "Ref:")

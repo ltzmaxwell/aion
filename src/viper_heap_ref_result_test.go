@@ -1,6 +1,9 @@
 package main
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -156,7 +159,7 @@ func (c mut TlsConn) LoopMutChild(n i64) i64 {
 		}
 	})
 
-	rejectLowered := func(t *testing.T, name, src string) {
+	rejectLowered := func(t *testing.T, name, src, wantMsgSubstr string) {
 		t.Helper()
 		vInfo, vDiag, vpr := runLiveSiliconLoweredSrc(t, name+".ao", src)
 		if !hasLiveNativeSilicon(t) {
@@ -165,9 +168,12 @@ func (c mut TlsConn) LoopMutChild(n i64) i64 {
 		if vDiag == nil && (vInfo != nil && vInfo.Verdict == "verified") {
 			t.Fatalf("%s: expected Viper verification to FAIL, but got verified!\nVPR:\n%s", name, vpr)
 		}
+		if wantMsgSubstr != "" && (vDiag == nil || !strings.Contains(vDiag.Message, wantMsgSubstr)) {
+			t.Fatalf("%s: expected failure containing %q, got diag=%+v", name, wantMsgSubstr, vDiag)
+		}
 	}
 
-	// 1. `assert(false)` after dial_raw, accept_conn, and accept_fd MUST ALL FAIL!
+	// 1. `assert(false)` after dial_raw, accept_conn, and accept_fd MUST ALL FAIL on `Assertion false`!
 	t.Run("no_contradiction_after_dial_raw", func(t *testing.T) {
 		src := baseDecls + `
 func bad_dial(fd i64) i64 {
@@ -182,7 +188,7 @@ func bad_dial(fd i64) i64 {
 	return 0
 }
 `
-		rejectLowered(t, "heap_no_contra_dial", src)
+		rejectLowered(t, "heap_no_contra_dial", src, "Assertion false might not hold")
 	})
 
 	t.Run("no_contradiction_after_accept_conn", func(t *testing.T) {
@@ -198,7 +204,7 @@ func bad_accept(mut rc Ref[RawConn], h i64) i64 {
 	return 0
 }
 `
-		rejectLowered(t, "heap_no_contra_accept", src)
+		rejectLowered(t, "heap_no_contra_accept", src, "Assertion false might not hold")
 	})
 
 	t.Run("no_contradiction_after_accept_fd", func(t *testing.T) {
@@ -223,7 +229,7 @@ func bad_accept_fd(fd i64, h i64) i64 {
 	return 0
 }
 `
-		rejectLowered(t, "heap_no_contra_accept_fd", src)
+		rejectLowered(t, "heap_no_contra_accept_fd", src, "Assertion false might not hold")
 	})
 
 	// 2. Err branch must remain reachable (must not assume Ok or prove false in Err branch).
@@ -240,7 +246,7 @@ func bad_err_branch(fd i64) i64 {
 	}
 }
 `
-		rejectLowered(t, "heap_err_branch_reachable", src)
+		rejectLowered(t, "heap_err_branch_reachable", src, "Assertion false might not hold")
 	})
 
 	// 3. Passing both `rc` and `conn` (holding `rc`) as two `mut` args simultaneously MUST fail!
@@ -267,7 +273,7 @@ func bad_double_mut(fd i64, h i64) i64 {
 	}
 }
 `
-		rejectLowered(t, "heap_double_mut_rc_conn", src)
+		rejectLowered(t, "heap_double_mut_rc_conn", src, "insufficient permission")
 	})
 
 	// 4. `get_raw(mut c Ref[TlsConn]) Ref[RawConn]` MUST NOT yield a second write permission!
@@ -331,6 +337,246 @@ func make_holder(v i64) Ref[ListHolder] {
 		if hasLiveNativeSilicon(t) {
 			if vDiag != nil || vInfo == nil || vInfo.Verdict != "verified" {
 				t.Fatalf("expected acyclic wrapper over cyclic Node to PASS, got diag=%+v info=%+v\nVPR:\n%s", vDiag, vInfo, vpr)
+			}
+		}
+	})
+
+	// 8 (M4): assert(false) at entry of value-struct method, inside LoopMutChild, and after persistent wildcard return MUST FAIL!
+	t.Run("no_contradiction_in_value_struct_method_and_loop", func(t *testing.T) {
+		src := baseDecls + `
+func (c mut TlsConn) BadEntry() i64 {
+	assert(false, "entry must be reachable")
+	return 0
+}
+`
+		rejectLowered(t, "heap_val_struct_entry", src, "Assertion false might not hold")
+
+		srcLoop := baseDecls + `
+func (c mut TlsConn) BadLoop(n i64) i64 {
+	var rc Ref[RawConn] = c.raw_conn
+	if rc == nil {
+		return 0
+	}
+	var i i64 = 0
+	for i < n {
+		_ = rc.SetFd(i)
+		assert(false, "loop body must be reachable")
+		i++
+	}
+	return 0
+}
+`
+		rejectLowered(t, "heap_val_struct_loop", srcLoop, "Assertion false might not hold")
+
+		srcPersist := `package persistcontra
+
+type Node struct {
+	val  i64
+	next Ref[Node]
+}
+
+func mk_node(v i64) Ref[Node] {
+	return new(Node{val: v, next: nil})
+}
+
+func bad_after_persist(v i64) i64 {
+	n := mk_node(v)
+	_ = n
+	assert(false, "after persistent wildcard return must fail")
+	return 0
+}
+`
+		rejectLowered(t, "heap_persist_no_contra", srcPersist, "Assertion false might not hold")
+	})
+
+	// 9 (M3): Pair{a: x, b: x} holding same Ref in two fields MUST FAIL Silicon!
+	t.Run("reject_pair_duplicate_ref_fields", func(t *testing.T) {
+		src := baseDecls + `
+type Pair struct {
+	a Ref[RawConn]
+	b Ref[RawConn]
+}
+
+func bad_pair(fd i64) Ref[Pair] {
+	x := new(RawConn{fd: fd, closed: false})
+	return new(Pair{a: x, b: x})
+}
+`
+		rejectLowered(t, "heap_pair_dup_fields", src, "insufficient permission")
+	})
+
+	// 10 (H1): Body-less / extern functions MUST NOT emit unproved return perms, non-null, or frame clauses.
+	t.Run("bodyless_extern_emits_no_unproved_clauses", func(t *testing.T) {
+		src := baseDecls + `
+extern "C" func ext_dial(fd i64) Result[Ref[RawConn], i64]
+extern "C" func ext_touch(mut c Ref[TlsConn]) i64
+`
+		f, d := parseFile("heap_extern.ao", src)
+		if d != nil {
+			t.Fatalf("parseFile: %+v", d)
+		}
+		if ld := lowerUnit(f); ld != nil {
+			t.Fatalf("lowerUnit: %+v", ld)
+		}
+		if cd := checkFile(f); cd != nil {
+			t.Fatalf("checkFile: %+v", cd)
+		}
+		emitted, err := emitViperWithSourceMap(f, ViperEmitOptions{CheckOverflow: true, ForVerify: true})
+		if err != nil {
+			t.Fatalf("emitViper: %v", err)
+		}
+		vpr := emitted.Source
+		if idx := strings.Index(vpr, "method fn_ext_dial"); idx >= 0 {
+			end := strings.Index(vpr[idx:], "\n\n")
+			sig := vpr[idx:]
+			if end > 0 {
+				sig = vpr[idx : idx+end]
+			}
+			if strings.Contains(sig, "acc(") || strings.Contains(sig, "!= null") {
+				t.Fatalf("extern ext_dial must NOT emit unproved heap/non-null ensures:\n%s", sig)
+			}
+		}
+		if idx := strings.Index(vpr, "method fn_ext_touch"); idx >= 0 {
+			end := strings.Index(vpr[idx:], "\n\n")
+			sig := vpr[idx:]
+			if end > 0 {
+				sig = vpr[idx : idx+end]
+			}
+			if strings.Contains(sig, "old(") {
+				t.Fatalf("extern ext_touch must NOT emit unproved old(...) frame ensures:\n%s", sig)
+			}
+		}
+	})
+
+	// 11 (M1): Cross-package definer vs importer contract parity for Result[Ref[T], E].
+	t.Run("cross_package_definer_importer_contract_parity", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "aion.mod"), []byte("module xpkgtest\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rawDir := filepath.Join(dir, "rawpkg")
+		tlsDir := filepath.Join(dir, "tlspkg")
+		if err := os.MkdirAll(rawDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(tlsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rawSrc := `package rawpkg
+
+type RawConn struct {
+	fd     i64
+	closed bool
+}
+
+func DialRaw(fd i64) Result[Ref[RawConn], i64] {
+	if fd < 0 {
+		return Result[Ref[RawConn], i64].Err(1)
+	}
+	return Result[Ref[RawConn], i64].Ok(new(RawConn{fd: fd, closed: false}))
+}
+`
+		tlsSrc := `package tlspkg
+
+import "xpkgtest/rawpkg"
+
+type TlsConn struct {
+	raw_conn Ref[rawpkg.RawConn]
+	handle   i64
+}
+
+func DialTls(fd i64) Result[Ref[TlsConn], i64] {
+	var rc Ref[rawpkg.RawConn] = rawpkg.DialRaw(fd)?
+	return Result[Ref[TlsConn], i64].Ok(new(TlsConn{raw_conn: rc, handle: 1}))
+}
+`
+		if err := os.WriteFile(filepath.Join(rawDir, "raw.ao"), []byte(rawSrc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tlsDir, "tls.ao"), []byte(tlsSrc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Emit & prove rawpkg as definer, then write its real cert for --dep-cert import!
+		uRaw, d, err := loadUnit(rawDir, nil)
+		if err != nil || d != nil {
+			t.Fatalf("loadUnit(rawDir): err=%v diag=%+v", err, d)
+		}
+		if cd := checkFile(uRaw.File); cd != nil {
+			t.Fatalf("checkFile(rawDir): %+v", cd)
+		}
+		t1Obs, pd := proveFile(uRaw.File)
+		if pd != nil {
+			t.Fatalf("proveFile(rawDir): %+v", pd)
+		}
+		emRaw, err := emitViperWithSourceMap(uRaw.File, ViperEmitOptions{CheckOverflow: true, ForVerify: true})
+		if err != nil {
+			t.Fatalf("emitViper(rawDir): %v", err)
+		}
+		var rawCert Cert
+		if hasLiveNativeSilicon(t) {
+			vcfg := defaultViperConfig()
+			vcfg.Enabled = true
+			vObs, vInfo, _, vd := runViperVerify(uRaw.File, vcfg)
+			if vd != nil || vInfo == nil || vInfo.Verdict != "verified" {
+				t.Fatalf("runViperVerify(rawDir): diag=%+v info=%+v", vd, vInfo)
+			}
+			rawCert = certForWithTier2(uRaw, applyTier2Discharge(t1Obs, vInfo.VerifiedFns, "viper-"+vInfo.Backend, vObs), nil, vInfo)
+		} else {
+			rawCert = certFor(uRaw, t1Obs)
+		}
+		rawCertPath := filepath.Join(dir, "rawpkg.cert.json")
+		cb, _ := json.MarshalIndent(rawCert, "", "  ")
+		if err := os.WriteFile(rawCertPath, cb, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Load tlspkg as importer via real --dep-cert (producing bodiless stub for rawpkg.DialRaw)
+		uTls, d, err := loadUnit(tlsDir, []string{rawCertPath})
+		if err != nil || d != nil {
+			t.Fatalf("loadUnit(tlsDir): err=%v diag=%+v", err, d)
+		}
+		if cd := checkFile(uTls.File); cd != nil {
+			t.Fatalf("checkFile(tlsDir): %+v", cd)
+		}
+		emTls, err := emitViperWithSourceMap(uTls.File, ViperEmitOptions{CheckOverflow: true, ForVerify: true})
+		if err != nil {
+			t.Fatalf("emitViper(tlsDir): %v", err)
+		}
+
+		extractSig := func(vpr, methodPrefix string) string {
+			idx := strings.Index(vpr, methodPrefix)
+			if idx < 0 {
+				return ""
+			}
+			rest := vpr[idx:]
+			end := strings.Index(rest, "\n{")
+			if end < 0 {
+				end = strings.Index(rest, "\n\n")
+			}
+			if end < 0 {
+				return rest
+			}
+			return rest[:end]
+		}
+		defSig := extractSig(emRaw.Source, "method fn_DialRaw(")
+		impSig := extractSig(emTls.Source, "method fn_rawpkg_DialRaw(")
+		if defSig == "" || impSig == "" {
+			t.Fatalf("missing DialRaw signature: def=%q imp=%q", defSig, impSig)
+		}
+		// Normalize package prefix (`fn_DialRaw` vs `fn_rawpkg_DialRaw` and `RawConn` vs `RawConn_in_rawpkg`)
+		// and verify exact character-for-character contract parity between definer and importer!
+		defNorm := strings.ReplaceAll(strings.ReplaceAll(defSig, "fn_DialRaw", "fn_rawpkg_DialRaw"), "RawConn", "RawConn_in_rawpkg")
+		if defNorm != impSig {
+			t.Fatalf("cross-package contract mismatch!\ndefiner (normalized):\n%s\nimporter:\n%s", defNorm, impSig)
+		}
+		// Also verify tlspkg itself end-to-end with live Silicon!
+		if hasLiveNativeSilicon(t) {
+			vcfg := defaultViperConfig()
+			vcfg.Enabled = true
+			_, vInfo, _, vd := runViperVerify(uTls.File, vcfg)
+			if vd != nil || vInfo == nil || vInfo.Verdict != "verified" {
+				t.Fatalf("runViperVerify(tlsDir): diag=%+v info=%+v\nVPR:\n%s", vd, vInfo, emTls.Source)
 			}
 		}
 	})
