@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -251,7 +253,7 @@ func runViperFns(f *File, cfg ViperConfig) ([]Obligation, *ViperInfo, *ViperEmit
 		sort.Strings(batchNames)
 	}
 	if len(batchNames) > maxBatch {
-		allNames := batchNames
+		batches := packBatchesPreservingSCCs(f, batchNames, maxBatch)
 		var allObs []Obligation
 		var allFns []string
 		var allCached []string
@@ -268,16 +270,12 @@ func runViperFns(f *File, cfg ViperConfig) ([]Obligation, *ViperInfo, *ViperEmit
 			Incremental:   cfg.Incremental,
 			Lean:          leanInfo,
 		}
-		for start := 0; start < len(allNames); start += maxBatch {
-			end := start + maxBatch
-			if end > len(allNames) {
-				end = len(allNames)
-			}
+		for _, batch := range batches {
 			subCfg := cfg
 			subCfg.Mutate = false
-			subCfg.StubOtherLocalFns = len(cfg.OnlyFns) == 0
+			subCfg.StubOtherLocalFns = len(cfg.OnlyFns) == 0 && len(batches) > 1
 			subCfg.OnlyFns = map[string]bool{}
-			for _, nm := range allNames[start:end] {
+			for _, nm := range batch {
 				subCfg.OnlyFns[nm] = true
 			}
 			subObs, subInfo, _, subDiag := runViperBatch(f, subCfg, leanInfo)
@@ -330,6 +328,156 @@ func runViperFns(f *File, cfg ViperConfig) ([]Obligation, *ViperInfo, *ViperEmit
 		}
 	}
 	return obs, info, emitRes, nil
+}
+
+// computeSCCs partitions names into deterministic strongly connected components over
+// local call edges (walking bodies and contracts).
+func computeSCCs(f *File, names []string) [][]string {
+	inSet := make(map[string]bool, len(names))
+	for _, nm := range names {
+		inSet[nm] = true
+	}
+	adj := make(map[string][]string, len(names))
+	for _, fn := range f.Funcs {
+		if !inSet[fn.Name] {
+			continue
+		}
+		edges := map[string]bool{}
+		addCall := func(ce *CallExpr) {
+			target := ce.Callee
+			if rc, ok := f.ResolvedCalls[ce]; ok && rc != nil {
+				target = rc.Name
+			}
+			if inSet[target] {
+				edges[target] = true
+			}
+		}
+		walkCalls(fn.Body, addCall)
+		for _, ct := range fn.Contracts {
+			if ct.Expr != nil {
+				walkCalls([]Stmt{&ExprStmt{Expr: ct.Expr}}, addCall)
+			}
+		}
+		adj[fn.Name] = sortedFnNames(edges)
+	}
+	sortedNames := append([]string(nil), names...)
+	sort.Strings(sortedNames)
+	idx := 0
+	indexOf := map[string]int{}
+	lowlink := map[string]int{}
+	onStack := map[string]bool{}
+	var stack []string
+	var sccs [][]string
+	var strongConnect func(v string)
+	strongConnect = func(v string) {
+		idx++
+		indexOf[v] = idx
+		lowlink[v] = idx
+		stack = append(stack, v)
+		onStack[v] = true
+		for _, w := range adj[v] {
+			if indexOf[w] == 0 {
+				strongConnect(w)
+				if lowlink[w] < lowlink[v] {
+					lowlink[v] = lowlink[w]
+				}
+			} else if onStack[w] && indexOf[w] < lowlink[v] {
+				lowlink[v] = indexOf[w]
+			}
+		}
+		if lowlink[v] == indexOf[v] {
+			var comp []string
+			for {
+				w := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				onStack[w] = false
+				comp = append(comp, w)
+				if w == v {
+					break
+				}
+			}
+			sort.Strings(comp)
+			sccs = append(sccs, comp)
+		}
+	}
+	for _, nm := range sortedNames {
+		if indexOf[nm] == 0 {
+			strongConnect(nm)
+		}
+	}
+	sort.Slice(sccs, func(i, j int) bool { return sccs[i][0] < sccs[j][0] })
+	return sccs
+}
+
+// packBatchesPreservingSCCs groups target functions into deterministic batches of size <= maxBatch
+// while keeping every strongly connected component (mutually recursive call cycle) intact inside a
+// single batch so termination/decreases checks never see a cycle split across bodiless stubs.
+func packBatchesPreservingSCCs(f *File, names []string, maxBatch int) [][]string {
+	sccs := computeSCCs(f, names)
+	var batches [][]string
+	var cur []string
+	for _, comp := range sccs {
+		if len(cur) > 0 && len(cur)+len(comp) > maxBatch {
+			batches = append(batches, cur)
+			cur = nil
+		}
+		cur = append(cur, comp...)
+		if len(cur) >= maxBatch {
+			batches = append(batches, cur)
+			cur = nil
+		}
+	}
+	if len(cur) > 0 {
+		batches = append(batches, cur)
+	}
+	return batches
+}
+
+// vprInterfaceFingerprint hashes everything in vprSrc outside method `{ ... }` bodies
+// (all domains, ADTs, fields, predicates, pure functions, method signatures/contracts,
+// and inferred __aion_forget* stubs) so per-function incremental caches invalidate whenever
+// any callee's explicit/body-derived contract or package-wide indirect effect changes.
+func vprInterfaceFingerprint(vprSrc string) string {
+	h := sha256.New()
+	inMethod := false
+	depth := 0
+	for _, line := range strings.Split(vprSrc, "\n") {
+		tr := strings.TrimSpace(line)
+		if !inMethod {
+			if strings.HasPrefix(tr, "method ") {
+				inMethod = true
+			}
+			h.Write([]byte(line))
+			h.Write([]byte{'\n'})
+			continue
+		}
+		if depth == 0 {
+			if tr == "{" {
+				depth = 1
+				continue
+			}
+			h.Write([]byte(line))
+			h.Write([]byte{'\n'})
+			if tr == "" {
+				// Bodiless method stub ended cleanly.
+				inMethod = false
+			}
+			continue
+		}
+		for i := 0; i < len(line); i++ {
+			switch line[i] {
+			case '{':
+				depth++
+			case '}':
+				depth--
+			}
+		}
+		if depth <= 0 {
+			depth = 0
+			inMethod = false
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
 func runViperIsolated(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligation, *ViperInfo, *ViperEmitResult, *Diagnostic) {
@@ -545,10 +693,11 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 		viperStore = openIncStore(f.Path)
 		if viperStore != nil {
 			dg := buildDefGraph(f)
-			viperSalt := fmt.Sprintf("backend=%s|solver=%s|jar=%s|z3=%s|ovf=%t|vac=%t|sai=%t|af=%t|lean=%s",
+			viperSalt := fmt.Sprintf("backend=%s|solver=%s|jar=%s|z3=%s|ovf=%t|vac=%t|sai=%t|af=%t|lean=%s|stub=%t|iface=%s",
 				backend, viperSolverTag(cfg), fileFingerprint(findViperLocalJar(cfg.LocalJar)),
 				fileFingerprint(findViperZ3(cfg.Z3Path)),
-				cfg.CheckOverflow, cfg.Vacuity, cfg.StrictAI, cfg.AutoFold, cfg.LeanManifest)
+				cfg.CheckOverflow, cfg.Vacuity, cfg.StrictAI, cfg.AutoFold, cfg.LeanManifest,
+				cfg.StubOtherLocalFns, vprInterfaceFingerprint(vprSrc))
 			allTargets := uniqueSorted(emitted.EmittedFns)
 			viperFnKeys = make(map[string]string, len(allTargets))
 			var dirtyFns []string
@@ -577,15 +726,33 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 				for _, nm := range dirtyFns {
 					dirtySet[nm] = true
 				}
-				if subEmitted, serr := emitViperWithSourceMap(f, ViperEmitOptions{
-					OnlyFns:           dirtySet,
-					ForVerify:         true,
-					CheckOverflow:     cfg.CheckOverflow,
-					AutoFold:          cfg.AutoFold,
-					StubOtherLocalFns: true,
-				}); serr == nil && len(subEmitted.SkippedFns) == 0 {
-					solveSrc = subEmitted.Source
-					sm = subEmitted.SourceMap
+				// Close dirtySet under strongly connected components so a newly formed
+				// mutual-recursion cycle is never split between dirty bodies and cached stubs.
+				for _, comp := range computeSCCs(f, allTargets) {
+					hasDirty := false
+					for _, nm := range comp {
+						if dirtySet[nm] {
+							hasDirty = true
+							break
+						}
+					}
+					if hasDirty {
+						for _, nm := range comp {
+							dirtySet[nm] = true
+						}
+					}
+				}
+				if len(dirtySet) < len(allTargets) {
+					if subEmitted, serr := emitViperWithSourceMap(f, ViperEmitOptions{
+						OnlyFns:           dirtySet,
+						ForVerify:         true,
+						CheckOverflow:     cfg.CheckOverflow,
+						AutoFold:          cfg.AutoFold,
+						StubOtherLocalFns: true,
+					}); serr == nil && len(subEmitted.SkippedFns) == 0 {
+						solveSrc = subEmitted.Source
+						sm = subEmitted.SourceMap
+					}
 				}
 			}
 		}

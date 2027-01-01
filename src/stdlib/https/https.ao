@@ -360,11 +360,8 @@ func drain_session_to_outbuf(n Net, mut e tlsConnEntry) {
 // Returns false on hard write error.
 func flush_outbuf(n Net, fd i64, mut e tlsConnEntry, now i64, write_tmo i64) bool {
     var progressed bool = false
-    if e.out_off < 0 {
-        e.out_off = 0
-    }
-    if e.out_off > len(e.out_buf) {
-        e.out_off = len(e.out_buf)
+    if e.out_off < 0 || e.out_off > len(e.out_buf) {
+        return false
     }
     for e.out_off < len(e.out_buf)
         invariant e.out_off >= 0 && e.out_off <= len(e.out_buf)
@@ -377,14 +374,10 @@ func flush_outbuf(n Net, fd i64, mut e tlsConnEntry, now i64, write_tmo i64) boo
             }
             return true
         }
-        if !errors.IsOK(tw.Err) || tw.N <= 0 {
+        if !errors.IsOK(tw.Err) || tw.N <= 0 || tw.N > len(e.out_buf) - e.out_off {
             return false
         }
-        if tw.N > len(e.out_buf) - e.out_off {
-            e.out_off = len(e.out_buf)
-        } else {
-            e.out_off = e.out_off + tw.N
-        }
+        e.out_off = e.out_off + tw.N
         progressed = true
     }
     if e.out_off >= len(e.out_buf) {
@@ -409,10 +402,9 @@ func encrypt_all_to_outbuf(n Net, mut e tlsConnEntry, data []u8) bool {
         drain_session_to_outbuf(n, mut e)
         if wn > 0 {
             if wn > total - off {
-                off = total
-            } else {
-                off = off + wn
+                return false
             }
+            off = off + wn
             continue
         }
         if wn == sys.WRITE_WANT_WRITE {

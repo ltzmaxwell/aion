@@ -352,8 +352,8 @@ func isImpureRuntimeName(name string) bool {
 	return isObjectCapBuiltin(name) || isViperTerminatingBuiltin(name) || strings.HasPrefix(name, "print_")
 }
 
-// typeForgotten reports whether an indirect call may change an object of type Ref[sd]; for types
-// held as a whole-object bundle, changes below it count too.
+// typeForgotten reports whether an indirect call may change an object of type Ref[sd],
+// including changes to any nested Ref child held inside sd (both predicate-backed and flat).
 func (g *vipergen) typeForgotten(sd *StructDecl, seen map[string]bool) bool {
 	if sd == nil || seen[sd.Name] || g.persistentRefStructs[sd.Name] {
 		return false
@@ -362,11 +362,9 @@ func (g *vipergen) typeForgotten(sd *StructDecl, seen map[string]bool) bool {
 	if len(g.indirectWrites[sd.Name]) > 0 {
 		return true
 	}
-	if g.refUsesPredicate(sd) {
-		for _, f := range sd.Fields {
-			if f.Type.Name == "Ref" && g.typeForgotten(g.structs[strings.TrimPrefix(f.Type.DType, "Ref:")], seen) {
-				return true
-			}
+	for _, f := range sd.Fields {
+		if childSD, ok := g.refFieldChildStruct(f.Type); ok && g.typeForgotten(childSD, seen) {
+			return true
 		}
 	}
 	return false
@@ -450,6 +448,64 @@ func (g *vipergen) structHasFlatNestedRef(sd *StructDecl) bool {
 	return false
 }
 
+func (g *vipergen) structOrNestedHasIndirectWrites(sd *StructDecl, seen map[string]bool) bool {
+	if sd == nil || seen[sd.Name] {
+		return false
+	}
+	seen[sd.Name] = true
+	if len(g.indirectWrites[sd.Name]) > 0 {
+		return true
+	}
+	for _, f := range sd.Fields {
+		if childSD, ok := g.refFieldChildStruct(f.Type); ok {
+			if g.structOrNestedHasIndirectWrites(childSD, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// flatUniformPermAsserts returns Viper assertion expressions checking that every field
+// of sd (and recursively every reachable nested Ref child's fields/predicate) carries the
+// exact same permission as pVar. Failing closed on any mismatch prevents a uniform-perm
+// forget stub or loop invariant from leaving a leftover share holding stale values.
+func (g *vipergen) flatUniformPermAsserts(sd *StructDecl, vExpr, pVar, activeGuard string, isRoot bool, seen map[string]bool) []string {
+	if sd == nil || seen[sd.Name] {
+		return nil
+	}
+	seen[sd.Name] = true
+	defer delete(seen, sd.Name)
+	var out []string
+	var fieldChecks []string
+	for i, f := range sd.Fields {
+		if isRoot && i == 0 {
+			continue // pVar was measured directly from sd.Fields[0]
+		}
+		pl := vExpr + "." + viperHeapField(sd.Name, f.Name)
+		fieldChecks = append(fieldChecks, fmt.Sprintf("perm(%s) == %s", pl, pVar))
+	}
+	if len(fieldChecks) > 0 {
+		out = append(out, fmt.Sprintf("(%s) ==> (%s)", activeGuard, strings.Join(fieldChecks, " && ")))
+	}
+	for _, f := range sd.Fields {
+		childSD, ok := g.refFieldChildStruct(f.Type)
+		if !ok {
+			continue
+		}
+		pl := vExpr + "." + viperHeapField(sd.Name, f.Name)
+		childGuard := fmt.Sprintf("%s && %s > none && %s != null", activeGuard, pVar, pl)
+		if g.refUsesPredicate(childSD) {
+			if !g.persistentRefStructs[childSD.Name] {
+				out = append(out, fmt.Sprintf("(%s) ==> perm(%s(%s)) == %s", childGuard, viperRefInvName(childSD.Name), pl, pVar))
+			}
+		} else {
+			out = append(out, g.flatUniformPermAsserts(childSD, pl, pVar, childGuard, false, seen)...)
+		}
+	}
+	return out
+}
+
 func (g *vipergen) emitForget(buf *bytes.Buffer, ind string, r heldRef, unless string) {
 	one := func(stub, res string, ensures []string) {
 		g.ensureStub(viperStubDecl{
@@ -464,10 +520,11 @@ func (g *vipergen) emitForget(buf *bytes.Buffer, ind string, r heldRef, unless s
 		}
 		fmt.Fprintf(buf, "%s%s(%s, (%s == null%s ? none : %s))\n", ind, stub, r.vName, r.vName, unless, held)
 	}
-	// When a flat struct has nested Ref fields, forget all of its indirectly-written fields
-	// (including nested Ref children) in a single uniform-permission stub call instead of
-	// emitting per-field stubs with nested perm(...) ternaries that fork Silicon's heap state.
-	if g.structHasFlatNestedRef(r.sd) && len(g.indirectWrites[r.sd.Name]) > 0 && len(r.sd.Fields) > 0 {
+	// When a flat struct has nested Ref fields and either the struct or any nested Ref child
+	// has indirect writes, forget the entire flat bundle in one uniform-permission stub call
+	// after explicitly asserting that all reachable fields carry the exact same permission p
+	// (fail-closed against split/unequal permissions or first-field-none).
+	if g.structHasFlatNestedRef(r.sd) && g.structOrNestedHasIndirectWrites(r.sd, map[string]bool{}) && len(r.sd.Fields) > 0 {
 		stubName := "__aion_forget_flat_" + viperSanitizeRaw(r.sd.Name)
 		parts := g.flatRefPermParts(r.sd, "r", "p", nil, map[string]bool{r.sd.Name: true})
 		if len(parts) > 0 {
@@ -479,7 +536,13 @@ func (g *vipergen) emitForget(buf *bytes.Buffer, ind string, r heldRef, unless s
 				ensures:  []string{"p > none ==> (" + bundle + ")"},
 			})
 			firstField := r.vName + "." + viperHeapField(r.sd.Name, r.sd.Fields[0].Name)
-			fmt.Fprintf(buf, "%s%s(%s, (%s == null%s ? none : perm(%s)))\n", ind, stubName, r.vName, r.vName, unless, firstField)
+			pv := g.freshTmp("fperm")
+			fmt.Fprintf(buf, "%svar %s: Perm\n%s%s := (%s == null%s ? none : perm(%s))\n", ind, pv, ind, pv, r.vName, unless, firstField)
+			activeGuard := fmt.Sprintf("!(%s == null%s)", r.vName, unless)
+			for _, a := range g.flatUniformPermAsserts(r.sd, r.vName, pv, activeGuard, true, map[string]bool{}) {
+				fmt.Fprintf(buf, "%sassert %s\n", ind, a)
+			}
+			fmt.Fprintf(buf, "%s%s(%s, %s)\n", ind, stubName, r.vName, pv)
 			return
 		}
 	}
@@ -564,6 +627,9 @@ func (g *vipergen) loopHeldPerms(buf *bytes.Buffer, ind string, s *WhileStmt, re
 			firstPlace := r.vName + "." + viperHeapField(r.sd.Name, r.sd.Fields[0].Name)
 			pv := g.freshTmp("held")
 			fmt.Fprintf(buf, "%svar %s: Perm\n%s%s := (%s == null ? none : perm(%s))\n", ind, pv, ind, pv, r.vName, firstPlace)
+			for _, a := range g.flatUniformPermAsserts(r.sd, r.vName, pv, r.vName+" != null", true, map[string]bool{}) {
+				fmt.Fprintf(buf, "%sassert %s\n", ind, a)
+			}
 			parts := g.flatRefPermParts(r.sd, r.vName, pv, nil, map[string]bool{r.sd.Name: true})
 			if len(parts) > 0 {
 				taken[r.vName] = []string{fmt.Sprintf("%s >= none && ((%s != null && %s > none) ==> (%s))", pv, r.vName, pv, strings.Join(parts, " && "))}

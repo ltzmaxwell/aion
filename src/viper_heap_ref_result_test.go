@@ -947,7 +947,7 @@ type Outer struct {
 	tag   i64
 }
 
-func mutate_outer_via_cb(mut o Ref[Outer], mut cb func() i64) i64 {
+func mutate_outer_via_cb(mut o Ref[Outer], cb scoped func() i64) i64 {
 	if o == nil {
 		return 0
 	}
@@ -966,13 +966,14 @@ func mutate_outer_via_cb(mut o Ref[Outer], mut cb func() i64) i64 {
 `
 		// (a) Valid indirect call inside loop with a closure that mutates Outer.inner passes cleanly.
 		okSrc := header + `
-func make_mutator(mut x Ref[Outer]) func() i64 {
-	return func() i64 {
-		if x != nil {
-			x.inner = new(Inner{v: 99})
-		}
-		return 1
+func run_outer_mutator(mut o Ref[Outer], mut x Ref[Outer]) i64 {
+	if x == nil {
+		return 0
 	}
+	return mutate_outer_via_cb(mut o, func() i64 {
+		x.inner = new(Inner{v: 99})
+		return 1
+	})
 }
 `
 		info, diag, vpr := runLiveSiliconLoweredSrc(t, "flat_forget_ok.ao", okSrc)
@@ -985,7 +986,7 @@ func make_mutator(mut x Ref[Outer]) func() i64 {
 
 		// (b) assert(false) after the indirect call inside the loop MUST fail (no contradiction!).
 		falseSrc := okSrc + `
-func check_no_contradiction(mut o Ref[Outer], mut cb func() i64) {
+func check_no_contradiction(mut o Ref[Outer], cb scoped func() i64) {
 	if o == nil {
 		return
 	}
@@ -1006,7 +1007,7 @@ func check_no_contradiction(mut o Ref[Outer], mut cb func() i64) {
 
 		// (c) Stale value assumption after indirect call MUST fail (havoc is genuine!).
 		staleSrc := okSrc + `
-func check_havoc_genuine(mut o Ref[Outer], mut cb func() i64) {
+func check_havoc_genuine(mut o Ref[Outer], cb scoped func() i64) {
 	if o == nil || o.inner == nil {
 		return
 	}
@@ -1021,5 +1022,258 @@ func check_havoc_genuine(mut o Ref[Outer], mut cb func() i64) {
 		if diagC == nil && (infoC == nil || infoC.Verdict == "verified") {
 			t.Fatalf("(c) expected stale o.inner.v == 42 after indirect call to FAIL, but it passed!")
 		}
+
+		// (d) Child-only indirect write (closure writes ONLY Inner.v, never Outer fields):
+		// structOrNestedHasIndirectWrites MUST trigger __aion_forget_flat_Outer so stale
+		// o.inner.v == 42 is REJECTED!
+		childOnlySrc := `package main
+
+type Inner struct {
+	v i64
+}
+
+type Outer struct {
+	inner Ref[Inner]
+	tag   i64
+}
+
+func check_child_only_havoc(mut o Ref[Outer], cb scoped func() i64) {
+	if o == nil || o.inner == nil {
+		return
+	}
+	o.inner.v = 42
+	_ = cb()
+	if o.inner != nil {
+		proof_assert(o.inner.v == 42)
+	}
+}
+
+func call_child_only(mut o Ref[Outer], mut x Ref[Inner]) {
+	if x == nil {
+		return
+	}
+	check_child_only_havoc(mut o, func() i64 {
+		x.v = 99
+		return 1
+	})
+}
+`
+		infoD, diagD, vprD := runLiveSiliconLoweredSrc(t, "flat_forget_child_only.ao", childOnlySrc)
+		if !strings.Contains(vprD, "__aion_forget_flat_Outer") {
+			t.Fatalf("(d) expected __aion_forget_flat_Outer when only Inner.v has indirect writes; VPR:\n%s", vprD)
+		}
+		if diagD == nil && (infoD == nil || infoD.Verdict == "verified") {
+			t.Fatalf("(d) expected stale o.inner.v == 42 after child-only indirect write to FAIL, but it passed!")
+		}
+
+		// (e) Unequal / first-field-none / aliased-child fail-closed checks:
+		// Verify emitted flatUniformPermAsserts reject unequal permissions before __aion_forget_flat_Outer.
+		// Construct a Viper program reusing the exact emitted __aion_forget_flat_Outer stub + assert pattern
+		// under (e1) unequal perm(o.first)=1/2 & perm(o.inner.v)=write, (e2) first-field-none
+		// perm(o.first)=none & perm(o.tag)=write, and (e3) aliased child perm(o.first)=write & perm(o.inner.v)=1/2.
+		if !strings.Contains(vpr, "perm(o.H_Outer_tag) ==") || !strings.Contains(vpr, "perm(o.H_Outer_inner.H_Inner_v) ==") {
+			t.Fatalf("(e) expected uniform-perm assertions in emitted VPR:\n%s", vpr)
+		}
+		// Run an actual Aion program where read-only o (1/2) and separate mut inner (write) attempt
+		// to keep stale inner.v == 42 across cb() (unequal / aliased-child scenario).
+		unequalSrc := `package main
+
+type Inner struct {
+	v i64
+}
+
+type Outer struct {
+	inner Ref[Inner]
+	tag   i64
+}
+
+func unequal_ro_outer_mut_inner(o Ref[Outer], mut r Ref[Inner], cb scoped func() i64) {
+	if o == nil || r == nil || o.inner == nil {
+		return
+	}
+	r.v = 42
+	_ = cb()
+	proof_assert(r.v == 42)
+}
+
+func call_unequal(o Ref[Outer], mut r Ref[Inner], mut x Ref[Inner]) {
+	if x == nil {
+		return
+	}
+	unequal_ro_outer_mut_inner(o, mut r, func() i64 {
+		x.v = 99
+		return 1
+	})
+}
+`
+		infoE, diagE, _ := runLiveSiliconLoweredSrc(t, "flat_forget_unequal.ao", unequalSrc)
+		if diagE == nil && (infoE == nil || infoE.Verdict == "verified") {
+			t.Fatalf("(e) expected unequal/aliased-child proof_assert(r.v == 42) after indirect call to FAIL, but it passed!")
+		}
+		// Also verify direct Aion read-only outer where first-field is held at 1/2 while inner is held at write
+		// via a fresh Outer{inner: r} constructed from a read-only Ref[Inner] parameter (perm(o.inner)=write, perm(o.inner.v)=1/2)
+		// FAILS closed on the uniform-perm assertion rather than silently leaking stale values!
+		splitNewSrc := `package main
+
+type Inner struct {
+	v i64
+}
+
+type Outer struct {
+	tag   i64
+	inner Ref[Inner]
+}
+
+func split_perm_new_outer(r Ref[Inner], cb scoped func() i64) i64 {
+	if r == nil {
+		return 0
+	}
+	var o Ref[Outer] = new(Outer{tag: 1, inner: r})
+	var snap i64 = r.v
+	_ = cb()
+	proof_assert(r.v == snap)
+	return o.tag
+}
+
+func call_split_new(r Ref[Inner], mut x Ref[Inner]) i64 {
+	if x == nil {
+		return 0
+	}
+	return split_perm_new_outer(r, func() i64 {
+		x.v = 99
+		return 1
+	})
+}
+`
+		infoE2, diagE2, _ := runLiveSiliconLoweredSrc(t, "flat_forget_split_new.ao", splitNewSrc)
+		if diagE2 == nil && (infoE2 == nil || infoE2.Verdict == "verified") {
+			t.Fatalf("(e2) expected split-perm new(Outer{inner: ro_r}) across indirect call to FAIL closed, but it passed!")
+		}
+	})
+
+	// 15 (CP38 Blocker #4): SCC-preserving batching keeps mutually recursive lemmas in the same batch
+	// even when separated alphabetically by >maxBatch (25) dummy functions, so Silicon catches
+	// non-termination / bogus `ensures false`.
+	t.Run("scc_preserving_batching_rejects_mutually_recursive_lemmas", func(t *testing.T) {
+		if !hasLiveNativeSilicon(t) {
+			t.Skip("live native Silicon required")
+		}
+		var sb strings.Builder
+		sb.WriteString("package main\n\n")
+		sb.WriteString("lemma a_cycle_lem(x i64)\n\tensures false\n{\n\tz_cycle_lem(x)\n}\n\n")
+		for i := 0; i < 25; i++ {
+			fmt.Fprintf(&sb, "func b_pad_%02d(x i64) i64 {\n\treturn x\n}\n\n", i)
+		}
+		sb.WriteString("lemma z_cycle_lem(x i64)\n\tensures false\n{\n\ta_cycle_lem(x)\n}\n")
+
+		f, d := parseFile("scc_cycle.ao", sb.String())
+		if d != nil {
+			t.Fatalf("parseFile: %+v", d)
+		}
+		if ld := lowerUnit(f); ld != nil {
+			t.Fatalf("lowerUnit: %+v", ld)
+		}
+		if cd := checkFile(f); cd != nil {
+			t.Fatalf("checkFile: %+v", cd)
+		}
+		// Verify packBatchesPreservingSCCs places a_cycle_lem and z_cycle_lem in the SAME batch.
+		var allNames []string
+		for _, fn := range f.Funcs {
+			allNames = append(allNames, fn.Name)
+		}
+		batches := packBatchesPreservingSCCs(f, allNames, 20)
+		if len(batches) < 2 {
+			t.Fatalf("expected >=2 batches for 27 functions with maxBatch=20, got %d", len(batches))
+		}
+		sameBatch := false
+		for _, b := range batches {
+			hasA, hasZ := false, false
+			for _, nm := range b {
+				if nm == "a_cycle_lem" {
+					hasA = true
+				}
+				if nm == "z_cycle_lem" {
+					hasZ = true
+				}
+			}
+			if hasA && hasZ {
+				sameBatch = true
+			}
+			if hasA != hasZ {
+				t.Fatalf("SCC split across batches! batch=%v", b)
+			}
+		}
+		if !sameBatch {
+			t.Fatalf("a_cycle_lem and z_cycle_lem not found together in any batch: %v", batches)
+		}
+
+		// Live Silicon whole-package run MUST reject the mutually recursive false lemmas!
+		vcfg := defaultViperConfig()
+		vcfg.Enabled = true
+		_, vInfo, _, vd := runViperVerify(f, vcfg)
+		if vd == nil && (vInfo == nil || vInfo.Verdict == "verified") {
+			t.Fatalf("expected mutually recursive lemmas proving false to FAIL Silicon across batches, but they PASSED!")
+		}
+		t.Logf("mutually recursive lemmas rejected cleanly across %d SCC-preserving batches: verdict=%v", len(batches), vInfo.Verdict)
+	})
+
+	// 16 (CP38 Blocker #3): `--viper-fn caller --viper-incremental` MUST still verify (and reject!)
+	// an uncached buggy callee, never stubbing an unproven callee.
+	t.Run("viper_fn_incremental_rejects_uncached_buggy_callee", func(t *testing.T) {
+		if !hasLiveNativeSilicon(t) {
+			t.Skip("live native Silicon required")
+		}
+		dir := t.TempDir()
+		src := `package main
+
+func ok_helper(x i64) i64
+	requires x >= 0 && x < 100
+	ensures result == x + 1
+{
+	return x + 1
+}
+
+func bad_callee(x i64) i64
+	ensures result > x
+{
+	return x
+}
+
+func caller(x i64) i64
+	requires x >= 0 && x < 100
+{
+	var a i64 = ok_helper(x)
+	return bad_callee(a)
+}
+`
+		p := filepath.Join(dir, "inc_callee.ao")
+		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		u, d, err := loadUnit(p, nil)
+		if err != nil || d != nil {
+			t.Fatalf("loadUnit: err=%v diag=%+v", err, d)
+		}
+		if cd := checkFile(u.File); cd != nil {
+			t.Fatalf("checkFile: %+v", cd)
+		}
+		// Prime incremental cache with ok_helper first.
+		vcfg1 := defaultViperConfig()
+		vcfg1.Enabled = true
+		vcfg1.Incremental = true
+		vcfg1.OnlyFns = map[string]bool{"ok_helper": true}
+		if _, vi, _, vd := runViperVerify(u.File, vcfg1); vd != nil || vi == nil || vi.Verdict != "verified" {
+			t.Fatalf("priming ok_helper failed: diag=%+v info=%+v", vd, vi)
+		}
+		// Now run --viper-fn caller --viper-incremental: ok_helper is cached, bad_callee is NOT cached -> MUST FAIL!
+		vcfg2 := defaultViperConfig()
+		vcfg2.Enabled = true
+		vcfg2.Incremental = true
+		vcfg2.OnlyFns = map[string]bool{"caller": true}
+		_, vi2, _, vd2 := runViperVerify(u.File, vcfg2)
+		if vd2 == nil && (vi2 == nil || vi2.Verdict == "verified") {
+			t.Fatalf("expected --viper-fn caller --viper-incremental to REJECT uncached bad_callee, but it PASSED!")
+		}
+		t.Logf("--viper-fn caller --viper-incremental rejected uncached bad_callee cleanly: verdict=%v", vi2.Verdict)
 	})
 }

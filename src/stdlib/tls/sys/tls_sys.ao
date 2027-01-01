@@ -259,10 +259,9 @@ func write_all_raw(mut rc Ref[net.Conn], data []u8) Result[Unit, errors.Error] {
             return Result[Unit, errors.Error].Err(errors.Err("short write on underlying TCP connection"))
         }
         if wr.N > total - off {
-            off = total
-        } else {
-            off = off + wr.N
+            return Result[Unit, errors.Error].Err(errors.Err("underlying TCP write returned invalid byte count"))
         }
+        off = off + wr.N
     }
     return Result[Unit, errors.Error].Ok(Unit{})
 }
@@ -525,10 +524,9 @@ func (c mut Conn) Write(data []u8) io.WriteResult {
         }
         if wn > 0 {
             if wn > total - off {
-                off = total
-            } else {
-                off = off + wn
+                return io.WriteResult{N: off, Err: errors.Err("TLS write returned invalid byte count")}
             }
+            off = off + wn
             continue
         }
         if wn == WRITE_WANT_READ {
