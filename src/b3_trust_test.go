@@ -66,8 +66,25 @@ func b3Forge(u *Unit, obs []Obligation, vi *ViperInfo) Cert {
 		&ProverInfo{Builtin: proverID, Viper: vi})
 }
 
-func b3FullViper() *ViperInfo {
-	return &ViperInfo{Available: true, Backend: "silicon", Verdict: "verified", CheckOverflow: true, Vacuity: true, StrictAI: true}
+func b3FullViper(u *Unit) *ViperInfo {
+	var fns []string
+	if u != nil && u.File != nil {
+		for _, fn := range u.File.Funcs {
+			if !fn.Imported && fn.ExternABI == "" && len(fn.TypeParams) == 0 {
+				fns = append(fns, fn.Name)
+			}
+		}
+	}
+	return &ViperInfo{
+		Available:     true,
+		Backend:       "silicon",
+		Verdict:       "verified",
+		CheckOverflow: true,
+		Vacuity:       true,
+		StrictAI:      true,
+		Covered:       len(fns),
+		VerifiedFns:   fns,
+	}
 }
 
 const b3LieLib = `package lib
@@ -262,7 +279,7 @@ func TestB3Trust_DepCertCoversEveryContractKind(t *testing.T) {
 				kept = append(kept, o)
 			}
 		}
-		c := b3Forge(u, kept, b3FullViper())
+		c := b3Forge(u, kept, b3FullViper(u))
 		if err := signCert(&c, priv); err != nil {
 			t.Fatal(err)
 		}
@@ -311,9 +328,9 @@ func TestB3Trust_DepCertTier2Strength(t *testing.T) {
 		}
 		return d
 	}
-	noOverflow := b3FullViper()
+	noOverflow := b3FullViper(u)
 	noOverflow.CheckOverflow = false
-	dropped := b3FullViper()
+	dropped := b3FullViper(u)
 	dropped.Dropped = 1
 	weakRun := defaultViperConfig()
 	weakRun.Enabled, weakRun.CheckOverflow = true, false
@@ -325,7 +342,7 @@ func TestB3Trust_DepCertTier2Strength(t *testing.T) {
 		need *ViperConfig
 		ok   bool
 	}{
-		{"full", b3FullViper(), &fullRun, true},
+		{"full", b3FullViper(u), &fullRun, true},
 		{"no_overflow", noOverflow, nil, false},
 		{"no_overflow_viper_run", noOverflow, &fullRun, false},
 		{"no_overflow_same_as_run", noOverflow, &weakRun, true},
