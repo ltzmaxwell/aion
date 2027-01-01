@@ -278,7 +278,7 @@ echo "=== ALL $passed/$total CORE STDLIB PACKAGES CONCRETE-FUNCTION (${EXPECTED_
 # Also verify every non-aborting function in `std/testing/testing_v2.ao` (+ `u64_text`).
 # `std/testing/testing.ao` assertion helpers (`Fail`, `Eq*`, `OK`, etc.) abort by design and are excluded.
 # Note: `Bench` and `ForAll` assume caller-supplied callbacks do not abort.
-TESTING_V2_FNS="$(python3 - "$ROOT/src/stdlib/testing/testing_v2.ao" <<'PY'
+TESTING_V2_INFO="$(python3 - "$ROOT/src/stdlib/testing/testing_v2.ao" <<'PY'
 import re, sys
 fns = ["u64_text"]
 fn_re = re.compile(r'^\s*(?:@[^\s]+\s+)?func\s+(?:\([^)]*\s+([A-Za-z_][A-Za-z0-9_]*)\)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(')
@@ -288,14 +288,23 @@ with open(sys.argv[1], "r", encoding="utf-8") as fh:
         if m:
             recv, name = m.group(1), m.group(2)
             fns.append(f"{recv}.{name}" if recv else name)
-if len(fns) <= 1:
-    sys.stderr.write("error: discovered no functions in std/testing/testing_v2.ao\n")
+if len(fns) < 14:
+    sys.stderr.write(f"error: expected at least 14 non-aborting functions in std/testing/testing_v2.ao (+ u64_text), discovered {len(fns)}: {fns}\n")
     sys.exit(1)
-print(",".join(fns))
+print(f"{len(fns)} {','.join(fns)}")
 PY
 )"
+TESTING_V2_COUNT="${TESTING_V2_INFO%% *}"
+TESTING_V2_FNS="${TESTING_V2_INFO#* }"
 testing_out="$("$AIONC" check \
     --viper ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
     --viper-fn "$TESTING_V2_FNS" \
     --report "$ROOT/src/stdlib/testing")"
-echo "  [PASS testing_v2] std/testing (non-aborting subset: $TESTING_V2_FNS) $(printf '%s\n' "$testing_out" | head -n 1)"
+testing_hdr="$(printf '%s\n' "$testing_out" | head -n 1)"
+if ! printf '%s\n' "$testing_hdr" | grep -q "status=proven" \
+    || ! printf '%s\n' "$testing_hdr" | grep -q "unknown=0" \
+    || ! printf '%s\n' "$testing_hdr" | grep -q "viper=${TESTING_V2_COUNT} "; then
+    echo "error: std/testing non-aborting verification did not verify all ${TESTING_V2_COUNT} functions: $testing_hdr" >&2
+    exit 1
+fi
+echo "  [PASS testing_v2] std/testing (non-aborting subset ${TESTING_V2_COUNT}/${TESTING_V2_COUNT}: $TESTING_V2_FNS) $testing_hdr"
