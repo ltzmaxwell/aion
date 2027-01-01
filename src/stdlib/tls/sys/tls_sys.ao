@@ -242,9 +242,14 @@ type Conn struct {
 }
 
 func write_all_raw(mut rc Ref[net.Conn], data []u8) Result[Unit, errors.Error] {
+    if rc == nil {
+        return Result[Unit, errors.Error].Err(errors.Closed())
+    }
     var off i64 = 0
     var total i64 = len(data)
-    for off < total {
+    for off < total
+        invariant off >= 0 && off <= total
+    {
         var chunk []u8 = data[off:total]
         wr := rc.WriteRaw(chunk)
         if errors.IsErr(wr.Err) {
@@ -253,12 +258,18 @@ func write_all_raw(mut rc Ref[net.Conn], data []u8) Result[Unit, errors.Error] {
         if wr.N <= 0 {
             return Result[Unit, errors.Error].Err(errors.Err("short write on underlying TCP connection"))
         }
+        if wr.N > total - off {
+            return Result[Unit, errors.Error].Err(errors.Err("underlying TCP write returned invalid byte count"))
+        }
         off = off + wr.N
     }
     return Result[Unit, errors.Error].Ok(Unit{})
 }
 
 func drain_wbio_blocking(n Net, h i64, mut rc Ref[net.Conn]) Result[Unit, errors.Error] {
+    if rc == nil {
+        return Result[Unit, errors.Error].Err(errors.Closed())
+    }
     for true {
         out := n.tls_drain(h)
         if len(out) == 0 {
@@ -270,15 +281,32 @@ func drain_wbio_blocking(n Net, h i64, mut rc Ref[net.Conn]) Result[Unit, errors
 }
 
 func drive_handshake_blocking(n Net, clk Clock, h i64, mut rc Ref[net.Conn], timeout_ms i64) Result[Unit, errors.Error] {
+    if rc == nil {
+        return Result[Unit, errors.Error].Err(errors.Closed())
+    }
     var tmo i64 = timeout_ms
     if tmo <= 0 {
         tmo = DEFAULT_HANDSHAKE_TIMEOUT_MS
     }
-    var deadline i64 = clk.now_ms() + tmo
+    if tmo > 86400000 {
+        tmo = 86400000
+    }
+    var start_ms i64 = clk.now_ms()
+    var deadline i64 = 9223372036854775807
+    if start_ms <= 9223372036854775807 - tmo {
+        deadline = start_ms + tmo
+    }
     var steps i64 = 0
     for steps < 4096 {
         steps++
-        var rem i64 = deadline - clk.now_ms()
+        var now_ms i64 = clk.now_ms()
+        if now_ms >= deadline {
+            return Result[Unit, errors.Error].Err(errors.Timeout("TLS handshake timed out"))
+        }
+        var rem i64 = tmo
+        if now_ms >= 0 || deadline <= 9223372036854775807 + now_ms {
+            rem = deadline - now_ms
+        }
         if rem <= 0 {
             return Result[Unit, errors.Error].Err(errors.Timeout("TLS handshake timed out"))
         }
@@ -308,7 +336,14 @@ func drive_handshake_blocking(n Net, clk Clock, h i64, mut rc Ref[net.Conn], tim
             Err(de) => { return Result[Unit, errors.Error].Err(de) }
         }
         if st == HANDSHAKE_WANT_READ {
-            var rem_r i64 = deadline - clk.now_ms()
+            var now_r i64 = clk.now_ms()
+            if now_r >= deadline {
+                return Result[Unit, errors.Error].Err(errors.Timeout("TLS handshake timed out"))
+            }
+            var rem_r i64 = tmo
+            if now_r >= 0 || deadline <= 9223372036854775807 + now_r {
+                rem_r = deadline - now_r
+            }
             if rem_r <= 0 {
                 return Result[Unit, errors.Error].Err(errors.Timeout("TLS handshake timed out"))
             }
@@ -356,6 +391,9 @@ func Dial(n Net, clk Clock, host str, port i64, cfg ClientConfig) Result[Ref[Con
 }
 
 func Accept(n Net, clk Clock, mut rc Ref[net.Conn], cfg ServerConfig) Result[Ref[Conn], errors.Error] {
+    if rc == nil {
+        return Result[Ref[Conn], errors.Error].Err(errors.Invalid("nil underlying TCP connection"))
+    }
     var h i64 = n.tls_server_new(cfg.CertPem, cfg.KeyPem)
     if h <= 0 {
         _ = rc.Close()
@@ -389,6 +427,9 @@ func (c mut Conn) SetTimeout(timeout_ms i64) Result[Unit, errors.Error] {
         return Result[Unit, errors.Error].Err(errors.Closed())
     }
     var rc Ref[net.Conn] = c.raw_conn
+    if rc == nil {
+        return Result[Unit, errors.Error].Err(errors.Closed())
+    }
     return rc.SetTimeout(timeout_ms)
 }
 
@@ -404,6 +445,10 @@ func (c mut Conn) Read(max_bytes i64) io.ReadResult {
     }
     n := c.net_cap
     var rc Ref[net.Conn] = c.raw_conn
+    if rc == nil {
+        return io.ReadResult{Data: make([]u8, 0), Err: errors.Closed()}
+    }
+    var got_eof bool = false
     for true {
         raw := n.tls_read(c.handle, max_bytes)
         // Flush any queued post-handshake/alert bytes from wbio.
@@ -419,8 +464,8 @@ func (c mut Conn) Read(max_bytes i64) io.ReadResult {
             return io.ReadResult{Data: raw[1:len(raw)], Err: errors.OK()}
         }
         if tag == READ_EOF {
-            c.peer_closed = true
-            return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+            got_eof = true
+            break
         }
         if tag == READ_WANT_READ {
             rr := rc.ReadRaw(16384)
@@ -444,6 +489,10 @@ func (c mut Conn) Read(max_bytes i64) io.ReadResult {
         }
         return io.ReadResult{Data: make([]u8, 0), Err: errors.Err(msg)}
     }
+    if got_eof {
+        c.peer_closed = true
+        return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+    }
     return io.ReadResult{Data: make([]u8, 0), Err: errors.Err("TLS read loop exited unexpectedly")}
 }
 
@@ -456,9 +505,14 @@ func (c mut Conn) Write(data []u8) io.WriteResult {
     }
     n := c.net_cap
     var rc Ref[net.Conn] = c.raw_conn
+    if rc == nil {
+        return io.WriteResult{N: 0, Err: errors.Closed()}
+    }
     var off i64 = 0
     var total i64 = len(data)
-    for off < total {
+    for off < total
+        invariant off >= 0 && off <= total
+    {
         var chunk []u8 = data[off:total]
         wn := n.tls_write(c.handle, chunk)
         var drain_res = drain_wbio_blocking(n, c.handle, mut rc)
@@ -469,6 +523,9 @@ func (c mut Conn) Write(data []u8) io.WriteResult {
             }
         }
         if wn > 0 {
+            if wn > total - off {
+                return io.WriteResult{N: off, Err: errors.Err("TLS write returned invalid byte count")}
+            }
             off = off + wn
             continue
         }
@@ -501,6 +558,13 @@ func (c mut Conn) Close() Result[Unit, errors.Error] {
     c.closed = true
     n := c.net_cap
     var rc Ref[net.Conn] = c.raw_conn
+    if rc == nil {
+        if c.handle > 0 {
+            _ = n.tls_free(c.handle)
+            c.handle = 0
+        }
+        return Result[Unit, errors.Error].Ok(Unit{})
+    }
     if c.handle > 0 {
         _ = n.tls_shutdown(c.handle)
         _ = drain_wbio_blocking(n, c.handle, mut rc)

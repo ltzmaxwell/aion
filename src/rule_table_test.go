@@ -792,7 +792,7 @@ var claimRe = regexp.MustCompile(`^(truth|lie)_\d+_\d+$`)
 
 // askViper puts the claims of many rules into one Viper program, as each call takes seconds.
 func (h *ruleHall) askViper() {
-	const most = 44 // runViperVerify splits larger programs, and stops at the first part that fails
+	const most = 44 // single-batch limit; call runViperBatch directly so runViperVerify auto-batching never splits and stops on the first failing sub-batch
 	cfg := defaultViperConfig()
 	cfg.Enabled = true
 	var batches [][]*ruleBench
@@ -835,7 +835,7 @@ func (h *ruleHall) askViper() {
 			h.t.Errorf("viper: %s %s", d.ErrorCode, d.Message)
 			return
 		}
-		_, info, _, d := runViperVerify(f, cfg)
+		_, info, _, d := runViperBatch(f, cfg, nil)
 		if h.slow != nil && viperRanOutOfTime(info, d) {
 			if len(batch) == 1 {
 				h.slow(batch[0])

@@ -125,7 +125,7 @@ jobs:
 
   viper-verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
 
@@ -157,7 +157,7 @@ jobs:
           ./bin/aionc viper-doctor | tee /tmp/viper-doctor.txt
           grep -q "Summary: READY (zero-Docker native" /tmp/viper-doctor.txt
 
-      - name: Run zero-Docker dual-backend (Silicon + Carbon), Lean 4 kernel & 55-pkg stdlib proofs
+      - name: Run zero-Docker dual-backend (Silicon + Carbon), Lean 4 kernel & 57-pkg stdlib proofs
         run: |
           mkdir -p /tmp/viper-ci
           trap './bin/aionc viper-daemon stop || true' EXIT

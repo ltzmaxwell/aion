@@ -61,6 +61,7 @@ type ViperConfig struct {
 	ForceDocker        bool // --viper-docker: force Docker even when native local stack is ready
 	NoSandbox          bool // --viper-no-sandbox: disable OS confinement around local solver
 	WantCounterexample bool // internal: enabled on-demand only for failing Silicon counterexample pass
+	StubOtherLocalFns  bool // internal: whole-package batching stubs local callees verified in other batches
 	AutoFold           bool
 	Incremental        bool
 	Isolate            bool
