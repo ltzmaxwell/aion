@@ -589,32 +589,49 @@ func DialTls(fd i64) Result[Ref[TlsConn], i64] {
 
 		// Case 1 (fresh cert, skipped/unproved function):
 		// First verify the control case with the exact same `vcfgSkip` and DialRaw present loads cleanly;
-		// then omit DialRaw into NotChecked and assert exact `E305_CERT_UNPROVEN` naming `DialRaw`.
-		if hasLiveNativeSilicon(t) {
-			vcfgSkip := defaultViperConfig()
-			vcfgSkip.Enabled = true
-			if _, okDiag, okErr := loadUnitTrusted(tlsDir, []string{rawCertPath}, nil, DepTrust{Viper: &vcfgSkip}); okErr != nil || okDiag != nil {
-				t.Fatalf("expected control loadUnitTrusted(Viper:true) with DialRaw verified to PASS, got diag=%+v err=%v", okDiag, okErr)
-			}
-
-			skippedPI := *rawCert.ProverInfo
-			if skippedPI.Viper != nil {
-				vc := *skippedPI.Viper
-				vc.VerifiedFns = nil
-				vc.NotChecked = []string{"DialRaw"}
-				skippedPI.Viper = &vc
-			}
-			skippedCert := certForWithTier2(uRaw, rawCert.Obligations, nil, skippedPI.Viper)
-			skippedPath := filepath.Join(dir, "rawpkg_skipped.cert.json")
-			sb, _ := json.MarshalIndent(skippedCert, "", "  ")
-			if err := os.WriteFile(skippedPath, sb, 0o644); err != nil {
-				t.Fatal(err)
-			}
-			_, skipDiag, skipErr := loadUnitTrusted(tlsDir, []string{skippedPath}, nil, DepTrust{Viper: &vcfgSkip})
-			if skipErr != nil || skipDiag == nil || skipDiag.ErrorCode != "E305_CERT_UNPROVEN" || !strings.Contains(skipDiag.Message, "left functions unchecked: DialRaw") {
-				t.Fatalf("expected skipped-fn dep-cert to fail with E305_CERT_UNPROVEN naming DialRaw, got diag=%+v err=%v", skipDiag, skipErr)
-			}
+		// then test BOTH (a) DialRaw moved to NotChecked and (b) DialRaw silently omitted from BOTH lists!
+		if !hasLiveNativeSilicon(t) {
+			t.Skip("live native Silicon required for dep-cert coverage checks")
 		}
+		vcfgSkip := defaultViperConfig()
+		vcfgSkip.Enabled = true
+		if _, okDiag, okErr := loadUnitTrusted(tlsDir, []string{rawCertPath}, nil, DepTrust{Viper: &vcfgSkip}); okErr != nil || okDiag != nil {
+			t.Fatalf("expected control loadUnitTrusted(Viper:true) with DialRaw verified to PASS, got diag=%+v err=%v", okDiag, okErr)
+		}
+		t.Log("control loadUnitTrusted(Viper:true) with DialRaw in VerifiedFns PASSED")
+
+		// (1a) DialRaw listed in NotChecked -> E305_CERT_UNPROVEN naming DialRaw
+		skippedPI := *rawCert.ProverInfo
+		vc1 := *skippedPI.Viper
+		vc1.VerifiedFns = nil
+		vc1.NotChecked = []string{"DialRaw"}
+		skippedCert := certForWithTier2(uRaw, rawCert.Obligations, nil, &vc1)
+		skippedPath := filepath.Join(dir, "rawpkg_skipped.cert.json")
+		sb, _ := json.MarshalIndent(skippedCert, "", "  ")
+		if err := os.WriteFile(skippedPath, sb, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, skipDiag, skipErr := loadUnitTrusted(tlsDir, []string{skippedPath}, nil, DepTrust{Viper: &vcfgSkip})
+		if skipErr != nil || skipDiag == nil || skipDiag.ErrorCode != "E305_CERT_UNPROVEN" || !strings.Contains(skipDiag.Message, "left functions unchecked: DialRaw") {
+			t.Fatalf("expected skipped-fn dep-cert to fail with E305_CERT_UNPROVEN naming DialRaw, got diag=%+v err=%v", skipDiag, skipErr)
+		}
+		t.Logf("1a rejected cleanly: [%s] %s", skipDiag.ErrorCode, skipDiag.Message)
+
+		// (1b) DialRaw silently omitted from BOTH VerifiedFns AND NotChecked -> E305_CERT_UNPROVEN naming DialRaw!
+		vc2 := *skippedPI.Viper
+		vc2.VerifiedFns = nil
+		vc2.NotChecked = nil
+		omittedCert := certForWithTier2(uRaw, rawCert.Obligations, nil, &vc2)
+		omittedPath := filepath.Join(dir, "rawpkg_omitted.cert.json")
+		ob, _ := json.MarshalIndent(omittedCert, "", "  ")
+		if err := os.WriteFile(omittedPath, ob, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, omitDiag, omitErr := loadUnitTrusted(tlsDir, []string{omittedPath}, nil, DepTrust{Viper: &vcfgSkip})
+		if omitErr != nil || omitDiag == nil || omitDiag.ErrorCode != "E305_CERT_UNPROVEN" || !strings.Contains(omitDiag.Message, `did not verify function "DialRaw"`) {
+			t.Fatalf("expected omitted-fn dep-cert to fail with E305_CERT_UNPROVEN naming DialRaw, got diag=%+v err=%v", omitDiag, omitErr)
+		}
+		t.Logf("1b rejected cleanly: [%s] %s", omitDiag.ErrorCode, omitDiag.Message)
 
 		// Verify stale dep-cert is REJECTED by loadUnit if raw.ao changes after cert emission!
 		if err := os.WriteFile(filepath.Join(rawDir, "raw.ao"), []byte(rawSrc+"\n// tampered\n"), 0o644); err != nil {

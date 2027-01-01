@@ -643,6 +643,12 @@ func loadUnitTrusted(path string, depCerts []string, pol *SandboxPolicy, trust D
 			return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID",
 				fmt.Sprintf("certificate of %q does not hold the %s proven", imp.Name, gap))
 		}
+		if c.ProverInfo != nil && c.ProverInfo.Viper != nil {
+			if gap := depViperFnCoverageGap(dep, c.ProverInfo.Viper); gap != "" {
+				return diagAt(u.File.Path, imp.Span, "E305_CERT_UNPROVEN",
+					fmt.Sprintf("certificate of %q: %s", imp.Name, gap))
+			}
+		}
 		loaded[key] = true
 		for _, subImp := range dep.Imports {
 			if sd := loadDep(depDir, subImp, false); sd != nil {
@@ -692,6 +698,54 @@ func loadUnitTrusted(path string, depCerts []string, pol *SandboxPolicy, trust D
 		return nil, d, nil
 	}
 	return u, nil, nil
+}
+
+// depViperFnCoverageGap checks that every concrete non-extern non-ghost function in dep's
+// source appears in vp.VerifiedFns, closing the gap where a crafted cert leaves a function
+// absent from both VerifiedFns and NotChecked.
+func depViperFnCoverageGap(dep *File, vp *ViperInfo) string {
+	if dep == nil || vp == nil {
+		return ""
+	}
+	verified := make(map[string]bool, len(vp.VerifiedFns))
+	for _, nm := range vp.VerifiedFns {
+		verified[nm] = true
+	}
+	genTypes := make(map[string]bool)
+	for _, sd := range dep.Structs {
+		if len(sd.TypeParams) > 0 {
+			genTypes[sd.Name] = true
+		}
+	}
+	for _, ed := range dep.Enums {
+		if len(ed.TypeParams) > 0 {
+			genTypes[ed.Name] = true
+		}
+	}
+	var missing []string
+	for _, fn := range dep.Funcs {
+		if fn.Imported || fn.ExternABI != "" || fn.Ghost || len(fn.TypeParams) > 0 {
+			continue
+		}
+		if fn.Name == "main" && len(fn.Contracts) == 0 {
+			continue
+		}
+		if fn.Recv != nil && (genTypes[fn.Recv.Type.Name] || len(fn.Recv.Type.Inner) > 0) {
+			continue
+		}
+		name := fn.Name
+		if fn.Recv != nil && !strings.Contains(name, ".") {
+			name = fn.Recv.Type.Name + "." + name
+		}
+		if !verified[name] && !verified[fn.Name] {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	sort.Strings(missing)
+	return fmt.Sprintf("its Viper run did not verify function %q", missing[0])
 }
 
 // AionMod represents a project-root `aion.mod` manifest.
