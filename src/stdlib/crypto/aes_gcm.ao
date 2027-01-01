@@ -66,14 +66,20 @@ func aes_gf_inv(a0 i64) i64 {
     return r & 255
 }
 
-func aes_rotl8(x i64, shift i64) i64 {
+func aes_rotl8(x i64, shift i64) i64
+    requires shift > 0 && shift < 8
+{
     return ((x << shift) | (x >> (8 - shift))) & 255
 }
 
-func aes_build_sbox() []u8 {
+func aes_build_sbox() []u8
+    ensures len(result) == 256
+{
     var sb []u8 = make([]u8, 256)
     var i i64 = 0
-    for i < 256 {
+    for i < 256
+        invariant i >= 0 && len(sb) == 256
+    {
         var inv i64 = aes_gf_inv(i)
         var aff i64 = inv ^ aes_rotl8(inv, 1) ^ aes_rotl8(inv, 2) ^ aes_rotl8(inv, 3) ^ aes_rotl8(inv, 4) ^ 0x63
         sb[i] = u8(aff & 255)
@@ -82,7 +88,9 @@ func aes_build_sbox() []u8 {
     return sb
 }
 
-func aes_sub_word(w i64, sb []u8) i64 {
+func aes_sub_word(w i64, sb []u8) i64
+    requires len(sb) == 256
+{
     var b0 i64 = i64(sb[(w >> 24) & 255])
     var b1 i64 = i64(sb[(w >> 16) & 255])
     var b2 i64 = i64(sb[(w >> 8) & 255])
@@ -94,7 +102,12 @@ func aes_rot_word(w i64) i64 {
     return (((w << 8) & 0xFFFFFF00) | ((w >> 24) & 255)) & 0xFFFFFFFF
 }
 
-func aes_expand_key(key []u8, sb []u8) ([]i64, i64) {
+func aes_expand_key(key []u8, sb []u8) ([]i64, i64)
+    requires len(key) == 16 || len(key) == 32
+    requires len(sb) == 256
+    ensures r1 >= 10 && r1 <= 14
+    ensures len(r0) == 4 * r1 + 4
+{
     var nk i64 = len(key) / 4
     var nr i64 = 10
     if nk == 8 {
@@ -103,7 +116,9 @@ func aes_expand_key(key []u8, sb []u8) ([]i64, i64) {
     var nwords i64 = 4 * (nr + 1)
     var w []i64 = make([]i64, nwords)
     var i i64 = 0
-    for i < nk {
+    for i < nk
+        invariant i >= 0 && len(w) == nwords
+    {
         w[i] = (i64(key[4 * i]) << 24) |
             (i64(key[4 * i + 1]) << 16) |
             (i64(key[4 * i + 2]) << 8) |
@@ -112,7 +127,9 @@ func aes_expand_key(key []u8, sb []u8) ([]i64, i64) {
     }
     var rcon i64 = 1
     i = nk
-    for i < nwords {
+    for i < nwords
+        invariant i >= nk && len(w) == nwords
+    {
         var temp i64 = w[i - 1]
         if i % nk == 0 {
             temp = aes_sub_word(aes_rot_word(temp), sb) ^ (rcon << 24)
@@ -126,9 +143,17 @@ func aes_expand_key(key []u8, sb []u8) ([]i64, i64) {
     return w, nr
 }
 
-func aes_add_round_key(mut st []u8, rk []i64, round i64) {
+func aes_add_round_key(mut st []u8, rk []i64, round i64)
+    requires len(st) == 16
+    ensures len(st) == 16
+{
+    if round < 0 || round > 14 || round * 4 + 4 > len(rk) {
+        return
+    }
     var c i64 = 0
-    for c < 4 {
+    for c < 4
+        invariant c >= 0 && len(st) == 16
+    {
         var word i64 = rk[round * 4 + c]
         st[c * 4] = u8(i64(st[c * 4]) ^ ((word >> 24) & 255))
         st[c * 4 + 1] = u8(i64(st[c * 4 + 1]) ^ ((word >> 16) & 255))
@@ -138,20 +163,32 @@ func aes_add_round_key(mut st []u8, rk []i64, round i64) {
     }
 }
 
-func aes_encrypt_block_with(rk []i64, nr i64, sb []u8, inp []u8) []u8 {
+func aes_encrypt_block_with(rk []i64, nr i64, sb []u8, inp []u8) []u8
+    requires nr >= 10 && nr <= 14
+    requires len(rk) == 4 * nr + 4
+    requires len(sb) == 256
+    requires len(inp) == 16
+    ensures len(result) == 16
+{
     var st []u8 = make([]u8, 16)
     var i i64 = 0
-    for i < 16 {
+    for i < 16
+        invariant i >= 0 && len(st) == 16
+    {
         st[i] = inp[i]
         i++
     }
     aes_add_round_key(mut st, rk, 0)
 
     var round i64 = 1
-    for round <= nr {
+    for round <= nr
+        invariant round >= 1 && len(st) == 16
+    {
         // SubBytes
         i = 0
-        for i < 16 {
+        for i < 16
+            invariant i >= 0 && len(st) == 16
+        {
             st[i] = sb[i64(st[i])]
             i++
         }
@@ -178,7 +215,9 @@ func aes_encrypt_block_with(rk []i64, nr i64, sb []u8, inp []u8) []u8 {
         // MixColumns (skipped on final round)
         if round < nr {
             var c i64 = 0
-            for c < 4 {
+            for c < 4
+                invariant c >= 0 && len(st) == 16
+            {
                 var base i64 = c * 4
                 var s0 i64 = i64(st[base])
                 var s1 i64 = i64(st[base + 1])
@@ -211,7 +250,9 @@ func ghash_mul(x_hi u64, x_lo u64, y_hi u64, y_lo u64) (u64, u64) {
     var r_const u64 = u64(0xE1) << u64(56)
 
     var bit i64 = 0
-    for bit < 128 {
+    for bit < 128
+        invariant bit >= 0
+    {
         var b u64 = u64(0)
         if bit < 64 {
             b = (x_hi >> u64(63 - bit)) & u64(1)
@@ -236,14 +277,18 @@ func ghash_mul(x_hi u64, x_lo u64, y_hi u64, y_lo u64) (u64, u64) {
 func ghash_feed_bytes(mut y_hi u64, mut y_lo u64, h_hi u64, h_lo u64, data []u8) (u64, u64) {
     var n i64 = len(data)
     var off i64 = 0
-    for off < n {
+    for off < n
+        invariant off >= 0
+    {
         var blk []u8 = make([]u8, 16)
         var take i64 = 16
         if n - off < 16 {
             take = n - off
         }
         var j i64 = 0
-        for j < take {
+        for j < take
+            invariant j >= 0 && len(blk) == 16
+        {
             blk[j] = data[off + j]
             j++
         }
@@ -252,20 +297,23 @@ func ghash_feed_bytes(mut y_hi u64, mut y_lo u64, h_hi u64, h_lo u64, data []u8)
         nhi, nlo := ghash_mul(y_hi ^ bhi, y_lo ^ blo, h_hi, h_lo)
         y_hi = nhi
         y_lo = nlo
-        off = off + 16
+        off = off + take
     }
     return y_hi, y_lo
 }
 
-func ghash_compute(h []u8, aad []u8, ct []u8) []u8 {
+func ghash_compute(h []u8, aad []u8, ct []u8) []u8
+    requires len(h) == 16
+    ensures len(result) == 16
+{
     var h_hi u64 = load_be64(h, 0)
     var h_lo u64 = load_be64(h, 8)
     var y_hi u64 = u64(0)
     var y_lo u64 = u64(0)
     y_hi, y_lo = ghash_feed_bytes(mut y_hi, mut y_lo, h_hi, h_lo, aad)
     y_hi, y_lo = ghash_feed_bytes(mut y_hi, mut y_lo, h_hi, h_lo, ct)
-    var aad_bits u64 = u64(len(aad)) * u64(8)
-    var ct_bits u64 = u64(len(ct)) * u64(8)
+    var aad_bits u64 = u64(len(aad)) << u64(3)
+    var ct_bits u64 = u64(len(ct)) << u64(3)
     y_hi, y_lo = ghash_mul(y_hi ^ aad_bits, y_lo ^ ct_bits, h_hi, h_lo)
     var out []u8 = make([]u8, 0)
     push_be64(mut out, y_hi)
@@ -273,18 +321,28 @@ func ghash_compute(h []u8, aad []u8, ct []u8) []u8 {
     return out
 }
 
-func aes_gcm_ctr_xor(rk []i64, nr i64, sb []u8, nonce []u8, inp []u8) []u8 {
+func aes_gcm_ctr_xor(rk []i64, nr i64, sb []u8, nonce []u8, inp []u8) []u8
+    requires nr >= 10 && nr <= 14
+    requires len(rk) == 4 * nr + 4
+    requires len(sb) == 256
+    requires len(nonce) == 12
+    ensures len(result) == len(inp)
+{
     var n i64 = len(inp)
     var out []u8 = make([]u8, n)
     var ctr_blk []u8 = make([]u8, 16)
     var i i64 = 0
-    for i < 12 {
+    for i < 12
+        invariant i >= 0 && len(ctr_blk) == 16
+    {
         ctr_blk[i] = nonce[i]
         i++
     }
     var ctr u64 = u64(2)
     var off i64 = 0
-    for off < n {
+    for off < n
+        invariant off >= 0 && len(out) == n && len(ctr_blk) == 16
+    {
         ctr_blk[12] = u8((ctr >> u64(24)) & u64(255))
         ctr_blk[13] = u8((ctr >> u64(16)) & u64(255))
         ctr_blk[14] = u8((ctr >> u64(8)) & u64(255))
@@ -295,7 +353,9 @@ func aes_gcm_ctr_xor(rk []i64, nr i64, sb []u8, nonce []u8, inp []u8) []u8 {
             take = n - off
         }
         var j i64 = 0
-        for j < take {
+        for j < take
+            invariant j >= 0 && len(out) == n
+        {
             out[off + j] = u8(i64(inp[off + j]) ^ i64(ks[j]))
             j++
         }
@@ -310,6 +370,10 @@ func AesGcmSeal(@secret key []u8, nonce []u8, plaintext []u8, aad []u8) ([]u8, b
     if !aes_gcm_valid_params(len(key_raw), len(nonce)) {
         return make([]u8, 0), false
     }
+    // NIST SP 800-38D Section 5.2.1.1: max plaintext length is 2^36 - 32 bytes (2^32 - 2 blocks).
+    if len(plaintext) > 68719476704 {
+        return make([]u8, 0), false
+    }
     var sb []u8 = aes_build_sbox()
     rk, nr := aes_expand_key(key_raw, sb)
     var zero16 []u8 = make([]u8, 16)
@@ -317,7 +381,9 @@ func AesGcmSeal(@secret key []u8, nonce []u8, plaintext []u8, aad []u8) ([]u8, b
 
     var j0 []u8 = make([]u8, 16)
     var i i64 = 0
-    for i < 12 {
+    for i < 12
+        invariant i >= 0 && len(j0) == 16
+    {
         j0[i] = nonce[i]
         i++
     }
@@ -329,12 +395,16 @@ func AesGcmSeal(@secret key []u8, nonce []u8, plaintext []u8, aad []u8) ([]u8, b
 
     var out []u8 = make([]u8, len(ct) + 16)
     i = 0
-    for i < len(ct) {
+    for i < len(ct)
+        invariant i >= 0 && len(out) == len(ct) + 16
+    {
         out[i] = ct[i]
         i++
     }
     i = 0
-    for i < 16 {
+    for i < 16
+        invariant i >= 0 && len(out) == len(ct) + 16
+    {
         out[len(ct) + i] = u8(i64(gh[i]) ^ i64(s_mask[i]))
         i++
     }
@@ -346,19 +416,23 @@ func AesGcmOpen(@secret key []u8, nonce []u8, sealed []u8, aad []u8) ([]u8, bool
     if !aes_gcm_valid_params(len(key_raw), len(nonce)) {
         return make([]u8, 0), false
     }
-    if len(sealed) < 16 {
+    if len(sealed) < 16 || len(sealed) - 16 > 68719476704 {
         return make([]u8, 0), false
     }
     var ct_len i64 = len(sealed) - 16
     var ct []u8 = make([]u8, ct_len)
     var i i64 = 0
-    for i < ct_len {
+    for i < ct_len
+        invariant i >= 0 && len(ct) == ct_len
+    {
         ct[i] = sealed[i]
         i++
     }
     var got_tag []u8 = make([]u8, 16)
     i = 0
-    for i < 16 {
+    for i < 16
+        invariant i >= 0 && len(got_tag) == 16
+    {
         got_tag[i] = sealed[ct_len + i]
         i++
     }
@@ -370,7 +444,9 @@ func AesGcmOpen(@secret key []u8, nonce []u8, sealed []u8, aad []u8) ([]u8, bool
 
     var j0 []u8 = make([]u8, 16)
     i = 0
-    for i < 12 {
+    for i < 12
+        invariant i >= 0 && len(j0) == 16
+    {
         j0[i] = nonce[i]
         i++
     }
@@ -379,7 +455,9 @@ func AesGcmOpen(@secret key []u8, nonce []u8, sealed []u8, aad []u8) ([]u8, bool
     var gh []u8 = ghash_compute(h, aad, ct)
     var want_tag []u8 = make([]u8, 16)
     i = 0
-    for i < 16 {
+    for i < 16
+        invariant i >= 0 && len(want_tag) == 16
+    {
         want_tag[i] = u8(i64(gh[i]) ^ i64(s_mask[i]))
         i++
     }

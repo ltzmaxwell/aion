@@ -127,7 +127,7 @@ bash case-studies/clearing-engine/verify.sh
 # stock z3 --export-smt2 unsat, --export-lean, prove-assist synthesis, and --viper-opt elisions:
 bash case-studies/custody-vault/verify.sh
 
-# Whole-package Tier-2 Silicon verification across 57 of 60 stdlib packages (ZERO --viper-fn filtering, incl. std/https, std/tls/sys, std/http, std/html, std/sqlite, std/ml, std/avl, std/hash, std/bigint, std/compress, std/http/wire, std/net, std/time, std/bytes, std/ws, std/cap, std/utf16, std/cmp):
+# Whole-package Tier-2 Silicon verification across 58 of 60 stdlib packages (ZERO --viper-fn filtering, incl. std/crypto, std/https, std/tls/sys, std/http, std/html, std/sqlite, std/ml, std/avl, std/hash, std/bigint, std/compress, std/http/wire, std/net, std/time, std/bytes, std/ws, std/cap, std/utf16, std/cmp):
 bash scripts/verify_stdlib_viper.sh
 
 # Quick Go tests while you work (no real Viper runs, fewer random programs); run `make test-go` before a pull request
@@ -179,7 +179,7 @@ make playground
 
 ## Standard Library (`src/stdlib/`)
 
-60 stdlib packages (all 60 with `*_test.ao` suites verified for `0 leaks` by `aionc test src/stdlib/...`; 57 of 60 whole-package Viper Silicon verified via `scripts/verify_stdlib_viper.sh`, plus `std/testing`'s non-aborting `TestCtx`/`Bench`/`ForAll` subset):
+60 stdlib packages (all 60 with `*_test.ao` suites verified for `0 leaks` by `aionc test src/stdlib/...`; 58 of 60 whole-package Viper Silicon verified via `scripts/verify_stdlib_viper.sh`, plus `std/testing`'s non-aborting `TestCtx`/`Bench`/`ForAll` subset):
 
 | Category | Packages |
 | :--- | :--- |
