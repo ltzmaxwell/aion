@@ -228,9 +228,9 @@ func runViperFns(f *File, cfg ViperConfig) ([]Obligation, *ViperInfo, *ViperEmit
 		return obs, info, emitRes, nil
 	}
 
-	// Automatic batching for large function selections (>20 for Silicon / native parallel Carbon,
+	// Automatic batching for large function selections (>15 for Silicon / native parallel Carbon,
 	// >8 for legacy Docker Carbon so Boogie stays well within its memory envelope).
-	maxBatch := 20
+	maxBatch := 15
 	if cfg.Backend == "carbon" {
 		_, _, _, _, nativeCarbonOK := viperHasNativeCarbon(cfg)
 		if cfg.ForceDocker || !nativeCarbonOK {

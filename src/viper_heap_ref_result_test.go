@@ -1062,20 +1062,15 @@ func call_child_only(mut o Ref[Outer], mut x Ref[Inner]) {
 		if !strings.Contains(vprD, "__aion_forget_flat_Outer") {
 			t.Fatalf("(d) expected __aion_forget_flat_Outer when only Inner.v has indirect writes; VPR:\n%s", vprD)
 		}
-		if diagD == nil && (infoD == nil || infoD.Verdict == "verified") {
-			t.Fatalf("(d) expected stale o.inner.v == 42 after child-only indirect write to FAIL, but it passed!")
+		if diagD == nil || !strings.Contains(diagD.Message, "Assert might fail") || !strings.Contains(diagD.Message, "42") {
+			t.Fatalf("(d) expected exact Assert might fail on == 42 after child-only indirect write, got diag=%+v info=%+v", diagD, infoD)
 		}
+		t.Logf("(d) child-only indirect write rejected: %s", diagD.Message)
 
 		// (e) Unequal / first-field-none / aliased-child fail-closed checks:
-		// Verify emitted flatUniformPermAsserts reject unequal permissions before __aion_forget_flat_Outer.
-		// Construct a Viper program reusing the exact emitted __aion_forget_flat_Outer stub + assert pattern
-		// under (e1) unequal perm(o.first)=1/2 & perm(o.inner.v)=write, (e2) first-field-none
-		// perm(o.first)=none & perm(o.tag)=write, and (e3) aliased child perm(o.first)=write & perm(o.inner.v)=1/2.
-		if !strings.Contains(vpr, "perm(o.H_Outer_tag) ==") || !strings.Contains(vpr, "perm(o.H_Outer_inner.H_Inner_v) ==") {
-			t.Fatalf("(e) expected uniform-perm assertions in emitted VPR:\n%s", vpr)
+		if !strings.Contains(vpr, "!(o == null)) ==> (perm(o.H_Outer_tag) ==") || !strings.Contains(vpr, "perm(o.H_Outer_inner.H_Inner_v) ==") {
+			t.Fatalf("(e) expected uniform-perm assertions (incl. unguarded first-field-none sibling check) in emitted VPR:\n%s", vpr)
 		}
-		// Run an actual Aion program where read-only o (1/2) and separate mut inner (write) attempt
-		// to keep stale inner.v == 42 across cb() (unequal / aliased-child scenario).
 		unequalSrc := `package main
 
 type Inner struct {
@@ -1107,12 +1102,13 @@ func call_unequal(o Ref[Outer], mut r Ref[Inner], mut x Ref[Inner]) {
 }
 `
 		infoE, diagE, _ := runLiveSiliconLoweredSrc(t, "flat_forget_unequal.ao", unequalSrc)
-		if diagE == nil && (infoE == nil || infoE.Verdict == "verified") {
-			t.Fatalf("(e) expected unequal/aliased-child proof_assert(r.v == 42) after indirect call to FAIL, but it passed!")
+		if diagE == nil || !strings.Contains(diagE.Message, "Assert might fail") || !strings.Contains(diagE.Message, "42") {
+			t.Fatalf("(e1) expected exact Assert might fail on r.v == 42, got diag=%+v info=%+v", diagE, infoE)
 		}
-		// Also verify direct Aion read-only outer where first-field is held at 1/2 while inner is held at write
-		// via a fresh Outer{inner: r} constructed from a read-only Ref[Inner] parameter (perm(o.inner)=write, perm(o.inner.v)=1/2)
-		// FAILS closed on the uniform-perm assertion rather than silently leaking stale values!
+		t.Logf("(e1) unequal/aliased-child rejected: %s", diagE.Message)
+
+		// (e2) Split-perm new(Outer{tag: 1, inner: ro_r}) where perm(o.tag)=write, perm(o.inner.v)=1/2
+		// MUST fail closed on the uniform-perm assertion!
 		splitNewSrc := `package main
 
 type Inner struct {
@@ -1146,9 +1142,46 @@ func call_split_new(r Ref[Inner], mut x Ref[Inner]) i64 {
 }
 `
 		infoE2, diagE2, _ := runLiveSiliconLoweredSrc(t, "flat_forget_split_new.ao", splitNewSrc)
-		if diagE2 == nil && (infoE2 == nil || infoE2.Verdict == "verified") {
-			t.Fatalf("(e2) expected split-perm new(Outer{inner: ro_r}) across indirect call to FAIL closed, but it passed!")
+		if diagE2 == nil || !strings.Contains(diagE2.Message, "Assert might fail") || !strings.Contains(diagE2.Message, "perm(") {
+			t.Fatalf("(e2) expected exact Assert might fail on uniform perm(...) check for split-perm new(Outer{inner: ro_r}), got diag=%+v info=%+v", diagE2, infoE2)
 		}
+		t.Logf("(e2) split-perm new(Outer{inner: ro_r}) failed closed: %s", diagE2.Message)
+
+		// (f) Cross-package library case: `package lib` has NO local closures at all;
+		// computeIndirectEffects (viper_effects.go:286-298) sets outside=true for non-main
+		// packages with indirect calls, marking all refStructs indirectly written so
+		// `proof_assert(o.inner.v == 42)` after unknown callback `cb()` is REJECTED even when
+		// `lib` is verified alone!
+		libCallbackSrc := `package lib
+
+type Inner struct {
+	V i64
+}
+
+type Outer struct {
+	Inner Ref[Inner]
+	Tag   i64
+}
+
+func F(mut o Ref[Outer], cb scoped func() i64) {
+	if o == nil || o.Inner == nil {
+		return
+	}
+	o.Inner.V = 42
+	_ = cb()
+	if o.Inner != nil {
+		proof_assert(o.Inner.V == 42)
+	}
+}
+`
+		infoF, diagF, vprF := runLiveSiliconLoweredSrc(t, "lib_unknown_cb.ao", libCallbackSrc)
+		if !strings.Contains(vprF, "__aion_forget_flat_Outer") {
+			t.Fatalf("(f) expected __aion_forget_flat_Outer in library package with unknown callback; VPR:\n%s", vprF)
+		}
+		if diagF == nil || !strings.Contains(diagF.Message, "Assert might fail") || !strings.Contains(diagF.Message, "42") {
+			t.Fatalf("(f) expected exact Assert might fail on o.Inner.V == 42 in standalone library package, got diag=%+v info=%+v", diagF, infoF)
+		}
+		t.Logf("(f) standalone library unknown-callback rejected: %s", diagF.Message)
 	})
 
 	// 15 (CP38 Blocker #4): SCC-preserving batching keeps mutually recursive lemmas in the same batch
@@ -1207,14 +1240,23 @@ func call_split_new(r Ref[Inner], mut x Ref[Inner]) i64 {
 			t.Fatalf("a_cycle_lem and z_cycle_lem not found together in any batch: %v", batches)
 		}
 
-		// Live Silicon whole-package run MUST reject the mutually recursive false lemmas!
+		// Live Silicon whole-package run MUST reject BOTH mutually recursive false lemmas on termination!
 		vcfg := defaultViperConfig()
 		vcfg.Enabled = true
 		_, vInfo, _, vd := runViperVerify(f, vcfg)
-		if vd == nil && (vInfo == nil || vInfo.Verdict == "verified") {
-			t.Fatalf("expected mutually recursive lemmas proving false to FAIL Silicon across batches, but they PASSED!")
+		if vd == nil || vInfo == nil {
+			t.Fatalf("expected mutually recursive lemmas to fail on termination, got diag=%+v info=%+v", vd, vInfo)
 		}
-		t.Logf("mutually recursive lemmas rejected cleanly across %d SCC-preserving batches: verdict=%v", len(batches), vInfo.Verdict)
+		termFns := map[string]bool{}
+		for _, d := range vInfo.Diagnostics {
+			if d.Category == "termination" && d.Rule == "aion-viper/termination" {
+				termFns[d.Func] = true
+			}
+		}
+		if !termFns["a_cycle_lem"] || !termFns["z_cycle_lem"] {
+			t.Fatalf("expected aion-viper/termination diagnostics on both a_cycle_lem and z_cycle_lem, got diags=%+v", vInfo.Diagnostics)
+		}
+		t.Logf("mutually recursive lemmas rejected with aion-viper/termination on both a_cycle_lem & z_cycle_lem across %d SCC-preserving batches", len(batches))
 	})
 
 	// 16 (CP38 Blocker #3): `--viper-fn caller --viper-incremental` MUST still verify (and reject!)
@@ -1265,15 +1307,15 @@ func caller(x i64) i64
 		if _, vi, _, vd := runViperVerify(u.File, vcfg1); vd != nil || vi == nil || vi.Verdict != "verified" {
 			t.Fatalf("priming ok_helper failed: diag=%+v info=%+v", vd, vi)
 		}
-		// Now run --viper-fn caller --viper-incremental: ok_helper is cached, bad_callee is NOT cached -> MUST FAIL!
+		// Now run --viper-fn caller --viper-incremental: ok_helper is cached, bad_callee is NOT cached -> MUST FAIL on bad_callee's postcondition!
 		vcfg2 := defaultViperConfig()
 		vcfg2.Enabled = true
 		vcfg2.Incremental = true
 		vcfg2.OnlyFns = map[string]bool{"caller": true}
 		_, vi2, _, vd2 := runViperVerify(u.File, vcfg2)
-		if vd2 == nil && (vi2 == nil || vi2.Verdict == "verified") {
-			t.Fatalf("expected --viper-fn caller --viper-incremental to REJECT uncached bad_callee, but it PASSED!")
+		if vd2 == nil || !strings.Contains(vd2.Message, "bad_callee") || !strings.Contains(vd2.Message, "Postcondition") {
+			t.Fatalf("expected --viper-fn caller --viper-incremental to fail specifically on bad_callee Postcondition, got diag=%+v info=%+v", vd2, vi2)
 		}
-		t.Logf("--viper-fn caller --viper-incremental rejected uncached bad_callee cleanly: verdict=%v", vi2.Verdict)
+		t.Logf("--viper-fn caller --viper-incremental rejected uncached bad_callee cleanly: %s", vd2.Message)
 	})
 }
