@@ -76,12 +76,19 @@ func count_keys(m Map[i64, i64]) i64 {
 	return len(ks)
 }
 `)
-	res, err := EmitWithSourceMap(f, ViperEmitOptions{})
+	res, err := EmitWithSourceMap(f, ViperEmitOptions{CheckOverflow: true})
 	if err != nil {
 		t.Fatalf("EmitWithSourceMap failed: %v", err)
 	}
 	want := "ensures forall _i: Int :: { result[_i] } 0 <= _i && _i < |result| ==> inI64(result[_i])"
 	if !strings.Contains(res.Source, want) {
-		t.Fatalf("expected int-width postcondition %q in __aion_map_keys helper, got:\n%s", want, res.Source)
+		t.Fatalf("expected int-width postcondition %q in __aion_map_keys helper when CheckOverflow=true, got:\n%s", want, res.Source)
+	}
+	resNoOv, err := EmitWithSourceMap(f, ViperEmitOptions{CheckOverflow: false})
+	if err != nil {
+		t.Fatalf("EmitWithSourceMap(CheckOverflow=false) failed: %v", err)
+	}
+	if strings.Contains(resNoOv.Source, want) {
+		t.Fatalf("did not expect int-width postcondition %q when CheckOverflow=false", want)
 	}
 }
