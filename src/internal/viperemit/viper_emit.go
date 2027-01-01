@@ -32,14 +32,16 @@ type mapHelperSpec struct {
 }
 
 type viperVarEntry struct {
-	isTemp   bool // compiler-made temporary: never reassigned, so loops carry no invariant for it
-	aionName string
-	vName    string
-	ty       TypeRef
-	isRef    bool
-	isGhost  bool
-	refType  string
-	okVar    string // Viper Bool local guarding !hasZero channel receive
+	isTemp       bool // compiler-made temporary: never reassigned, so loops carry no invariant for it
+	aionName     string
+	vName        string
+	ty           TypeRef
+	isRef        bool
+	isGhost      bool
+	refType      string
+	okVar        string // Viper Bool local guarding !hasZero channel receive
+	refFieldBase string // when initialized from `outer.field` (flat Ref field alias), outer's Viper var name
+	refFieldHeap string // Viper heap field name on refFieldBase
 }
 
 type viperLoopCtx struct {
@@ -1796,6 +1798,9 @@ func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool)
 						}
 					}
 				}
+				for _, cl := range g.valueStructRefFieldPermClauses(p, inName) {
+					fmt.Fprintf(buf, "  requires %s\n", cl)
+				}
 			}
 		}
 	}
@@ -1837,13 +1842,16 @@ func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool)
 		fmt.Fprintf(buf, "  decreases\n")
 	}
 
-	// Postconditions: return type bounds, Ref[T] return predicates, mut out param bounds/invariants, Ref[T] preserved perms.
+	// Postconditions: return type bounds, Ref[T] (and enum-wrapped Ref[T]) return predicates, mut out param bounds/invariants, Ref[T] preserved perms.
 	if !fn.Ghost {
 		if len(fn.RetTypes) > 1 {
 			for i, rt := range fn.RetTypes {
 				rn := fmt.Sprintf("res%d", i)
-				if rt.Name == "Ref" {
+				if rt.Name == "Ref" || g.enums[rt.Name] != nil {
 					for _, cl := range g.refReturnPermClauses(fn, rt, rn) {
+						fmt.Fprintf(buf, "  ensures %s\n", cl)
+					}
+					for _, cl := range g.refReturnNonNullClauses(fn, rt, rn) {
 						fmt.Fprintf(buf, "  ensures %s\n", cl)
 					}
 				}
@@ -1858,6 +1866,13 @@ func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool)
 				}
 				if g.alwaysNew(fn, map[string]bool{}) {
 					fmt.Fprintf(buf, "  ensures res0 != null\n")
+				}
+			} else if g.enums[fn.RetType.Name] != nil {
+				for _, cl := range g.refReturnPermClauses(fn, fn.RetType, "res0") {
+					fmt.Fprintf(buf, "  ensures %s\n", cl)
+				}
+				for _, cl := range g.refReturnNonNullClauses(fn, fn.RetType, "res0") {
+					fmt.Fprintf(buf, "  ensures %s\n", cl)
 				}
 			}
 			for _, cl := range g.valueTypeBoundsClauses(fn.RetType, "res0") {
@@ -1875,12 +1890,27 @@ func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool)
 			for _, cl := range g.refParamPermClauses(p, inName) {
 				fmt.Fprintf(buf, "  ensures %s\n", cl)
 			}
+			for _, cl := range g.refParamFrameClauses(fn, p, inName) {
+				fmt.Fprintf(buf, "  ensures %s\n", cl)
+			}
 		} else if g.isMutValueParam(p) {
+			inName := g.paramSpecInName(p.Name)
 			outName := g.mutParamOut[p.Name]
 			for _, cl := range g.paramClauses(p, outName) {
 				if cl == fmt.Sprintf("%s(%s)", viperStructInvFn(p.Type.Name), outName) {
 					g.markVprLine(buf, "fn", fn.Span, "exit_rule", "", nil)
 				}
+				fmt.Fprintf(buf, "  ensures %s\n", cl)
+			}
+			for _, cl := range g.valueStructRefFieldPermClauses(p, outName) {
+				fmt.Fprintf(buf, "  ensures %s\n", cl)
+			}
+			for _, cl := range g.valueStructRefFieldFrameClauses(fn, p, inName, outName) {
+				fmt.Fprintf(buf, "  ensures %s\n", cl)
+			}
+		} else if p.Mode != ModeSink && g.structs[p.Type.Name] != nil {
+			inName := g.paramSpecInName(p.Name)
+			for _, cl := range g.valueStructRefFieldPermClauses(p, inName) {
 				fmt.Fprintf(buf, "  ensures %s\n", cl)
 			}
 		}

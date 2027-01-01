@@ -786,7 +786,7 @@ func viperFailVerdict(d *Diagnostic) string {
 
 func viperCacheKey(vprSrc, backend string, cfg ViperConfig) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "v2\nsolver=%s\nbackend=%s\noverflow=%t\nvacuity=%t\nstrict_ai=%t\nautofold=%t\nimg=%s\njar=%s\n",
+	fmt.Fprintf(h, "v3\nsolver=%s\nbackend=%s\noverflow=%t\nvacuity=%t\nstrict_ai=%t\nautofold=%t\nimg=%s\njar=%s\n",
 		viperSolverIdentity(cfg), backend, cfg.CheckOverflow, cfg.Vacuity, cfg.StrictAI, cfg.AutoFold, cfg.SiliconImage, cfg.LocalJar)
 	h.Write([]byte(vprSrc))
 	return hex.EncodeToString(h.Sum(nil))
