@@ -89,7 +89,9 @@ func UnescapeString(s str) str {
     var out []u8 = make([]u8, 0)
     var n i64 = len(s)
     var pos i64 = 0
-    for pos < n {
+    for pos < n
+        invariant 0 <= pos
+    {
         b := str_byte(s, pos)
         if b != 38 {
             push(mut out, u8(b))
@@ -116,7 +118,9 @@ func UnescapeString(s str) str {
                 j++
             }
             var x i64 = 0
-            for j < n {
+            for j < n
+                invariant j >= 0 && x >= 0
+            {
                 c := str_byte(s, j)
                 if hex {
                     if c >= 48 && c <= 57 {
@@ -160,7 +164,9 @@ func UnescapeString(s str) str {
         }
         // Named entity
         var j i64 = pos + 1
-        for j < n {
+        for j < n
+            invariant j >= 0
+        {
             c := str_byte(s, j)
             if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) {
                 j++
@@ -187,19 +193,25 @@ func UnescapeString(s str) str {
             if max_len > longest_no_semi {
                 max_len = longest_no_semi
             }
-            var matched bool = false
+            var matched_k i64 = 0
             var k i64 = max_len
-            for k > 1 {
+            for k > 1
+                invariant k <= max_len
+            {
                 pr1, pr2 := lookup_entity(str_slice(name, 0, k))
                 if pr1 != 0 && pr2 == 0 {
                     append_utf8_rune(mut out, pr1)
-                    pos = pos + 1 + k
-                    matched = true
+                    matched_k = k
                     break
                 }
                 k = k - 1
             }
-            if matched {
+            if matched_k > 0 {
+                if matched_k <= n - (pos + 1) {
+                    pos = pos + 1 + matched_k
+                } else {
+                    pos = n
+                }
                 continue
             }
         }

@@ -139,8 +139,8 @@ func json_text(s str) str {
             push(mut out, u8(117))
             push(mut out, u8(48))
             push(mut out, u8(48))
-            push(mut out, u8(str_byte(digits, b >> 4)))
-            push(mut out, u8(str_byte(digits, b & 15)))
+            push(mut out, u8(str_byte(digits, b / 16)))
+            push(mut out, u8(str_byte(digits, b % 16)))
         } else {
             if b == 34 || b == 92 {
                 push(mut out, u8(92))
@@ -216,7 +216,11 @@ func ResponseWire(req Request, resp Response, keep bool) str {
         }
         i++
     }
-    at := str_find(wire, "\r\n") + 2
+    pos := str_find(wire, "\r\n")
+    if pos < 0 || pos > len(wire) - 2 {
+        return wire
+    }
+    at := pos + 2
     return str_slice(wire, 0, at) + cookies + str_slice(wire, at, len(wire))
 }
 
@@ -306,7 +310,7 @@ func Serve(n Net, sp Spawn, listen_fd i64, r Router, stop_ch Chan[i64]) i64 {
     for chan_select(0, stop_ch) != 0 {
         for chan_select(0, done) == 0 {
             id, _ := chan_recv(done)
-            served += sp.join(map_get(threads, id))
+            served = sat_add_pos(served, sp.join(map_get(threads, id)))
             map_del(mut threads, id)
         }
         if len(threads) >= MAX_VISITORS {
@@ -317,7 +321,7 @@ func Serve(n Net, sp Spawn, listen_fd i64, r Router, stop_ch Chan[i64]) i64 {
         if fd < 0 {
             continue
         }
-        count += 1
+        count = sat_add_pos(count, 1)
         id := count
         map_set(mut threads, id, sp.run(func() i64 {
             answered := serve_requests(n, fd, r, 1, stop_ch)
@@ -326,7 +330,7 @@ func Serve(n Net, sp Spawn, listen_fd i64, r Router, stop_ch Chan[i64]) i64 {
         }))
     }
     for _, id := range map_keys(threads) {
-        served += sp.join(map_get(threads, id))
+        served = sat_add_pos(served, sp.join(map_get(threads, id)))
     }
     return served
 }
@@ -338,7 +342,7 @@ func ServeUntil(n Net, listen_fd i64, r Router, stop_ch Chan[i64]) i64 {
     for chan_select(0, stop_ch) != 0 {
         cfd := n.accept_timeout(listen_fd, 25)
         if cfd >= 0 {
-            served += serve_requests(n, cfd, r, 1, stop_ch)
+            served = sat_add_pos(served, serve_requests(n, cfd, r, 1, stop_ch))
         }
     }
     return served

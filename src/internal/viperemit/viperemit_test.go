@@ -67,3 +67,21 @@ func credit(bal i64, amt i64) i64
 		t.Fatalf("ExportLeanFile output missing theorem declaration: err=%v len=%d", err, len(leanBytes))
 	}
 }
+
+func TestEmitMapKeysIntWidthPostcondition(t *testing.T) {
+	f := parseCheckProveForViperTest(t, `package mk
+
+func count_keys(m Map[i64, i64]) i64 {
+	ks := map_keys(m)
+	return len(ks)
+}
+`)
+	res, err := EmitWithSourceMap(f, ViperEmitOptions{})
+	if err != nil {
+		t.Fatalf("EmitWithSourceMap failed: %v", err)
+	}
+	want := "ensures forall _i: Int :: { result[_i] } 0 <= _i && _i < |result| ==> inI64(result[_i])"
+	if !strings.Contains(res.Source, want) {
+		t.Fatalf("expected int-width postcondition %q in __aion_map_keys helper, got:\n%s", want, res.Source)
+	}
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Whole-package native Viper verification of every concrete function across 53 core stdlib packages.
+# Whole-package native Viper verification of every concrete function across 55 core stdlib packages.
 # ZERO `--viper-fn` filtering: every concrete function in every listed package is verified
 # with overflow=true, vacuity=true, strict_ai=true, status=proven, unknown=0, dropped=0,
 # zero unsafe/trusted_nopanic/unproven_calls/hidden_promises/unlisted-assumed functions,
@@ -39,7 +39,7 @@ fi
 TMP_CERTS="$(mktemp -d)"
 trap 'rm -rf "$TMP_CERTS"' EXIT
 
-# Topological order across 53 whole stdlib packages (Tier 0 -> Tier 1 -> Tier 2 -> Tier 3).
+# Topological order across 55 whole stdlib packages (Tier 0 -> Tier 1 -> Tier 2 -> Tier 3).
 # Each package emits its Viper-verified certificate into $TMP_CERTS so downstream
 # packages consume genuine Silicon-certified `--dep-cert` contracts.
 PKGS=(
@@ -74,7 +74,7 @@ PKGS=(
     "bigint"
     "http/wire"
     "ml"
-    # Tier 1: imports Tier 0 packages (16 packages)
+    # Tier 1: imports Tier 0 packages (17 packages)
     "collections"
     "rand"
     "context"
@@ -91,15 +91,17 @@ PKGS=(
     "template"
     "toml"
     "compress"
+    "html"
     # Tier 2: imports Tier 0 + Tier 1 packages (5 packages)
     "fs"
     "sync"
     "bytes"
     "bufio"
     "net"
-    # Tier 3: imports Tier 0 + Tier 1 + Tier 2 packages (2 packages)
+    # Tier 3: imports Tier 0 + Tier 1 + Tier 2 packages (3 packages)
     "cap"
     "sqlite"
+    "http"
 )
 
 cert_path_for() {
@@ -272,3 +274,28 @@ for pkg in "${PKGS[@]}"; do
 done
 
 echo "=== ALL $passed/$total CORE STDLIB PACKAGES CONCRETE-FUNCTION (${EXPECTED_BACKEND}) VERIFIED (CERT GATE PASS; informational ensures=$total_ensures) ==="
+
+# Also verify every non-aborting function in `std/testing/testing_v2.ao` (+ `u64_text`).
+# `std/testing/testing.ao` assertion helpers (`Fail`, `Eq*`, `OK`, etc.) abort by design and are excluded.
+# Note: `Bench` and `ForAll` assume caller-supplied callbacks do not abort.
+TESTING_V2_FNS="$(python3 - "$ROOT/src/stdlib/testing/testing_v2.ao" <<'PY'
+import re, sys
+fns = ["u64_text"]
+fn_re = re.compile(r'^\s*(?:@[^\s]+\s+)?func\s+(?:\([^)]*\s+([A-Za-z_][A-Za-z0-9_]*)\)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(')
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    for line in fh:
+        m = fn_re.match(line)
+        if m:
+            recv, name = m.group(1), m.group(2)
+            fns.append(f"{recv}.{name}" if recv else name)
+if len(fns) <= 1:
+    sys.stderr.write("error: discovered no functions in std/testing/testing_v2.ao\n")
+    sys.exit(1)
+print(",".join(fns))
+PY
+)"
+testing_out="$("$AIONC" check \
+    --viper ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
+    --viper-fn "$TESTING_V2_FNS" \
+    --report "$ROOT/src/stdlib/testing")"
+echo "  [PASS testing_v2] std/testing (non-aborting subset: $TESTING_V2_FNS) $(printf '%s\n' "$testing_out" | head -n 1)"

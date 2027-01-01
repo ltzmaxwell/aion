@@ -853,6 +853,9 @@ func (g *vipergen) emitViperPrelude(buf *bytes.Buffer) {
 		fmt.Fprintf(buf, "  ensures |result| == |m|\n")
 		fmt.Fprintf(buf, "  ensures forall _k: %s :: { _k in result } (_k in result) == (_k in domain(m))\n", sp.vKey)
 		if sp.vKey == "Int" {
+			if wp := viperIntWidthPred(sp.keyAion); wp != "" {
+				fmt.Fprintf(buf, "  ensures forall _i: Int :: { result[_i] } 0 <= _i && _i < |result| ==> %s(result[_i])\n", wp)
+			}
 			fmt.Fprintf(buf, "  ensures forall _i: Int, _j: Int :: { result[_i], result[_j] } 0 <= _i && _i < _j && _j < |result| ==> result[_i] < result[_j]\n")
 		} else if sp.vKey == "Seq[Int]" {
 			g.needStr = true

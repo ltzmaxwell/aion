@@ -19,11 +19,38 @@ func NewCtx(name str) TestCtx {
     }
 }
 
+const max_ctx_count i64 = 9223372036854775807
+
+func sat_inc(x i64) i64 {
+    if x < 0 {
+        return 1
+    }
+    if x == max_ctx_count {
+        return max_ctx_count
+    }
+    return x + 1
+}
+
+func sat_add_nonneg(a i64, b i64) i64 {
+    var aa i64 = a
+    if aa < 0 {
+        aa = 0
+    }
+    var bb i64 = b
+    if bb < 0 {
+        bb = 0
+    }
+    if bb > max_ctx_count - aa {
+        return max_ctx_count
+    }
+    return aa + bb
+}
+
 func (t mut TestCtx) CheckTrue(cond bool, label str) {
     if cond {
-        t.passed = t.passed + 1
+        t.passed = sat_inc(t.passed)
     } else {
-        t.failed_n = t.failed_n + 1
+        t.failed_n = sat_inc(t.failed_n)
         var fs []str = t.failures
         push(mut fs, t.name + ": " + label)
         t.failures = fs
@@ -32,9 +59,9 @@ func (t mut TestCtx) CheckTrue(cond bool, label str) {
 
 func (t mut TestCtx) CheckEqI64(got i64, want i64, label str) {
     if got == want {
-        t.passed = t.passed + 1
+        t.passed = sat_inc(t.passed)
     } else {
-        t.failed_n = t.failed_n + 1
+        t.failed_n = sat_inc(t.failed_n)
         var fs []str = t.failures
         push(mut fs, t.name + ": " + label + " (got " + i64_to_str(got) + ", want " + i64_to_str(want) + ")")
         t.failures = fs
@@ -43,9 +70,9 @@ func (t mut TestCtx) CheckEqI64(got i64, want i64, label str) {
 
 func (t mut TestCtx) CheckEqStr(got str, want str, label str) {
     if got == want {
-        t.passed = t.passed + 1
+        t.passed = sat_inc(t.passed)
     } else {
-        t.failed_n = t.failed_n + 1
+        t.failed_n = sat_inc(t.failed_n)
         var fs []str = t.failures
         push(mut fs, t.name + ": " + label + " (got \"" + got + "\", want \"" + want + "\")")
         t.failures = fs
@@ -54,8 +81,8 @@ func (t mut TestCtx) CheckEqStr(got str, want str, label str) {
 
 func (t mut TestCtx) Subtest(sub_name str, fn func(TestCtx) TestCtx) {
     var sub TestCtx = fn(NewCtx(t.name + "/" + sub_name))
-    t.passed = t.passed + sub.passed
-    t.failed_n = t.failed_n + sub.failed_n
+    t.passed = sat_add_nonneg(t.passed, sub.passed)
+    t.failed_n = sat_add_nonneg(t.failed_n, sub.failed_n)
     var fs []str = t.failures
     var i i64 = 0
     for i < len(sub.failures) {
