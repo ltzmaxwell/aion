@@ -587,9 +587,16 @@ func DialTls(fd i64) Result[Ref[TlsConn], i64] {
 			t.Fatalf("expected missing --dep-cert to be rejected with E306_DEP_CERT_MISSING, got diag=%+v err=%v", noCertDiag, noCertErr)
 		}
 
-		// Case 1 (fresh cert, skipped/unproved function): a source-matching cert that omits DialRaw
-		// from ProverInfo.Viper.VerifiedFns MUST be rejected by loadUnitTrusted(Viper:&vcfg)!
+		// Case 1 (fresh cert, skipped/unproved function):
+		// First verify the control case with the exact same `vcfgSkip` and DialRaw present loads cleanly;
+		// then omit DialRaw into NotChecked and assert exact `E305_CERT_UNPROVEN` naming `DialRaw`.
 		if hasLiveNativeSilicon(t) {
+			vcfgSkip := defaultViperConfig()
+			vcfgSkip.Enabled = true
+			if _, okDiag, okErr := loadUnitTrusted(tlsDir, []string{rawCertPath}, nil, DepTrust{Viper: &vcfgSkip}); okErr != nil || okDiag != nil {
+				t.Fatalf("expected control loadUnitTrusted(Viper:true) with DialRaw verified to PASS, got diag=%+v err=%v", okDiag, okErr)
+			}
+
 			skippedPI := *rawCert.ProverInfo
 			if skippedPI.Viper != nil {
 				vc := *skippedPI.Viper
@@ -603,11 +610,9 @@ func DialTls(fd i64) Result[Ref[TlsConn], i64] {
 			if err := os.WriteFile(skippedPath, sb, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			vcfgSkip := defaultViperConfig()
-			vcfgSkip.Enabled = true
 			_, skipDiag, skipErr := loadUnitTrusted(tlsDir, []string{skippedPath}, nil, DepTrust{Viper: &vcfgSkip})
-			if skipErr == nil && (skipDiag == nil || (skipDiag.ErrorCode != "E304_CERT_INVALID" && skipDiag.ErrorCode != "E305_CERT_UNPROVEN")) {
-				t.Fatalf("expected skipped-fn dep-cert to be rejected with E304/E305, got diag=%+v err=%v", skipDiag, skipErr)
+			if skipErr != nil || skipDiag == nil || skipDiag.ErrorCode != "E305_CERT_UNPROVEN" || !strings.Contains(skipDiag.Message, "left functions unchecked: DialRaw") {
+				t.Fatalf("expected skipped-fn dep-cert to fail with E305_CERT_UNPROVEN naming DialRaw, got diag=%+v err=%v", skipDiag, skipErr)
 			}
 		}
 
