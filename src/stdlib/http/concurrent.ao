@@ -100,13 +100,33 @@ type parkItem struct {
     reqs_served i64
 }
 
+const MAX_I64_HTTP i64 = 9223372036854775807
+
+func sat_add_pos(a i64, b i64) i64 {
+    if a <= 0 {
+        if b < 0 {
+            return 0
+        }
+        return b
+    }
+    if b <= 0 {
+        return a
+    }
+    if b > MAX_I64_HTTP - a {
+        return MAX_I64_HTTP
+    }
+    return a + b
+}
+
 // write_all_nb writes `raw` to a non-blocking socket `fd` with bounded backpressure retries.
 func write_all_nb(n Net, clk Clock, fd i64, raw str, timeout_ms i64) bool {
     var data []u8 = str_to_bytes(raw)
     var total i64 = len(data)
     var sent i64 = 0
-    var deadline i64 = clk.now_ms() + timeout_ms
-    for sent < total {
+    var deadline i64 = sat_add_pos(clk.now_ms(), timeout_ms)
+    for sent < total
+        invariant 0 <= sent && sent <= total
+    {
         var rem []u8 = data[sent:total]
         tw := net.TryWriteFd(n, fd, rem)
         if tw.WouldBlock {
@@ -116,7 +136,7 @@ func write_all_nb(n Net, clk Clock, fd i64, raw str, timeout_ms i64) bool {
             _ = clk.sleep_ms(1)
             continue
         }
-        if !errors.IsOK(tw.Err) || tw.N <= 0 {
+        if !errors.IsOK(tw.Err) || tw.N <= 0 || tw.N > total - sent {
             return false
         }
         sent = sent + tw.N
@@ -185,7 +205,7 @@ func park_or_dispatch(
         r := f.Advance(false)
         if r == 1 {
             req := f.Request()
-            next_served := reqs_served + 1
+            next_served := sat_add_pos(reqs_served, 1)
             var keep bool = ShouldKeepAlive(req) && next_served < cfg.MaxKeepaliveReq
             if f.IsHTTP10() && !header_has_token(req.Headers, "Connection", "keep-alive") {
                 keep = false
@@ -206,11 +226,11 @@ func park_or_dispatch(
             return
         }
     }
-    var dl i64 = now + cfg.IdleTimeoutMs
+    var dl i64 = sat_add_pos(now, cfg.IdleTimeoutMs)
     if initial_state == CONN_STATE_HEAD {
-        dl = now + cfg.HeaderTimeoutMs
+        dl = sat_add_pos(now, cfg.HeaderTimeoutMs)
     } else if initial_state == CONN_STATE_BODY {
-        dl = now + cfg.BodyTimeoutMs
+        dl = sat_add_pos(now, cfg.BodyTimeoutMs)
     }
     match poller.Add(fd, net.POLL_READ) {
         Ok(_) => {
@@ -246,7 +266,7 @@ func handle_readable_conn(
     now := clk.now_ms()
     if entry.state == CONN_STATE_IDLE {
         entry.state = CONN_STATE_HEAD
-        entry.deadline_ms = now + cfg.HeaderTimeoutMs
+        entry.deadline_ms = sat_add_pos(now, cfg.HeaderTimeoutMs)
     }
     var closed_or_dispatched bool = false
     var reads i64 = 0
@@ -275,7 +295,7 @@ func handle_readable_conn(
                     req: req,
                     framer: f,
                     keep: false,
-                    reqs_served: entry.reqs_served + 1,
+                    reqs_served: sat_add_pos(entry.reqs_served, 1),
                 })
             } else {
                 var st i64 = r_eof
@@ -312,13 +332,13 @@ func handle_readable_conn(
         }
         if prev_stage == STAGE_HEAD && f.Stage() != STAGE_HEAD && f.Stage() != STAGE_DONE {
             entry.state = CONN_STATE_BODY
-            entry.deadline_ms = clk.now_ms() + cfg.BodyTimeoutMs
+            entry.deadline_ms = sat_add_pos(clk.now_ms(), cfg.BodyTimeoutMs)
         }
         if r == 1 {
             _ = poller.Del(fd)
             _ = map_del(mut conns, fd)
             req := f.Request()
-            next_served := entry.reqs_served + 1
+            next_served := sat_add_pos(entry.reqs_served, 1)
             var keep bool = ShouldKeepAlive(req) && next_served < cfg.MaxKeepaliveReq
             if f.IsHTTP10() && !header_has_token(req.Headers, "Connection", "keep-alive") {
                 keep = false
@@ -433,41 +453,17 @@ func serve_concurrent_impl(
     }
 }
 
-func serve_concurrent_with_poller(
-    n Net,
+func spawn_concurrent_watcher(
     sp Spawn,
-    clk Clock,
     poller net.Poller,
-    listen_fd i64,
     has_inject bool,
     inject_ch Chan[i64],
-    r Router,
-    raw_cfg ServeConfig,
     stop_ch Chan[i64],
-) i64{
-    cfg := normalize_serve_config(raw_cfg)
-    if listen_fd > 0 {
-        _ = n.set_nonblocking(listen_fd, true)
-        match poller.Add(listen_fd, net.POLL_READ) {
-            Ok(_) => {}
-            Err(_) => {
-                _ = poller.Close()
-                return 0
-            }
-        }
-    }
-
-    stop_flag := make(Mutex[bool], false)
-    served_mu := make(Mutex[i64], 0)
-    active_conns := make(Mutex[i64], 0)
-    park_q := make(Mutex[[]parkItem], make([]parkItem, 0))
-    inject_q := make(Mutex[[]i64], make([]i64, 0))
-    watcher_quit := make(Chan[i64], 1)
-    work_ch := make(Chan[workJob], cfg.MaxWorkers * 4)
-
-    // Stop + optional inject bridge: wakes poller immediately with zero busy-polling.
-    // Exits on either `stop_ch` OR `watcher_quit` so teardown always joins cleanly before closing poller.
-    watcher_tid := sp.run(func() i64 {
+    watcher_quit Chan[i64],
+    stop_flag Mutex[bool],
+    inject_q Mutex[[]i64],
+) i64 {
+    return sp.run(func() i64 {
         for true {
             var idx i64 = 0
             if has_inject {
@@ -498,8 +494,21 @@ func serve_concurrent_with_poller(
         }
         return 0
     })
+}
 
-    // Bounded worker pool: processes active requests concurrently; never holds idle connections.
+func spawn_concurrent_workers(
+    n Net,
+    sp Spawn,
+    clk Clock,
+    poller net.Poller,
+    r Router,
+    cfg ServeConfig,
+    work_ch Chan[workJob],
+    stop_flag Mutex[bool],
+    served_mu Mutex[i64],
+    active_conns Mutex[i64],
+    park_q Mutex[[]parkItem],
+) []i64 {
     var worker_tids []i64 = make([]i64, 0)
     var wi i64 = 0
     for wi < cfg.MaxWorkers {
@@ -513,7 +522,7 @@ func serve_concurrent_with_poller(
                 wire := ResponseWire(job.req, resp, job.keep)
                 wrote := write_all_nb(n, clk, job.fd, wire, cfg.BodyTimeoutMs)
                 with mut cnt := served_mu {
-                    cnt = cnt + 1
+                    cnt = sat_add_pos(cnt, 1)
                 }
                 if job.keep && wrote && !mutex_get(stop_flag) {
                     with mut pq := park_q {
@@ -534,70 +543,98 @@ func serve_concurrent_with_poller(
         push(mut worker_tids, wtid)
         wi++
     }
+    return worker_tids
+}
 
-    // Event loop: accepts connections, parks idle keep-alive sockets, reads headers/bodies, sweeps timeouts.
-    var conns Map[i64, connEntry] = make(Map[i64, connEntry])
-    for !mutex_get(stop_flag) {
-        // 1. Drain any newly injected connections
-        var new_fds []i64 = make([]i64, 0)
-        with mut iq := inject_q {
-            if len(iq) > 0 {
-                new_fds = iq
-                iq = make([]i64, 0)
-            }
-        }
-        var ni i64 = 0
-        for ni < len(new_fds) {
-            accept_new_fd(n, clk, poller, cfg, work_ch, active_conns, mut conns, new_fds[ni])
-            ni++
-        }
-
-        // 2. Re-park idle keep-alive connections returned by workers
-        var re_park []parkItem = make([]parkItem, 0)
-        with mut pq := park_q {
-            if len(pq) > 0 {
-                re_park = pq
-                pq = make([]parkItem, 0)
-            }
-        }
-        var pi i64 = 0
-        for pi < len(re_park) {
-            item := re_park[pi]
-            var pf HttpFramer = item.framer
-            park_or_dispatch(n, clk, poller, cfg, work_ch, active_conns, mut conns, item.fd, mut pf, item.reqs_served, CONN_STATE_IDLE)
-            pi++
-        }
-
-        // 3. Sweep expired idle/header/body deadlines and compute next poller wait duration
-        wait_ms := sweep_timeouts(n, clk, poller, active_conns, mut conns)
-        if mutex_get(stop_flag) {
-            break
-        }
-
-        // 4. Block cleanly in OS Event Poller (kqueue/epoll) until ready event, timeout, or Wake()
-        var evs []net.PollEvent = make([]net.PollEvent, 0)
-        match poller.Wait(64, wait_ms) {
-            Ok(xs) => { evs = xs }
-            Err(_) => { break }
-        }
-        var ei i64 = 0
-        for ei < len(evs) {
-            ev := evs[ei]
-            if listen_fd > 0 && ev.Fd == listen_fd {
-                for true {
-                    cfd := n.try_accept(listen_fd)
-                    if cfd <= 0 {
-                        break
-                    }
-                    accept_new_fd(n, clk, poller, cfg, work_ch, active_conns, mut conns, cfd)
-                }
-            } else if ev.Fd > 0 {
-                handle_readable_conn(n, clk, poller, cfg, work_ch, active_conns, mut conns, ev.Fd)
-            }
-            ei++
+func run_concurrent_event_tick(
+    n Net,
+    clk Clock,
+    poller net.Poller,
+    listen_fd i64,
+    cfg ServeConfig,
+    work_ch Chan[workJob],
+    stop_flag Mutex[bool],
+    active_conns Mutex[i64],
+    park_q Mutex[[]parkItem],
+    inject_q Mutex[[]i64],
+    mut conns Map[i64, connEntry],
+) bool {
+    // 1. Drain any newly injected connections
+    var new_fds []i64 = make([]i64, 0)
+    with mut iq := inject_q {
+        if len(iq) > 0 {
+            new_fds = iq
+            iq = make([]i64, 0)
         }
     }
+    var ni i64 = 0
+    for ni < len(new_fds) {
+        accept_new_fd(n, clk, poller, cfg, work_ch, active_conns, mut conns, new_fds[ni])
+        ni++
+    }
 
+    // 2. Re-park idle keep-alive connections returned by workers
+    var re_park []parkItem = make([]parkItem, 0)
+    with mut pq := park_q {
+        if len(pq) > 0 {
+            re_park = pq
+            pq = make([]parkItem, 0)
+        }
+    }
+    var pi i64 = 0
+    for pi < len(re_park) {
+        item := re_park[pi]
+        var pf HttpFramer = item.framer
+        park_or_dispatch(n, clk, poller, cfg, work_ch, active_conns, mut conns, item.fd, mut pf, item.reqs_served, CONN_STATE_IDLE)
+        pi++
+    }
+
+    // 3. Sweep expired idle/header/body deadlines and compute next poller wait duration
+    wait_ms := sweep_timeouts(n, clk, poller, active_conns, mut conns)
+    if mutex_get(stop_flag) {
+        return false
+    }
+
+    // 4. Block cleanly in OS Event Poller (kqueue/epoll) until ready event, timeout, or Wake()
+    var evs []net.PollEvent = make([]net.PollEvent, 0)
+    match poller.Wait(64, wait_ms) {
+        Ok(xs) => { evs = xs }
+        Err(_) => { return false }
+    }
+    var ei i64 = 0
+    for ei < len(evs) {
+        ev := evs[ei]
+        if listen_fd > 0 && ev.Fd == listen_fd {
+            for true {
+                cfd := n.try_accept(listen_fd)
+                if cfd <= 0 {
+                    break
+                }
+                accept_new_fd(n, clk, poller, cfg, work_ch, active_conns, mut conns, cfd)
+            }
+        } else if ev.Fd > 0 {
+            handle_readable_conn(n, clk, poller, cfg, work_ch, active_conns, mut conns, ev.Fd)
+        }
+        ei++
+    }
+    return true
+}
+
+func teardown_concurrent_server(
+    n Net,
+    sp Spawn,
+    poller net.Poller,
+    has_inject bool,
+    inject_ch Chan[i64],
+    watcher_quit Chan[i64],
+    watcher_tid i64,
+    work_ch Chan[workJob],
+    worker_tids []i64,
+    stop_flag Mutex[bool],
+    park_q Mutex[[]parkItem],
+    inject_q Mutex[[]i64],
+    conns Map[i64, connEntry],
+) {
     // Graceful teardown (CP3d C2 order):
     // 1) Signal & join watcher FIRST while poller is still open so no late Wake()/inject_q push happens.
     mutex_set(stop_flag, true)
@@ -651,6 +688,63 @@ func serve_concurrent_with_poller(
     }
     // 4) Close poller LAST once every user thread has joined.
     _ = poller.Close()
+}
+
+func serve_concurrent_with_poller(
+    n Net,
+    sp Spawn,
+    clk Clock,
+    poller net.Poller,
+    listen_fd i64,
+    has_inject bool,
+    inject_ch Chan[i64],
+    r Router,
+    raw_cfg ServeConfig,
+    stop_ch Chan[i64],
+) i64 {
+    cfg := normalize_serve_config(raw_cfg)
+    if listen_fd > 0 {
+        _ = n.set_nonblocking(listen_fd, true)
+        match poller.Add(listen_fd, net.POLL_READ) {
+            Ok(_) => {}
+            Err(_) => {
+                _ = poller.Close()
+                return 0
+            }
+        }
+    }
+
+    stop_flag := make(Mutex[bool], false)
+    served_mu := make(Mutex[i64], 0)
+    active_conns := make(Mutex[i64], 0)
+    park_q := make(Mutex[[]parkItem], make([]parkItem, 0))
+    inject_q := make(Mutex[[]i64], make([]i64, 0))
+    watcher_quit := make(Chan[i64], 1)
+    var work_cap i64 = 4
+    if cfg.MaxWorkers > 0 {
+        if cfg.MaxWorkers > 1048576 {
+            work_cap = 1048576 * 4
+        } else {
+            work_cap = cfg.MaxWorkers * 4
+        }
+    }
+    work_ch := make(Chan[workJob], work_cap)
+
+    // Stop + optional inject bridge: wakes poller immediately with zero busy-polling.
+    watcher_tid := spawn_concurrent_watcher(sp, poller, has_inject, inject_ch, stop_ch, watcher_quit, stop_flag, inject_q)
+
+    // Bounded worker pool: processes active requests concurrently; never holds idle connections.
+    worker_tids := spawn_concurrent_workers(n, sp, clk, poller, r, cfg, work_ch, stop_flag, served_mu, active_conns, park_q)
+
+    // Event loop: accepts connections, parks idle keep-alive sockets, reads headers/bodies, sweeps timeouts.
+    var conns Map[i64, connEntry] = make(Map[i64, connEntry])
+    for !mutex_get(stop_flag) {
+        if !run_concurrent_event_tick(n, clk, poller, listen_fd, cfg, work_ch, stop_flag, active_conns, park_q, inject_q, mut conns) {
+            break
+        }
+    }
+
+    teardown_concurrent_server(n, sp, poller, has_inject, inject_ch, watcher_quit, watcher_tid, work_ch, worker_tids, stop_flag, park_q, inject_q, conns)
     return mutex_get(served_mu)
 }
 
@@ -705,12 +799,14 @@ func stream_hex_i64(v i64) str {
 func write_all_writer(w io.Writer, data []u8) Result[Unit, errors.Error] {
     var total i64 = len(data)
     var off i64 = 0
-    for off < total {
+    for off < total
+        invariant 0 <= off && off <= total
+    {
         res := w.Write(data[off:total])
         if !errors.IsOK(res.Err) {
             return Result[Unit, errors.Error].Err(res.Err)
         }
-        if res.N <= 0 {
+        if res.N <= 0 || res.N > total - off {
             return Result[Unit, errors.Error].Err(errors.Err("short write to io.Writer"))
         }
         off = off + res.N
@@ -761,7 +857,7 @@ func WriteStreamingResponse(
             write_all_writer(w, str_to_bytes(stream_hex_i64(n) + "\r\n"))?
             write_all_writer(w, rr.Data)?
             write_all_writer(w, str_to_bytes("\r\n"))?
-            total = total + n
+            total = sat_add_pos(total, n)
         }
         if errors.IsCode(rr.Err, errors.ERR_EOF) {
             break
@@ -805,7 +901,9 @@ func ReadChunkedBodyToWriter(r io.Reader, dst io.Writer, max_bytes i64) Result[i
     }
     var buf []u8 = make([]u8, 0)
     var total i64 = 0
-    for true {
+    for true
+        invariant 0 <= total && total <= limit
+    {
         // Read chunk-size line up to CRLF
         var eol i64 = find_line_end(buf, 0)
         for eol < 0 {
@@ -854,7 +952,10 @@ func ReadChunkedBodyToWriter(r io.Reader, dst io.Writer, max_bytes i64) Result[i
         }
         // Stream chunk payload directly into `dst` without buffering more than chunk/read size
         var rem i64 = size
-        for rem > 0 {
+        for rem > 0
+            invariant 0 <= rem && rem <= size
+            invariant 0 <= total && total + rem <= limit
+        {
             if len(buf) == 0 {
                 eof := fill_buf_until(r, mut buf, 1)?
                 if len(buf) == 0 && eof {

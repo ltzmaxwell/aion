@@ -57,3 +57,18 @@ func test_ctx_subtests_and_for_all() {
     })
     assert(p_fail.FailedInput == p_fail2.FailedInput, "for_all deterministic witness")
 }
+
+func test_ctx_counter_saturation() {
+    assert(sat_inc(max_ctx_count) == max_ctx_count, "sat_inc saturates at max i64")
+    assert(sat_add_nonneg(max_ctx_count, 1) == max_ctx_count, "sat_add_nonneg saturates at max i64")
+    assert(sat_add_nonneg(max_ctx_count - 5, 10) == max_ctx_count, "sat_add_nonneg saturates sum")
+    var tc TestCtx = TestCtx{
+        name:     "sat",
+        passed:   max_ctx_count,
+        failed_n: max_ctx_count,
+        failures: make([]str, 0),
+    }
+    tc.CheckTrue(true, "pass_sat")
+    tc.CheckTrue(false, "fail_sat")
+    assert(tc.passed == max_ctx_count && tc.failed_n == max_ctx_count && tc.Failed(), "TestCtx counters never wrap to 0")
+}
