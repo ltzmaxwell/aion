@@ -606,18 +606,8 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 			} else if entry.ty.Name == "str" {
 				fmt.Fprintf(buf, "%s  invariant (forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| ==> inU8(%s[__ti]))\n", ind, entry.vName, entry.vName, entry.vName)
 			} else if entry.ty.Name == "Slice" {
-				if wp := viperIntWidthPred(entry.ty.DType); wp != "" {
-					fmt.Fprintf(buf, "%s  invariant (forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| ==> %s(%s[__ti]))\n", ind, entry.vName, entry.vName, wp, entry.vName)
-				} else if entry.ty.DType == "str" {
-					fmt.Fprintf(buf, "%s  invariant (forall __ti: Int, __tj: Int :: { %s[__ti][__tj] } 0 <= __ti && __ti < |%s| && 0 <= __tj && __tj < |%s[__ti]| ==> inU8(%s[__ti][__tj]))\n", ind, entry.vName, entry.vName, entry.vName, entry.vName)
-				} else if _, isStruct := g.structs[entry.ty.DType]; isStruct {
-					for _, cl := range g.valueTypeBoundsClauses(entry.ty, entry.vName) {
-						fmt.Fprintf(buf, "%s  invariant %s\n", ind, cl)
-					}
-				} else if _, isEnum := g.enums[entry.ty.DType]; isEnum {
-					for _, cl := range g.valueTypeBoundsClauses(entry.ty, entry.vName) {
-						fmt.Fprintf(buf, "%s  invariant %s\n", ind, cl)
-					}
+				for _, cl := range g.valueTypeBoundsClauses(entry.ty, entry.vName) {
+					fmt.Fprintf(buf, "%s  invariant %s\n", ind, cl)
 				}
 			} else if entry.ty.Name == "Map" {
 				for _, cl := range g.valueTypeBoundsClauses(entry.ty, entry.vName) {

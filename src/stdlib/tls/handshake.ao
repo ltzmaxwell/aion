@@ -17,12 +17,12 @@ func tls_wrap_hs(hs_type i64, body []u8) []u8 {
 }
 
 func tls_parse_hs(buf []u8, off i64) (i64, []u8, i64, bool) {
-    if off < 0 || off + 4 > len(buf) {
+    if off < 0 || off > len(buf) - 4 {
         return 0, make([]u8, 0), off, false
     }
     var htype i64 = i64(buf[off])
     var hlen i64 = tls_read_u24(buf, off + 1)
-    if hlen < 0 || off + 4 + hlen > len(buf) {
+    if hlen < 0 || hlen > len(buf) - (off + 4) {
         return 0, make([]u8, 0), off, false
     }
     return htype, tls_slice(buf, off + 4, off + 4 + hlen), off + 4 + hlen, true
@@ -129,32 +129,34 @@ func parse_client_hello(hs_msg []u8) (ClientHelloInfo, bool) {
     var pos i64 = 34 // skip legacy_version (2) + random (32)
     var sid_len i64 = i64(body[pos])
     pos = pos + 1 + sid_len
-    if pos + 2 > len(body) {
+    if pos > len(body) - 2 {
         return empty, false
     }
     var cs_len i64 = tls_read_u16(body, pos)
     pos = pos + 2
-    if cs_len < 2 || (cs_len % 2) != 0 || pos + cs_len > len(body) {
+    if cs_len < 2 || (cs_len % 2) != 0 || cs_len > len(body) - pos {
         return empty, false
     }
     var suites []i64 = make([]i64, 0)
     var i i64 = 0
-    for i < cs_len {
+    for i <= cs_len - 2
+        invariant i >= 0
+    {
         push(mut suites, tls_read_u16(body, pos + i))
         i = i + 2
     }
     pos = pos + cs_len
-    if pos + 1 > len(body) {
+    if pos > len(body) - 1 {
         return empty, false
     }
     var comp_len i64 = i64(body[pos])
     pos = pos + 1 + comp_len
-    if pos + 2 > len(body) {
+    if pos > len(body) - 2 {
         return empty, false
     }
     var ext_total i64 = tls_read_u16(body, pos)
     pos = pos + 2
-    if pos + ext_total > len(body) {
+    if ext_total > len(body) - pos {
         return empty, false
     }
     var ext_end i64 = pos + ext_total
@@ -162,23 +164,28 @@ func parse_client_hello(hs_msg []u8) (ClientHelloInfo, bool) {
     var peer_pub []u8 = make([]u8, 0)
     var has_13 bool = false
 
-    for pos + 4 <= ext_end {
+    for ext_end - pos >= 4
+        invariant pos >= 0 && pos <= ext_end
+    {
         var etype i64 = tls_read_u16(body, pos)
         var elen i64 = tls_read_u16(body, pos + 2)
         pos = pos + 4
-        if pos + elen > ext_end {
+        if elen > ext_end - pos {
             return empty, false
         }
         if etype == 0x0000 && elen >= 5 {
             var slen i64 = tls_read_u16(body, pos + 3)
-            if pos + 5 + slen <= pos + elen {
-                sni = bytes_to_str(tls_slice(body, pos + 5, pos + 5 + slen))
+            if slen > elen - 5 {
+                return empty, false
             }
+            sni = bytes_to_str(tls_slice(body, pos + 5, pos + 5 + slen))
         } else if etype == 0x002B && elen >= 3 {
             var vlen i64 = i64(body[pos])
             var vi i64 = 0
-            for vi + 2 <= vlen && pos + 1 + vi + 2 <= pos + elen {
-                if tls_read_u16(body, pos + 1 + vi) == 0x0304 {
+            for vi <= vlen - 2 && vi <= elen - 3
+                invariant vi >= 0
+            {
+                if pos + 1 + vi <= len(body) - 2 && tls_read_u16(body, pos + 1 + vi) == 0x0304 {
                     has_13 = true
                 }
                 vi = vi + 2
@@ -186,20 +193,28 @@ func parse_client_hello(hs_msg []u8) (ClientHelloInfo, bool) {
         } else if etype == 0x0033 && elen >= 6 {
             var kpos i64 = pos + 2
             var kend i64 = pos + elen
-            for kpos + 4 <= kend {
+            for kend - kpos >= 4 && kpos <= len(body) - 4
+                invariant kpos >= 0 && kpos <= kend
+            {
                 var grp i64 = tls_read_u16(body, kpos)
                 var klen i64 = tls_read_u16(body, kpos + 2)
                 kpos = kpos + 4
-                if kpos + klen > kend {
-                    break
+                if klen > kend - kpos {
+                    return empty, false
                 }
                 if grp == GROUP_X25519 && klen == 32 {
                     peer_pub = tls_slice(body, kpos, kpos + 32)
                 }
                 kpos = kpos + klen
             }
+            if kpos != kend {
+                return empty, false
+            }
         }
         pos = pos + elen
+    }
+    if pos != ext_end {
+        return empty, false
     }
     return ClientHelloInfo{
         ServerName:     sni,
@@ -258,24 +273,26 @@ func parse_server_hello(hs_msg []u8) (ServerHelloInfo, bool) {
     var pos i64 = 34
     var sid_len i64 = i64(body[pos])
     pos = pos + 1 + sid_len
-    if pos + 5 > len(body) {
+    if pos > len(body) - 5 {
         return empty, false
     }
     var cs i64 = tls_read_u16(body, pos)
     pos = pos + 3 // CipherSuite (2) + compression (1)
     var ext_total i64 = tls_read_u16(body, pos)
     pos = pos + 2
-    if pos + ext_total > len(body) {
+    if ext_total > len(body) - pos {
         return empty, false
     }
     var ext_end i64 = pos + ext_total
     var is13 bool = false
     var peer_pub []u8 = make([]u8, 0)
-    for pos + 4 <= ext_end {
+    for ext_end - pos >= 4
+        invariant pos >= 0 && pos <= ext_end
+    {
         var etype i64 = tls_read_u16(body, pos)
         var elen i64 = tls_read_u16(body, pos + 2)
         pos = pos + 4
-        if pos + elen > ext_end {
+        if elen > ext_end - pos {
             return empty, false
         }
         if etype == 0x002B && elen == 2 && tls_read_u16(body, pos) == 0x0304 {
@@ -288,6 +305,9 @@ func parse_server_hello(hs_msg []u8) (ServerHelloInfo, bool) {
             }
         }
         pos = pos + elen
+    }
+    if pos != ext_end {
+        return empty, false
     }
     return ServerHelloInfo{CipherSuite: cs, PeerX25519Pub: peer_pub, IsTls13: is13}, true
 }
@@ -336,30 +356,32 @@ func parse_certificate_msg_chain(hs_msg []u8) ([][]u8, bool) {
         return empty, false
     }
     var pos i64 = 1 + ctx_len
-    if pos + 3 > len(body) {
+    if pos > len(body) - 3 {
         return empty, false
     }
     var list_len i64 = tls_read_u24(body, pos)
     pos = pos + 3
-    if list_len < 5 || pos + list_len != len(body) {
+    if list_len < 5 || list_len != len(body) - pos {
         return empty, false
     }
     var list_end i64 = pos + list_len
     var certs [][]u8 = make([][]u8, 0)
-    for pos < list_end {
-        if len(certs) >= 8 || pos + 3 > list_end {
+    for pos < list_end
+        invariant pos >= 0 && pos <= list_end
+    {
+        if len(certs) >= 8 || list_end - pos < 3 {
             return empty, false
         }
         var cert_len i64 = tls_read_u24(body, pos)
         pos = pos + 3
-        if cert_len <= 0 || pos + cert_len + 2 > list_end {
+        if cert_len <= 0 || list_end - pos < 2 || cert_len > list_end - pos - 2 {
             return empty, false
         }
         push(mut certs, tls_slice(body, pos, pos + cert_len))
         pos = pos + cert_len
         var ext_len i64 = tls_read_u16(body, pos)
         pos = pos + 2
-        if pos + ext_len > list_end {
+        if ext_len > list_end - pos {
             return empty, false
         }
         pos = pos + ext_len
@@ -750,7 +772,9 @@ func TLSClientProcessServerFlight(st TlsClientState, flight []u8, now_unix i64) 
     }
     var parsed_chain []crypto.X509Cert = make([]crypto.X509Cert, 0)
     var ci i64 = 0
-    for ci < len(cert_ders) {
+    for ci < len(cert_ders)
+        invariant ci >= 0 && len(parsed_chain) == ci
+    {
         c_parsed, ok_xp := crypto.X509ParseCert(cert_ders[ci])
         if !ok_xp {
             return Result[ClientFinishResult, errors.Error].Err(errors.Invalid("malformed X.509 certificate"))
