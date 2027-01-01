@@ -609,7 +609,22 @@ func (g *vipergen) loopHeldPerms(buf *bytes.Buffer, ind string, s *WhileStmt, re
 	}
 	taken := map[string][]string{}
 	unless := ""
-	for _, r := range g.heldRefs(true) {
+	prevSameType := map[string][]string{}
+	refs := g.heldRefs(true)
+	// Process open-parameter refs first so local aliases of an open parameter get deduplicated
+	// rather than shadowing the parameter's fixed openRefClause permission.
+	var ordered []heldRef
+	for _, r := range refs {
+		if g.openRefClause(r.vName, r.sd) != "" {
+			ordered = append(ordered, r)
+		}
+	}
+	for _, r := range refs {
+		if g.openRefClause(r.vName, r.sd) == "" {
+			ordered = append(ordered, r)
+		}
+	}
+	for _, r := range ordered {
 		moved := false
 		for _, e := range g.visibleVarsSorted() {
 			moved = moved || (e.vName == r.vName && reassigned[e.aionName])
@@ -621,13 +636,23 @@ func (g *vipergen) loopHeldPerms(buf *bytes.Buffer, ind string, s *WhileStmt, re
 		unless += fmt.Sprintf(" || %%s == %s", r.vName)
 		if cl := g.openRefClause(r.vName, r.sd); cl != "" {
 			taken[r.vName] = []string{cl}
+			prevSameType[r.sd.Name] = append(prevSameType[r.sd.Name], r.vName)
 			continue
 		}
+		skipCond := r.vName + " == null"
+		guardCond := r.vName + " != null"
+		if prevs := prevSameType[r.sd.Name]; len(prevs) > 0 {
+			for _, prev := range prevs {
+				skipCond += " || " + r.vName + " == " + prev
+			}
+			guardCond = "!(" + skipCond + ")"
+		}
+		prevSameType[r.sd.Name] = append(prevSameType[r.sd.Name], r.vName)
 		if g.structHasFlatNestedRef(r.sd) && len(r.sd.Fields) > 0 {
 			firstPlace := r.vName + "." + viperHeapField(r.sd.Name, r.sd.Fields[0].Name)
 			pv := g.freshTmp("held")
-			fmt.Fprintf(buf, "%svar %s: Perm\n%s%s := (%s == null ? none : perm(%s))\n", ind, pv, ind, pv, r.vName, firstPlace)
-			for _, a := range g.flatUniformPermAsserts(r.sd, r.vName, pv, r.vName+" != null", true, map[string]bool{}) {
+			fmt.Fprintf(buf, "%svar %s: Perm\n%s%s := (%s ? none : perm(%s))\n", ind, pv, ind, pv, skipCond, firstPlace)
+			for _, a := range g.flatUniformPermAsserts(r.sd, r.vName, pv, guardCond, true, map[string]bool{}) {
 				fmt.Fprintf(buf, "%sassert %s\n", ind, a)
 			}
 			parts := g.flatRefPermParts(r.sd, r.vName, pv, nil, map[string]bool{r.sd.Name: true})
@@ -646,7 +671,7 @@ func (g *vipergen) loopHeldPerms(buf *bytes.Buffer, ind string, s *WhileStmt, re
 		}
 		for i, place := range res {
 			pv := g.freshTmp("held")
-			fmt.Fprintf(buf, "%svar %s: Perm\n%s%s := (%s == null ? none : perm(%s))\n", ind, pv, ind, pv, r.vName, place)
+			fmt.Fprintf(buf, "%svar %s: Perm\n%s%s := (%s ? none : perm(%s))\n", ind, pv, ind, pv, skipCond, place)
 			cl := fmt.Sprintf("%s >= none && (%s != null ==> acc(%s, %s))", pv, r.vName, place, pv)
 			taken[r.vName] = append(taken[r.vName], cl)
 			if !g.refUsesPredicate(r.sd) {

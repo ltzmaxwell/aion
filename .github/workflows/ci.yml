@@ -157,7 +157,7 @@ jobs:
           ./bin/aionc viper-doctor | tee /tmp/viper-doctor.txt
           grep -q "Summary: READY (zero-Docker native" /tmp/viper-doctor.txt
 
-      - name: Run zero-Docker dual-backend (Silicon + Carbon), Lean 4 kernel & 58-pkg stdlib proofs
+      - name: Run zero-Docker dual-backend (Silicon + Carbon), Lean 4 kernel & 59-pkg stdlib proofs
         run: |
           mkdir -p /tmp/viper-ci
           trap './bin/aionc viper-daemon stop || true' EXIT

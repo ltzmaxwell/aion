@@ -2495,8 +2495,16 @@ func (g *vipergen) valueTypeBoundsClausesOpts(t TypeRef, expr string, seen map[s
 			out = append(out, fmt.Sprintf("(forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| ==> %s(%s[__ti]))", expr, expr, wp, expr))
 		} else if t.DType == "str" {
 			out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int :: { %s[__ti][__tj] } 0 <= __ti && __ti < |%s| && 0 <= __tj && __tj < |%s[__ti]| ==> inU8(%s[__ti][__tj]))", expr, expr, expr, expr))
-		} else if t.DType == "Slice:str" {
-			out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int, __tk: Int :: { %s[__ti][__tj][__tk] } 0 <= __ti && __ti < |%s| && 0 <= __tj && __tj < |%s[__ti]| && 0 <= __tk && __tk < |%s[__ti][__tj]| ==> inU8(%s[__ti][__tj][__tk]))", expr, expr, expr, expr, expr))
+		} else if strings.HasPrefix(t.DType, "Slice:") {
+			elem := fmt.Sprintf("%s[__ti]", expr)
+			guard := fmt.Sprintf("0 <= __ti && __ti < |%s|", expr)
+			innerTy := TypeRef{Name: "Slice", DType: strings.TrimPrefix(t.DType, "Slice:")}
+			out = append(out, g.quantifiedTypeBounds("__ti: Int", elem, guard, innerTy, elem, seen, includeInvs, 0)...)
+		} else if strings.HasPrefix(t.DType, "Map:") {
+			elem := fmt.Sprintf("%s[__ti]", expr)
+			guard := fmt.Sprintf("0 <= __ti && __ti < |%s|", expr)
+			innerTy := TypeRef{Name: "Map", DType: strings.TrimPrefix(t.DType, "Map:")}
+			out = append(out, g.quantifiedTypeBounds("__ti: Int", elem, guard, innerTy, elem, seen, includeInvs, 0)...)
 		} else if elemSD, ok := g.structs[t.DType]; ok {
 			if g.isRecursiveStruct(elemSD.Name) {
 				out = append(out, fmt.Sprintf("(forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| ==> wf_%s(%s[__ti]))", expr, expr, viperTypeIdent(elemSD.Name), expr))
@@ -2522,6 +2530,10 @@ func (g *vipergen) valueTypeBoundsClausesOpts(t TypeRef, expr string, seen map[s
 			out = append(out, fmt.Sprintf("(forall __mk: %s :: { %s[__mk] } (__mk in domain(%s)) ==> %s(%s[__mk]))", vk, expr, expr, wp, expr))
 		} else if vTy.Name == "str" {
 			out = append(out, fmt.Sprintf("(forall __mk: %s, __tj: Int :: { %s[__mk][__tj] } (__mk in domain(%s)) && 0 <= __tj && __tj < |%s[__mk]| ==> inU8(%s[__mk][__tj]))", vk, expr, expr, expr, expr))
+		} else if vTy.Name == "Slice" || vTy.Name == "Map" {
+			elem := fmt.Sprintf("%s[__mk]", expr)
+			guard := fmt.Sprintf("(__mk in domain(%s))", expr)
+			out = append(out, g.quantifiedTypeBounds("__mk: "+vk, elem, guard, vTy, elem, seen, includeInvs, 0)...)
 		} else if elemED, ok := g.enums[vTy.Name]; ok {
 			elem := fmt.Sprintf("%s[__mk]", expr)
 			guard := fmt.Sprintf("(__mk in domain(%s))", expr)

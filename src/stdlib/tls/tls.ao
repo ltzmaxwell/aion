@@ -18,6 +18,9 @@ type TlsConn struct {
 }
 
 func read_exact_conn(mut c Ref[net.Conn], want i64) Result[[]u8, errors.Error] {
+    if c == nil || want < 0 {
+        return Result[[]u8, errors.Error].Err(errors.Invalid("invalid TLS read"))
+    }
     var out []u8 = make([]u8, 0)
     for len(out) < want {
         var rr = c.ReadRaw(want - len(out))
@@ -33,7 +36,13 @@ func read_exact_conn(mut c Ref[net.Conn], want i64) Result[[]u8, errors.Error] {
 }
 
 func read_one_tls_record(mut c Ref[net.Conn]) Result[[]u8, errors.Error] {
+    if c == nil {
+        return Result[[]u8, errors.Error].Err(errors.Invalid("nil net.Conn"))
+    }
     hdr := read_exact_conn(mut c, 5)?
+    if len(hdr) < 5 {
+        return Result[[]u8, errors.Error].Err(errors.Invalid("short TLS record header"))
+    }
     var rlen i64 = tls_read_u16(hdr, 3)
     if !tls_record_len_ok(rlen) {
         return Result[[]u8, errors.Error].Err(errors.Invalid("TLS record length exceeds limit"))
@@ -55,6 +64,9 @@ func DialExperimental(n Net, clk Clock, o OS, host str, port i64, cfg TlsClientC
         return Result[Ref[TlsConn], errors.Error].Err(errors.Permission("TLS dial requires 32-byte trusted_root_pub trust anchor"))
     }
     var c Ref[net.Conn] = net.Dial(n, host, port)?
+    if c == nil {
+        return Result[Ref[TlsConn], errors.Error].Err(errors.Invalid("nil net.Conn"))
+    }
     var eff_cfg TlsClientConfig = cfg
     if len(eff_cfg.ServerName) == 0 {
         eff_cfg.ServerName = host
@@ -113,17 +125,19 @@ func DialExperimental(n Net, clk Clock, o OS, host str, port i64, cfg TlsClientC
 }
 
 // Deprecated: experimental unaudited pure-Aion TLS prototype; use `std/tls/sys` or `std/https` for production TLS.
-func Accept(c0 Ref[net.Conn], o OS, cfg TlsServerConfig) Result[Ref[TlsConn], errors.Error] {
-    return AcceptExperimental(c0, o, cfg)
+func Accept(mut c0 Ref[net.Conn], o OS, cfg TlsServerConfig) Result[Ref[TlsConn], errors.Error] {
+    return AcceptExperimental(mut c0, o, cfg)
 }
 
-func AcceptExperimental(c0 Ref[net.Conn], o OS, cfg TlsServerConfig) Result[Ref[TlsConn], errors.Error] {
-    var c Ref[net.Conn] = c0
+func AcceptExperimental(mut c0 Ref[net.Conn], o OS, cfg TlsServerConfig) Result[Ref[TlsConn], errors.Error] {
+    if c0 == nil {
+        return Result[Ref[TlsConn], errors.Error].Err(errors.Invalid("nil net.Conn"))
+    }
     var ch_rec []u8 = make([]u8, 0)
-    match read_one_tls_record(mut c) {
+    match read_one_tls_record(mut c0) {
         Ok(rec) => { ch_rec = rec }
         Err(rerr) => {
-            _ = c.Close()
+            _ = c0.Close()
             return Result[Ref[TlsConn], errors.Error].Err(rerr)
         }
     }
@@ -137,29 +151,29 @@ func AcceptExperimental(c0 Ref[net.Conn], o OS, cfg TlsServerConfig) Result[Ref[
             sflight = sf_res.Flight
         }
         Err(serr) => {
-            _ = c.Close()
+            _ = c0.Close()
             return Result[Ref[TlsConn], errors.Error].Err(serr)
         }
     }
-    var wr = c.WriteRaw(sflight)
+    var wr = c0.WriteRaw(sflight)
     if errors.IsErr(wr.Err) {
-        _ = c.Close()
+        _ = c0.Close()
         return Result[Ref[TlsConn], errors.Error].Err(wr.Err)
     }
     var cfin_rec []u8 = make([]u8, 0)
-    match read_one_tls_record(mut c) {
+    match read_one_tls_record(mut c0) {
         Ok(rec) => { cfin_rec = rec }
         Err(ferr) => {
-            _ = c.Close()
+            _ = c0.Close()
             return Result[Ref[TlsConn], errors.Error].Err(ferr)
         }
     }
     match TLSServerFinish(sst, cfin_rec) {
         Ok(sess) => {
-            return Result[Ref[TlsConn], errors.Error].Ok(new(TlsConn{raw_conn: c, sess: sess, rx_buf: make([]u8, 0), closed: false, peer_closed: false}))
+            return Result[Ref[TlsConn], errors.Error].Ok(new(TlsConn{raw_conn: c0, sess: sess, rx_buf: make([]u8, 0), closed: false, peer_closed: false}))
         }
         Err(fin_err) => {
-            _ = c.Close()
+            _ = c0.Close()
             return Result[Ref[TlsConn], errors.Error].Err(fin_err)
         }
     }
@@ -177,6 +191,9 @@ func (tc mut TlsConn) Read(max_bytes i64) io.ReadResult {
     }
     if len(tc.rx_buf) == 0 {
         var rc Ref[net.Conn] = tc.raw_conn
+        if rc == nil {
+            return io.ReadResult{Data: make([]u8, 0), Err: errors.Invalid("nil net.Conn")}
+        }
         var rec []u8 = make([]u8, 0)
         match read_one_tls_record(mut rc) {
             Ok(r) => { rec = r }
@@ -213,30 +230,41 @@ func (tc mut TlsConn) Write(data []u8) io.WriteResult {
     }
     var sess TlsSession = tc.sess
     var rc Ref[net.Conn] = tc.raw_conn
+    if rc == nil {
+        return io.WriteResult{N: 0, Err: errors.Invalid("nil net.Conn")}
+    }
     var off i64 = 0
-    for off < len(data) {
-        var end i64 = off + MAX_PLAINTEXT_LEN
-        if end > len(data) {
-            end = len(data)
+    var write_err errors.Error = errors.OK()
+    for off < len(data)
+        invariant off >= 0 && off <= len(data)
+    {
+        var take i64 = len(data) - off
+        if take > MAX_PLAINTEXT_LEN {
+            take = MAX_PLAINTEXT_LEN
         }
+        var end i64 = off + take
         chunk := tls_slice(data, off, end)
         var rec []u8 = make([]u8, 0)
+        var seal_failed bool = false
         match sess.SealAppData(chunk) {
             Ok(r) => { rec = r }
             Err(serr) => {
-                tc.sess = sess
-                return io.WriteResult{N: off, Err: serr}
+                write_err = serr
+                seal_failed = true
             }
+        }
+        if seal_failed {
+            break
         }
         var wr = rc.WriteRaw(rec)
         if errors.IsErr(wr.Err) {
-            tc.sess = sess
-            return io.WriteResult{N: off, Err: wr.Err}
+            write_err = wr.Err
+            break
         }
         off = end
     }
     tc.sess = sess
-    return io.WriteResult{N: off, Err: errors.OK()}
+    return io.WriteResult{N: off, Err: write_err}
 }
 
 func (tc mut TlsConn) Close() Result[Unit, errors.Error] {
@@ -248,6 +276,9 @@ func (tc mut TlsConn) Close() Result[Unit, errors.Error] {
     var cn_res = sess.CloseNotify()
     tc.sess = sess
     var rc Ref[net.Conn] = tc.raw_conn
+    if rc == nil {
+        return Result[Unit, errors.Error].Ok(Unit{})
+    }
     match cn_res {
         Ok(alert_rec) => {
             if len(alert_rec) > 0 {

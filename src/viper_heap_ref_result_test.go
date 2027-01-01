@@ -1318,4 +1318,188 @@ func caller(x i64) i64
 		}
 		t.Logf("--viper-fn caller --viper-incremental rejected uncached bad_callee cleanly: %s", vd2.Message)
 	})
+
+	// 17 (PR 7D): Nested slice value-type bounds (`[][]u8` params, struct fields, loop-mutated locals,
+	// and return values) preserve inner `inU8` bounds without introducing contradictions.
+	t.Run("nested_slice_u8_bounds_soundness", func(t *testing.T) {
+		if !hasLiveNativeSilicon(t) {
+			t.Skip("live native Silicon required")
+		}
+		okSrc := `package main
+
+type CertBundle struct {
+	Chain [][]u8
+}
+
+func consume_bytes(b []u8) i64 {
+	var acc i64 = 0
+	var i i64 = 0
+	for i < len(b)
+		invariant i >= 0
+	{
+		acc = wrap_add(acc, i64(b[i]))
+		i++
+	}
+	return acc
+}
+
+func build_and_consume(bundle CertBundle, extra []u8) [][]u8 {
+	var out [][]u8 = make([][]u8, 0)
+	var i i64 = 0
+	for i < len(bundle.Chain)
+		invariant i >= 0
+	{
+		var item []u8 = bundle.Chain[i]
+		_ = consume_bytes(item)
+		push(mut out, item)
+		i++
+	}
+	push(mut out, extra)
+	return out
+}
+
+func use_map_of_bytes_and_slice_of_maps(m Map[str, []u8], ms []Map[str, i64], k str) i64 {
+	var total i64 = 0
+	if map_has(m, k) {
+		var bs []u8 = map_get(m, k)
+		total = wrap_add(total, consume_bytes(bs))
+	}
+	var i i64 = 0
+	for i < len(ms)
+		invariant i >= 0
+	{
+		if map_has(ms[i], k) {
+			total = wrap_add(total, map_get(ms[i], k))
+		}
+		i++
+	}
+	return total
+}
+`
+		info, diag, vpr := runLiveSiliconLoweredSrc(t, "nested_slice_u8_ok.ao", okSrc)
+		if diag != nil || info == nil || info.Verdict != "verified" {
+			t.Fatalf("valid [][]u8 round-trip failed Silicon: diag=%+v info=%+v\nVPR:\n%s", diag, info, vpr)
+		}
+		// Negative control: assert(false) after reading [][]u8 MUST still be rejected (no contradiction).
+		badSrc := okSrc + `
+func reject_false_after_nested(xs [][]u8) i64 {
+	if len(xs) > 0 && len(xs[0]) > 0 {
+		var b i64 = i64(xs[0][0])
+		assert(b < 0, "impossible u8 negative")
+		return b
+	}
+	return 0
+}
+`
+		infoBad, diagBad, _ := runLiveSiliconLoweredSrc(t, "nested_slice_u8_bad.ao", badSrc)
+		if diagBad == nil && (infoBad == nil || infoBad.Verdict == "verified") {
+			t.Fatalf("expected impossible assert(b < 0) on u8 element of [][]u8 to FAIL Silicon, but it passed!")
+		}
+	})
+
+	// 18 (PR 7D): loopHeldPerms deduplicates aliased Refs of the same struct type (e.g. `?`-unwrapped
+	// `_try_ok_*` aliased to local `c`, or explicit `b := a`) across loops making indirect calls, while
+	// still rejecting assertions that depend on stale pre-loop field values or contradiction checks.
+	t.Run("aliased_ref_loop_held_perms_soundness", func(t *testing.T) {
+		if !hasLiveNativeSilicon(t) {
+			t.Skip("live native Silicon required")
+		}
+		header := `package main
+
+type Conn struct {
+	fd     i64
+	closed bool
+}
+
+func open_conn(fd i64) Result[Ref[Conn], i64] {
+	if fd < 0 {
+		return Result[Ref[Conn], i64].Err(1)
+	}
+	return Result[Ref[Conn], i64].Ok(new(Conn{fd: fd, closed: false}))
+}
+
+func drive_aliased(fd i64, cb scoped func() i64) Result[i64, i64] {
+	var c Ref[Conn] = open_conn(fd)?
+	if c == nil {
+		return Result[i64, i64].Err(2)
+	}
+	var alias Ref[Conn] = c
+	var k i64 = 0
+	for k < 3
+		invariant k >= 0
+	{
+		_ = cb()
+		k++
+	}
+	if alias == nil {
+		return Result[i64, i64].Err(3)
+	}
+	return Result[i64, i64].Ok(c.fd)
+}
+`
+		okSrc := header + `
+func run_drive(mut x Ref[Conn], fd i64) Result[i64, i64] {
+	if x == nil {
+		return Result[i64, i64].Err(0)
+	}
+	return drive_aliased(fd, func() i64 {
+		x.fd = 42
+		return 1
+	})
+}
+`
+		info, diag, vpr := runLiveSiliconLoweredSrc(t, "aliased_loop_ok.ao", okSrc)
+		if diag != nil || info == nil || info.Verdict != "verified" {
+			t.Fatalf("valid aliased Ref across indirect-call loop failed Silicon: diag=%+v info=%+v\nVPR:\n%s", diag, info, vpr)
+		}
+		// Negative control 1: assert(false) after aliased loop MUST fail (no contradiction!).
+		falseSrc := okSrc + `
+func aliased_no_contradiction(fd i64, cb scoped func() i64) Result[i64, i64] {
+	var c Ref[Conn] = open_conn(fd)?
+	if c == nil {
+		return Result[i64, i64].Err(2)
+	}
+	var alias Ref[Conn] = c
+	var k i64 = 0
+	for k < 2
+		invariant k >= 0
+	{
+		_ = cb()
+		k++
+	}
+	_ = alias
+	assert(false, "must be rejected")
+	return Result[i64, i64].Ok(c.fd)
+}
+`
+		infoFalse, diagFalse, _ := runLiveSiliconLoweredSrc(t, "aliased_loop_false.ao", falseSrc)
+		if diagFalse == nil && (infoFalse == nil || infoFalse.Verdict == "verified") {
+			t.Fatalf("expected assert(false) after aliased-Ref loop to FAIL Silicon, but it passed!")
+		}
+		// Negative control 2: stale pre-loop field value MUST NOT be assumed across indirect call.
+		staleSrc := okSrc + `
+func aliased_stale_field(fd i64, cb scoped func() i64) Result[i64, i64] {
+	var c Ref[Conn] = open_conn(fd)?
+	if c == nil {
+		return Result[i64, i64].Err(2)
+	}
+	c.fd = 7
+	var alias Ref[Conn] = c
+	var k i64 = 0
+	for k < 2
+		invariant k >= 0
+	{
+		_ = cb()
+		k++
+	}
+	_ = alias
+	assert(c.fd == 7, "stale fd must be rejected after indirect callback")
+	return Result[i64, i64].Ok(c.fd)
+}
+`
+		infoStale, diagStale, _ := runLiveSiliconLoweredSrc(t, "aliased_loop_stale.ao", staleSrc)
+		if diagStale == nil && (infoStale == nil || infoStale.Verdict == "verified") {
+			t.Fatalf("expected stale c.fd == 7 after aliased-Ref indirect loop to FAIL Silicon, but it passed!")
+		}
+	})
 }

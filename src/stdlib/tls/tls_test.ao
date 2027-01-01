@@ -302,3 +302,47 @@ func test_tls13_certificate_chain_and_fail_closed_security() {
     _, ok_bad_cm := parse_certificate_msg_chain(bad_cm)
     assert(!ok_bad_cm, "trailing garbage on Certificate msg rejected")
 }
+
+func test_tls13_trailing_extension_bytes_rejected() {
+    rand32 := crypto.Sha256Sum(str_to_bytes("ext-rand"))
+    pub32 := crypto.Sha256Sum(str_to_bytes("ext-pub"))
+
+    // 1. Valid ClientHello parses; appending 1 trailing byte inside extensions MUST fail closed.
+    ch := build_client_hello(rand32, "aion.local", pub32, TLS_AES_128_GCM_SHA256)
+    _, ok_ch := parse_client_hello(ch)
+    assert(ok_ch, "valid ClientHello parses")
+    // ClientHello layout: [hs_hdr 4][ver 2][rand 32][sid_len=0 1][cs_len=4 2][cs 4][comp_len=1 1][comp 1][ext_total 2][exts...]
+    // ext_total is at offset 4 + 43 = 47.
+    var bad_ch []u8 = make([]u8, 0)
+    tls_append(mut bad_ch, ch)
+    push(mut bad_ch, u8(0xFF))
+    // Bump handshake length (u24 at offset 1) and ext_total (u16 at offset 47) by +1.
+    var ch_hlen i64 = tls_read_u24(bad_ch, 1) + 1
+    bad_ch[1] = u8((ch_hlen >> 16) & 255)
+    bad_ch[2] = u8((ch_hlen >> 8) & 255)
+    bad_ch[3] = u8(ch_hlen & 255)
+    var ch_elen i64 = tls_read_u16(bad_ch, 47) + 1
+    bad_ch[47] = u8((ch_elen >> 8) & 255)
+    bad_ch[48] = u8(ch_elen & 255)
+    _, ok_bad_ch := parse_client_hello(bad_ch)
+    assert(!ok_bad_ch, "ClientHello with 1 trailing byte in extensions rejected")
+
+    // 2. Valid ServerHello parses; appending 1 trailing byte inside extensions MUST fail closed.
+    sh := build_server_hello(rand32, pub32, TLS_AES_128_GCM_SHA256)
+    _, ok_sh := parse_server_hello(sh)
+    assert(ok_sh, "valid ServerHello parses")
+    // ServerHello layout: [hs_hdr 4][ver 2][rand 32][sid_len=0 1][cs 2][comp 1][ext_total 2][exts...]
+    // ext_total is at offset 4 + 38 = 42.
+    var bad_sh []u8 = make([]u8, 0)
+    tls_append(mut bad_sh, sh)
+    push(mut bad_sh, u8(0xFF))
+    var sh_hlen i64 = tls_read_u24(bad_sh, 1) + 1
+    bad_sh[1] = u8((sh_hlen >> 16) & 255)
+    bad_sh[2] = u8((sh_hlen >> 8) & 255)
+    bad_sh[3] = u8(sh_hlen & 255)
+    var sh_elen i64 = tls_read_u16(bad_sh, 42) + 1
+    bad_sh[42] = u8((sh_elen >> 8) & 255)
+    bad_sh[43] = u8(sh_elen & 255)
+    _, ok_bad_sh := parse_server_hello(bad_sh)
+    assert(!ok_bad_sh, "ServerHello with 1 trailing byte in extensions rejected")
+}
