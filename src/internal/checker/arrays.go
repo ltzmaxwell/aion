@@ -352,9 +352,18 @@ func (c *Checker) checkFuncStackArrays(fn *FnDecl) *Diagnostic {
 			return d
 		}
 	}
+	// Direct array initializers of non-ghost variable declarations are accounted for by the
+	// variable's own stack slot; avoid double-counting them as standalone temporaries.
+	varInitExprs := map[Expr]bool{}
+	visitStmts(fn.Body, func(Expr) {}, func(st Stmt) {
+		if s, ok := st.(*VarDeclStmt); ok && !s.Ghost && s.Init != nil &&
+			(s.Type == nil || c.typeContainsArray(*s.Type, nil)) {
+			varInitExprs[s.Init] = true
+		}
+	})
 	var firstErr *Diagnostic
 	visitStmts(fn.Body, func(e Expr) {
-		if firstErr != nil {
+		if firstErr != nil || varInitExprs[e] {
 			return
 		}
 		if ce, ok := e.(*CallExpr); ok {

@@ -298,20 +298,17 @@ func TestDocDriftSpecFileReferences(t *testing.T) {
 // Shrinking allowlists for Phase 8 error-code reconciliation (must be empty by PR S5).
 var (
 	pendingUndocumentedErrorCodes = map[string]string{
-		"E000_IO_ERROR":             "document in §9.2 (PR S5)",
-		"E107_CAPABILITY_VIOLATION": "document in §2/§6/§9.2 (PR S2/S5)",
-		"E108_SANDBOX_TIMEOUT":      "document in §9.2 (PR S5)",
-		"E210_BUILD_FAILED":         "document in §9.2 (PR S5)",
-		"E215_C_EXPORT_TYPE":        "document in §8.5/§9.2 (PR S5)",
-		"E216_C_EXPORT_CONTRACT":    "document in §8.5/§9.2 (PR S5)",
-		"E217_C_EXPORT_NONE":        "document in §8.5/§9.2 (PR S5)",
+		"E000_IO_ERROR":              "document in §9.2 (PR S5)",
+		"E108_SANDBOX_TIMEOUT":       "document in §9.2 (PR S5)",
+		"E210_BUILD_FAILED":          "document in §9.2 (PR S5)",
+		"E215_C_EXPORT_TYPE":         "document in §8.5/§9.2 (PR S5)",
+		"E216_C_EXPORT_CONTRACT":     "document in §8.5/§9.2 (PR S5)",
+		"E217_C_EXPORT_NONE":         "document in §8.5/§9.2 (PR S5)",
 		"E300_INTERNAL":              "document in §9.2 (PR S5)",
 		"E311_EXPORT_UNTRANSLATABLE": "document in §9.2 (PR S5)",
 		"E900_INTERNAL_ERROR":        "document in §9.2 (PR S5)",
 	}
-	pendingGhostSpecErrorCodes = map[string]string{
-		"E207_PRIVATE_SYMBOL": "replace with E316_PRIVATE_NAME in §2 (PR S2)",
-	}
+	pendingGhostSpecErrorCodes = map[string]string{}
 )
 
 // TestDocDriftErrorCodeRegistry checks bidirectional sync between error codes emitted by

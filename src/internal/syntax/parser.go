@@ -694,13 +694,13 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 		for p.peek().Kind != TokRParen && p.peek().Kind != TokEOF {
 			psp := p.peek().Span
 			pm := ModeValue
-			if p.peek().Kind == TokIdent && (p.peek().Text == "mut" || p.peek().Text == "borrow" || p.peek().Text == "sink") {
+			if p.peek().Kind == TokIdent && (p.peek().Text == "mut" || p.peek().Text == "borrow" || p.peek().Text == "sink" || p.peek().Text == "move") {
 				switch p.next().Text {
 				case "mut":
 					pm = ModeMut
 				case "borrow":
 					pm = ModeBorrow
-				case "sink":
+				case "sink", "move":
 					pm = ModeSink
 				}
 			}
@@ -2533,13 +2533,13 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			for p.peek().Kind != TokRParen && p.peek().Kind != TokEOF {
 				psp := p.peek().Span
 				pm := ModeValue
-				if p.peek().Kind == TokIdent && (p.peek().Text == "mut" || p.peek().Text == "borrow" || p.peek().Text == "sink") {
+				if p.peek().Kind == TokIdent && (p.peek().Text == "mut" || p.peek().Text == "borrow" || p.peek().Text == "sink" || p.peek().Text == "move") {
 					switch p.next().Text {
 					case "mut":
 						pm = ModeMut
 					case "borrow":
 						pm = ModeBorrow
-					case "sink":
+					case "sink", "move":
 						pm = ModeSink
 					}
 				}

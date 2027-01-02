@@ -116,8 +116,6 @@ func TestRulesCoverSpec(t *testing.T) {
 // whose defining EBNF blocks land in later Phase 8 PRs (S2: Types/Generics, S3: Statements/Decls).
 // Stale entries fail TestSpecEBNFIntegrity; this map must be empty by S5.
 var ebnfPendingNonterminals = map[string]string{
-	"Type":      "defined in §2 (PR S2)",
-	"TypeArgs":  "defined in §2 (PR S2)",
 	"ParamList": "defined in §4 (PR S3)",
 	"RetSpec":   "defined in §4 (PR S3)",
 	"Contract":  "defined in §4 (PR S3)",
