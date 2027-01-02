@@ -1610,9 +1610,9 @@ func (s *LSPServer) handleCompletion(raw json.RawMessage) LSPCompletionList {
 	// 5. Keywords
 	for _, kw := range []string{
 		"package", "import", "func", "type", "struct", "enum", "interface", "const",
-		"var", "let", "if", "else", "for", "while", "switch", "case", "default",
+		"var", "if", "else", "for", "switch", "case", "default",
 		"match", "return", "break", "continue", "defer", "region", "with",
-		"mut", "move", "borrow", "sink", "scoped", "pure", "extern",
+		"mut", "move", "scoped", "pure", "extern",
 		"requires", "ensures", "invariant", "true", "false", "nil", "Ref", "Map",
 	} {
 		add(kw, CompKindKeyword, "keyword", "", "4_")

@@ -7,8 +7,8 @@ func main() {
             print_str("hi" + "\n")
         }
     }
-    let go_t1 func(bool) = f
-    let go_t2 bool = (true || (sqrt(2.0) > 1.0))
+    var go_t1 func(bool) = f
+    var go_t2 bool = (true || (sqrt(2.0) > 1.0))
     _ = thread_spawn(func() i64 {
         go_t1(go_t2)
         return 0

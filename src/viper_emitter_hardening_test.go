@@ -116,7 +116,7 @@ type Link struct {
     next Ref[Link]
 } invariant (n) n.val >= 0
 
-func push_link(v i64, sink prev Ref[Link]) Ref[Link]
+func push_link(v i64, move prev Ref[Link]) Ref[Link]
     requires v >= 0
     ensures !is_nil(result)
 {
@@ -222,7 +222,7 @@ type Pool struct {
     ry i64
 } invariant (p) p.rx >= 1 && p.rx <= 10000000 && p.ry >= 1 && p.ry <= 10000000
 
-@pure func newer(h i64, r i64, lh i64, lr i64) bool {
+pure func newer(h i64, r i64, lh i64, lr i64) bool {
     if h > lh {
         return true
     }
@@ -278,14 +278,14 @@ type Node struct {
     right Ref[Node]
 }
 
-@pure ghost func all_lt(n Ref[Node], hi str) bool {
+pure ghost func all_lt(n Ref[Node], hi str) bool {
     if is_nil(n) {
         return true
     }
     return str_cmp(n.key, hi) < 0 && all_lt(n.left, hi) && all_lt(n.right, hi)
 }
 
-@pure ghost func nh(n Ref[Node]) i64
+pure ghost func nh(n Ref[Node]) i64
     ensures result >= 0
 {
     if is_nil(n) {
@@ -389,7 +389,7 @@ func TestProtocolReversePolishLeanHelpersAndProveAssistInsert(t *testing.T) {
 	// 1. Lean 4 composed pure helper unfolding (0 sorry)
 	src := `package rp_lean
 
-@pure func supermaj(v i64, tot i64) bool
+pure func supermaj(v i64, tot i64) bool
     requires tot >= 3 && tot <= 1000000
     requires v >= 0 && v <= tot
     ensures result == (3 * v > 2 * tot)

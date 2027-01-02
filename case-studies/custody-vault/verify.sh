@@ -241,7 +241,7 @@ os.chmod(capture_cc, 0o755)
 # Identical runtime statements at identical line numbers: with vs without ghost/lemma proofs.
 with_ghost = """package main
 
-@pure ghost func seq_sum(xs []i64, hi i64) i64
+pure ghost func seq_sum(xs []i64, hi i64) i64
     requires hi >= 0 && hi <= len(xs)
     decreases hi
 {

@@ -262,7 +262,7 @@ type AvlNode struct {
     right  Ref[AvlNode]
 }
 
-@pure ghost func avl_height(n Ref[AvlNode]) i64 {
+pure ghost func avl_height(n Ref[AvlNode]) i64 {
     if is_nil(n) {
         return 0
     }

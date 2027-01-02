@@ -9,7 +9,7 @@ func f() {
         return
     }
     var messages Chan[go_S1] = make(Chan[go_S1], 1)
-    let go_t1 Chan[go_S1] = messages
+    var go_t1 Chan[go_S1] = messages
     for true {
         _, go_t2 := chan_recv(go_t1)
         if !go_t2 {

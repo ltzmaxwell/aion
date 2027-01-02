@@ -177,7 +177,7 @@ func say(k i64) i64 {
     return k
 }
 
-func sum(borrow xs []i64) i64
+func sum(xs []i64) i64
     requires len(xs) == 3
 {
     return xs[0] + xs[1] + xs[2]

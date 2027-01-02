@@ -13,6 +13,6 @@ func tri_sum(a i64, b i64, c i64) i64
 }
 
 func main() {
-    let s = tri_sum(5, 5, 5)
+    s := tri_sum(5, 5, 5)
     assert(s == 15)
 }

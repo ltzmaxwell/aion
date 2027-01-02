@@ -24,10 +24,10 @@
    - A function can reach files (`Dir`), network (`Net`), wall clock (`Clock`), randomness (`Rand`), threads (`Spawn`), or console I/O (`IO`) **only through an explicit non-forgeable capability ticket passed in its signature** (rooted in `main(os OS)`).
    - No ticket = statically refused (`E107_CAPABILITY_MISSING`). This extends Aion's explicit state boundaries from `mut` to all side effects, prevents supply-chain exfiltration, and lets reviewers audit signatures instead of reading every line.
    - **Determinism by default:** any function without `Clock`, `Rand`, or `Spawn` tickets produces the exact same output for the exact same input (backed by sorted deterministic `Map` order and exact IEEE-754 floats without `-ffast-math`). Seeded randomness (`os.rand_seeded(seed)`) makes runs replayable bit-for-bit.
-   - `@pure` functions statically reject all ambient side effects (`E106_IMPURE_EFFECT`).
+   - `pure` functions statically reject all ambient side effects (`E106_IMPURE_EFFECT`).
 
 2. **Mutable Value Semantics & Explicit State Boundaries (No `'a` Lifetimes)**
-   - Parameters default to **read-only `borrow`**; mutation requires explicit `mut`; ownership transfer requires explicit `move`; callbacks that must not escape use stack-allocated `scoped func`.
+   - Parameters default to **read-only borrow** (no keyword needed); mutation requires explicit `mut`; ownership transfer requires explicit `move`; callbacks that must not escape use stack-allocated `scoped func`.
    - Borrows **cannot escape a call or be stored in structs**, eliminating `'a` lifetime annotations and keeping values directly tractable for the SMT prover.
    - **Scoped projections (`with [mut] v := target { ... }`):** lend a direct non-escaping view into a container element or field for the lexical scope of a block, locking the owner statically (`E102_MUT_ALIAS`) and refusing closure escape (`E105_SCOPED_ESCAPE`).
    - **Exclusivity everywhere:** plain values enforce single-writer exclusivity statically (`E102_MUT_ALIAS`); heap-shared `Ref[T]` values enforce single-writer / multi-reader exclusivity at runtime (`borrow_state` in `AionRcHeader`).

@@ -73,7 +73,7 @@ func (t *translator) copyCall(c *ast.CallExpr) string {
 	if b, ok := t.info.TypeOf(c.Args[1]).Underlying().(*types.Basic); ok && b.Info()&types.IsString != 0 {
 		from = "str_to_bytes(" + from + ")"
 	}
-	t.line("let %s []%s = %s", src, elem, from)
+	t.line("var %s []%s = %s", src, elem, from)
 	t.helpers["go_copy"] = helperCopy
 	return "go_copy[" + elem + "](mut " + d + ", " + lo + ", " + hi + ", " + src + ")"
 }

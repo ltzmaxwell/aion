@@ -556,9 +556,9 @@ func main() i64 { return 0 }`,
 			name: "pure_transitive_cap_method",
 			code: `package main
 func helper(clk Clock) i64 { return clk.now_ms() }
-@pure
+pure
 func bad_pure(x i64) i64 { return x }
-@pure
+pure
 func bad_pure_iface(d Doer) i64 { return d.do_it() }
 type Doer interface { do_it() i64 }
 func main() i64 { return 0 }`,
@@ -567,7 +567,7 @@ func main() i64 { return 0 }`,
 		{
 			name: "pure_indirect_func_call",
 			code: `package main
-@pure
+pure
 func bad_pure_fn(f func() i64) i64 { return f() }
 func main() i64 { return 0 }`,
 			wantCode: "E106_IMPURE_EFFECT",

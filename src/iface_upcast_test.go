@@ -41,14 +41,14 @@ type EqB interface {
 }
 
 type SafeA interface {
-	@pure score(x i64) i64
+	pure score(x i64) i64
 		nopanic
 		requires x >= 0 && x <= 100
 		ensures result >= x
 }
 
 type SafeB interface {
-	@pure score(y i64) i64
+	pure score(y i64) i64
 		nopanic
 		requires y >= -10 && y <= 100
 		ensures result >= y + 1
@@ -77,7 +77,7 @@ func (r Ref[NilRefItem]) name() str { return "ref" }
 
 type GoodSafe struct { pad i64 }
 
-@pure
+pure
 func (g GoodSafe) score(x i64) i64
 	nopanic
 	requires x >= -10 && x <= 100
@@ -252,7 +252,7 @@ func main() i64 { return 0 }`,
 			name: "impure_to_pure_rejected_E106",
 			src: `package main
 type PureA interface {
-	@pure get(x i64) i64
+	pure get(x i64) i64
 }
 type ImpureB interface {
 	get(x i64) i64

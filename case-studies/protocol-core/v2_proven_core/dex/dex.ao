@@ -10,7 +10,7 @@ package dex
 //      `ry' * S >= ry * S'`) AND global LP share conservation (`TotalShares == SeqSum(shares)`).
 
 // Zero-cost mathematical specification of total LP shares across all liquidity providers.
-@pure ghost func SeqSum(xs []i64, hi i64) i64
+pure ghost func SeqSum(xs []i64, hi i64) i64
     requires hi >= 0 && hi <= len(xs)
     decreases hi
 {

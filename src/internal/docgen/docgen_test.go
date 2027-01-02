@@ -14,8 +14,7 @@ func TestGenerateMarkdownAndText(t *testing.T) {
 package math
 
 // Add returns a + b when non-negative.
-@pure
-func Add(a i64, b i64) i64
+pure func Add(a i64, b i64) i64
     requires a >= 0 && b >= 0
     ensures result == a + b
 {

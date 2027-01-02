@@ -19,7 +19,7 @@ type Named interface {
 }
 
 type SafeScorer interface {
-	@pure score(x i64) i64
+	pure score(x i64) i64
 		nopanic
 		requires x >= 0 && x <= 100
 		ensures result >= x
@@ -37,7 +37,7 @@ type GoodScorer struct {
 	bonus i64
 }
 
-@pure
+pure
 func (g GoodScorer) score(x i64) i64
 	nopanic
 	requires x >= -10 && x <= 100
@@ -61,7 +61,7 @@ func sendable_size[T: Sizer + Send](x T) i64 {
 	return x.size()
 }
 
-@pure
+pure
 func run_score[T: SafeScorer](s T, v i64) i64
 	nopanic
 	requires v >= 0 && v <= 100
@@ -217,7 +217,7 @@ func main() i64 {
 			name: "pure_bound_rejects_impure_method",
 			src: `package main
 type PureCalc interface {
-	@pure calc(x i64) i64
+	pure calc(x i64) i64
 }
 type Impure struct { v i64 }
 func (im Impure) calc(x i64) i64 {
@@ -413,7 +413,7 @@ func main() i64 { return run(Swapped{k: 0}) }`,
 			name: "iface_arg_rejected_for_pure_nopanic_bound_C4",
 			src: `package main
 type PureSafe interface {
-	@pure calc(x i64) i64
+	pure calc(x i64) i64
 		nopanic
 }
 type Loose interface {
@@ -428,11 +428,11 @@ func main() i64 { return 0 }`,
 			name: "iface_arg_pure_missing_nopanic_C4",
 			src: `package main
 type PureSafe interface {
-	@pure calc(x i64) i64
+	pure calc(x i64) i64
 		nopanic
 }
 type PureOnly interface {
-	@pure calc(x i64) i64
+	pure calc(x i64) i64
 }
 func run[T: PureSafe](c T) i64 { return c.calc(1) }
 func use(j PureOnly) i64 { return run[PureOnly](j) }

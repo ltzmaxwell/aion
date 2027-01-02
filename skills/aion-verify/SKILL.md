@@ -98,12 +98,12 @@ Inspect the JSON diagnostic:
 
 ## 4. Ghost Code, Inductive Lemmas & Quantifiers (Tier-2 Viper)
 
-`ghost` variables, `ghost { ... }` blocks, `@pure ghost func`, and `lemma` declarations are checked by `--viper`, verified for non-interference (`E306_GHOST_INTERFERENCE`), and erased to **0 bytes** in compiled C:
+`ghost` variables, `ghost { ... }` blocks, `pure ghost func`, and `lemma` declarations are checked by `--viper`, verified for non-interference (`E306_GHOST_INTERFERENCE`), and erased to **0 bytes** in compiled C:
 
 ```aion
 package main
 
-@pure ghost func seq_sum(xs []i64, hi i64) i64
+pure ghost func seq_sum(xs []i64, hi i64) i64
     requires hi >= 0 && hi <= len(xs)
     decreases hi
 {

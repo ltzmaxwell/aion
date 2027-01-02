@@ -132,7 +132,7 @@ func main() i64 {
 }
 `
 	ghostSrc := `package main
-@pure ghost func spec_inc(a i64) i64 {
+pure ghost func spec_inc(a i64) i64 {
 	return a + 1
 }
 lemma lem_inc(a i64)

@@ -26,7 +26,10 @@ type (
 	Expr           = ast.Expr
 )
 
-const ModeMut = ast.ModeMut
+const (
+	ModeMut  = ast.ModeMut
+	ModeSink = ast.ModeSink
+)
 
 func formatTypeRef(t TypeRef) string { return ast.FormatTypeRef(t) }
 func claimOf(e Expr) string          { return names.SourceNames(ast.FormatExprShort(e)) }
@@ -76,9 +79,14 @@ func extractLeadingComment(lines []string, declLine int) string {
 		return ""
 	}
 	end := declLine - 2 // 0-based index of line directly above declLine
-	// Skip any stacked attribute lines (`@derive(...)`, `@pure`, etc.) directly above declLine.
-	for end >= 0 && strings.HasPrefix(strings.TrimSpace(lines[end]), "@") {
-		end--
+	// Skip any stacked attribute/modifier lines (`@derive(...)`, `@kernel`, `pure`, etc.) directly above declLine.
+	for end >= 0 {
+		tr := strings.TrimSpace(lines[end])
+		if strings.HasPrefix(tr, "@") || tr == "pure" {
+			end--
+			continue
+		}
+		break
 	}
 	if end < 0 {
 		return ""
@@ -334,6 +342,8 @@ func docFormatParam(p Param) string {
 	}
 	if p.Mode == ModeMut {
 		parts = append(parts, "mut")
+	} else if p.Mode == ModeSink {
+		parts = append(parts, "move")
 	}
 	parts = append(parts, p.Name, formatTypeRef(p.Type))
 	return strings.Join(parts, " ")
@@ -341,7 +351,9 @@ func docFormatParam(p Param) string {
 
 func docFormatFnSig(fn *FnDecl) string {
 	var b strings.Builder
-	if fn.Attr != "" {
+	if fn.Attr == "pure" {
+		b.WriteString("pure ")
+	} else if fn.Attr != "" {
 		fmt.Fprintf(&b, "@%s ", fn.Attr)
 	}
 	if fn.Ghost && !fn.IsLemma {
@@ -434,7 +446,7 @@ func docFormatInterface(id *InterfaceDecl) string {
 	for _, m := range id.Methods {
 		b.WriteString("    ")
 		if m.Pure {
-			b.WriteString("@pure ")
+			b.WriteString("pure ")
 		}
 		b.WriteString(m.Name + "(")
 		var ps []string

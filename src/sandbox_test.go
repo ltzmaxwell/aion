@@ -405,7 +405,7 @@ func TestSandboxTask31AllowlistAndImportHardening(t *testing.T) {
 		t.Fatalf("expected flush_stdout blocked in sandbox with E107_CAPABILITY_MISSING, got %+v", resFlush)
 	}
 	pureSrc := `package main
-@pure
+pure
 func bad_pure() i64 {
     return flush_stdout()
 }

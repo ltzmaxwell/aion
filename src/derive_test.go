@@ -197,7 +197,7 @@ func test_invariants_and_adversarial_json() {
     // Input size limit > 1 MiB
     var big []u8 = make([]u8, 0)
     var i i64 = 0
-    while i < 1048600 {
+    for i < 1048600 {
         push(mut big, u8(32))
         i = i + 1
     }
@@ -220,7 +220,7 @@ func test_json_depth_limit() {
     var open str = ""
     var close str = ""
     var i i64 = 0
-    while i < 70 {
+    for i < 70 {
         open = open + "{\"val\":1,\"kids\":["
         close = "]}" + close
         i = i + 1

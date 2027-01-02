@@ -6,7 +6,7 @@ import "testing"
 func TestCapIsPureAndNeverNegative(t *testing.T) {
 	t.Parallel()
 	src := `package main
-@pure func room(xs []i64) i64 { return cap(xs) - len(xs) }
+pure func room(xs []i64) i64 { return cap(xs) - len(xs) }
 func main(os OS) i64 {
     d := os.dir(".")
     b := d.mmap_bytes("a.ao")

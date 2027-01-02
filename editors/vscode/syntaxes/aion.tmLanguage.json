@@ -87,7 +87,7 @@
           }
         },
         {
-          "match": "\\b(func|fn)\\s+(?:\\([^)]*\\)\\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\\s*(?=\\(|\\[)",
+          "match": "\\b(func)\\s+(?:\\([^)]*\\)\\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\\s*(?=\\(|\\[)",
           "captures": {
             "1": { "name": "keyword.function.aion" },
             "2": { "name": "entity.name.function.aion" }
@@ -99,7 +99,7 @@
       "patterns": [
         {
           "name": "keyword.control.aion",
-          "match": "\\b(if|else|for|range|while|switch|case|default|match|return|break|continue|defer)\\b"
+          "match": "\\b(if|else|for|range|switch|case|default|match|return|break|continue|defer)\\b"
         },
         {
           "name": "keyword.control.contract.aion",
@@ -107,7 +107,7 @@
         },
         {
           "name": "storage.type.modifier.aion",
-          "match": "\\b(mut|move|borrow|sink|scoped|pure|extern|region|with)\\b"
+          "match": "\\b(mut|move|scoped|pure|extern|region|with)\\b"
         },
         {
           "name": "keyword.package.aion",
@@ -115,7 +115,7 @@
         },
         {
           "name": "keyword.function.aion",
-          "match": "\\b(func|fn)\\b"
+          "match": "\\b(func)\\b"
         },
         {
           "name": "keyword.const.aion",
@@ -123,7 +123,7 @@
         },
         {
           "name": "keyword.var.aion",
-          "match": "\\b(var|let)\\b"
+          "match": "\\b(var)\\b"
         },
         {
           "name": "keyword.type.aion",

@@ -3,7 +3,7 @@
 func f() i64 {
     var x i64 = 0
     func() {
-        let go_t2 func() = func() func() {
+        var go_t2 func() = func() func() {
             return func() {
                 print_str(i64_to_str(x) + "\n")
             }

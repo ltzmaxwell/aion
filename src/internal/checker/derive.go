@@ -28,7 +28,7 @@ const deriveFmtHelpersSrc = `package _derive
 
 func _aion_drv_push_str(mut out []u8, s str) {
     var i i64 = 0
-    while i < len(s) {
+    for i < len(s) {
         push(mut out, u8(str_byte(s, i)))
         i = i + 1
     }
@@ -38,7 +38,7 @@ func _aion_drv_push_quote(mut out []u8, s str) {
     push(mut out, u8(34))
     hex := "0123456789abcdef"
     var i i64 = 0
-    while i < len(s) {
+    for i < len(s) {
         b := str_byte(s, i)
         if b == 34 {
             push(mut out, u8(92))
@@ -91,14 +91,14 @@ func _aion_drv_push_u64(mut out []u8, v u64) {
     }
     start := len(out)
     var cur u64 = v
-    while cur > u64(0) {
+    for cur > u64(0) {
         d := cur % u64(10)
         push(mut out, u8(u64(48) + d))
         cur = cur / u64(10)
     }
     var lo i64 = start
     var hi i64 = len(out) - 1
-    while lo < hi {
+    for lo < hi {
         tmp := out[lo]
         out[lo] = out[hi]
         out[hi] = tmp
@@ -147,7 +147,7 @@ const deriveJsonHelpersSrc = `package _derive
 
 func _aion_json_skip_ws(s str, pos i64) i64 {
     var p i64 = pos
-    while p < len(s) {
+    for p < len(s) {
         b := str_byte(s, p)
         if b == 32 || b == 9 || b == 10 || b == 13 {
             p = p + 1
@@ -176,7 +176,7 @@ func _aion_json_match_key(s str, lo i64, hi i64, target str) bool {
         return false
     }
     var i i64 = 0
-    while i < len(target) {
+    for i < len(target) {
         if str_byte(s, lo + i) != str_byte(target, i) {
             return false
         }
@@ -193,7 +193,7 @@ func _aion_json_parse_str(s str, mut pos i64) Result[str, str] {
     pos = pos + 1
     start := pos
     // Fast path: unescaped string slices directly without building a []u8 buffer.
-    while pos < len(s) {
+    for pos < len(s) {
         b := str_byte(s, pos)
         if b == 34 {
             end := pos
@@ -213,11 +213,11 @@ func _aion_json_parse_str(s str, mut pos i64) Result[str, str] {
     }
     var out []u8 = make([]u8, 0)
     var k i64 = start
-    while k < pos {
+    for k < pos {
         push(mut out, u8(str_byte(s, k)))
         k = k + 1
     }
-    while pos < len(s) {
+    for pos < len(s) {
         b := str_byte(s, pos)
         if b == 34 {
             pos = pos + 1
@@ -334,7 +334,7 @@ func _aion_json_parse_i64(s str, mut pos i64, lo i64, hi i64) Result[i64, str] {
         limit = u64(9223372036854775808)
     }
     var mag u64 = u64(0)
-    while pos < len(s) {
+    for pos < len(s) {
         b := str_byte(s, pos)
         if b < 48 || b > 57 {
             break
@@ -384,7 +384,7 @@ func _aion_json_parse_u64(s str, mut pos i64, hi u64) Result[u64, str] {
         }
     }
     var mag u64 = u64(0)
-    while pos < len(s) {
+    for pos < len(s) {
         b := str_byte(s, pos)
         if b < 48 || b > 57 {
             break
@@ -427,7 +427,7 @@ func _aion_json_parse_f64(s str, mut pos i64) Result[f64, str] {
             }
         }
     } else if first >= 49 && first <= 57 {
-        while pos < len(s) {
+        for pos < len(s) {
             b := str_byte(s, pos)
             if b >= 48 && b <= 57 {
                 pos = pos + 1
@@ -443,7 +443,7 @@ func _aion_json_parse_f64(s str, mut pos i64) Result[f64, str] {
         if pos >= len(s) || str_byte(s, pos) < 48 || str_byte(s, pos) > 57 {
             return Result[f64, str].Err("expected fraction digit in json number")
         }
-        while pos < len(s) {
+        for pos < len(s) {
             b := str_byte(s, pos)
             if b >= 48 && b <= 57 {
                 pos = pos + 1
@@ -460,7 +460,7 @@ func _aion_json_parse_f64(s str, mut pos i64) Result[f64, str] {
         if pos >= len(s) || str_byte(s, pos) < 48 || str_byte(s, pos) > 57 {
             return Result[f64, str].Err("expected exponent digit in json number")
         }
-        while pos < len(s) {
+        for pos < len(s) {
             b := str_byte(s, pos)
             if b >= 48 && b <= 57 {
                 pos = pos + 1
@@ -982,7 +982,7 @@ func (de *deriveExpander) debugExprStmts(valExpr string, ty TypeRef, outVar stri
 		var sb strings.Builder
 		fmt.Fprintf(&sb, "%s%s = %s + \"[\"\n", indent, outVar, outVar)
 		fmt.Fprintf(&sb, "%svar %s i64 = 0\n", indent, iv)
-		fmt.Fprintf(&sb, "%swhile %s < len(%s) {\n", indent, iv, valExpr)
+		fmt.Fprintf(&sb, "%sfor %s < len(%s) {\n", indent, iv, valExpr)
 		fmt.Fprintf(&sb, "%s    if %s > 0 {\n%s        %s = %s + \", \"\n%s    }\n", indent, iv, indent, outVar, outVar, indent)
 		fmt.Fprintf(&sb, "%s    %s := %s[%s]\n", indent, ev, valExpr, iv)
 		sb.WriteString(elemCode)
@@ -1154,7 +1154,7 @@ func (de *deriveExpander) jsonEncodeStmts(valExpr string, ty TypeRef, outVar str
 		var sb strings.Builder
 		fmt.Fprintf(&sb, "%spush(mut %s, u8(91))\n", indent, outVar)
 		fmt.Fprintf(&sb, "%svar %s i64 = 0\n", indent, iv)
-		fmt.Fprintf(&sb, "%swhile %s < len(%s) {\n", indent, iv, valExpr)
+		fmt.Fprintf(&sb, "%sfor %s < len(%s) {\n", indent, iv, valExpr)
 		fmt.Fprintf(&sb, "%s    if %s > 0 {\n%s        push(mut %s, u8(44))\n%s    }\n", indent, iv, indent, outVar, indent)
 		fmt.Fprintf(&sb, "%s    %s := %s[%s]\n", indent, ev, valExpr, iv)
 		sb.WriteString(elemCode)
@@ -1305,7 +1305,7 @@ func (de *deriveExpander) jsonDecodeValueStmts(destVar string, ty TypeRef, owner
 		fmt.Fprintf(&sb, "%spos = _aion_json_skip_ws(s, pos + 1)\n", indent)
 		fmt.Fprintf(&sb, "%svar %s []%s = make([]%s, 0)\n", indent, destVar, elemSpell, elemSpell)
 		fmt.Fprintf(&sb, "%svar %s bool = true\n", indent, firstVar)
-		fmt.Fprintf(&sb, "%swhile pos < len(s) && str_byte(s, pos) != 93 {\n", indent)
+		fmt.Fprintf(&sb, "%sfor pos < len(s) && str_byte(s, pos) != 93 {\n", indent)
 		fmt.Fprintf(&sb, "%s    if !%s {\n", indent, firstVar)
 		fmt.Fprintf(&sb, "%s        if str_byte(s, pos) != 44 {\n%s            return %s.Err(\"expected ',' or ']' in json array\")\n%s        }\n", indent, indent, retTy, indent)
 		fmt.Fprintf(&sb, "%s        pos = _aion_json_skip_ws(s, pos + 1)\n", indent)
@@ -1346,7 +1346,7 @@ func fieldNeedsOptionLocal(de *deriveExpander, ty TypeRef) bool {
 	case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "str", "Unit":
 		return false
 	}
-	// Any nested struct is stored in Option[S] while parsing so we NEVER zero-init an invariant struct!
+	// Any nested struct is stored in Option[S] for parsing so we NEVER zero-init an invariant struct!
 	return true
 }
 
@@ -1602,7 +1602,7 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 	}
 
 	dec.WriteString("    var _first bool = true\n")
-	dec.WriteString("    while pos < len(s) && str_byte(s, pos) != 125 {\n")
+	dec.WriteString("    for pos < len(s) && str_byte(s, pos) != 125 {\n")
 	dec.WriteString("        if !_first {\n")
 	dec.WriteString("            if str_byte(s, pos) != 44 {\n")
 	fmt.Fprintf(&dec, "                return %s.Err(\"expected ',' or '}' in json object %s\")\n", retTy, de.label(sd.Name))
@@ -1619,7 +1619,7 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 	dec.WriteString("        if pos < len(s) && str_byte(s, pos) == 34 {\n")
 	dec.WriteString("            var _kp i64 = pos + 1\n")
 	dec.WriteString("            var _kplain bool = true\n")
-	dec.WriteString("            while _kp < len(s) {\n")
+	dec.WriteString("            for _kp < len(s) {\n")
 	dec.WriteString("                _kb := str_byte(s, _kp)\n")
 	dec.WriteString("                if _kb == 34 {\n")
 	dec.WriteString("                    break\n")

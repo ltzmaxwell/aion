@@ -65,7 +65,7 @@ func f(mut dst []i64, mut q []i64) i64 {
 	defer dst[0] = 9
 	defer q = dst
 	var i i64 = 0
-	while i < 1 {
+	for i < 1 {
 		dst[0] = 1
 		return 0
 	}
@@ -95,7 +95,7 @@ func main() i64 {
 	var b []i64 = a
 	var c []i64 = make([]i64, 1)
 	var i i64 = 0
-	while i < 1 {
+	for i < 1 {
 		b = c
 		a[0] = 7
 		i = i + 1
@@ -130,7 +130,7 @@ func main() i64 {
 func f(mut s []i64, k i64) i64 {
 	var o []i64 = make([]i64, 1)
 	var i i64 = 0
-	while i < 1 {
+	for i < 1 {
 		o[k] = 1
 		s[0] = 1
 		i = i + 1
@@ -168,7 +168,7 @@ func xor_buf(mut dst []u8, a []u8) i64
 {
 	n := len(dst)
 	var i i64 = 0
-	while n - i >= 32
+	for n - i >= 32
 		invariant i >= 0 && i <= n
 		invariant len(dst) == n
 	{
@@ -305,7 +305,7 @@ func touch_after_concat(t str, mut s []u8) i64
 {
 	var total i64 = 0
 	var i i64 = 0
-	while i < 1
+	for i < 1
 		invariant i >= 0 && i <= 1 && len(s) >= 1
 	{
 		n := len(t + t)
@@ -440,7 +440,7 @@ func f(mut dst []i64, mut q []i64) i64 {
 	defer dst[0] = 9
 	defer q = dst
 	var i i64 = 0
-	while i < 1 {
+	for i < 1 {
 		dst[0] = 1
 		return 0
 	}

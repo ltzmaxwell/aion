@@ -22,7 +22,7 @@ import "std/simd"
 func scalar_index_byte(buf []u8, target u8) i64 {
     n := len(buf)
     var i i64 = 0
-    while i < n
+    for i < n
         invariant i >= 0
         invariant i <= n
     {
@@ -40,7 +40,7 @@ func scalar_find_json_special(s str, start i64) i64
 {
     n := len(s)
     var i i64 = start
-    while i < n
+    for i < n
         invariant i >= start
         invariant i <= n
     {
@@ -57,7 +57,7 @@ func scalar_count_byte(buf []u8, target u8) i64 {
     n := len(buf)
     var i i64 = 0
     var c i64 = 0
-    while i < n
+    for i < n
         invariant i >= 0
         invariant i <= n
         invariant c >= 0
@@ -77,7 +77,7 @@ func scalar_xor_bytes(mut dst []u8, a []u8, b []u8) i64
 {
     n := len(dst)
     var i i64 = 0
-    while i < n
+    for i < n
         invariant i >= 0
         invariant i <= n
         invariant len(dst) == n
@@ -94,7 +94,7 @@ func scalar_dot_f32(a []f32, b []f32) f32
     n := len(a)
     var i i64 = 0
     var acc f32 = f32(0.0)
-    while i < n
+    for i < n
         invariant i >= 0
         invariant i <= n
     {
@@ -111,7 +111,7 @@ func main() i64 {
     var b2 []u8 = make([]u8, n)
     var dst []u8 = make([]u8, n)
     var i i64 = 0
-    while i < n {
+    for i < n {
         buf[i] = u8(65 + (i % 26))
         b2[i] = u8(97 + (i % 26))
         i = i + 1
@@ -123,7 +123,7 @@ func main() i64 {
     var fa []f32 = make([]f32, nf)
     var fb []f32 = make([]f32, nf)
     i = 0
-    while i < nf {
+    for i < nf {
         fa[i] = f32((i % 13) + 1) * f32(0.125)
         fb[i] = f32((i % 7) + 1) * f32(0.25)
         i = i + 1
@@ -133,7 +133,7 @@ func main() i64 {
     var t0 i64 = time_ms()
     var cs1 i64 = 0
     var k i64 = 0
-    while k < iters {
+    for k < iters {
         cs1 = cs1 + scalar_index_byte(buf, u8(34))
         k = k + 1
     }
@@ -142,7 +142,7 @@ func main() i64 {
     t0 = time_ms()
     var cm1 i64 = 0
     k = 0
-    while k < iters {
+    for k < iters {
         cm1 = cm1 + simd.IndexByte(buf, u8(34))
         k = k + 1
     }
@@ -153,7 +153,7 @@ func main() i64 {
     t0 = time_ms()
     var cs2 i64 = 0
     k = 0
-    while k < iters {
+    for k < iters {
         cs2 = cs2 + scalar_find_json_special(s, 0)
         k = k + 1
     }
@@ -162,7 +162,7 @@ func main() i64 {
     t0 = time_ms()
     var cm2 i64 = 0
     k = 0
-    while k < iters {
+    for k < iters {
         cm2 = cm2 + simd.FindJSONSpecial(s, 0)
         k = k + 1
     }
@@ -173,7 +173,7 @@ func main() i64 {
     t0 = time_ms()
     var cs3 i64 = 0
     k = 0
-    while k < iters {
+    for k < iters {
         cs3 = cs3 + scalar_count_byte(buf, u8(65))
         k = k + 1
     }
@@ -182,7 +182,7 @@ func main() i64 {
     t0 = time_ms()
     var cm3 i64 = 0
     k = 0
-    while k < iters {
+    for k < iters {
         cm3 = cm3 + simd.CountByte(buf, u8(65))
         k = k + 1
     }
@@ -193,7 +193,7 @@ func main() i64 {
     t0 = time_ms()
     var cs4 i64 = 0
     k = 0
-    while k < iters {
+    for k < iters {
         cs4 = cs4 + scalar_xor_bytes(mut dst, buf, b2)
         k = k + 1
     }
@@ -203,7 +203,7 @@ func main() i64 {
     t0 = time_ms()
     var cm4 i64 = 0
     k = 0
-    while k < iters {
+    for k < iters {
         cm4 = cm4 + simd.XorBytes(mut dst, buf, b2)
         k = k + 1
     }
@@ -215,7 +215,7 @@ func main() i64 {
     t0 = time_ms()
     var cs5 f32 = f32(0.0)
     k = 0
-    while k < iters {
+    for k < iters {
         cs5 = cs5 + scalar_dot_f32(fa, fb)
         k = k + 1
     }
@@ -224,7 +224,7 @@ func main() i64 {
     t0 = time_ms()
     var cm5 f32 = f32(0.0)
     k = 0
-    while k < iters {
+    for k < iters {
         cm5 = cm5 + simd.DotF32(fa, fb)
         k = k + 1
     }

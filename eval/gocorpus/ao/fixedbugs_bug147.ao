@@ -3,7 +3,7 @@
 func main() {
     var count i64 = 0
     var c Chan[u8] = make(Chan[u8])
-    let go_t1 Chan[u8] = c
+    var go_t1 Chan[u8] = c
     _ = thread_spawn(func() i64 {
         func(v_c1 Chan[u8]) {
             _ = chan_recv(v_c1)

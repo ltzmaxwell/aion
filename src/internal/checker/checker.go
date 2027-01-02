@@ -1403,10 +1403,22 @@ func (c *Checker) collectLocalTypesBestEffort(fn *FnDecl) map[string]TypeRef {
 	return localTypes
 }
 
-// checkPureTransitive verifies that a @pure/@kernel function does not directly or transitively
+// attrLabel formats a function modifier for diagnostics (`pure` without `@`, `@kernel` with `@`).
+func attrLabel(attr string) string {
+	if attr == "pure" {
+		return "pure"
+	}
+	if attr == "" {
+		return ""
+	}
+	return "@" + attr
+}
+
+// checkPureTransitive verifies that a pure/@kernel function does not directly or transitively
 // invoke any impure ambient builtin, extern "C" function, capability method, interface method,
 // or indirect function value.
 func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
+	rootLbl := attrLabel(root.Attr)
 	visited := map[string]bool{}
 	var walk func(fn *FnDecl, originSpan Span) *Diagnostic
 	walk = func(fn *FnDecl, originSpan Span) *Diagnostic {
@@ -1423,8 +1435,8 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 				ErrorCode:     "E106_IMPURE_EFFECT",
 				File:          c.file,
 				Span:          sp,
-				Message:       fmt.Sprintf("@%s function %q cannot transitively call %q accepting capability type %q", root.Attr, root.Name, fn.Name, fn.Recv.Type.Name),
-				SuggestedEdit: "remove the capability-bearing call or drop `@" + root.Attr + "`",
+				Message:       fmt.Sprintf("%s function %q cannot transitively call %q accepting capability type %q", rootLbl, root.Name, fn.Name, fn.Recv.Type.Name),
+				SuggestedEdit: "remove the capability-bearing call or drop `" + rootLbl + "`",
 			}
 		}
 		for _, p := range fn.Params {
@@ -1437,8 +1449,8 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 					ErrorCode:     "E106_IMPURE_EFFECT",
 					File:          c.file,
 					Span:          sp,
-					Message:       fmt.Sprintf("@%s function %q cannot transitively call %q accepting capability type %q", root.Attr, root.Name, fn.Name, p.Type.Name),
-					SuggestedEdit: "remove the capability-bearing call or drop `@" + root.Attr + "`",
+					Message:       fmt.Sprintf("%s function %q cannot transitively call %q accepting capability type %q", rootLbl, root.Name, fn.Name, p.Type.Name),
+					SuggestedEdit: "remove the capability-bearing call or drop `" + rootLbl + "`",
 				}
 			}
 		}
@@ -1461,8 +1473,8 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 							ErrorCode:     "E106_IMPURE_EFFECT",
 							File:          c.file,
 							Span:          sp,
-							Message:       fmt.Sprintf("@%s function %q cannot call extern %q function %q", root.Attr, root.Name, resolved.ExternABI, resolved.Name),
-							SuggestedEdit: "move FFI calls out of `@" + root.Attr + "` functions",
+							Message:       fmt.Sprintf("%s function %q cannot call extern %q function %q", rootLbl, root.Name, resolved.ExternABI, resolved.Name),
+							SuggestedEdit: "move FFI calls out of `" + rootLbl + "` functions",
 						}
 						return
 					}
@@ -1477,8 +1489,8 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 							ErrorCode:     "E106_IMPURE_EFFECT",
 							File:          c.file,
 							Span:          sp,
-							Message:       fmt.Sprintf("@%s function %q cannot call extern %q function %q", root.Attr, root.Name, callee.ExternABI, callee.Name),
-							SuggestedEdit: "move FFI calls out of `@" + root.Attr + "` functions",
+							Message:       fmt.Sprintf("%s function %q cannot call extern %q function %q", rootLbl, root.Name, callee.ExternABI, callee.Name),
+							SuggestedEdit: "move FFI calls out of `" + rootLbl + "` functions",
 						}
 						return
 					}
@@ -1506,8 +1518,8 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 								ErrorCode:     "E106_IMPURE_EFFECT",
 								File:          c.file,
 								Span:          sp,
-								Message:       fmt.Sprintf("@%s function %q cannot invoke capability method %s.%s", root.Attr, root.Name, rty.Name, meth),
-								SuggestedEdit: "remove the capability call or drop `@" + root.Attr + "`",
+								Message:       fmt.Sprintf("%s function %q cannot invoke capability method %s.%s", rootLbl, root.Name, rty.Name, meth),
+								SuggestedEdit: "remove the capability call or drop `" + rootLbl + "`",
 							}
 							return
 						}
@@ -1516,8 +1528,8 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 								ErrorCode:     "E106_IMPURE_EFFECT",
 								File:          c.file,
 								Span:          sp,
-								Message:       fmt.Sprintf("@%s function %q cannot invoke interface method %s.%s (dynamic dispatch may perform side effects)", root.Attr, root.Name, rty.Name, meth),
-								SuggestedEdit: "use a concrete pure function instead of an interface call inside `@" + root.Attr + "`",
+								Message:       fmt.Sprintf("%s function %q cannot invoke interface method %s.%s (dynamic dispatch may perform side effects)", rootLbl, root.Name, rty.Name, meth),
+								SuggestedEdit: "use a concrete pure function instead of an interface call inside `" + rootLbl + "`",
 							}
 							return
 						}
@@ -1532,8 +1544,8 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 						ErrorCode:     "E106_IMPURE_EFFECT",
 						File:          c.file,
 						Span:          sp,
-						Message:       fmt.Sprintf("@%s function %q cannot invoke unresolved method call %q (purity cannot be verified)", root.Attr, root.Name, ce.Callee),
-						SuggestedEdit: "call a statically known pure function or drop `@" + root.Attr + "`",
+						Message:       fmt.Sprintf("%s function %q cannot invoke unresolved method call %q (purity cannot be verified)", rootLbl, root.Name, ce.Callee),
+						SuggestedEdit: "call a statically known pure function or drop `" + rootLbl + "`",
 					}
 					return
 				}
@@ -1543,8 +1555,8 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 						ErrorCode:     "E106_IMPURE_EFFECT",
 						File:          c.file,
 						Span:          sp,
-						Message:       fmt.Sprintf("@%s function %q cannot invoke indirect function value %q", root.Attr, root.Name, ce.Callee),
-						SuggestedEdit: "call a concrete pure function directly or drop `@" + root.Attr + "`",
+						Message:       fmt.Sprintf("%s function %q cannot invoke indirect function value %q", rootLbl, root.Name, ce.Callee),
+						SuggestedEdit: "call a concrete pure function directly or drop `" + rootLbl + "`",
 					}
 					return
 				}
@@ -1558,8 +1570,8 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 						ErrorCode:     "E106_IMPURE_EFFECT",
 						File:          c.file,
 						Span:          sp,
-						Message:       fmt.Sprintf("@%s function %q cannot perform side effect via %q", root.Attr, root.Name, shown),
-						SuggestedEdit: "remove the side-effecting call or drop `@" + root.Attr + "` from the function signature",
+						Message:       fmt.Sprintf("%s function %q cannot perform side effect via %q", rootLbl, root.Name, shown),
+						SuggestedEdit: "remove the side-effecting call or drop `" + rootLbl + "` from the function signature",
 					}
 					return
 				}
@@ -1739,7 +1751,7 @@ func checkFileRaw(f *File, strictCaps bool) *Diagnostic {
 		}
 		c.inFile(fn.File)
 		if (fn.Attr == "pure" || fn.Attr == "kernel" || fn.Ghost) && !fn.Imported && fn.ExternABI == "" {
-			kindLbl := "@" + fn.Attr
+			kindLbl := attrLabel(fn.Attr)
 			if fn.Attr == "" {
 				if fn.IsLemma {
 					kindLbl = "lemma"

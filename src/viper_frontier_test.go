@@ -64,7 +64,7 @@ type Node struct {
 	next Ref[Node]
 } invariant (n) n.val >= 0
 
-@pure ghost func list_len(r Ref[Node]) i64
+pure ghost func list_len(r Ref[Node]) i64
 	ensures result >= 0
 {
 	if is_nil(r) {
@@ -73,7 +73,7 @@ type Node struct {
 	return 1 + list_len(r.next)
 }
 
-func push_front(v i64, sink tail Ref[Node]) Ref[Node]
+func push_front(v i64, move tail Ref[Node]) Ref[Node]
 	requires v >= 0
 	ensures !is_nil(result)
 	ensures result.val == v

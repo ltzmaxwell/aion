@@ -9,7 +9,7 @@ type AuditEntry struct {
     prev Ref[AuditEntry]
 } invariant (e) e.seq >= 0 && e.amount > 0 && e.amount <= 1000000000
 
-@pure ghost func chain_len(head Ref[AuditEntry]) i64
+pure ghost func chain_len(head Ref[AuditEntry]) i64
     ensures result >= 0
 {
     if is_nil(head) {
@@ -18,7 +18,7 @@ type AuditEntry struct {
     return 1 + chain_len(head.prev)
 }
 
-func AppendEntry(seq i64, amount i64, digest str, sink prev Ref[AuditEntry]) Ref[AuditEntry]
+func AppendEntry(seq i64, amount i64, digest str, move prev Ref[AuditEntry]) Ref[AuditEntry]
     requires seq >= 0
     requires amount > 0 && amount <= 1000000000
     ensures !is_nil(result)

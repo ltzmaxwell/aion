@@ -575,7 +575,7 @@ func f(mut m Map[str, Result[i64, str]], k str) i64 {
         return 0
     }
     var i i64 = 0
-    while i < 2
+    for i < 2
         invariant i >= 0 && i <= 2
     {
         r := map_get(m, k)
@@ -606,7 +606,7 @@ type Job struct { Id i64, Res Result[i64, str] }
 func f(ch Chan[Job]) i64 {
     v, ok := chan_recv(ch)
     var i i64 = 0
-    while i < 1
+    for i < 1
         invariant i >= 0 && i <= 1
         invariant ok ==> (v.Id == v.Id)
     {
@@ -621,7 +621,7 @@ func f(ch Chan[Job]) i64 {
     v, ok := chan_recv(ch)
     _ = ok
     var i i64 = 0
-    while i < 1
+    for i < 1
         invariant i >= 0 && i <= 1
         invariant v.Id == v.Id
     {
@@ -656,7 +656,7 @@ pure func is_ok(r Result[i64, str]) bool {
 }
 func f(m Map[str, Result[i64, str]], k str) i64 {
     var i i64 = 0
-    while i < 1
+    for i < 1
         invariant i >= 0 && i <= 1
         invariant forall j: i64 where j == 0: is_ok(map_get(m, k)) || !is_ok(map_get(m, k))
     {
@@ -671,7 +671,7 @@ pure func is_ok(r Result[i64, str]) bool {
 }
 func f(m Map[str, Result[i64, str]], k str) i64 {
     var i i64 = 0
-    while i < 1
+    for i < 1
         invariant i >= 0 && i <= 1
         invariant forall j: i64 where j == 0: map_has(m, k) ==> (is_ok(map_get(m, k)) || !is_ok(map_get(m, k)))
     {

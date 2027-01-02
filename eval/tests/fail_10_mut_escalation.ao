@@ -3,12 +3,12 @@ package main
 import "pkg/mathx"
 
 // Must fail with E104_MUT_BOUNDARY at line 8: a `borrow` param cannot cross a package boundary as `mut`.
-fn leak(borrow t: i64) -> i64 {
+func leak(t: i64) i64 {
     // Invalid: `t` is read-only here, so it cannot be lent to mathx as `mut`.
     return mathx.Bump(mut t, 1)
 }
 
-fn main() -> i64 {
-    let v: i64 = 3
-    return leak(borrow v)
+func main() i64 {
+    v := i64(3)
+    return leak(v)
 }

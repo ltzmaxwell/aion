@@ -32,10 +32,10 @@ func SynchFifo() {
     var v_i2 i64 = 0
     for (v_i2 < N) {
         var v_out1 Chan[i64] = make(Chan[i64])
-        let go_t1 Chan[i64] = v_ch2
-        let go_t2 i64 = v_i2
-        let go_t3 Chan[i64] = v_in2
-        let go_t4 Chan[i64] = v_out1
+        var go_t1 Chan[i64] = v_ch2
+        var go_t2 i64 = v_i2
+        var go_t3 Chan[i64] = v_in2
+        var go_t4 Chan[i64] = v_out1
         _ = thread_spawn(func() i64 {
             Chain(go_t1, go_t2, go_t3, go_t4)
             return 0

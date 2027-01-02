@@ -5,25 +5,25 @@ package main
 // logits = h @ lm_head. Greedy: argmax (lowest index on ties). Top-k: k=4, temperature 0.7, LCG
 // s = (s*1103515245 + 12345) % 2^31 seeded 1234, u = f32(s) / 2^31, inverse-CDF over the top-k weights.
 // Expected stdout: greedy ids(8), sampled ids(8), first-step logits(16) matching eval/ref_m9.py gen.
-fn forward[V: dim, D: dim, C: dim](
-    borrow wte: Tensor[f32, V, D],
-    borrow head: Tensor[f32, D, V],
-    borrow g: Tensor[f32, D],
-    borrow ctx: Tensor[i32, C],
+func forward[V: dim, D: dim, C: dim](
+    wte: Tensor[f32, V, D],
+    head: Tensor[f32, D, V],
+    g: Tensor[f32, D],
+    ctx: Tensor[i32, C],
     len: i64,
     mut logits: Tensor[f32, V],
-) -> i64 {
+) i64 {
     var start: i64 = 0
     if len > 4 {
         start = len - 4
     }
-    let n: f32 = f32(len - start)
+    n := f32(len - start)
     var h = tensor_zeros_f32(D)
     var d: i64 = 0
-    while d < D {
+    for d < D {
         var acc: f32 = 0.0
         var j: i64 = start
-        while j < len {
+        for j < len {
             acc = acc + wte[ctx[j], d]
             j = j + 1
         }
@@ -32,16 +32,16 @@ fn forward[V: dim, D: dim, C: dim](
     }
     var ss: f32 = 0.0
     d = 0
-    while d < D {
+    for d < D {
         ss = ss + h[d] * h[d]
         d = d + 1
     }
-    let r = rsqrt(ss / f32(D) + 0.00001)
+    r := rsqrt(ss / f32(D) + 0.00001)
     var v: i64 = 0
-    while v < V {
+    for v < V {
         var acc2: f32 = 0.0
         d = 0
-        while d < D {
+        for d < D {
             acc2 = acc2 + h[d] * r * g[d] * head[d, v]
             d = d + 1
         }
@@ -51,10 +51,10 @@ fn forward[V: dim, D: dim, C: dim](
     return 0
 }
 
-fn argmax_masked[V: dim](borrow lg: Tensor[f32, V], borrow taken: Tensor[i32, V]) -> i64 {
+func argmax_masked[V: dim](lg: Tensor[f32, V], taken: Tensor[i32, V]) i64 {
     var best: i64 = -1
     var v: i64 = 0
-    while v < V {
+    for v < V {
         if taken[v] == 0 {
             if best < 0 {
                 best = v
@@ -69,13 +69,13 @@ fn argmax_masked[V: dim](borrow lg: Tensor[f32, V], borrow taken: Tensor[i32, V]
     return best
 }
 
-fn main() -> i64 {
-    let wte = safetensors_load_f32("/tmp/aion_m9_gen.safetensors", "wte")
-    let head = safetensors_load_f32("/tmp/aion_m9_gen.safetensors", "lm_head")
-    let g = safetensors_load_f32("/tmp/aion_m9_gen.safetensors", "ln_g")
-    let V: i64 = 16
-    let K: i64 = 4
-    let temp: f32 = 0.7
+func main() i64 {
+    wte := safetensors_load_f32("/tmp/aion_m9_gen.safetensors", "wte")
+    head := safetensors_load_f32("/tmp/aion_m9_gen.safetensors", "lm_head")
+    g := safetensors_load_f32("/tmp/aion_m9_gen.safetensors", "ln_g")
+    V := i64(16)
+    K := i64(4)
+    temp := f32(0.7)
     var logits = tensor_zeros_f32(V)
     var first = tensor_zeros_f32(V)
     var gout = tensor_zeros_i32(8)
@@ -87,18 +87,18 @@ fn main() -> i64 {
     ctx[2] = 9
     var len: i64 = 3
     var step: i64 = 0
-    while step < 8 {
+    for step < 8 {
         region greedy_arena {
-            let r = forward(borrow wte, borrow head, borrow g, borrow ctx, len, mut logits)
+            r := forward(wte, head, g, ctx, len, mut logits)
             if step == 0 {
                 var i: i64 = 0
-                while i < V {
+                for i < V {
                     first[i] = logits[i]
                     i = i + 1
                 }
             }
-            let none = tensor_zeros_i32(V)
-            let tok = argmax_masked(borrow logits, borrow none)
+            none := tensor_zeros_i32(V)
+            tok := argmax_masked(logits, none)
             gout[step] = tok
             ctx[len] = tok
         }
@@ -112,35 +112,35 @@ fn main() -> i64 {
     len = 3
     var s: i64 = 1234
     step = 0
-    while step < 8 {
+    for step < 8 {
         region sample_arena {
-            let r = forward(borrow wte, borrow head, borrow g, borrow ctx, len, mut logits)
+            r := forward(wte, head, g, ctx, len, mut logits)
             var taken = tensor_zeros_i32(V)
             var idx = tensor_zeros_i32(K)
             var w = tensor_zeros_f32(K)
             var i: i64 = 0
-            while i < K {
-                let j = argmax_masked(borrow logits, borrow taken)
+            for i < K {
+                j := argmax_masked(logits, taken)
                 idx[i] = j
                 taken[j] = 1
                 i = i + 1
             }
-            let m = logits[idx[0]]
+            m := logits[idx[0]]
             var total: f32 = 0.0
             i = 0
-            while i < K {
+            for i < K {
                 w[i] = exp((logits[idx[i]] - m) / temp)
                 total = total + w[i]
                 i = i + 1
             }
             s = (s * 1103515245 + 12345) % 2147483648
-            let u = f32(s) / 2147483648.0
-            let target = u * total
+            u := f32(s) / 2147483648.0
+            target := u * total
             var pick: i64 = idx[K - 1]
             var found: i64 = 0
             var cum: f32 = 0.0
             i = 0
-            while i < K {
+            for i < K {
                 cum = cum + w[i]
                 if found == 0 && target < cum {
                     pick = idx[i]
@@ -154,8 +154,8 @@ fn main() -> i64 {
         len = len + 1
         step = step + 1
     }
-    print_tensor(borrow gout)
-    print_tensor(borrow sout)
-    print_tensor(borrow first)
+    print_tensor(gout)
+    print_tensor(sout)
+    print_tensor(first)
     return 0
 }

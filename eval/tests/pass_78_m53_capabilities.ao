@@ -3,7 +3,7 @@
 func score(xs []i64) i64 {
     var acc i64 = 0
     var i i64 = 0
-    while i < len(xs) {
+    for i < len(xs) {
         acc = acc + xs[i]
         i = i + 1
     }

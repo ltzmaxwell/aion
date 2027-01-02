@@ -226,7 +226,7 @@ func TestWeakRefused(t *testing.T) {
 		{"channel", "func main() i64 {\n    c := make(Chan[Weak[N]], 1)\n    return 0\n}", "E112_THREAD_UNSAFE_CAPTURE"},
 		{"ticket behind it", "type H struct { D Net }\n\ntype P struct { W Weak[H] }\n\nfunc main() i64 {\n    c := make(Chan[P], 1)\n    return 0\n}", "E107_CAPABILITY_FORGE"},
 		{"contract", "func f(w Weak[N]) i64\n    requires w.Value() != nil\n{ return 1 }\n\nfunc main() i64 { return 0 }", "E106_IMPURE_EFFECT"},
-		{"pure", "@pure\nfunc f(w Weak[N]) bool { return w.Value() == nil }\n\nfunc main() i64 { return 0 }", `"Weak.Value"`},
+		{"pure", "pure\nfunc f(w Weak[N]) bool { return w.Value() == nil }\n\nfunc main() i64 { return 0 }", `"Weak.Value"`},
 		{"kernel", "@kernel\nfunc k(w Weak[N], mut x []f32) { x[0] = 1.0 }\n\nfunc main() i64 { return 0 }", "E108_KERNEL_UNSUPPORTED"},
 		{"secret behind it", "type K struct { @secret S i64 }\n\nfunc f(w Weak[K]) { print_i64(w.Value().S) }\n\nfunc main() i64 { return 0 }", "E109_SECRET_FLOW_LEAK"},
 		{"secret written through it", "func f(@secret s i64) {\n    r := mk(0)\n" + "    w := Weak(r)\n    @secret var p Ref[N] = w.Value()\n    p.V = s\n    print_i64(r.V)\n}\n\nfunc main() i64 { return 0 }", "E109_SECRET_FLOW_LEAK"},

@@ -226,7 +226,7 @@ type Span struct {
     hi i64
 } invariant (s) s.lo <= s.hi
 
-@pure ghost func twice(x i64) i64 {
+pure ghost func twice(x i64) i64 {
     return x + x
 }
 

@@ -41,7 +41,7 @@ type EnumBox struct {
 	uf UnitFirst
 }
 
-@pure
+pure
 func pure_zero_i64() i64
 	nopanic
 	ensures result == 0

@@ -2,7 +2,7 @@
 
 > **Authoritative Specification:** [`SPEC.md`](SPEC.md) is the single authoritative specification of Aion's core language, semantics, collected EBNF grammar (`Appendix A`), diagnostics, and conformance suite (`eval/conformance/`). For a Go Spec / Memory Model alignment matrix, see [`docs/GO_ALIGNMENT.md`](docs/GO_ALIGNMENT.md); for runnable Go-vs-Aion snippets, see [`docs/DIFFERENCES_FROM_GO.md`](docs/DIFFERENCES_FROM_GO.md).
 
-Aion uses a **Go/Gno-familiar flat surface syntax** with zero-GC Perceus RC, explicit `mut` / capability boundaries, inline SMT- and Viper-backed contracts, and native C11 codegen. Older aliases (`fn`, `->`, `let`, `while`, `borrow`, `sink`, `@pure`) remain accepted for backward compatibility.
+Aion uses a **Go/Gno-familiar flat surface syntax** with zero-GC Perceus RC, explicit `mut` / `move` / capability boundaries, inline SMT- and Viper-backed contracts, and native C11 codegen. Pre-`v0.1` legacy aliases (`fn`, `->`, `let`, `while`, `borrow`, `sink`, `@pure`) have been removed (`SPEC.md §1.5`).
 
 ---
 
@@ -80,8 +80,8 @@ ConstDecl   = "const" ( ConstSpec | "(" { ConstSpec } ")" ) .
 StructDecl  = "type" ident [ TypeParams ] "struct" "{" { StructField } "}" { "invariant" "(" ident ")" Expr } .
 EnumDecl    = ( "enum" ident [ TypeParams ] | "type" ident [ TypeParams ] "enum" ) "{" { EnumVariant } "}" .
 InterfaceDecl = "type" ident "interface" "{" { "Send" [ ";" ] | IfaceMethod [ ";" ] } "}" .
-ExternFnDecl  = [ "ghost" ] [ "pure" ] "extern" string_lit "func" ident "(" [ ParamList ] ")" [ RetSpec ] { Contract } .
-DefFnDecl     = [ "ghost" ] [ "pure" ] [ "export" string_lit [ "may_abort" ] ]
+ExternFnDecl  = [ "ghost" ] [ "@" ident | "pure" ] [ "ghost" ] "extern" string_lit "func" ident "(" [ ParamList ] ")" [ RetSpec ] { Contract } .
+DefFnDecl     = [ "ghost" ] [ "@" ident | "pure" ] [ "ghost" ] [ "export" string_lit [ "may_abort" ] ]
                 ( "func" | "lemma" ) [ Receiver ] ident [ TypeParams ]
                 "(" [ ParamList ] ")" [ RetSpec ] { Contract } Block .
 
@@ -89,7 +89,7 @@ Receiver    = "(" [ "mut" ] ident [ "mut" ] [ ":" ] Type ")" .
 TypeParams  = "[" TypeParam { "," TypeParam } [ "," ] "]" .
 ParamList   = ParamGroup { "," ParamGroup } [ "," ] .
 ParamGroup  = [ "@" "secret" ] [ "ghost" ] [ PassMode ] ident ( ":" | { "," ident } ) Type .
-PassMode    = "mut" | "move" | "borrow" | "sink" .
+PassMode    = "mut" | "move" .
 RetSpec     = Type | "(" ResultItem { "," ResultItem } [ "," ] ")" .
 Contract    = ( "requires" | "ensures" | "preserves" | "decreases" ) Expr
             | "nopanic" [ "if" Expr ] | "may_abort" .
@@ -160,7 +160,7 @@ Stmt        = [ "@" "secret" | "ghost" ] ident ":=" Expr
 ## 5. Memory, Capabilities, Concurrency & Verification Summary
 
 - **Bindings:** `:=` is immutable (`E103_IMMUTABLE_MUT` on write); `var` is mutable; duplicate names in the same block are rejected (`E200_TYPE_ERROR`); unused variables (`E200_TYPE_ERROR`) and ignored errors (`E319_ERROR_DROPPED`) are refused.
-- **Pass modes:** default read-only borrow; `mut` for exclusive in-place mutation (`E102_MUT_ALIAS` on overlap, `E104_MUT_BOUNDARY` across packages); `move` (alias `sink`) for ownership transfer (`E101_USE_AFTER_MOVE`).
+- **Pass modes:** default read-only borrow; `mut` for exclusive in-place mutation (`E102_MUT_ALIAS` on overlap, `E104_MUT_BOUNDARY` across packages); `move` for ownership transfer (`E101_USE_AFTER_MOVE`).
 - **Scoped views & arenas:** `with [mut] v := target { ... }` locks the owner statically (and acquires `Ref[T]` borrow locks at runtime); `region name { ... }` allocates small RC objects (`<= 4096`B aligned / `4064`B payload) in escape-safe bump slabs.
 - **Concurrency & happens-before (`SPEC.md §5.8`–`§5.9`):** `!Send` (`E112_THREAD_UNSAFE_CAPTURE`) prevents unsynchronized shared mutable state across threads; `Spawn`, `Chan[T]` (buffered & unbuffered handover), `Mutex[T]`, `Clock.timer_schedule`/`timer_cancel`, and atomic Perceus RC establish exact happens-before edges.
 - **Capabilities, purity & secrets (`SPEC.md §6`):** `--strict-caps` / `caps strict` / `func main(os OS)` enforce a fail-closed allowlist (`E107_CAPABILITY_MISSING`); `pure func` forbids impure effects transitively (`E106_IMPURE_EFFECT`); `@secret` enforces static non-interference (`E109_SECRET_FLOW_LEAK`).

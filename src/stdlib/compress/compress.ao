@@ -546,7 +546,7 @@ func decode_block_huff(mut br BitReader, litHt HuffTable, distHt HuffTable, mut 
                 invariant dist > 0 && dist <= len(out)
             {
                 var idx i64 = len(out) - dist
-                let b u8 = out[idx]
+                b := out[idx]
                 push(mut out, b)
                 k++
             }

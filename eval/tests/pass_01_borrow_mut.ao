@@ -1,7 +1,7 @@
 package main
 
 // Valid scoped borrow + explicit mut parameter (no lifetime annotations).
-fn add_scaled(mut acc: i64, borrow x: i64, scale: i64) -> i64
+func add_scaled(mut acc: i64, x: i64, scale: i64) i64
     requires scale > 0
     ensures  result == old(acc) + x * scale
 {
@@ -9,10 +9,10 @@ fn add_scaled(mut acc: i64, borrow x: i64, scale: i64) -> i64
     return acc
 }
 
-fn main() -> i64 {
+func main() i64 {
     var total: i64 = 10
-    let delta: i64 = 5
-    total = add_scaled(mut total, borrow delta, 3)
+    delta := i64(5)
+    total = add_scaled(mut total, delta, 3)
     // Expect 25 -> exit 0
     if total == 25 {
         return 0

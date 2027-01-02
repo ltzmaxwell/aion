@@ -507,7 +507,7 @@ func TestR3ClosureParameters(t *testing.T) {
 	r3Run(t, []r3Case{
 		{"mut", r3Body("f := func(mut xs []i64) i64 { push(mut xs, 1)\nreturn len(xs) }\nvar a = make([]i64, 0)\nprint_i64(f(mut a))"), "E200"},
 		{"mut_unused", r3Body("f := func(x i64, mut y i64) i64 { return x }\nprint_i64(1)"), "E200"},
-		{"move", r3Body("f := func(sink xs []i64) i64 { return len(xs) }\nprint_i64(1)"), "E200"},
+		{"move", r3Body("f := func(move xs []i64) i64 { return len(xs) }\nprint_i64(1)"), "E200"},
 		{"as_argument", "func ap(f scoped func(i64) i64) i64 { return f(1) }\n" + r3Body("print_i64(ap(func(mut x i64) i64 { x = 2\nreturn x }))"), "E200"},
 		{"plain", r3Body("f := func(xs []i64) i64 { return len(xs) }\nprint_i64(f(make([]i64, 2)))"), ""},
 	})

@@ -93,14 +93,14 @@ func TestLeanManifestMustBeCheckedByLean(t *testing.T) {
 func TestOwnNamesDoNotActAsBuiltins(t *testing.T) {
 	const unclear = "is also a built-in function"
 	r3Run(t, []r3Case{
-		{"local_assert", "func f() i64 {\n let assert = func(b bool) { }\n assert(false)\n}", "E200"},
+		{"local_assert", "func f() i64 {\n var assert = func(b bool) { }\n assert(false)\n}", "E200"},
 		{"param_assert", "func f(assert func(bool)) i64 { assert(false) }", "E200"},
-		{"closure_body", "func f() i64 {\n let assert = func(b bool) { }\n let g = func() i64 { assert(false) }\n return g()\n}", "E200"},
-		{"in_a_loop", "func f() i64 {\n let assert = func(b bool) { }\n for true { assert(false)\n break }\n}", "E200"},
-		{"library", "package lib\nfunc F() i64 {\n let assert = func(b bool) { }\n assert(false)\n}", "E200"},
+		{"closure_body", "func f() i64 {\n var assert = func(b bool) { }\n var g = func() i64 { assert(false) }\n return g()\n}", "E200"},
+		{"in_a_loop", "func f() i64 {\n var assert = func(b bool) { }\n for true { assert(false)\n break }\n}", "E200"},
+		{"library", "package lib\nfunc F() i64 {\n var assert = func(b bool) { }\n assert(false)\n}", "E200"},
 		{"builtin_assert", "func f() i64 { assert(false) }", ""},
 		{"own_assert", "func assert(b bool) { }\nfunc f() i64 { assert(false) }", "E200"},
-		{"own_ite", "@pure func ite(c bool, a i64, b i64) i64 { return 7 }\nfunc f() i64 { return ite(true, 1, 2) }", "E200"},
+		{"own_ite", "pure func ite(c bool, a i64, b i64) i64 { return 7 }\nfunc f() i64 { return ite(true, 1, 2) }", "E200"},
 		{"own_cap", "func cap(xs []i64) i64 { return -1 }\nfunc f(xs []i64) i64 { return cap(xs) }", "E200"},
 		{"library_wrap_add", "package lib\nfunc wrap_add(a i64, b i64) i64 { return 7 }\nfunc F() i64 ensures result == 3 { return wrap_add(1, 2) }", "E200"},
 		{"declared_only", "func has(m Map[str, i64]) bool { return map_has(m, \"a\") }", ""},
@@ -109,9 +109,9 @@ func TestOwnNamesDoNotActAsBuiltins(t *testing.T) {
 		{"local_wins", `
 func pick(ite func(bool, i64, i64) i64) i64 { return ite(true, 1, 2) }
 func main() i64 {
-    let cap = func(xs []i64) i64 { return -1 }
-    let assert = func(b bool) i64 { return 5 }
-    let has = func(a i64) bool { return a == 3 }
+    var cap = func(xs []i64) i64 { return -1 }
+    var assert = func(b bool) i64 { return 5 }
+    var has = func(a i64) bool { return a == 3 }
     print_i64(cap(make([]i64, 2))) print_str(" ")
     print_i64(assert(false)) print_str(" ")
     if has(3) { print_i64(pick(func(c bool, a i64, b i64) i64 { return a + b })) }
@@ -123,7 +123,7 @@ func main() i64 {
 
 // A body with a result that runs past its end stops instead of returning a zero.
 func TestEndWithoutResultStops(t *testing.T) {
-	f := r3File(t, "package main\nfunc f(n i64) i64 { if n > 0 { return 1 } else { return 2 } }\nfunc main() i64 {\n let g = func() i64 { if f(1) > 0 { return 1 } else { return 2 } }\n return g()\n}")
+	f := r3File(t, "package main\nfunc f(n i64) i64 { if n > 0 { return 1 } else { return 2 } }\nfunc main() i64 {\n var g = func() i64 { if f(1) > 0 { return 1 } else { return 2 } }\n return g()\n}")
 	c, err := genC(f)
 	if err != nil {
 		t.Fatal(err)
@@ -289,7 +289,7 @@ func main() i64 {
     xs[next(mut j)]++
     for_all(xs)
     j = 0
-    let f = func() i64 { j = j + 1 return j * 10 }
+    var f = func() i64 { j = j + 1 return j * 10 }
     b.xs[j] = f()
     print_i64(b.xs[0])
     var m Map[i64, i64] = make(Map[i64, i64]) _ = m
@@ -377,8 +377,8 @@ func main() i64 {
     push(mut a, fs)
     print_i64(g(a, 0))
     if len(a) == 1 {
-        let gen = a
-        let i64 = 0 _ = i64
+        var gen = a
+        var i64 = 0 _ = i64
         print_i64(gen[0](2))
     }
     print_i64(gen[i64](3))
@@ -426,7 +426,7 @@ func F() i64 {
     var fs []func(i64) i64 = make([]func(i64) i64, 0)
     push(mut fs, add1)
     push(mut fs, Add2)
-    let k = 0
+    var k = 0
     return xs[K] * 100 + t.xs[K] * 10 + fs[K](5) + fs[k](1) + xs[2]
 }
 `,
@@ -434,7 +434,7 @@ func F() i64 {
 import "./lib"
 func add1(x i64) i64 { return x + 1000 }
 func add2(x i64) i64 { return x + 2000 }
-func main() i64 { print_i64(lib.F()) let g = lib.Add2 print_i64(g(1)) return 0 }
+func main() i64 { print_i64(lib.F()) var g = lib.Add2 print_i64(g(1)) return 0 }
 `,
 		"plain.ao": "package main\nimport \"./lib\"\nfunc main() i64 { print_i64(lib.F()) return 0 }\n",
 	})
@@ -545,7 +545,7 @@ func main() i64 {
 	r3Reject(t, "channel_inside_a_struct", "main", `package main
 type H struct { ch Chan[i64] invariant (v) v >= 0 && v < 4 }
 func mk() H {
-    let c Chan[i64] invariant (v) v >= 0 && v < 4 = make(Chan[i64], 1)
+    var c Chan[i64] invariant (v) v >= 0 && v < 4 = make(Chan[i64], 1)
     return H{ch: c}
 }
 func at(h H) i64 {
@@ -567,7 +567,7 @@ func TestArmsThatReturnDoNotRefuteTheRest(t *testing.T) {
 		{"match_on_a_local", `func f() i64
     ensures result >= 1
 {
-    let e = E.A
+    var e = E.A
     match e {
         E.A => { return 1 }
         E.B => { }
@@ -578,7 +578,7 @@ func TestArmsThatReturnDoNotRefuteTheRest(t *testing.T) {
 		{"switch_on_text", `func f() i64
     ensures result >= 1
 {
-    let s = "a"
+    var s = "a"
     switch s {
     case "a": return 1
     }
@@ -588,7 +588,7 @@ func TestArmsThatReturnDoNotRefuteTheRest(t *testing.T) {
 		{"case_with_two_values", `func f() i64
     ensures result >= 1
 {
-    let s = "a"
+    var s = "a"
     switch s {
     case "a", "b": return 1
     default: print_i64(5)
@@ -610,7 +610,7 @@ func f() i64 { return pick(1) }
 		{"match_inside_a_match", `func f() i64
     ensures result >= 1
 {
-    let e = E.A
+    var e = E.A
     match e {
         E.A => {
             match e {
@@ -626,7 +626,7 @@ func f() i64 { return pick(1) }
 		{"break_from_a_match", `func f() i64
     ensures result >= 1
 {
-    let e = E.A
+    var e = E.A
     for true {
         match e {
             E.A => { return 1 }
@@ -695,7 +695,7 @@ type Node struct { v i64, next Ref[Node] }
     ensures result == 1
 {
     var b = new(Box{v: 1})
-    let v = b.v
+    var v = b.v
     _ = k.take(b)
     _ = k.run()
     b.v = v

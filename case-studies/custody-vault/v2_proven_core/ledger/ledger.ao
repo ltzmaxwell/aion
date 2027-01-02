@@ -1,7 +1,7 @@
 package ledger
 
 // Zero-cost mathematical specification of total custody supply across all tenant accounts.
-@pure ghost func seq_sum(xs []i64, hi i64) i64
+pure ghost func seq_sum(xs []i64, hi i64) i64
     requires hi >= 0 && hi <= len(xs)
     decreases hi
 {

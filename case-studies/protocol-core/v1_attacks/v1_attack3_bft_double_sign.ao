@@ -5,7 +5,7 @@ package main
 // to `s >= last_signed_step` allows a validator to double-sign two conflicting blocks
 // at the same `(height, round, step)`, breaking Tendermint/HotStuff equivocation safety.
 
-@pure func vote_strictly_newer(h i64, r i64, s i64, last_h i64, last_r i64, last_s i64) bool {
+pure func vote_strictly_newer(h i64, r i64, s i64, last_h i64, last_r i64, last_s i64) bool {
     if h > last_h {
         return true
     }

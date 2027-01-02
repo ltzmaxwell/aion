@@ -97,7 +97,7 @@ func readRules(t *testing.T) []langRule {
 	return all
 }
 
-var topNameRe = regexp.MustCompile(`(?m)^(?:pure |@pure |ghost )*(?:func|type|enum|const|lemma|extern "C" func) (\w+)|^    ([A-Z]\w*)(?: = iota.*)?$`)
+var topNameRe = regexp.MustCompile(`(?m)^(?:pure |ghost )*(?:func|type|enum|const|lemma|extern "C" func) (\w+)|^    ([A-Z]\w*)(?: = iota.*)?$`)
 
 // rename makes the names of the rule's own functions, types and constants unique.
 func (r *langRule) rename(i int) {
