@@ -1,67 +1,101 @@
 == c-export-forbids-capability
+: C ABI type boundary (`E215_C_EXPORT_TYPE`)
+: capability tickets (`OS`/`IO`/…)
 export "C" func bad(o OS) i64 { return 0 }
 func main() i64 { return 0 }
 > refused E215_C_EXPORT_TYPE "capability"
 
 == c-export-forbids-secret
+: no `mut`, `ghost`, or `@secret` parameters and no `@secret` return value
 export "C" func bad(@secret k i64) i64 { return 0 }
 func main() i64 { return 0 }
 > refused E215_C_EXPORT_TYPE "@secret"
 
 == c-export-forbids-secret-field
+: with no `@secret` fields
 type Cred struct { @secret token i64 }
 export "C" func bad(c Cred) i64 { return 0 }
 func main() i64 { return 0 }
 > refused E215_C_EXPORT_TYPE "@secret"
 
 == c-export-forbids-generic-struct
+: generic structs/enums
 type Pair[T] struct { a T  b T }
 export "C" func bad(x Pair[i64]) i64 { return x.a }
 func main() i64 { return 0 }
 > refused E215_C_EXPORT_TYPE "generic struct"
 
 == c-export-forbids-ref
+: `Ref[T]`, `Weak[T]`, `Chan[T]`, `Mutex[T]`
 type Box struct { x i64 }
 export "C" func bad(b Ref[Box]) i64 { return 0 }
 func main() i64 { return 0 }
 > refused E215_C_EXPORT_TYPE "Ref[Box]"
 
 == c-export-forbids-weak
+: `Ref[T]`, `Weak[T]`, `Chan[T]`, `Mutex[T]`
 type Box struct { x i64 }
 export "C" func bad(b Weak[Box]) i64 { return 0 }
 func main() i64 { return 0 }
 > refused E215_C_EXPORT_TYPE "Weak"
 
 == c-export-forbids-chan
+: `Ref[T]`, `Weak[T]`, `Chan[T]`, `Mutex[T]`
 export "C" func bad(c Chan[i64]) i64 { return 0 }
 func main() i64 { return 0 }
 > refused E215_C_EXPORT_TYPE "Chan"
 
 == c-export-forbids-mutex
+: `Ref[T]`, `Weak[T]`, `Chan[T]`, `Mutex[T]`
 export "C" func bad(m Mutex[i64]) i64 { return 0 }
 func main() i64 { return 0 }
 > refused E215_C_EXPORT_TYPE "Mutex"
 
 == c-export-forbids-closure
+: closures (`func(...)`), interfaces
 export "C" func bad(f func(i64) i64) i64 { return 0 }
 func main() i64 { return 0 }
 > refused E215_C_EXPORT_TYPE "func("
 
 == c-export-forbids-interface
+: closures (`func(...)`), interfaces
 type Reader interface { Read() i64 }
 export "C" func bad(r Reader) i64 { return 0 }
 func main() i64 { return 0 }
 > refused E215_C_EXPORT_TYPE "interface"
 
 == c-export-requires-nopanic-default
+: implicitly requires a proven unconditional `nopanic` contract
 export "C" func bad(a i64, b i64) i64 { return a / b }
 func main() i64 { return 0 }
 > refused E314_NOPANIC_UNPROVEN "may_abort"
 
 == c-export-requires-executable-precondition
+: MUST be executable and allocation-free
 ghost func ok_val(x i64) bool { return x >= 0 }
 export "C" func bad(x i64) i64
     requires ok_val(x)
 { return x }
 func main() i64 { return 0 }
 > refused E216_C_EXPORT_CONTRACT "non-executable"
+
+== c-export-unsupported-abi
+: Only the `"C"` ABI is supported
+export "Rust" func bad(x i64) i64 nopanic { return x }
+func main() i64 { return 0 }
+> refused E001_PARSE_ERROR "only export \"C\" exists"
+
+== c-export-pod-struct-return
+: **Permitted return types:** void, primitive scalars, `str`, `[]u8`
+type Pair struct { a i64  b i64 }
+export "C" func make_pair(x i64) Pair
+    requires x >= -1000 && x <= 1000
+    nopanic
+{
+    return Pair{a: x, b: x + 1}
+}
+func f(x i64) i64 {
+    p := make_pair(x)
+    return p.a * 10 + p.b
+}
+> f(3) = 34

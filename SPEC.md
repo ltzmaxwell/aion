@@ -568,9 +568,9 @@ All side effects are gated by explicit capability ticket types rooted in `func m
 Attempting to construct or convert any capability ticket from a non-matching value is statically rejected with `E107_CAPABILITY_FORGE`.
 
 ### §6.2 `--strict-caps` & `caps strict`
-When `--strict-caps` is passed (or `aion.mod` specifies `caps strict`, or inside `aionc sandbox` / `aionc mcp-sandbox`):
-- Builtin calls are governed by an explicit **fail-closed allowlist**: only pure builtins (`isPureBuiltin`) and typed object-capability builtins (`isObjectCapBuiltin` on `Chan[T]`/`Mutex[T]`) are permitted without a capability ticket.
-- Any ambient I/O builtin (`print_*`, `file_*`, `tcp_*`, `time_*`, `flush_stdout`, etc.) or `extern "C"` declaration is statically rejected with `E107_CAPABILITY_MISSING`.
+When `--strict-caps` is passed (or `aion.mod` specifies `caps strict`, or `func main(os OS)` is declared, or inside `aionc sandbox` / `aionc mcp-sandbox`):
+- Builtin calls are governed by an explicit **fail-closed allowlist**: only pure builtins (`isPureBuiltin`) and typed object-capability builtins (`isObjectCapBuiltin`: `Chan[T]`/`Mutex[T]` operations, `Weak[T].Value()`, and `sqlite_*` backing `std/sqlite`) are permitted without a capability ticket.
+- Any ambient I/O builtin (`print_*`, `file_*`, `tcp_*`, `time_*`, `flush_stdout`, etc.) — and any call or function-value use of `extern "C"` under `--strict-caps`, or any `extern "C"` declaration in sandbox mode — is statically rejected with `E107_CAPABILITY_MISSING`.
 
 ### §6.3 Pure Functions (`pure func` / `@pure`)
 Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTransitive`) and MUST NOT accept capability types (directly or inside structs), call any non-pure builtin (including `Chan`/`Mutex` builtins), call `extern "C"`, invoke capability or interface methods, or call indirect function values (`E106_IMPURE_EFFECT`).
@@ -595,7 +595,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
 ### §7.1 Inline Specification Clauses
 - `requires <expr>`: Function precondition. Checked statically at call sites (`E301_CONTRACT_VIOLATION` when provably violated) and enforced at runtime on function entry (`"precondition failed"`).
 - `ensures <expr>`: Function postcondition over return value (`result`, or `r0`/`r1`... for multi-return) and entry-state expressions (`old(x)`, `old(len(xs))`). Provably false postconditions fail with `E302_POSTCONDITION_UNPROVEN` and a concrete `counterexample`. Enforced at runtime if not proven.
-- `preserves <expr>`: Static preservation clause checked by `--viper` (remains `tier2_pending` in the built-in prover). Not evaluated at runtime and emits no runtime check.
+- `preserves <expr>`: Static preservation clause checked by `--viper` (remains `tier2_pending` in the built-in prover). Not evaluated at runtime and emits no runtime check for normal Aion calls (except on `export "C"` C-ingress wrappers, `§8.5`).
 - `invariant <expr>` (on `for` loops): Checked inductively (entry + preservation -> `E308_INVARIANT_UNPROVEN` if violated) and enforced at runtime unless proven.
   It must also hold at every `break` and `continue`.
 - `invariant (x) <expr>` (on `struct` declarations): A rule every whole value of the struct keeps. No function receives, returns, stores or copies a value that breaks it: the check is proven, or the program stops (`"struct invariant of S failed"`); a rule that is always broken at a check is refused (`E301_CONTRACT_VIOLATION`). `--viper` and runnable `emit-gno` output use the same points:
@@ -614,7 +614,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
   - **Known without a promise:** a length is never negative; a byte read by `str_byte` is 0 to 255; `str_find` gives `-1` or a place inside the text (the empty text is found at 0, even in an empty text).
   - **The caller's part:** its own `requires` are assumed. A call that breaks one still stops with `"precondition failed"`; that is the caller's fault, and a `nopanic` caller must prove it.
   - **Who decides:** the built-in prover; with `--viper` also Viper, for the operations it modelled. `--gnoprove` does not count, because it proves the Gno translation. `sim`, `sandbox` and `mcp-sandbox` use the built-in prover only. `emit-gno`, `emit-vpr` and `emit-smt` only warn.
-  - **Function values and interface methods** cannot carry `nopanic`, so a `nopanic` function cannot call them; use a named function or a type parameter. A generic function is judged for each use. In a `defer`, nothing proven earlier is used.
+  - **Function values and interface methods:** Function values cannot carry `nopanic`, so a `nopanic` function cannot call them; interface methods may declare `nopanic` (enforced with `E314_NOPANIC_UNPROVEN` on concrete implementations and interface upcasts, `§2.2`), but calling a method through an interface inside a `nopanic` function is still refused (a `nil` interface traps at dispatch) — use a named function or a type parameter. A generic function is judged for each use. In a `defer`, nothing proven earlier is used.
   - **`extern "C"`:** `nopanic` there is trusted, not proven (including valid enum tags on its results and `mut` arguments). The certificate lists these functions in `trust_summary.trusted_nopanic`.
   - **Imports:** the certificate of the package must hold the proof (or the trust entry), else `E304_CERT_INVALID`.
   - **Not promised:** running out of memory (including a `make` larger than the machine), running out of stack (the depth limit of §4.4 included), being killed by the system, and a loop or recursion that never ends.
@@ -711,6 +711,18 @@ A value that depends on `@secret` data must not reach output, a public variable 
 - **`aion.lock`:** written by `mod get`/`mod tidy`; one entry per `require` with its full commit, plus `indirect` entries for the requires of fetched modules (the root lock pins them all; a dependency's own lock is ignored). Two requirers asking for different refs or URLs of one module, duplicate `require` lines, or a lock that does not match the requires exactly fail with `E309_LOCK_MISMATCH`. The root may import only modules it requires directly.
 - **Cross-package verification:** Importing a package with contracted functions requires a verified matching certificate (`--dep-cert`, or auto-proved when `certs auto` is active); missing or stale dependency certificates fail with `E306_DEP_CERT_MISSING` / `E303_CERT_STALE`.
 
+### §8.5 Foreign Function & C ABI (`extern "C"` & `export "C"`)
+- **Importing C symbols (`extern "C"`):** An `extern "C" func` declaration declares a foreign C symbol without a body (`§4.1`). The compiler does not inspect the C header, so signature mismatches are undefined behavior (`i64` maps to `int64_t`, `f64` to `double`, and `str`/slices/structs use Aion's own C struct layouts, never `char*`). Calling or taking a value of `extern "C"` is rejected under `--strict-caps` (and declaring `extern "C"` is rejected outright in sandbox mode) with `E107_CAPABILITY_MISSING`; a `nopanic` clause on `extern "C"` is trusted rather than proven (`trust_summary.trusted_nopanic`, `§7.1`).
+- **Exporting C-callable libraries (`export "C"`):** Top-level `export "C" [may_abort] func ...` declarations expose Aion functions across a stable C11 ABI when built as a static or shared C library (`aionc build --buildmode=c-archive|c-shared ...`, emitting a `.h` header, `<prefix>_bytes_free`, and atomic-once `<prefix>_shutdown` calling `aion_timer_shutdown()`; C-library builds force atomic RC, `§5.1`). Requesting `--buildmode=c-archive` or `--buildmode=c-shared` on a target with no `export "C"` functions fails with `E217_C_EXPORT_NONE`.
+- **C ABI type boundary (`E215_C_EXPORT_TYPE`):**
+  - Only the `"C"` ABI is supported (other ABI strings fail with `E001_PARSE_ERROR`); exported function and POD struct field names MUST not conflict with reserved C/libc identifiers, and exported symbol names MUST be unique (`E215_C_EXPORT_TYPE`).
+  - Exported functions MUST be top-level, non-generic, non-method, non-`ghost`, non-`lemma` functions (violating those syntactic restrictions fails at parse time with `E001_PARSE_ERROR`), returning at most one value (no multi-return; return a POD struct instead) with no `mut`, `ghost`, or `@secret` parameters and no `@secret` return value (`E215_C_EXPORT_TYPE`).
+  - **Permitted parameter types:** primitive scalars (`i8`..`u64`, `f32`, `f64`, `bool`), `str`, read-only primitive slice views (`[]i8`..`[]u64`, `[]f32`, `[]f64`, `[]bool`), non-generic fieldless enums, and non-generic POD structs (containing only primitive fields, `[N]prim` fixed arrays, fieldless enums, and nested POD structs, with no `@secret` fields). Raw `[N]T` parameters are rejected (wrap in a POD struct).
+  - **Permitted return types:** void, primitive scalars, `str`, `[]u8`, non-generic fieldless enums, and non-generic POD structs.
+  - **Forbidden across the C ABI boundary (`E215_C_EXPORT_TYPE`):** capability tickets (`OS`/`IO`/…), `Ref[T]`, `Weak[T]`, `Chan[T]`, `Mutex[T]`, `Map[K, V]`, `Option[T]`, `Result[T, E]`, closures (`func(...)`), interfaces, generic structs/enums, and tagged enums with payloads.
+- **Default `nopanic` & `may_abort`:** Every `export "C"` function implicitly requires a proven unconditional `nopanic` contract (`E314_NOPANIC_UNPROVEN`) unless `may_abort` is explicitly written on the export declaration.
+- **Ingress-checked contracts (`E216_C_EXPORT_CONTRACT`):** Every `requires`, `preserves`, and POD struct `invariant` checked on C ingress MUST be executable and allocation-free (no `ghost`/`forall`/`exists`, no string `+`, and no calls other than `len` and `str_byte`) so the generated C wrapper evaluates the contract clauses themselves without allocating or trapping (returning `<prefix>_ERR_REQUIRES` when a `requires`/`preserves` clause is violated, or `<prefix>_ERR_INVARIANT` when a struct `invariant` is).
+
 ---
 
 ## §9 Diagnostics & CLI Contract
@@ -732,6 +744,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
 ### §9.2 Authoritative Error Code Registry
 | Code | Phase | Meaning |
 | :--- | :--- | :--- |
+| `E000_IO_ERROR` | CLI / Driver | File I/O failure reading or writing source, artifact, or output files |
 | `E001_PARSE_ERROR` | Lexer / Parser | Syntax error, literal overflow, or nesting depth `> 256` |
 | `E100_UNBOUND_VAR` | Checker | Reference to undefined identifier |
 | `E101_USE_AFTER_MOVE` | Checker | Use or assignment of a binding after `move` / `sink` |
@@ -742,7 +755,9 @@ A value that depends on `@secret` data must not reach output, a public variable 
 | `E106_IMPURE_EFFECT` | Checker | `pure func` / `@pure` (or `@kernel`) directly or transitively invoking an impure effect |
 | `E107_CAPABILITY_FORGE` | Checker | Attempting to forge a capability ticket from an incompatible value |
 | `E107_CAPABILITY_MISSING` | Checker | Ambient side-effect builtin or `extern "C"` used under `--strict-caps` / sandbox |
+| `E107_CAPABILITY_VIOLATION` | Checker | Type holding a capability ticket used as an interface whose method returns a function value without taking a capability parameter (`§2.2`) |
 | `E108_SANDBOX_CAP_DENIED` | Sandbox | Program requests a capability denied by sandbox policy |
+| `E108_SANDBOX_TIMEOUT` | Sandbox / Prover | Sandbox execution or prover time budget exceeded |
 | `E108_KERNEL_UNSUPPORTED` | Checker *(exp)* | Unsupported construct inside `@kernel` |
 | `E109_SECRET_FLOW_LEAK` | Checker | `@secret` value flows into a public sink (`IO`/`Net`/`Dir`/return/field) or implicit branch condition |
 | `E112_THREAD_UNSAFE_CAPTURE` | Checker | Non-`Send` type (`Ref[T]`, `Weak[T]`, interface, by-ref closure) crossing thread/channel/mutex boundary |
@@ -750,6 +765,11 @@ A value that depends on `@secret` data must not reach output, a public variable 
 | `E205_NOT_A_TENSOR` | Checker | Indexing a non-indexable value |
 | `E208_NON_EXHAUSTIVE_MATCH` | Checker | `match` omits one or more `enum` variants without a `_` wildcard arm |
 | `E209_MISSING_METHOD` | Checker | Type cannot satisfy an `interface` (missing method, incompatible interface upcast, non-struct type, or plain struct needing `Ref[T]` for a `mut`/`Ref[T]` receiver) |
+| `E210_BUILD_FAILED` | Driver / Codegen | C11 code generation, compilation, or linking failure |
+| `E215_C_EXPORT_TYPE` | Checker / C ABI | Invalid `export "C"` signature, reserved/duplicate symbol, or non-C-ABI type (`§8.5`) |
+| `E216_C_EXPORT_CONTRACT` | Checker / C ABI | Non-executable or allocating `requires`/`preserves`/struct `invariant` on an `export "C"` boundary (`§8.5`) |
+| `E217_C_EXPORT_NONE` | C ABI Build | `--buildmode=c-archive` or `--buildmode=c-shared` requested on a target containing no `export "C"` functions (`§8.5`) |
+| `E300_INTERNAL` | Prover | Internal prover invariant failure |
 | `E301_CONTRACT_VIOLATION` | Prover | Call provably violates callee's `requires` (or constant divide-by-zero) |
 | `E302_POSTCONDITION_UNPROVEN` | Prover | `ensures` refuted with concrete counterexample |
 | `E303_CERT_STALE` | Certs | Source hash does not match certificate `file_hash` |
@@ -764,6 +784,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
 | `E309_LOCK_MISMATCH` | Modules | `aion.lock` commit/tree/source/cert hash mismatch, symlink escape, or invalid module/git reference |
 | `E312_TYPE_NAME_CLASH` | Packages | A type has the name of a package its own package uses |
 | `E310_GNOPROVE_*` | Bridge | External `gnoprove` invocation/verification failure |
+| `E311_EXPORT_UNTRANSLATABLE` | Proof Export | `--export-smt2` or `--export-lean` encountered a supported function whose contract or struct invariant cannot be translated (`§7.2`) |
 | `E311_VIPER_*` | Viper Tier-2 | Native Viper IVL & Lean 4 verification error (`UNAVAILABLE`, `LOWER_FAILED`, `DROPPED`, `STRICT_AI`, `VACUOUS`, `FAILED`, `CRASHED`, `LEAN_MANIFEST`, `LEAN_FAILED`, `IO`) |
 | `E314_NOPANIC_UNPROVEN` | Prover | A `nopanic` function holds an operation that is not proven safe; the message names it and what to add |
 | `E315_DECREASES_FALSE` | Prover | A `decreases` certainly does not get smaller, or is below zero, each time round the loop or at each call that comes back |
@@ -774,13 +795,14 @@ A value that depends on `@secret` data must not reach output, a public variable 
 | `E319_ERROR_DROPPED` | Checker | A value that is or holds an error is ignored by a statement, or kept in a variable that is never read |
 | `E320_CLOSURE_COPY_CHANGED` | Checker | A variable changes although a closure that copied it can still run |
 | `E400`–`E406_PORT_*` | Tooling *(exp)* | `port-eval` mismatch, leak, or a tolerance that is not a finite number >= 0 |
+| `E900_INTERNAL_ERROR` | Compiler | Internal compiler lowering or invariant failure |
 
 ---
 
 ## §10 Core vs. Experimental Surface & Conformance Suite
 
 ### §10.1 Core vs. Experimental Boundary
-- **Core (covered by `§1`–`§9`):** Core syntax, types, checked arithmetic, Perceus RC, `mut`/CoW/`with`/`Ref[T]`/`region`, `!Send`, capability tickets (`OS`/`IO`/`Dir`/`Net`/`Clock`/`Rand`/`Spawn`/`Exec`), prelude `Option[T]`/`Result[T, E]`/`Unit`/`Weak[T]` with `?` propagation, lazy `Option[T]` `??` fallback, and built-in `@derive(Json, Debug)`, inline contracts + `.cert.json` + default proof-guided check elision, native Viper IVL Tier-2 frontend (`emit-vpr`, `viper-doctor`, `viper-daemon`, `--viper*`, `--viper-opt`), C11 backend, core CLI (`check`, `run`, `build`, `test`, `expand`, `verify-cert`, `emit-smt`, `emit-vpr`, `emit-gno`, `lsp`, `mod`, `clean`), and core pure-Aion stdlib packages.
+- **Core (covered by `§1`–`§9`):** Core syntax, types, checked arithmetic, Perceus RC, `mut`/CoW/`with`/`Ref[T]`/`region`, `!Send` & formal happens-before concurrency (`§5.9`), capability tickets (`OS`/`IO`/`Dir`/`Net`/`Clock`/`Rand`/`Spawn`/`Exec`), prelude `Option[T]`/`Result[T, E]`/`Unit`/`Weak[T]` with `?` propagation, lazy `Option[T]` `??` fallback, built-in `@derive(Json, Debug)`, `export "C"` C ABI (`§8.5`), inline contracts + `.cert.json` + default proof-guided check elision, native Viper IVL Tier-2 frontend (`emit-vpr`, `viper-doctor`, `viper-daemon`, `--viper*`, `--viper-opt`), C11 backend, core CLI (`check`, `run`, `build`, `test`, `expand`, `verify-cert`, `emit-smt`, `emit-vpr`, `emit-gno`, `lsp`, `mod`, `clean`), and core pure-Aion stdlib packages (`59` whole-package Viper Silicon-verified core stdlib packages in `scripts/verify_stdlib_viper.sh`).
 - **Pre-Audit Hardened:** `aionc sandbox` and `aionc mcp-sandbox` (see [`docs/SANDBOX.md`](docs/SANDBOX.md)).
 - **Explicitly Experimental (unaudited; no stability promise):**
   - `std/tls` (fail-closed pinned trust anchor & X.509 chain verification enforced, unaudited)
@@ -800,3 +822,178 @@ Every section `§1`–`§9` is backed by executable positive (`s0X_pass_*`), com
 **Go's test programs.** `TestGoCorpus` runs those programs of Go's own test folder that `src/go2ao` can translate ([`eval/gocorpus/`](eval/gocorpus/README.md)). An answer that differs from Go's fails, unless a section above decides it. `TestGoMistakes` does the same for the lines that Go must refuse. [`docs/DIFFERENCES_FROM_GO.md`](docs/DIFFERENCES_FROM_GO.md) lists those.
 
 **Random programs.** `TestRandomPrograms` (`src/random_*_test.go`) writes random programs that use the whole language, runs them in a separate interpreter written from this document, and asks every tool the same questions as for the rule table. A disagreement fails the test with the seed and a shrunk program. The default run is short; [`random-programs.yml`](.github/workflows/random-programs.yml) runs thousands each night.
+
+---
+
+## Appendix A: Complete Collected EBNF Grammar
+
+This appendix is the exact concatenation of every inline `ebnf` grammar block in `§1`–`§8`, automatically verified for zero drift and zero undefined nonterminals by `TestSpecEBNFIntegrity` (`src/rule_spec_test.go`).
+
+```ebnf
+ascii_letter = "A" … "Z" | "a" … "z" .
+decimal_digit = "0" … "9" .
+binary_digit = "0" | "1" .
+octal_digit = "0" … "7" .
+hex_digit = "0" … "9" | "A" … "F" | "a" … "f" .
+ident = ( ascii_letter | "_" ) { ascii_letter | decimal_digit | "_" } .
+
+int_lit = decimal_lit | binary_lit | octal_lit | hex_lit .
+decimal_lit = "0" | ( "1" … "9" ) [ [ "_" ] decimal_digits ] .
+binary_lit = "0" ( "b" | "B" ) [ "_" ] binary_digits .
+octal_lit = "0" ( "o" | "O" ) [ "_" ] octal_digits .
+hex_lit = "0" ( "x" | "X" ) [ "_" ] hex_digits .
+decimal_digits = decimal_digit { [ "_" ] decimal_digit } .
+binary_digits = binary_digit { [ "_" ] binary_digit } .
+octal_digits = octal_digit { [ "_" ] octal_digit } .
+hex_digits = hex_digit { [ "_" ] hex_digit } .
+
+float_lit = decimal_digits "." decimal_digits [ decimal_exponent ]
+          | decimal_digits decimal_exponent .
+decimal_exponent = ( "e" | "E" ) [ "+" | "-" ] decimal_digits .
+
+string_lit = interpreted_string_lit | raw_string_lit .
+interpreted_string_lit = "\"" { /* single-line UTF-8 char or Go escape */ } "\"" .
+raw_string_lit = "`" { /* any UTF-8 char except backtick; '\r' dropped */ } "`" .
+char_lit = "'" ( /* single valid UTF-8 rune, '\0', or Go rune escape */ ) "'" .
+bool_lit = "true" | "false" .
+
+Type          = SliceType | ArrayType | FuncType | NamedType .
+SliceType     = "[" "]" Type .
+ArrayType     = "[" ( int_lit | ident ) "]" Type .
+FuncType      = [ "scoped" ] "func" "(" [ FuncTypeParam { "," FuncTypeParam } [ "," ] ] ")" [ FuncTypeRet ] [ FuncTypeSpecs ] .
+FuncTypeSpecs = { ( "requires" | "ensures" ) Expr } . /* only in named function parameter types */
+FuncTypeParam = [ ident [ ":" ] ] Type . /* named fixed-array param requires ":" (a: [4]i64) */
+FuncTypeRet   = "->" Type | "(" [ Type { "," Type } [ "," ] ] ")" | Type .
+NamedType     = ( "Chan" | "Mutex" ) "[" Type "]" [ ResourceInv ]
+              | [ ident "." ] ident [ TypeArgs ] .
+TypeArgs      = "[" TypeArg { "," TypeArg } [ "," ] "]" .
+TypeArg       = int_lit | Type .
+ResourceInv   = "invariant" "(" ident ")" Expr .
+TypeParams    = "[" TypeParam { "," TypeParam } [ "," ] "]" .
+TypeParam     = "const" ident [ int_type ]
+              | ident [ ":" TypeBound { "+" TypeBound } | "any" | "comparable" ] .
+int_type      = "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" .
+TypeBound     = [ ident "." ] ident .
+
+Expr        = ImpliesExpr .
+ImpliesExpr = CoalesceExpr [ "==>" ImpliesExpr ] .
+CoalesceExpr = OrExpr [ "??" CoalesceExpr ] .
+OrExpr      = AndExpr { "||" AndExpr } .
+AndExpr     = CmpExpr { "&&" CmpExpr } .
+CmpExpr     = BitOrExpr { ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) BitOrExpr } .
+BitOrExpr   = BitXorExpr { "|" BitXorExpr } .
+BitXorExpr  = BitAndExpr { "^" BitAndExpr } .
+BitAndExpr  = ShiftExpr { "&" ShiftExpr } .
+ShiftExpr   = AddExpr { ( "<<" | ">>" ) AddExpr } .
+AddExpr     = MulExpr { ( "+" | "-" ) MulExpr } .
+MulExpr     = UnaryExpr { ( "*" | "/" | "%" ) UnaryExpr } .
+UnaryExpr   = ( "-" | "!" ) UnaryExpr | PostfixExpr .
+
+PostfixExpr = PrimaryExpr { PostfixOp } .
+PostfixOp   = "." ident
+            | TypeArgs
+            | "(" [ CallArgList ] ")"
+            | "[" [ Expr ] ":" [ Expr ] "]"
+            | "[" Expr { "," Expr } "]"
+            | "?"
+            | "{" [ StructFieldInit { [ "," ] StructFieldInit } [ "," ] ] "}" . /* comma or newline separates items */
+
+PrimaryExpr = int_lit | float_lit | string_lit | char_lit | bool_lit | "nil"
+            | ident
+            | "(" Expr ")"
+            | SliceOrArrayLit
+            | FuncLit
+            | QuantExpr .
+
+CallArgList = CallArg { "," CallArg } [ "," ] .
+CallArg     = [ PassMode ] Expr | Type .
+StructFieldInit = [ ident ":" ] Expr .
+SliceOrArrayLit = "[" [ int_lit | ident ] "]" Type "{" [ LitElem { [ "," ] LitElem } [ "," ] ] "}" . /* comma or newline separates items */
+LitElem     = Expr | LitBody .
+LitBody     = "{" [ StructFieldInit { [ "," ] StructFieldInit } [ "," ] ] "}"
+            | "{" [ LitElem { [ "," ] LitElem } [ "," ] ] "}" .
+FuncLit       = "func" "(" [ FuncLitParam { "," FuncLitParam } [ "," ] ] ")"
+                [ FuncLitRet ] { FuncLitSpec } Block .
+FuncLitParam  = [ PassMode ] ident [ ":" ] Type .
+FuncLitRet    = "->" Type | "(" [ Type { "," Type } [ "," ] ] ")" | Type .
+FuncLitSpec   = ( "requires" | "ensures" ) Expr .
+QuantExpr     = ( "forall" | "exists" ) ident ( ":" Type | [ "," ident ] "in" Expr ) [ "where" Expr ] ":" Expr .
+
+SourceFile    = [ PackageClause ] { ImportDecl } { TopDecl } .
+PackageClause = "package" ident .
+ImportDecl    = "import" ( string_lit | "(" { string_lit } ")" ) .
+
+TopDecl       = ConstDecl
+              | [ DeriveAttr ] ( StructDecl | EnumDecl )
+              | InterfaceDecl
+              | FnDecl .
+DeriveAttr    = "@" "derive" "(" ident { "," ident } [ "," ] ")" .
+
+ConstDecl     = "const" ( ConstSpec | "(" { ConstSpec } ")" ) .
+ConstSpec     = ident [ Type ] [ "=" Expr ] [ ";" ] .
+
+StructDecl    = "type" ident [ TypeParams ] "struct" "{" { StructField } "}" { StructInv } .
+StructField   = [ "@" "secret" ] ident [ ":" ] Type [ "," | ";" ] .
+StructInv     = "invariant" "(" ident ")" Expr .
+
+EnumDecl      = ( "enum" ident [ TypeParams ] | "type" ident [ TypeParams ] "enum" )
+                "{" { EnumVariant } "}" .
+EnumVariant   = ident [ "(" Type ")" ] [ "," | ";" ] .
+
+InterfaceDecl = "type" ident "interface" "{" { IfaceItem } "}" .
+IfaceItem     = "Send" [ ";" ] | IfaceMethod [ ";" ] .
+IfaceMethod   = [ "@" "pure" | "pure" ] ident "(" [ IfaceParam { "," IfaceParam } [ "," ] ] ")"
+                [ IfaceRet ] { IfaceContract } .
+IfaceParam    = [ PassMode ] [ ident [ ":" ] ] Type . /* named fixed-array param requires ":" (a: [4]i64) */
+IfaceRet      = [ "->" ] ( "(" [ Type { "," Type } [ "," ] ] ")" | Type ) .
+IfaceContract = ( "requires" | "ensures" | "preserves" ) Expr | "nopanic" .
+
+FnDecl        = ExternFnDecl | DefFnDecl .
+ExternFnDecl  = [ "ghost" ] [ "@" ident | "pure" ] [ "ghost" ]
+                "extern" string_lit ( "func" | "fn" ) ident
+                "(" [ ParamList ] ")" [ RetSpec ] { Contract } .
+DefFnDecl     = [ "ghost" ] [ "@" ident | "pure" ] [ "ghost" ]
+                [ "export" string_lit [ "may_abort" ] ]
+                ( "func" | "fn" | "lemma" ) [ Receiver ] ident [ TypeParams ]
+                "(" [ ParamList ] ")" [ RetSpec ] { Contract } Block .
+Receiver      = "(" [ "mut" ] ident [ "mut" ] [ ":" ] Type ")" .
+ParamList     = ParamGroup { "," ParamGroup } [ "," ] .
+ParamGroup    = [ "@" "secret" ] [ "ghost" ] [ PassMode ] [ "@" "secret" ]
+                ident ( ":" | { "," ident } ) Type .
+PassMode      = "mut" | "move" | "borrow" | "sink" .
+RetSpec       = [ "->" ] ( "(" [ ResultItem { "," ResultItem } [ "," ] ] ")" | ResultItem ) .
+ResultItem    = [ "@" "secret" ] Type .
+Contract      = ( "requires" | "ensures" | "preserves" | "decreases" ) Expr
+              | "nopanic" [ "if" Expr ]
+              | "may_abort" .
+
+Block         = "{" { Stmt } "}" .
+Stmt          = ShortVarDecl | VarDecl | ConstDecl | MultiAssignStmt | AssignStmt
+              | OpAssignStmt | IncDecStmt | ReturnStmt | IfStmt | ForStmt | ForRangeStmt
+              | SwitchStmt | MatchStmt | WithStmt | RegionStmt | GhostStmt
+              | DeferStmt | BreakStmt | ContinueStmt | Expr .
+
+ShortVarDecl  = [ "@" "secret" | "ghost" ] ident ":=" Expr
+              | ident { "," ident } ":=" Expr { "," Expr } .
+VarDecl       = [ "@" "secret" | "ghost" ] ( "var" | "let" ) ident [ [ ":" ] Type ] "=" Expr .
+AssignStmt    = Expr "=" Expr .
+MultiAssignStmt = Expr { "," Expr } "=" Expr { "," Expr } .
+OpAssignStmt  = Expr ( "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ) Expr .
+IncDecStmt    = Expr ( "++" | "--" ) .
+ReturnStmt    = "return" [ Expr { "," Expr } ] .
+IfStmt        = "if" Expr Block [ "else" ( IfStmt | Block ) ] .
+ForStmt       = ( "for" | "while" ) Expr { LoopContract } Block .
+ForRangeStmt  = "for" [ ident [ "," ident ] ":=" ] "range" Expr { LoopContract } Block .
+LoopContract  = ( "invariant" | "decreases" ) Expr .
+SwitchStmt    = "switch" [ Expr ] "{" { SwitchCase } "}" .
+SwitchCase    = ( "case" Expr { "," Expr } | "default" ) ":" { Stmt } .
+MatchStmt     = "match" Expr "{" { MatchArm } "}" .
+MatchArm      = ( "_" | [ [ ident "." ] ident [ TypeArgs ] "." ] ident [ "(" ident ")" ] )
+                "=>" ( Block | Stmt ) [ "," ] .
+WithStmt      = "with" [ "mut" ] ident ":=" Expr Block .
+RegionStmt    = "region" ident Block .
+GhostStmt     = "ghost" Block .
+DeferStmt     = "defer" Stmt .
+BreakStmt     = "break" .
+ContinueStmt  = "continue" .
+```
