@@ -709,7 +709,8 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 			var pNameSpan Span
 			var pty TypeRef
 			isGenericTypeStart := p.peekAt(1).Kind == TokLBracket && p.peekAt(2).Kind != TokRBracket
-			if p.peek().Kind == TokIdent && p.peekAt(1).Kind != TokComma && p.peekAt(1).Kind != TokRParen && !isGenericTypeStart {
+			if p.peek().Kind == TokIdent && p.peek().Text != "func" && p.peek().Text != "scoped" &&
+				p.peekAt(1).Kind != TokComma && p.peekAt(1).Kind != TokRParen && p.peekAt(1).Kind != TokDot && !isGenericTypeStart {
 				nm := p.next()
 				pname = nm.Text
 				pNameSpan = nm.Span

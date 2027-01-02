@@ -411,3 +411,61 @@ func TestDocDriftErrorCodeRegistry(t *testing.T) {
 		}
 	}
 }
+
+// TestDocDriftBuiltinsTable verifies that every public callable builtin registered in
+// ir.BuiltinSigs is listed (directly or via an explicit `prefix_*` wildcard) in SPEC.md §4.6.
+func TestDocDriftBuiltinsTable(t *testing.T) {
+	root := repoRootFromSrc(t)
+	specBytes, err := os.ReadFile(filepath.Join(root, "SPEC.md"))
+	if err != nil {
+		t.Fatalf("read SPEC.md: %v", err)
+	}
+	spec := string(specBytes)
+	start := strings.Index(spec, "### §4.6 ")
+	if start < 0 {
+		t.Fatal("SPEC.md missing ### §4.6 section")
+	}
+	sec := spec[start:]
+	if end := strings.Index(sec, "\n---"); end > 0 {
+		sec = sec[:end]
+	}
+
+	// Extract backticked identifiers and prefix_* wildcards from the §4.6 table.
+	btRe := regexp.MustCompile("`([a-zA-Z_][a-zA-Z0-9_]*\\*?)`")
+	exact := map[string]bool{}
+	var prefixes []string
+	for _, m := range btRe.FindAllStringSubmatch(sec, -1) {
+		tok := m[1]
+		if strings.HasSuffix(tok, "*") {
+			prefixes = append(prefixes, strings.TrimSuffix(tok, "*"))
+		} else {
+			exact[tok] = true
+		}
+	}
+	// Also capture calls written with parens like `len(x)`, `new(T{...})`, `cap(xs)`, `append(xs, v)`, `push(mut xs, v)`, `is_nil(x)`.
+	callRe := regexp.MustCompile("`([a-zA-Z_][a-zA-Z0-9_]*)\\(")
+	for _, m := range callRe.FindAllStringSubmatch(sec, -1) {
+		exact[m[1]] = true
+	}
+
+	covered := func(name string) bool {
+		if exact[name] {
+			return true
+		}
+		for _, pfx := range prefixes {
+			if strings.HasPrefix(name, pfx) {
+				return true
+			}
+		}
+		return false
+	}
+
+	for name := range builtinSigs {
+		if strings.HasPrefix(name, "#") {
+			continue // internal synthetic names (#weak_new, #weak_get)
+		}
+		if !covered(name) {
+			t.Errorf("builtin %q in ir.BuiltinSigs is missing from SPEC.md §4.6 table", name)
+		}
+	}
+}

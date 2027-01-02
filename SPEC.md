@@ -28,7 +28,7 @@ Productions are expressions constructed from terms and operators in increasing p
 
 ### §1.1 Source Encoding, Comments, Identifiers & Tokens
 - Source files use UTF-8 encoding with the `.ao` extension; a leading UTF-8 byte order mark (`U+FEFF`) is ignored.
-- Whitespace (`' '`, `'\t'`, `'\r'`, `'\n'`) separates tokens. Statements are terminated by grammar boundaries and newlines (semicolons are optional inside blocks, `const (...)`, `struct`, `enum`, and `interface` bodies, and are not required as statement separators); there are no preprocessor macros.
+- Whitespace (`' '`, `'\t'`, `'\r'`, `'\n'`) separates tokens. Statements are terminated by grammar boundaries and newlines (semicolons are optional inside `const (...)`, `struct`, `enum`, and `interface` bodies, and are not statement separators in blocks); there are no preprocessor macros.
 - As in Go, a value ends with its line. A line that starts with `[` does not index the value above: it is refused (`E001_PARSE_ERROR`), unless it starts a slice literal `[]T{...}`. A line that starts with `(` starts a new statement.
 - Line comments begin with `//` and extend to the end of the line. General (block) comments begin with `/*` and end at the first `*/` (non-nesting); an unclosed `/*` is rejected (`E001_PARSE_ERROR`). As in Go, a block comment containing a newline acts as a line break, and one without a newline acts as whitespace.
 - Identifiers are ASCII (`_` or `A`–`Z` or `a`–`z`, followed by zero or more `_`, `A`–`Z`, `a`–`z`, `0`–`9`); `_` is the blank identifier. Keywords (`package`, `import`, `const`, `type`, `struct`, `enum`, `interface`, `func`, `pure`, `extern`, `export`, `ghost`, `lemma`, `var`, `return`, `if`, `else`, `for`, `range`, `switch`, `case`, `default`, `match`, `break`, `continue`, `defer`, `with`, `region`, `mut`, `move`, `scoped`, `requires`, `ensures`, `preserves`, `invariant`, `decreases`, `nopanic`, `may_abort`, `forall`, `exists`, `in`, `where`, `true`, `false`, `nil`) and legacy aliases (`§1.5`) are recognized in their syntactic positions.
@@ -115,7 +115,7 @@ SliceType     = "[" "]" Type .
 ArrayType     = "[" ( int_lit | ident ) "]" Type .
 FuncType      = [ "scoped" ] "func" "(" [ FuncTypeParam { "," FuncTypeParam } [ "," ] ] ")" [ FuncTypeRet ] [ FuncTypeSpecs ] .
 FuncTypeSpecs = { ( "requires" | "ensures" ) Expr } . /* only in named function parameter types */
-FuncTypeParam = [ ident [ ":" ] ] Type .
+FuncTypeParam = [ ident [ ":" ] ] Type . /* named fixed-array param requires ":" (a: [4]i64) */
 FuncTypeRet   = "->" Type | "(" [ Type { "," Type } [ "," ] ] ")" | Type .
 NamedType     = ( "Chan" | "Mutex" ) "[" Type "]" [ ResourceInv ]
               | [ ident "." ] ident [ TypeArgs ] .
@@ -236,8 +236,12 @@ SliceOrArrayLit = "[" [ int_lit | ident ] "]" Type "{" [ LitElem { [ "," ] LitEl
 LitElem     = Expr | LitBody .
 LitBody     = "{" [ StructFieldInit { [ "," ] StructFieldInit } [ "," ] ] "}"
             | "{" [ LitElem { [ "," ] LitElem } [ "," ] ] "}" .
-FuncLit     = "func" "(" [ ParamList ] ")" [ RetSpec ] { Contract } Block .
-QuantExpr   = ( "forall" | "exists" ) ident ( ":" Type | [ "," ident ] "in" Expr ) [ "where" Expr ] ":" Expr .
+FuncLit       = "func" "(" [ FuncLitParam { "," FuncLitParam } [ "," ] ] ")"
+                [ FuncLitRet ] { FuncLitSpec } Block .
+FuncLitParam  = [ PassMode ] ident [ ":" ] Type .
+FuncLitRet    = "->" Type | "(" [ Type { "," Type } [ "," ] ] ")" | Type .
+FuncLitSpec   = ( "requires" | "ensures" ) Expr .
+QuantExpr     = ( "forall" | "exists" ) ident ( ":" Type | [ "," ident ] "in" Expr ) [ "where" Expr ] ":" Expr .
 ```
 
 ### §3.1 Checked Trapping Integer Arithmetic
@@ -289,7 +293,87 @@ Explicit cast builtins `i8(x)`, `i16(x)`, `i32(x)`, `i64(x)`, `u8(x)`, `u16(x)`,
 
 ---
 
-## §4 Declarations, Scoping & Control Flow
+## §4 Declarations, Scoping, Control Flow & Built-in Functions
+
+```ebnf
+SourceFile    = [ PackageClause ] { ImportDecl } { TopDecl } .
+PackageClause = "package" ident .
+ImportDecl    = "import" ( string_lit | "(" { string_lit } ")" ) .
+
+TopDecl       = ConstDecl
+              | [ DeriveAttr ] ( StructDecl | EnumDecl )
+              | InterfaceDecl
+              | FnDecl .
+DeriveAttr    = "@" "derive" "(" ident { "," ident } [ "," ] ")" .
+
+ConstDecl     = "const" ( ConstSpec | "(" { ConstSpec } ")" ) .
+ConstSpec     = ident [ Type ] [ "=" Expr ] [ ";" ] .
+
+StructDecl    = "type" ident [ TypeParams ] "struct" "{" { StructField } "}" { StructInv } .
+StructField   = [ "@" "secret" ] ident [ ":" ] Type [ "," | ";" ] .
+StructInv     = "invariant" "(" ident ")" Expr .
+
+EnumDecl      = ( "enum" ident [ TypeParams ] | "type" ident [ TypeParams ] "enum" )
+                "{" { EnumVariant } "}" .
+EnumVariant   = ident [ "(" Type ")" ] [ "," | ";" ] .
+
+InterfaceDecl = "type" ident "interface" "{" { IfaceItem } "}" .
+IfaceItem     = "Send" [ ";" ] | IfaceMethod [ ";" ] .
+IfaceMethod   = [ "@" "pure" | "pure" ] ident "(" [ IfaceParam { "," IfaceParam } [ "," ] ] ")"
+                [ IfaceRet ] { IfaceContract } .
+IfaceParam    = [ PassMode ] [ ident [ ":" ] ] Type . /* named fixed-array param requires ":" (a: [4]i64) */
+IfaceRet      = [ "->" ] ( "(" [ Type { "," Type } [ "," ] ] ")" | Type ) .
+IfaceContract = ( "requires" | "ensures" | "preserves" ) Expr | "nopanic" .
+
+FnDecl        = ExternFnDecl | DefFnDecl .
+ExternFnDecl  = [ "ghost" ] [ "@" ident | "pure" ] [ "ghost" ]
+                "extern" string_lit ( "func" | "fn" ) ident
+                "(" [ ParamList ] ")" [ RetSpec ] { Contract } .
+DefFnDecl     = [ "ghost" ] [ "@" ident | "pure" ] [ "ghost" ]
+                [ "export" string_lit [ "may_abort" ] ]
+                ( "func" | "fn" | "lemma" ) [ Receiver ] ident [ TypeParams ]
+                "(" [ ParamList ] ")" [ RetSpec ] { Contract } Block .
+Receiver      = "(" [ "mut" ] ident [ "mut" ] [ ":" ] Type ")" .
+ParamList     = ParamGroup { "," ParamGroup } [ "," ] .
+ParamGroup    = [ "@" "secret" ] [ "ghost" ] [ PassMode ] [ "@" "secret" ]
+                ident ( ":" | { "," ident } ) Type .
+PassMode      = "mut" | "move" | "borrow" | "sink" .
+RetSpec       = [ "->" ] ( "(" [ ResultItem { "," ResultItem } [ "," ] ] ")" | ResultItem ) .
+ResultItem    = [ "@" "secret" ] Type .
+Contract      = ( "requires" | "ensures" | "preserves" | "decreases" ) Expr
+              | "nopanic" [ "if" Expr ]
+              | "may_abort" .
+
+Block         = "{" { Stmt } "}" .
+Stmt          = ShortVarDecl | VarDecl | ConstDecl | MultiAssignStmt | AssignStmt
+              | OpAssignStmt | IncDecStmt | ReturnStmt | IfStmt | ForStmt | ForRangeStmt
+              | SwitchStmt | MatchStmt | WithStmt | RegionStmt | GhostStmt
+              | DeferStmt | BreakStmt | ContinueStmt | Expr .
+
+ShortVarDecl  = [ "@" "secret" | "ghost" ] ident ":=" Expr
+              | ident { "," ident } ":=" Expr { "," Expr } .
+VarDecl       = [ "@" "secret" | "ghost" ] ( "var" | "let" ) ident [ [ ":" ] Type ] "=" Expr .
+AssignStmt    = Expr "=" Expr .
+MultiAssignStmt = Expr { "," Expr } "=" Expr { "," Expr } .
+OpAssignStmt  = Expr ( "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ) Expr .
+IncDecStmt    = Expr ( "++" | "--" ) .
+ReturnStmt    = "return" [ Expr { "," Expr } ] .
+IfStmt        = "if" Expr Block [ "else" ( IfStmt | Block ) ] .
+ForStmt       = ( "for" | "while" ) Expr { LoopContract } Block .
+ForRangeStmt  = "for" [ ident [ "," ident ] ":=" ] "range" Expr { LoopContract } Block .
+LoopContract  = ( "invariant" | "decreases" ) Expr .
+SwitchStmt    = "switch" [ Expr ] "{" { SwitchCase } "}" .
+SwitchCase    = ( "case" Expr { "," Expr } | "default" ) ":" { Stmt } .
+MatchStmt     = "match" Expr "{" { MatchArm } "}" .
+MatchArm      = ( "_" | [ [ ident "." ] ident [ TypeArgs ] "." ] ident [ "(" ident ")" ] )
+                "=>" ( Block | Stmt ) [ "," ] .
+WithStmt      = "with" [ "mut" ] ident ":=" Expr Block .
+RegionStmt    = "region" ident Block .
+GhostStmt     = "ghost" Block .
+DeferStmt     = "defer" Stmt .
+BreakStmt     = "break" .
+ContinueStmt  = "continue" .
+```
 
 ### §4.1 Top-Level Declarations
 A `.ao` file contains:
@@ -362,6 +446,20 @@ Supported assignment targets (binding MUST be mutable `var` or `mut` param, othe
   - `a ?? b ?? 0` is `a ?? (b ?? 0)`. Every other operator but `==>` binds tighter: `a ?? 1 + 2` is `a ?? (1 + 2)`, and `a ?? 1 == 2` is `a ?? (1 == 2)`.
 - Both keep the order of §3.5: what stands to the left is computed before, what stands to the right after, or not at all when `?` returns.
 - **Not allowed** (`E200_TYPE_ERROR`): in a contract, `invariant`, `decreases`, `proof_assert` or ghost code, in a loop condition, a `case` value, a `defer` or a `with` target, to the right of `&&`, `||` or `==>`, and a `?` to the right of `??`. Compute the value in a statement before. The body of a closure in such a place is not part of it, except in contracts and ghost code.
+
+### §4.6 Authoritative Built-in Function Reference
+Core built-in functions are resolved by the compiler without imports (pure built-ins are permitted under `--strict-caps` and `pure func`; object-capability built-ins are permitted under `--strict-caps` but rejected in `pure func`; legacy ambient OS built-ins are rejected under `--strict-caps`, `§6.2`):
+
+| Category | Built-ins | Effect / Notes |
+| :--- | :--- | :--- |
+| **Memory & Containers** | `make([]T, n)`, `make(Map[K, V])`, `make_slice_*`, `make_map_*`, `new(T{...})`, `Weak(r)`, `zero[T]()`, `is_nil(x)`, `len(x)`, `cap(xs)`, `append(xs, v)`, `push(mut xs, v)`, `map_get`, `map_has`, `map_keys`, `map_set`, `map_del`, `idmap_new`, `idmap_put`, `idmap_get`, `idmap_len` | Pure (or mutates first place argument for `push`, `map_set`, `map_del`, `idmap_put`); `cap` follows strict left-to-right operand order and observes pending `Ref` field writes |
+| **Numeric, Casts & Math** | `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64`, `wrap_add`, `wrap_sub`, `wrap_mul`, `sqrt`, `rsqrt`, `exp`, `log`, `cos`, `sin`, `pow`, `f32_to_bits`, `f32_from_bits`, `f64_to_bits`, `f64_from_bits`, `f64_to_str`, `str_to_f64`, `f64_is_nan`, `f64_is_inf`, `f64_nan`, `f64_inf` | Pure (`§3.2`, `§3.4`) |
+| **Strings & Crypto** | `str_cmp`, `str_eq`, `str_concat`, `str_slice`, `str_find`, `str_byte`, `i64_to_str`, `str_to_i64`, `str_to_bytes`, `bytes_to_str`, `sha256_hex`, `ed25519_pubkey`, `ed25519_sign`, `ed25519_verify` | Pure (`sha256_hex`, `ed25519_sign`, `ed25519_pubkey` declassify `@secret`, `§6.4`) |
+| **SIMD (`u8x16`/`u8x32`/`f32x4`/`i32x4`)** | `simd_load_*`, `simd_store_*`, `simd_splat_*`, `simd_add_*`, `simd_sub_*`, `simd_mul_*`, `simd_fma_*`, `simd_min_*`, `simd_max_*`, `simd_hsum_*`, `simd_eq_*`, `simd_lt_*`, `simd_gt_*`, `simd_and_*`, `simd_or_*`, `simd_xor_*`, `simd_movemask_*`, `simd_any_*`, `simd_sum_*`, `simd_dot_*`, `simd_ctz_u32`, `simd_popcount_u32` | Pure (or mutates first buffer for `simd_store_*`); bounds-checked and proof-elidable |
+| **Concurrency Handles (Object-Cap)** | `make(Chan[T], n)`, `make(Mutex[T], init)`, `chan_send`, `chan_try_send`, `chan_recv`, `chan_try_recv`, `chan_recv_timeout`, `chan_len`, `chan_close`, `chan_select`, `mutex_get`, `mutex_set` | Allowed under `--strict-caps`; rejected in `pure func` (`§6.2`–`§6.3`) |
+| **Embedded SQLite (Object-Cap)** | `sqlite_*` (backing `std/sqlite`; file-backed opens require a `Dir` capability ticket) | Allowed under `--strict-caps` (in-memory or `Dir`-anchored); rejected in `pure func` (`§6.2`–`§6.3`) |
+| **Assertions, Contracts & Spec-Only** | `assert`, `proof_assert`, `old`, `declassify`, `unfold`, `fold`, `ite`, `unchanged`, `has`, `owns`, `reads`, `ownsAll`, `readsAll` | Pure / spec-only (`§7.1`) |
+| **Legacy Ambient I/O (Non-Strict Only)** | `print_*`, `flush_stdout`, `args_*`, `env_*`, `file_*`, `dir_*`, `tcp_*`, `time_ms`, `sleep_ms`, `csprng_bytes`, `sig_*`, `thread_spawn`, `thread_join`, `mutex_new`, `mutex_lock`, `mutex_unlock`, `mutex_free`, `chan_new`, `chan_send_str`, `chan_recv_str`, `chan_free` | Rejected under `--strict-caps` / sandbox (`E107_CAPABILITY_MISSING`); prefer capability tickets (`§6.1`) |
 
 ---
 

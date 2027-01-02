@@ -1571,3 +1571,36 @@ func main() {
     print_i64(a - b)
 }
 > prints "1"
+
+== cap-operand-order
+: `cap` follows strict left-to-right operand order and observes pending `Ref` field writes
+func grow_cap(mut xs []i64) i64 {
+    var i i64 = 0
+    for i < 64 {
+        push(mut xs, i)
+        i++
+    }
+    return cap(xs)
+}
+func diff_args(a i64, b i64) bool {
+    return a < b
+}
+func f(a i64) bool {
+    var xs []i64 = make([]i64, 0)
+    if a == 0 {
+        return diff_args(cap(xs), grow_cap(mut xs))
+    }
+    return false
+}
+> f(0) = true
+> f(1) = false
+
+== cap-ref-write
+type Box struct { xs []i64 }
+func f(a i64) bool {
+    var r = new(Box{xs: []i64{1}})
+    ys := []i64{a, a + 1, a + 2, a + 3, a + 4}
+    r.xs = ys
+    return cap(r.xs) == cap(ys) && len(r.xs) == 5
+}
+> f(10) = true

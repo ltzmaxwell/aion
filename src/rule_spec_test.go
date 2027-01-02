@@ -113,15 +113,8 @@ func TestRulesCoverSpec(t *testing.T) {
 }
 
 // ebnfPendingNonterminals lists grammar nonterminals referenced by earlier sections of SPEC.md
-// whose defining EBNF blocks land in later Phase 8 PRs (S2: Types/Generics, S3: Statements/Decls).
-// Stale entries fail TestSpecEBNFIntegrity; this map must be empty by S5.
-var ebnfPendingNonterminals = map[string]string{
-	"ParamList": "defined in §4 (PR S3)",
-	"RetSpec":   "defined in §4 (PR S3)",
-	"Contract":  "defined in §4 (PR S3)",
-	"Block":     "defined in §4 (PR S3)",
-	"PassMode":  "defined in §4 (PR S3)",
-}
+// whose defining EBNF blocks have not yet landed (now empty; all nonterminals are defined).
+var ebnfPendingNonterminals = map[string]string{}
 
 // TestSpecEBNFIntegrity checks every ```ebnf block in SPEC.md:
 //   - all ```ebnf fences are balanced,

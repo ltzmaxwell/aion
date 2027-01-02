@@ -88,7 +88,7 @@ func BuiltinEffect(callee string) BuiltinKind {
 		"f32_to_bits", "f32_from_bits", "f64_to_bits", "f64_from_bits", "f64_to_str", "str_to_f64",
 		"f64_is_nan", "f64_is_inf", "f64_nan", "f64_inf", "args_len", "args_get",
 		"str_eq", "str_concat", "str_slice", "str_find", "str_byte", "i64_to_str", "str_to_i64",
-		"str_to_bytes", "bytes_to_str", "len", "sha256_hex", "ed25519_pubkey", "ed25519_sign", "ed25519_verify",
+		"str_to_bytes", "bytes_to_str", "len", "cap", "sha256_hex", "ed25519_pubkey", "ed25519_sign", "ed25519_verify",
 		"make_map_str_i64", "make_map_str_str", "map_get", "map_has", "map_keys", "append",
 		sliceLit, arrayLit, zeroBuiltin, "idmap_new", "idmap_get", "idmap_len",
 		"proof_assert", "unfold", "fold", "declassify", "old", "wrap_add", "wrap_sub", "wrap_mul", "assert":

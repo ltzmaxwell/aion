@@ -442,6 +442,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | several-values-outer-name | yes | - | yes | yes | yes | yes | yes |
 | several-values-count | yes | - | - | - | - | - | - |
 | several-values-assigned | yes | - | - | - | - | - | - |
+| cap-operand-order | yes | - | part | part | yes | refused | refused |
+| cap-ref-write | yes | - | silent | silent | yes | refused | refused |
 
 
 ## §5

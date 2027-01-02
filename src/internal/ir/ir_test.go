@@ -38,8 +38,8 @@ func TestEvalConstAndCapLookup(t *testing.T) {
 	if BuiltinEffect("push") != BuiltinMutates || BuiltinEffect("len") != BuiltinPure {
 		t.Fatalf("unexpected BuiltinEffect classifications")
 	}
-	// Pin exact BuiltinEffect boundaries (CP29 regression guard):
-	for _, pure := range []string{"args_len", "args_get", "len", "append", "assert", "old", "declassify", "simd_load_u8x16", "make_slice_i64"} {
+	// Pin exact BuiltinEffect boundaries (CP29 regression guard; cap moved to BuiltinPure in S3):
+	for _, pure := range []string{"args_len", "args_get", "len", "cap", "append", "assert", "old", "declassify", "simd_load_u8x16", "make_slice_i64"} {
 		if got := BuiltinEffect(pure); got != BuiltinPure {
 			t.Fatalf("BuiltinEffect(%q) = %v, want BuiltinPure", pure, got)
 		}
@@ -49,7 +49,7 @@ func TestEvalConstAndCapLookup(t *testing.T) {
 			t.Fatalf("BuiltinEffect(%q) = %v, want BuiltinMutates", mut, got)
 		}
 	}
-	for _, opaque := range []string{WeakGet, WeakNew, "cap", "view", "ite", "unchanged", "has", "owns", "reads", "ownsAll", "readsAll", "time_ms", "print_str"} {
+	for _, opaque := range []string{WeakGet, WeakNew, "view", "ite", "unchanged", "has", "owns", "reads", "ownsAll", "readsAll", "time_ms", "print_str"} {
 		if got := BuiltinEffect(opaque); got != BuiltinOpaque {
 			t.Fatalf("BuiltinEffect(%q) = %v, want BuiltinOpaque", opaque, got)
 		}
