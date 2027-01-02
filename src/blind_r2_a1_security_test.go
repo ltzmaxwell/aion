@@ -107,7 +107,7 @@ func indirect_helper() i64 {
     r := new(SideEffector{tag: 1})
     return r.do_effect()
 }
-@pure
+pure
 func supposed_pure(x i64) i64 {
     return x + indirect_helper()
 }
@@ -162,7 +162,7 @@ func TestBlindR2A1_MCPSandboxHardening(t *testing.T) {
 func opaque(x i64) i64 {
     var i i64 = 0
     var s i64 = 0
-    while i < x {
+    for i < x {
         s = s + i
         i = i + 1
     }
@@ -360,7 +360,7 @@ func main(o OS) i64 {
 func main(o OS) i64 {
     var s str = "aaaaaaaa"
     var i i64 = 0
-    while i < 18 {
+    for i < 18 {
         s = s + s
         i = i + 1
     }

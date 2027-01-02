@@ -7,7 +7,7 @@
 - **Chapter 0 — [Quick Start: Go → Aion in 5 Minutes](#chapter-0)** *(Start Here)*: What you already know from Go, and the 6 things Aion changes.
 - **Chapter 1 — [Memory Without GC or 'a Lifetimes](#chapter-1)** *(Perceus RC · CoW · Ref[T])*: Deterministic zero-GC memory via Perceus RC, Copy-on-Write containers, Ref[T] exclusivity, and lexical regions.
 - **Chapter 2 — [Mutation Boundaries (borrow, mut, move, with mut)](#chapter-2)** *(Core Boundary #1)*: Explicit mutation at every function, container, callback, and package boundary — without lifetime annotations.
-- **Chapter 3 — [Side-Effect Boundaries (Capability Tickets)](#chapter-3)** *(Core Boundary #2)*: Non-forgeable capability tickets, kernel-enforced Dir sandboxing, transitive @pure, and determinism by default.
+- **Chapter 3 — [Side-Effect Boundaries (Capability Tickets)](#chapter-3)** *(Core Boundary #2)*: Non-forgeable capability tickets, kernel-enforced Dir sandboxing, transitive pure, and determinism by default.
 - **Chapter 4 — [Safe Numerics & Checked Trapping Arithmetic](#chapter-4)** *(Sound Proofs on Hardware)*: Fixed-width i8..u64, exact IEEE-754 f64, trapping overflow/div-by-0, and explicit wrap_add.
 - **Chapter 5 — [Gradual Proofs, Invariants & Counterexamples](#chapter-5)** *(Core Boundary #3)*: Inline requires/ensures/invariant/proof_assert, two-tier SMT verification, live counterexamples, and honest certificates.
 - **Chapter 6 — [Data Modeling: Methods, Interfaces, Enums & Maps](#chapter-6)** *(Idiomatic Aion)*: Go-style methods & structural interfaces + Rust-style exhaustive tagged enums & sorted deterministic maps.
@@ -186,9 +186,9 @@ func main(os OS) i64 {
 | `with mut v := xs[i] { ... }` | **Scoped zero-copy projection** | Locks `xs` for the block (`E102`), blocks escape (`E105`) |
 | `scoped func(i64) i64` | **Non-escaping callback** | Storing/returning callback is rejected (`E105_SCOPED_ESCAPE`) |
 
-Why no `'a` lifetimes? Because **borrows cannot escape a call or be stored inside a struct.** A `borrow` or `mut` lives only for the duration of the call; a `with mut` projection lives only for the `{ ... }` block. That eliminates 95% of Rust's ceremony while keeping single-writer exclusivity ironclad.
+Why no `'a` lifetimes? Because **borrows cannot escape a call or be stored inside a struct.** A read-only borrow (default) or `mut` borrow lives only for the duration of the call; a `with mut` projection lives only for the `{ ... }` block. That eliminates 95% of Rust's ceremony while keeping single-writer exclusivity ironclad.
 
-👉 Click **Run** to see `borrow`, `mut`, `move`, `with mut`, and `scoped func` working together, then click **Try Breaking It** to watch `with mut` lock out aliasing (`E102_MUT_ALIAS`)!
+👉 Click **Run** to see read-only borrow, `mut`, `move`, `with mut`, and `scoped func` working together, then click **Try Breaking It** to watch `with mut` lock out aliasing (`E102_MUT_ALIAS`)!
 
 ### Runnable Example
 
@@ -282,7 +282,7 @@ In Go, Rust, or Python, any third-party library can silently read `~/.ssh/id_rsa
 | `Rand` | `os.rand()` / `os.rand_seeded(seed)` | Entropy or **bit-exact replayable PRNG** |
 | `Spawn` | `os.spawn()` | Threads / channels |
 
-**Determinism by Default:** Any function whose signature has **no `Clock`, `Rand`, or `Spawn`** is deterministic by construction (backed by sorted `Map` iteration and exact IEEE-754 floats). And `@pure` enforces transitive purity (`E106_IMPURE_EFFECT`).
+**Determinism by Default:** Any function whose signature has **no `Clock`, `Rand`, or `Spawn`** is deterministic by construction (backed by sorted `Map` iteration and exact IEEE-754 floats). And `pure` enforces transitive purity (`E106_IMPURE_EFFECT`).
 
 **When something crashes:** a bad index or an overflow ends the whole program, like a Go `panic` nobody recovers, and there is no `recover`. For work that may crash, start a child program (ticket `os.exec()`):
 
@@ -305,8 +305,8 @@ If this parent is itself killed, its child goes on. Several servers can hold one
 ```go
 package main
 
-// Pure helper: guaranteed side-effect-free transitively (`@pure`).
-@pure
+// Pure helper: guaranteed side-effect-free transitively (`pure`).
+pure
 func score_roll(a i64, b i64) i64 {
     return a * 10 + b
 }
@@ -454,7 +454,7 @@ func count_to(n i64) i64
     ensures  result == n
 {
     var i i64 = 0
-    while i < n
+    for i < n
         invariant i >= 0 && i <= n
     {
         i = i + 1

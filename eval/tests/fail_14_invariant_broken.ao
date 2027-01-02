@@ -1,12 +1,12 @@
 package main
 
 // M16 Gate 58b (negative): loop body breaks `invariant acc >= 0` -> E308_INVARIANT_UNPROVEN at line 11.
-fn bad_loop(n: i64) -> i64
+func bad_loop(n: i64) i64
     requires n >= 0
 {
     var i: i64 = 0
     var acc: i64 = 0
-    while i < n
+    for i < n
         invariant i >= 0 && i <= n
         invariant acc >= 0
     {
@@ -16,6 +16,6 @@ fn bad_loop(n: i64) -> i64
     return acc
 }
 
-fn main() -> i64 {
+func main() i64 {
     return bad_loop(5)
 }

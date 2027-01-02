@@ -278,7 +278,7 @@ func genAdversarialCase(rng *rand.Rand, idx int) advCase {
 	}
 	var total i64 = wrap_add(f(), cnt)
 	var i i64 = 0
-	while i < %d {
+	for i < %d {
 		var ls str = str_concat("b", i64_to_str(i))
 		var lxs []i64 = make([]i64, 2)
 		lxs[0] = p
@@ -338,7 +338,7 @@ func genAdversarialCase(rng *rand.Rand, idx int) advCase {
 	var b []i64 = a
 	var snap []i64 = make([]i64, 4)
 	var i i64 = 0
-	while i < %d {
+	for i < %d {
 		b[i] = wrap_add(p, wrap_mul(i, 10))
 		if i == %d {
 			snap = b
@@ -382,7 +382,7 @@ func genAdversarialCase(rng *rand.Rand, idx int) advCase {
 				templateID: kind,
 				body: fmt.Sprintf(`	var r Ref[AdvBox] = new(AdvBox{v: p, xs: make([]i64, %d)})
 	var i i64 = 0
-	while i < 3 {
+	for i < 3 {
 		with mut b := r {
 			b.v = wrap_add(b.v, 1)
 			if i == 1 {
@@ -540,7 +540,7 @@ func genAdversarialCase(rng *rand.Rand, idx int) advCase {
 	var xs []i64 = make([]i64, %d)
 	var i i64 = 0
 	var s i64 = 0
-	while i < limit
+	for i < limit
 		invariant i >= 0 && i <= limit
 		invariant s >= 0 && s <= i * 10
 	{
@@ -1413,7 +1413,7 @@ func main() i64 {
 	var b []i64 = make([]i64, 4)
 	var snap []i64 = make([]i64, 4)
 	var i i64 = 0
-	while i < 4 {
+	for i < 4 {
 		b[i] = i * 10
 		if i == 1 {
 			snap = b
@@ -1524,7 +1524,7 @@ func FuzzAdversarialParserChecker(f *testing.F) {
 		"package main\nfunc main() i64 { a := make([]i64, 3); b := a; b[0] = 9; return a[0] }",
 		"package main\nfunc main() i64 { return wrap_sub(u64(0), u64(1)) }",
 		"package main\nfunc main() i64 { m := make(Map[str, i64]); _ = map_set(m, \"k\", 1); return map_get(m, \"k\") }",
-		"package main\nfunc main() i64 { xs := make([]i64, 4); i := 0; while i < 4 invariant i >= 0 && i <= 4 { xs[i] = i; i = i + 1 }; return xs[3] }",
+		"package main\nfunc main() i64 { xs := make([]i64, 4); i := 0; for i < 4 invariant i >= 0 && i <= 4 { xs[i] = i; i = i + 1 }; return xs[3] }",
 		"package main\nfunc s(mut xs []i64) i64 { xs = make([]i64, 0); return 0 }\nfunc main() i64 { xs := make([]i64, 3); return xs[s(mut xs)] }",
 		"package main\nfunc main() i64 { return (-9223372036854775807 - 1) % -1 }",
 		"package main\nfunc main() i64 { s := str_concat(\"a\", \"b\"); f := func() i64 { return str_byte(s, 0) }; s = \"z\"; return f() }",

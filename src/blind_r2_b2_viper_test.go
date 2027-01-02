@@ -36,7 +36,7 @@ func assertViperAccepts(t *testing.T, name, src string) {
 func TestBlindR2B2_PureUnlowerableNoAxiom(t *testing.T) {
 	src := `package main
 
-@pure ghost func fake_zero(x i64) i64
+pure ghost func fake_zero(x i64) i64
     ensures result == 0
 {
     var y i64 = x

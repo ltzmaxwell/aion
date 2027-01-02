@@ -14,7 +14,7 @@ func TestBuildSSAAndEmitAccelTargets(t *testing.T) {
 @kernel
 func vec_add(a []f32, b []f32, mut out []f32, n i64) {
     var i i64 = 0
-    while i < n {
+    for i < n {
         out[i] = a[i] + b[i]
         i = i + 1
     }

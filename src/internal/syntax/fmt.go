@@ -229,9 +229,9 @@ func isUnaryPredecessor(prev *fmtTok) bool {
 	}
 	if prev.Kind == fTokIdent {
 		switch prev.Raw {
-		case "return", "if", "for", "while", "switch", "match", "case",
+		case "return", "if", "for", "switch", "match", "case",
 			"requires", "ensures", "invariant", "decreases", "preserves",
-			"mut", "move", "borrow", "sink", "else", "in", "defer":
+			"mut", "move", "else", "in", "defer":
 			return true
 		}
 	}
@@ -248,9 +248,9 @@ func isContractKeyword(s string) bool {
 
 func isSpaceBeforeLParenKeyword(s string) bool {
 	switch s {
-	case "if", "for", "while", "return", "switch", "match", "case", "const", "import",
+	case "if", "for", "return", "switch", "match", "case", "const", "import",
 		"requires", "ensures", "invariant", "decreases", "preserves",
-		"mut", "move", "borrow", "sink", "else", "in", "defer":
+		"mut", "move", "else", "in", "defer":
 		return true
 	}
 	return false
@@ -279,7 +279,7 @@ func isMethodReceiverFunc(lineToks []fmtTok, idx int, braceDepth int) bool {
 		return false
 	}
 	t := lineToks[idx]
-	if t.Kind != fTokIdent || (t.Raw != "func" && t.Raw != "fn") {
+	if t.Kind != fTokIdent || t.Raw != "func" {
 		return false
 	}
 	// Find opening '(' (skipping any inline block comments)
@@ -509,7 +509,7 @@ func isStructLitLBrace(lineToks []fmtTok, lbraceIdx int, isCaseLine bool) bool {
 			}
 		}
 	}
-	if isBlockHeaderKeyword(first) && !insideParens(lineToks, lbraceIdx) || first == "func" || first == "fn" || first == "lemma" || first == "ghost" || first == "pure" || first == "kernel" ||
+	if isBlockHeaderKeyword(first) && !insideParens(lineToks, lbraceIdx) || first == "func" || first == "lemma" || first == "ghost" || first == "pure" || first == "kernel" ||
 		first == "@" || first == "type" || first == "enum" || isContractKeyword(first) || isCaseLine {
 		return false
 	}
@@ -536,7 +536,7 @@ func isStructLitLBrace(lineToks []fmtTok, lbraceIdx int, isCaseLine bool) bool {
 				break
 			}
 		} else if pdepth == 0 {
-			if r == "func" || r == "fn" {
+			if r == "func" {
 				return false
 			}
 			if r == "=" || r == ":=" || r == "," || r == ";" {
@@ -603,14 +603,14 @@ func shouldSpaceBetween(lineToks []fmtTok, pi, ci int, braceDepth int, stack []b
 			if c.Kind == fTokIdent && c.Raw == "dim" {
 				return true
 			}
-			// Inside a declaration header `func`/`fn`/`type`/`enum` before any `(` or `{`, `[T: Bound]` gets a space.
+			// Inside a declaration header `func`/`type`/`enum` before any `(` or `{`, `[T: Bound]` gets a space.
 			hasDeclKw := false
 			for k := 0; k < pi; k++ {
 				if lineToks[k].Raw == "(" || lineToks[k].Raw == "{" {
 					hasDeclKw = false
 					break
 				}
-				if lineToks[k].Kind == fTokIdent && (lineToks[k].Raw == "func" || lineToks[k].Raw == "fn" || lineToks[k].Raw == "type" || lineToks[k].Raw == "enum") {
+				if lineToks[k].Kind == fTokIdent && (lineToks[k].Raw == "func" || lineToks[k].Raw == "type" || lineToks[k].Raw == "enum") {
 					hasDeclKw = true
 				}
 			}
@@ -662,11 +662,11 @@ func shouldSpaceBetween(lineToks []fmtTok, pi, ci int, braceDepth int, stack []b
 			}
 			firstTok, _ := firstCodeTok(lineToks)
 			first := firstTok.Raw
-			if first == "func" || first == "fn" || first == "pure" || first == "extern" || first == "@" || braceDepth == 1 {
+			if first == "func" || first == "pure" || first == "extern" || first == "@" || braceDepth == 1 {
 				// Multi-return signature `func divmod(a i64, b i64) (i64, i64)` or interface method `m() (i64, Error)`
 				if braceDepth == 0 || (len(lineToks) > ci+1 && firstTok.Kind == fTokIdent && !strings.Contains(first, "=")) {
 					// Only treat `) (` as multi-return when inside a signature (not a chained call like `get_fn()(1)`)
-					if first == "func" || first == "fn" || first == "pure" || first == "extern" || first == "@" {
+					if first == "func" || first == "pure" || first == "extern" || first == "@" {
 						return true
 					}
 				}
@@ -679,7 +679,7 @@ func shouldSpaceBetween(lineToks []fmtTok, pi, ci int, braceDepth int, stack []b
 	if c.Raw == "[" {
 		if p.Kind == fTokIdent {
 			switch p.Raw {
-			case "var", "let", "return", "mut", "move", "borrow", "sink", "if", "for", "while", "case", "type":
+			case "var", "return", "mut", "move", "if", "for", "case", "type":
 				return true
 			}
 			// `name []T` in param/field/var decls: `[]` has immediate `]` after `[`!
@@ -736,7 +736,7 @@ func shouldSpaceBetween(lineToks []fmtTok, pi, ci int, braceDepth int, stack []b
 
 func isBlockHeaderKeyword(s string) bool {
 	switch s {
-	case "if", "else", "for", "while", "switch", "match", "region", "with", "ghost":
+	case "if", "else", "for", "switch", "match", "region", "with", "ghost":
 		return true
 	}
 	return false

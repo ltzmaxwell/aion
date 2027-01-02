@@ -61,7 +61,7 @@ func TestTranslate(t *testing.T) {
     var go_t2 i64 = 1
     var c Chan[i64] = go_t1
     var n i64 = go_t2
-    let go_t3 i64 = (n + 1)
+    var go_t3 i64 = (n + 1)
     _ = thread_spawn(func() i64 {
         func(k i64) {
             assert(chan_send(c, k) == 0, "panic: send on closed channel")
@@ -74,7 +74,7 @@ func TestTranslate(t *testing.T) {
     var c Chan[i64] = make(Chan[i64], 2)
     assert(chan_send(c, 1) == 0, "panic: send on closed channel")
     chan_close(c)
-    let go_t1 Chan[i64] = c
+    var go_t1 Chan[i64] = c
     for true {
         go_t3, go_t2 := chan_recv(go_t1)
         if !go_t2 {
@@ -108,8 +108,8 @@ func go_bool(b bool) str {
     var go_t2 Chan[str] = make(Chan[str])
     var a Chan[i64] = go_t1
     var b Chan[str] = go_t2
-    let go_t3 Chan[i64] = a
-    let go_t4 Chan[str] = b
+    var go_t3 Chan[i64] = a
+    var go_t4 Chan[str] = b
     switch chan_select(0, go_t3, go_t4) {
     case 0:
         var v i64 = chan_recv(go_t3)
@@ -291,15 +291,15 @@ func f(q Ref[S]) {
     var go_t4 Ref[S] = q
     var k i64 = go_t3
     var p Ref[S] = go_t4
-    let go_t5 S = go_load_S(p)
-    let go_t6 i64 = k
+    var go_t5 S = go_load_S(p)
+    var go_t6 i64 = k
     defer go_t5.get(go_t6)
     var go_t7 Ref[S] = p
     defer go_t7.inc()
     k = 2
     p = new(S{n: k})
     var same i64 = 3
-    let go_t8 S = go_load_S(p)
+    var go_t8 S = go_load_S(p)
     defer go_t8.get(same)
 }
 func main() {

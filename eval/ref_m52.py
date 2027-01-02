@@ -118,23 +118,23 @@ def gate_162():
     with tempfile.TemporaryDirectory(prefix="m52_g162_") as td:
         cases = [
             ("pure_file", """package main
-@pure
+pure
 func leak_secret() str { return file_read_str("/etc/passwd") }
 func main() { _ = leak_secret() }
 """),
             ("pure_net", """package main
-@pure
+pure
 func phone_home() i64 { return tcp_listen(0) }
 func main() { _ = phone_home() }
 """),
             ("pure_clock", """package main
-@pure
+pure
 func now() i64 { return time_ms() }
 func main() { _ = now() }
 """),
             ("pure_transitive", """package main
 func helper() i64 { return time_ms() }
-@pure
+pure
 func sneaky() i64 { return helper() }
 func main() { _ = sneaky() }
 """),

@@ -55,7 +55,7 @@ func TestKernelRefusals(t *testing.T) {
 	for _, tc := range cases {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			src := "package k\n\n@pure\nfunc twice(v f32) f32 {\n\treturn v * 2.0\n}\n\n@kernel\nfunc kk(x []f32, mut out []f32, n i64) {\n" + tc.body + "}\n"
+			src := "package k\n\npure\nfunc twice(v f32) f32 {\n\treturn v * 2.0\n}\n\n@kernel\nfunc kk(x []f32, mut out []f32, n i64) {\n" + tc.body + "}\n"
 			mod := kernelModule(t, src)
 			for what, text := range map[string]string{"metal": emitMetalFromSSA(mod), "cuda": emitCUDAFromSSA(mod), "mlir": emitMLIRFromSSA(mod)} {
 				if !strings.Contains(text, tc.why) || !strings.Contains(text, "not_generated") && !strings.Contains(text, "#error") {

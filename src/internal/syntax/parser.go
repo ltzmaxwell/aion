@@ -294,7 +294,7 @@ func isContractKeywordStart(t Token) bool {
 
 func isReturnStopKeyword(s string) bool {
 	switch s {
-	case "requires", "ensures", "preserves", "decreases", "nopanic", "may_abort", "fn", "func", "pure", "extern", "export", "type", "enum", "ghost", "lemma":
+	case "requires", "ensures", "preserves", "decreases", "nopanic", "may_abort", "func", "fn", "pure", "extern", "export", "type", "enum", "ghost", "lemma":
 		return true
 	}
 	return false
@@ -676,9 +676,7 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 		}
 		mPure := false
 		if p.peek().Kind == TokAt && p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "pure" {
-			p.next()
-			p.next()
-			mPure = true
+			return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", "`@pure` was removed: use `pure` instead (e.g., `pure Method(...)`)")
 		} else if p.peek().Kind == TokIdent && p.peek().Text == "pure" && p.peekAt(1).Kind == TokIdent {
 			p.next()
 			mPure = true
@@ -694,14 +692,18 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 		for p.peek().Kind != TokRParen && p.peek().Kind != TokEOF {
 			psp := p.peek().Span
 			pm := ModeValue
-			if p.peek().Kind == TokIdent && (p.peek().Text == "mut" || p.peek().Text == "borrow" || p.peek().Text == "sink" || p.peek().Text == "move") {
-				switch p.next().Text {
+			if p.peek().Kind == TokIdent {
+				switch p.peek().Text {
 				case "mut":
 					pm = ModeMut
-				case "borrow":
-					pm = ModeBorrow
-				case "sink", "move":
+					p.next()
+				case "move":
 					pm = ModeSink
+					p.next()
+				case "borrow":
+					return nil, p.fail(psp, "E001_PARSE_ERROR", "`borrow` pass mode was removed: read-only borrow is the default, so omit `borrow`")
+				case "sink":
+					return nil, p.fail(psp, "E001_PARSE_ERROR", "`sink` pass mode was removed: use `move` instead")
 				}
 			}
 			// Either `name Type` or unnamed `Type`
@@ -743,7 +745,7 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 		}
 		// Optional return type(s) on same line before next method or '}'
 		if p.peek().Kind == TokArrow {
-			p.next()
+			return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", "`->` return arrow was removed: write the return type directly without `->`")
 		}
 		if p.peek().Kind == TokLParen {
 			p.next()
@@ -819,10 +821,14 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 		p.next()
 	}
 	if p.peek().Kind == TokAt {
+		atSpan := p.peek().Span
 		p.next()
 		attr, err := p.expectIdent()
 		if err != nil {
 			return nil, err
+		}
+		if attr.Text == "pure" {
+			return nil, p.fail(atSpan, "E001_PARSE_ERROR", "`@pure` was removed: use `pure func` instead")
 		}
 		fn.Attr = attr.Text
 	} else if p.peek().Kind == TokIdent && p.peek().Text == "pure" {
@@ -856,10 +862,12 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 		fn.IsLemma = true
 		fn.Ghost = true
 		p.next()
-	} else if p.peek().Kind == TokIdent && (p.peek().Text == "fn" || p.peek().Text == "func") {
+	} else if p.peek().Kind == TokIdent && p.peek().Text == "func" {
 		p.next()
+	} else if p.peek().Kind == TokIdent && p.peek().Text == "fn" {
+		return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", "`fn` was removed: use `func` instead")
 	} else {
-		return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", fmt.Sprintf("expected \"func\", \"fn\", or \"lemma\", got %q", p.peek().Text))
+		return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", fmt.Sprintf("expected \"func\" or \"lemma\", got %q", p.peek().Text))
 	}
 	// Optional Go/Gno-style method receiver: func (v mut Vault) name(...) or func (mut v Vault) name(...) or func (v Vault) name(...)
 	if p.peek().Kind == TokLParen {
@@ -942,12 +950,13 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 		if p.peek().Kind == TokIdent {
 			switch p.peek().Text {
 			case "borrow":
-				pm = ModeBorrow
-				p.next()
+				return nil, p.fail(sp, "E001_PARSE_ERROR", "`borrow` pass mode was removed: read-only borrow is the default, so omit `borrow`")
 			case "mut":
 				pm = ModeMut
 				p.next()
-			case "sink", "move":
+			case "sink":
+				return nil, p.fail(sp, "E001_PARSE_ERROR", "`sink` pass mode was removed: use `move` instead")
+			case "move":
 				pm = ModeSink
 				p.next()
 			}
@@ -1004,9 +1013,8 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 		p.bind(pm.Name)
 	}
 
-	arrow := p.peek().Kind == TokArrow
-	if arrow {
-		p.next()
+	if p.peek().Kind == TokArrow {
+		return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", "`->` return arrow was removed: write the return type directly without `->`")
 	}
 	if p.peek().Kind == TokLParen {
 		p.next()
@@ -1021,7 +1029,7 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 		if _, err := p.expectKind(TokRParen, ")"); err != nil {
 			return nil, err
 		}
-	} else if arrow || p.peek().Kind == TokAt || p.peek().Kind == TokLBracket ||
+	} else if p.peek().Kind == TokAt || p.peek().Kind == TokLBracket ||
 		(p.peek().Kind == TokIdent && (!isReturnStopKeyword(p.peek().Text) ||
 			(p.peek().Text == "func" && p.peekAt(1).Kind == TokLParen) ||
 			(p.peek().Text == "scoped" && p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "func"))) {
@@ -1249,15 +1257,7 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 		}
 		var fnRet *TypeRef
 		if p.peek().Kind == TokArrow {
-			p.next()
-			prevAllow := p.allowFuncTypeContracts
-			p.allowFuncTypeContracts = false
-			rt, err := p.parseType()
-			p.allowFuncTypeContracts = prevAllow
-			if err != nil {
-				return TypeRef{}, err
-			}
-			fnRet = &rt
+			return TypeRef{}, p.fail(p.peek().Span, "E001_PARSE_ERROR", "`->` return arrow was removed: write the return type directly without `->`")
 		} else if p.peek().Span.Line == p.prevLine() && p.peek().Kind == TokLParen {
 			prevAllow := p.allowFuncTypeContracts
 			p.allowFuncTypeContracts = false
@@ -1674,102 +1674,10 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 	if t.Kind == TokAt && p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "secret" {
 		p.next() // '@'
 		p.next() // 'secret'
-		if p.peek().Kind == TokIdent && (p.peek().Text == "let" || p.peek().Text == "var") {
-			mut := p.next().Text == "var"
-			name, err := p.expectIdent()
-			if err != nil {
-				return nil, err
-			}
-			var ty *TypeRef
-			if p.peek().Kind == TokColon {
-				p.next()
-				tr, err := p.parseType()
-				if err != nil {
-					return nil, err
-				}
-				ty = &tr
-			} else if p.peek().Kind != TokAssign {
-				tr, err := p.parseType()
-				if err != nil {
-					return nil, err
-				}
-				ty = &tr
-			}
-			if _, err := p.expectKind(TokAssign, "="); err != nil {
-				return nil, err
-			}
-			initExpr, err := p.parseExpr()
-			if err != nil {
-				return nil, err
-			}
-			return &VarDeclStmt{Mutable: mut, Secret: true, Name: name.Text, Type: ty, Init: initExpr, Span: t.Span, NameSpan: name.Span}, nil
+		if p.peek().Kind == TokIdent && p.peek().Text == "let" && p.peekAt(1).Kind != TokColonAssign {
+			return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", "`let` was removed: use `@secret x := v`, or `@secret var x T = v` when an explicit type is needed")
 		}
-		if p.peek().Kind == TokIdent && p.peekAt(1).Kind == TokColonAssign {
-			name := p.next()
-			p.next() // :=
-			val, err := p.parseExpr()
-			if err != nil {
-				return nil, err
-			}
-			return &VarDeclStmt{Mutable: false, Secret: true, Name: name.Text, Init: val, Span: t.Span, NameSpan: name.Span}, nil
-		}
-		return nil, p.fail(t.Span, "E001_PARSE_ERROR", "`@secret` must precede a `var`, `let`, or `:=` variable declaration")
-	}
-	if t.Kind == TokIdent {
-		switch t.Text {
-		case "ghost":
-			if p.peekAt(1).Kind == TokLBrace {
-				p.next() // consume `ghost`
-				body, err := p.parseBlock()
-				if err != nil {
-					return nil, err
-				}
-				return &GhostBlockStmt{Body: body, Span: t.Span}, nil
-			}
-			if p.peekAt(1).Kind == TokIdent && (p.peekAt(1).Text == "var" || p.peekAt(1).Text == "let") {
-				p.next() // consume `ghost`
-				mut := p.next().Text == "var"
-				name, err := p.expectIdent()
-				if err != nil {
-					return nil, err
-				}
-				var ty *TypeRef
-				if p.peek().Kind == TokColon {
-					p.next()
-					tr, err := p.parseType()
-					if err != nil {
-						return nil, err
-					}
-					ty = &tr
-				} else if p.peek().Kind != TokAssign {
-					tr, err := p.parseType()
-					if err != nil {
-						return nil, err
-					}
-					ty = &tr
-				}
-				if _, err := p.expectKind(TokAssign, "="); err != nil {
-					return nil, err
-				}
-				initExpr, err := p.parseExpr()
-				if err != nil {
-					return nil, err
-				}
-				return &VarDeclStmt{Mutable: mut, Ghost: true, Name: name.Text, Type: ty, Init: initExpr, Span: t.Span, NameSpan: name.Span}, nil
-			}
-			if p.peekAt(1).Kind == TokIdent && p.peekAt(2).Kind == TokColonAssign {
-				p.next() // consume `ghost`
-				name := p.next()
-				p.next() // :=
-				val, err := p.parseExpr()
-				if err != nil {
-					return nil, err
-				}
-				return &VarDeclStmt{Mutable: false, Ghost: true, Name: name.Text, Init: val, Span: t.Span, NameSpan: name.Span}, nil
-			}
-
-		case "let", "var":
-			mut := t.Text == "var"
+		if p.peek().Kind == TokIdent && p.peek().Text == "var" {
 			p.next()
 			name, err := p.expectIdent()
 			if err != nil {
@@ -1797,7 +1705,109 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 			if err != nil {
 				return nil, err
 			}
-			return &VarDeclStmt{Mutable: mut, Name: name.Text, Type: ty, Init: initExpr, Span: t.Span, NameSpan: name.Span}, nil
+			return &VarDeclStmt{Mutable: true, Secret: true, Name: name.Text, Type: ty, Init: initExpr, Span: t.Span, NameSpan: name.Span}, nil
+		}
+		if p.peek().Kind == TokIdent && p.peekAt(1).Kind == TokColonAssign {
+			name := p.next()
+			p.next() // :=
+			val, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			return &VarDeclStmt{Mutable: false, Secret: true, Name: name.Text, Init: val, Span: t.Span, NameSpan: name.Span}, nil
+		}
+		return nil, p.fail(t.Span, "E001_PARSE_ERROR", "`@secret` must precede a `var` or `:=` variable declaration")
+	}
+	if t.Kind == TokIdent {
+		switch t.Text {
+		case "ghost":
+			if p.peekAt(1).Kind == TokLBrace {
+				p.next() // consume `ghost`
+				body, err := p.parseBlock()
+				if err != nil {
+					return nil, err
+				}
+				return &GhostBlockStmt{Body: body, Span: t.Span}, nil
+			}
+			if p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "let" && p.peekAt(2).Kind != TokColonAssign {
+				return nil, p.fail(p.peekAt(1).Span, "E001_PARSE_ERROR", "`let` was removed: use `ghost x := v`, or `ghost var x T = v` when an explicit type is needed")
+			}
+			if p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "var" {
+				p.next() // consume `ghost`
+				p.next() // consume `var`
+				name, err := p.expectIdent()
+				if err != nil {
+					return nil, err
+				}
+				var ty *TypeRef
+				if p.peek().Kind == TokColon {
+					p.next()
+					tr, err := p.parseType()
+					if err != nil {
+						return nil, err
+					}
+					ty = &tr
+				} else if p.peek().Kind != TokAssign {
+					tr, err := p.parseType()
+					if err != nil {
+						return nil, err
+					}
+					ty = &tr
+				}
+				if _, err := p.expectKind(TokAssign, "="); err != nil {
+					return nil, err
+				}
+				initExpr, err := p.parseExpr()
+				if err != nil {
+					return nil, err
+				}
+				return &VarDeclStmt{Mutable: true, Ghost: true, Name: name.Text, Type: ty, Init: initExpr, Span: t.Span, NameSpan: name.Span}, nil
+			}
+			if p.peekAt(1).Kind == TokIdent && p.peekAt(2).Kind == TokColonAssign {
+				p.next() // consume `ghost`
+				name := p.next()
+				p.next() // :=
+				val, err := p.parseExpr()
+				if err != nil {
+					return nil, err
+				}
+				return &VarDeclStmt{Mutable: false, Ghost: true, Name: name.Text, Init: val, Span: t.Span, NameSpan: name.Span}, nil
+			}
+
+		case "let":
+			if p.peekAt(1).Kind == TokIdent && p.peekAt(1).Span.Line == t.Span.Line {
+				return nil, p.fail(t.Span, "E001_PARSE_ERROR", "`let` was removed: use `x := v`, or `var x T = v` when an explicit type is needed")
+			}
+
+		case "var":
+			p.next()
+			name, err := p.expectIdent()
+			if err != nil {
+				return nil, err
+			}
+			var ty *TypeRef
+			if p.peek().Kind == TokColon {
+				p.next()
+				tr, err := p.parseType()
+				if err != nil {
+					return nil, err
+				}
+				ty = &tr
+			} else if p.peek().Kind != TokAssign {
+				tr, err := p.parseType()
+				if err != nil {
+					return nil, err
+				}
+				ty = &tr
+			}
+			if _, err := p.expectKind(TokAssign, "="); err != nil {
+				return nil, err
+			}
+			initExpr, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			return &VarDeclStmt{Mutable: true, Name: name.Text, Type: ty, Init: initExpr, Span: t.Span, NameSpan: name.Span}, nil
 
 		case "return":
 			p.next()
@@ -1858,9 +1868,45 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 			}
 			return &IfStmt{Cond: cond, Then: thenB, Else: elseB, Span: t.Span}, nil
 
-		case "while", "for":
+		case "while":
+			nt := p.peekAt(1)
+			isIdentStmt := false
+			switch nt.Kind {
+			case TokColonAssign, TokAssign, TokOpAssign, TokPlusPlus, TokMinusMinus, TokLBracket, TokDot, TokComma:
+				isIdentStmt = true
+			case TokLParen:
+				// Distinguish a call statement `while(x)` from a C-style `while (cond) { ... }` loop.
+				depth := 0
+				j := 1
+				for {
+					tk := p.peekAt(j)
+					if tk.Kind == TokEOF {
+						break
+					}
+					if tk.Kind == TokLParen {
+						depth++
+					} else if tk.Kind == TokRParen {
+						depth--
+						if depth == 0 {
+							after := p.peekAt(j + 1)
+							isLoopAfter := after.Kind == TokLBrace ||
+								(after.Kind == TokIdent && (after.Text == "invariant" || after.Text == "decreases"))
+							if !isLoopAfter {
+								isIdentStmt = true
+							}
+							break
+						}
+					}
+					j++
+				}
+			}
+			if !isIdentStmt {
+				return nil, p.fail(t.Span, "E001_PARSE_ERROR", "`while` was removed: use `for cond { ... }` instead")
+			}
+
+		case "for":
 			p.next()
-			if t.Text == "for" && p.rangeAhead() {
+			if p.rangeAhead() {
 				return p.parseRange(t.Span)
 			}
 			cond, err := p.parseCondExpr()
@@ -2534,14 +2580,18 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			for p.peek().Kind != TokRParen && p.peek().Kind != TokEOF {
 				psp := p.peek().Span
 				pm := ModeValue
-				if p.peek().Kind == TokIdent && (p.peek().Text == "mut" || p.peek().Text == "borrow" || p.peek().Text == "sink" || p.peek().Text == "move") {
-					switch p.next().Text {
+				if p.peek().Kind == TokIdent {
+					switch p.peek().Text {
 					case "mut":
 						pm = ModeMut
-					case "borrow":
-						pm = ModeBorrow
-					case "sink", "move":
+						p.next()
+					case "move":
 						pm = ModeSink
+						p.next()
+					case "borrow":
+						return nil, p.fail(psp, "E001_PARSE_ERROR", "`borrow` pass mode was removed: read-only borrow is the default, so omit `borrow`")
+					case "sink":
+						return nil, p.fail(psp, "E001_PARSE_ERROR", "`sink` pass mode was removed: use `move` instead")
 					}
 				}
 				nm, err := p.expectIdent()
@@ -2565,12 +2615,7 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			}
 			var rty TypeRef
 			if p.peek().Kind == TokArrow {
-				p.next()
-				var err *Diagnostic
-				rty, err = p.parseType()
-				if err != nil {
-					return nil, err
-				}
+				return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", "`->` return arrow was removed: write the return type directly without `->`")
 			} else if p.peek().Kind == TokLParen {
 				var err *Diagnostic
 				rty, err = p.parseResultTypes()
@@ -2792,14 +2837,26 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				mode := ModeValue
 				sp := p.peek().Span
 				if p.peek().Kind == TokIdent {
+					nextTok := p.peekAt(1)
+					isArgStart := nextTok.Span.Line == p.peek().Span.Line &&
+						(nextTok.Kind == TokIdent || nextTok.Kind == TokInt || nextTok.Kind == TokFloat ||
+							nextTok.Kind == TokString || nextTok.Kind == TokBang ||
+							(nextTok.Kind == TokLBracket && p.peekAt(2).Kind == TokRBracket))
 					switch p.peek().Text {
 					case "borrow":
-						mode = ModeBorrow
-						p.next()
+						if isArgStart {
+							p.noStructLit = prev
+							return nil, p.fail(sp, "E001_PARSE_ERROR", "`borrow` pass mode was removed: read-only borrow is the default, so omit `borrow`")
+						}
 					case "mut":
 						mode = ModeMut
 						p.next()
-					case "sink", "move":
+					case "sink":
+						if isArgStart {
+							p.noStructLit = prev
+							return nil, p.fail(sp, "E001_PARSE_ERROR", "`sink` pass mode was removed: use `move` instead")
+						}
+					case "move":
 						mode = ModeSink
 						p.next()
 					}

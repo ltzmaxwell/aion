@@ -5,10 +5,10 @@ func caller(v_f1 func(i64, i64) i64, a i64, b i64, c Chan[i64]) {
 }
 func gocall(v_f2 func(i64, i64) i64, v_a1 i64, v_b1 i64) i64 {
     var v_c1 Chan[i64] = make(Chan[i64])
-    let go_t1 func(i64, i64) i64 = v_f2
-    let go_t2 i64 = v_a1
-    let go_t3 i64 = v_b1
-    let go_t4 Chan[i64] = v_c1
+    var go_t1 func(i64, i64) i64 = v_f2
+    var go_t2 i64 = v_a1
+    var go_t3 i64 = v_b1
+    var go_t4 Chan[i64] = v_c1
     _ = thread_spawn(func() i64 {
         caller(go_t1, go_t2, go_t3, go_t4)
         return 0
@@ -64,27 +64,27 @@ func main() {
     }, 1, 2))
     fc = addc
     var v_c3 Chan[i64] = make(Chan[i64])
-    let go_t5 Chan[i64] = v_c3
+    var go_t5 Chan[i64] = v_c3
     _ = thread_spawn(func() i64 {
         addc(1, 2, go_t5)
         return 0
     })
     three(chan_recv(v_c3))
-    let go_t6 func(i64, i64, Chan[i64]) = fc
-    let go_t7 Chan[i64] = v_c3
+    var go_t6 func(i64, i64, Chan[i64]) = fc
+    var go_t7 Chan[i64] = v_c3
     _ = thread_spawn(func() i64 {
         go_t6(1, 2, go_t7)
         return 0
     })
     three(chan_recv(v_c3))
-    let go_t8 func(i64, i64, Chan[i64]) = fnc(fc)
-    let go_t9 Chan[i64] = v_c3
+    var go_t8 func(i64, i64, Chan[i64]) = fnc(fc)
+    var go_t9 Chan[i64] = v_c3
     _ = thread_spawn(func() i64 {
         go_t8(1, 2, go_t9)
         return 0
     })
     three(chan_recv(v_c3))
-    let go_t10 Chan[i64] = v_c3
+    var go_t10 Chan[i64] = v_c3
     _ = thread_spawn(func() i64 {
         func(v_a6 i64, v_b6 i64, v_c4 Chan[i64]) {
             assert(chan_send(v_c4, (v_a6 + v_b6)) == 0, "panic: send on closed channel")

@@ -5,9 +5,9 @@ func M(f u64) (Chan[u64], Chan[u64]) {
     var out Chan[u64] = nil
     v_in1 = make(Chan[u64], 100)
     out = make(Chan[u64], 100)
-    let go_t3 Chan[u64] = v_in1
-    let go_t4 Chan[u64] = out
-    let go_t5 u64 = f
+    var go_t3 Chan[u64] = v_in1
+    var go_t4 Chan[u64] = out
+    var go_t5 u64 = f
     _ = thread_spawn(func() i64 {
         func(v_in2 Chan[u64], v_out1 Chan[u64], v_f1 u64) {
             for true {

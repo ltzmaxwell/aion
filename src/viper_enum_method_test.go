@@ -138,7 +138,7 @@ func build_vals(n i64) []Val
 {
     var out []Val = make([]Val, 0)
     var i i64 = 0
-    while i < n
+    for i < n
         invariant i >= 0 && i <= n
     {
         var b []u8 = make([]u8, 1)
@@ -184,7 +184,7 @@ func walk_entries(xs []Entry) i64 {
     var cur Entry = xs[0]
     var i i64 = 0
     var acc i64 = 0
-    while i < len(xs)
+    for i < len(xs)
         invariant i >= 0 && i <= len(xs)
     {
         cur = xs[i]

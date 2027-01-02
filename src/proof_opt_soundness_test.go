@@ -341,7 +341,7 @@ func f(a []i64) i64
 	var i i64 = 0
 	var s i64 = 0
 	var k i64 = 0
-	while i < len(a) && k < 3 {
+	for i < len(a) && k < 3 {
 		s = s + a[i]
 		i = i + `+step+`
 		k = k + 1
@@ -508,14 +508,14 @@ func main() i64 {
 func TestReviewR3MutParamPostStateInEnsures(t *testing.T) {
 	// 1. Bare `acc` after `acc = acc + by`: `result >= acc + 1` is FALSE at exit -> prover MUST reject!
 	badCode := `package main
-fn bump(mut acc: i64, by: i64) -> i64
+func bump(mut acc i64, by i64) i64
 	requires by >= 1
 	ensures  result >= acc + 1
 {
 	acc = acc + by
 	return acc
 }
-fn main() -> i64 { return 0 }
+func main() i64 { return 0 }
 `
 	f, pdiag := parseFile("bad_mut_ensures.ao", badCode)
 	if pdiag != nil {
@@ -531,15 +531,15 @@ fn main() -> i64 { return 0 }
 
 	// 2. Explicit `old(acc)` for entry value AND bare `acc` for exit value: both MUST prove & pass runtime!
 	goodCode := `package main
-fn bump(mut acc: i64, by: i64) -> i64
+func bump(mut acc i64, by i64) i64
 	requires by >= 1
 	ensures  result >= old(acc) + 1 && result == acc
 {
 	acc = acc + by
 	return acc
 }
-fn main() -> i64 {
-	var total: i64 = 10
+func main() i64 {
+	var total i64 = 10
 	total = bump(mut total, 5)
 	if total == 15 { return 0 }
 	return 1

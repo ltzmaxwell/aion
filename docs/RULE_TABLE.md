@@ -66,7 +66,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | left-to-right-same-level | yes | yes | yes | yes | yes | yes | refused |
 | unary-level | yes | - | yes | yes | yes | yes | yes |
 | minus-literal-power | yes | yes | yes | yes | yes | yes | yes |
-| old-spellings | yes | - | - | - | - | - | - |
+| removed-legacy-spellings | yes | - | - | - | - | - | - |
 | coalesce-precedence | yes | - | silent | silent | yes | refused | refused |
 
 
@@ -222,7 +222,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | simd-vector-splat-sum | yes | - | silent | silent | refused | refused | refused |
 | type-identity-nominal-and-array | yes | - | silent | refused | yes | refused | refused |
 | type-identity-nominal-refused | yes | - | - | - | - | - | - |
-| interface-move-sink-compat | yes | - | silent | silent | yes | refused | refused |
+| interface-move-param | yes | - | silent | silent | yes | refused | refused |
 | interface-move-unnamed-mismatch | yes | - | - | - | - | - | - |
 | closure-move-param-refused | yes | - | - | - | - | - | - |
 | interface-cap-smuggle-refused | yes | - | - | - | - | - | - |

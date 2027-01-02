@@ -58,11 +58,11 @@ func secretBody(b string) string {
 func TestSecretsDoNotLeakThroughOtherNames(t *testing.T) {
 	bad := map[string]string{
 		// A local that shares its name with a declassifying built-in.
-		"own_sha256":         "let sha256 = func(s str) i64 { print_str(s)\nreturn 0 }\nsha256(ks)",
-		"own_declassify":     "let sha256_bytes = func(s i64) i64 { return s }\nprint_i64(sha256_bytes(key))",
-		"own_in_closure":     "let sha256 = show\ng := func() i64 { return sha256(ks) }",
+		"own_sha256":         "var sha256 = func(s str) i64 { print_str(s)\nreturn 0 }\nsha256(ks)",
+		"own_declassify":     "var sha256_bytes = func(s i64) i64 { return s }\nprint_i64(sha256_bytes(key))",
+		"own_in_closure":     "var sha256 = show\ng := func() i64 { return sha256(ks) }",
 		"own_in_struct":      "t := T{s: show}\nt.s(ks)",
-		"own_in_inner_block": "if pub > 0 { let sha256_bytes = show\nsha256_bytes(ks) }",
+		"own_in_inner_block": "if pub > 0 { var sha256_bytes = show\nsha256_bytes(ks) }",
 		"own_parameter":      "g := func(sha256 func(str) i64) i64 { return sha256(ks) }",
 
 		// A public shared object under a secret name.
@@ -110,7 +110,7 @@ func TestSecretsDoNotLeakThroughOtherNames(t *testing.T) {
 		"c_chan":    "c := make(Chan[K], 1)\nc_kc(c)",
 	}
 	good := map[string]string{
-		"own_public":        "let sha256 = show\nsha256(\"x\")",
+		"own_public":        "var sha256 = show\nsha256(\"x\")",
 		"builtin_digest":    "print_str(sha256_hex(ks))",
 		"fresh_call":        "@secret var s = mk(1)\ns.n = key",
 		"fresh_from_struct": "a := Plain{a: 1}\n@secret var s = fresh(a)\ns.n = key",

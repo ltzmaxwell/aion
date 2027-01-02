@@ -12,8 +12,8 @@ func main() {
     var c Chan[i64] = make(Chan[i64], 1)
     var c1 Chan[i64] = make(Chan[i64])
     assert(chan_send(c, 42) == 0, "panic: send on closed channel")
-    let go_t1 Chan[i64] = c1
-    let go_t2 Chan[i64] = c
+    var go_t1 Chan[i64] = c1
+    var go_t2 Chan[i64] = c
     switch chan_select(-1, go_t1, go_t2) {
     case 0:
         var go_t3 Ref[go_Box[i64]] = f()

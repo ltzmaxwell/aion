@@ -3,7 +3,7 @@
 // Go only compiles this file.
 func f(i i64, c Chan[i64], mut V []i64) i64 {
     var arr []i64 = []i64{0, 1}
-    let go_t1 Chan[i64] = c
+    var go_t1 Chan[i64] = c
     for true {
         _, go_t2 := chan_recv(go_t1)
         if !go_t2 {

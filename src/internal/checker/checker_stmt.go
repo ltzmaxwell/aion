@@ -828,8 +828,8 @@ func (c *Checker) checkIfaceSatisfiedMode(e Expr, concrete TypeRef, ifaceName st
 					ErrorCode:     "E106_IMPURE_EFFECT",
 					File:          c.file,
 					Span:          sp,
-					Message:       fmt.Sprintf("interface %q method %q must be @pure to upcast to interface %q", sn, m.Name, ifaceName),
-					SuggestedEdit: fmt.Sprintf("annotate `%s.%s` with `@pure`", sn, m.Name),
+					Message:       fmt.Sprintf("interface %q method %q must be `pure` to upcast to interface %q", sn, m.Name, ifaceName),
+					SuggestedEdit: fmt.Sprintf("mark `%s.%s` as `pure`", sn, m.Name),
 				}
 			}
 			if m.NoPanic && !sm.NoPanic {
@@ -954,8 +954,8 @@ func (c *Checker) checkIfaceSatisfiedMode(e Expr, concrete TypeRef, ifaceName st
 				ErrorCode:     "E106_IMPURE_EFFECT",
 				File:          c.file,
 				Span:          sp,
-				Message:       fmt.Sprintf("type %q method %q must be @pure to satisfy interface %q", sn, m.Name, ifaceName),
-				SuggestedEdit: fmt.Sprintf("annotate `%s.%s` with `@pure`", sn, m.Name),
+				Message:       fmt.Sprintf("type %q method %q must be `pure` to satisfy interface %q", sn, m.Name, ifaceName),
+				SuggestedEdit: fmt.Sprintf("mark `%s.%s` as `pure`", sn, m.Name),
 			}
 		}
 		if m.NoPanic && !fnHasNoPanic(mfn) {
@@ -1998,7 +1998,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				File:          c.file,
 				Span:          s.Span,
 				Message:       fmt.Sprintf("variable %q was moved at line %d and cannot be assigned", s.Name, vi.movedAt.Line),
-				SuggestedEdit: fmt.Sprintf("pass `borrow %s` instead of `sink %s`", s.Name, s.Name),
+				SuggestedEdit: fmt.Sprintf("pass `%s` by default read-only borrow instead of `move %s`", s.Name, s.Name),
 			}
 		}
 		if vi.lockedMut || vi.lockedRead {

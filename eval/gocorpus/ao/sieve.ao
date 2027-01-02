@@ -18,7 +18,7 @@ func Filter(v_in1 Chan[i64], out Chan[i64], prime i64) {
 }
 func Sieve() {
     var v_ch1 Chan[i64] = make(Chan[i64])
-    let go_t1 Chan[i64] = v_ch1
+    var go_t1 Chan[i64] = v_ch1
     _ = thread_spawn(func() i64 {
         Generate(go_t1)
         return 0
@@ -27,9 +27,9 @@ func Sieve() {
         var v_prime1 i64 = chan_recv(v_ch1)
         print_str(i64_to_str(v_prime1) + "\n")
         var ch1 Chan[i64] = make(Chan[i64])
-        let go_t2 Chan[i64] = v_ch1
-        let go_t3 Chan[i64] = ch1
-        let go_t4 i64 = v_prime1
+        var go_t2 Chan[i64] = v_ch1
+        var go_t3 Chan[i64] = ch1
+        var go_t4 i64 = v_prime1
         _ = thread_spawn(func() i64 {
             Filter(go_t2, go_t3, go_t4)
             return 0

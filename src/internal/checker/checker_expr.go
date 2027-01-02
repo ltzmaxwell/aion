@@ -657,14 +657,14 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 					if p.Mode == ModeMut || p.Mode == ModeSink {
 						modeName := "mut"
 						if p.Mode == ModeSink {
-							modeName = "sink"
+							modeName = "move"
 						}
 						return TypeRef{}, &Diagnostic{
 							ErrorCode:     "E200_TYPE_ERROR",
 							File:          c.file,
 							Span:          ex.Span,
 							Message:       fmt.Sprintf("cannot use function %q with `%s` parameter %q as a first-class function value", fn.Name, modeName, p.Name),
-							SuggestedEdit: "wrap the call in a closure or remove `mut`/`sink` from the parameter",
+							SuggestedEdit: "wrap the call in a closure or remove `mut`/`move` from the parameter",
 						}
 					}
 					ptypes = append(ptypes, p.Type)
@@ -694,8 +694,8 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				ErrorCode:     "E101_USE_AFTER_MOVE",
 				File:          c.file,
 				Span:          ex.Span,
-				Message:       fmt.Sprintf("use of moved variable %q (moved by `sink` at line %d)", ex.Name, vi.movedAt.Line),
-				SuggestedEdit: fmt.Sprintf("use `borrow %s` instead of `sink %s`", ex.Name, ex.Name),
+				Message:       fmt.Sprintf("use of moved variable %q (moved by `move` at line %d)", ex.Name, vi.movedAt.Line),
+				SuggestedEdit: fmt.Sprintf("pass `%s` by default read-only borrow instead of `move %s`", ex.Name, ex.Name),
 			}
 		}
 		if vi.lockedMut {
@@ -801,12 +801,13 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 						}
 						if isCapType(vi.ty.Name) {
 							if c.cur != nil && (c.cur.Attr == "pure" || c.cur.Attr == "kernel") {
+								lbl := attrLabel(c.cur.Attr)
 								return TypeRef{}, &Diagnostic{
 									ErrorCode:     "E106_IMPURE_EFFECT",
 									File:          c.file,
 									Span:          ex.Span,
-									Message:       fmt.Sprintf("@%s function %q cannot invoke capability method %s.%s", c.cur.Attr, c.cur.Name, vi.ty.Name, methName),
-									SuggestedEdit: "remove the capability call or drop `@" + c.cur.Attr + "`",
+									Message:       fmt.Sprintf("%s function %q cannot invoke capability method %s.%s", lbl, c.cur.Name, vi.ty.Name, methName),
+									SuggestedEdit: "remove the capability call or drop `" + lbl + "`",
 								}
 							}
 							spec, okCap := capMethodLookup(vi.ty.Name, methName, ex.Span)
@@ -871,12 +872,13 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 								}, methName, methodNames(iface))
 							}
 							if c.cur != nil && (c.cur.Attr == "kernel" || (c.cur.Attr == "pure" && !im.Pure)) {
+								lbl := attrLabel(c.cur.Attr)
 								return TypeRef{}, &Diagnostic{
 									ErrorCode:     "E106_IMPURE_EFFECT",
 									File:          c.file,
 									Span:          ex.Span,
-									Message:       fmt.Sprintf("@%s function %q cannot invoke interface method %s.%s (dynamic dispatch may perform side effects)", c.cur.Attr, c.cur.Name, iface.Name, methName),
-									SuggestedEdit: "call a concrete pure function or mark the interface method `@pure`",
+									Message:       fmt.Sprintf("%s function %q cannot invoke interface method %s.%s (dynamic dispatch may perform side effects)", lbl, c.cur.Name, iface.Name, methName),
+									SuggestedEdit: "call a concrete pure function or mark the interface method `pure`",
 								}
 							}
 							if len(ex.Args) != len(im.Params) {
@@ -1046,7 +1048,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 							ErrorCode:     "E306_GHOST_INTERFERENCE",
 							File:          c.file,
 							Span:          arg.Span,
-							Message:       fmt.Sprintf("ghost code cannot pass non-ghost variable %q as `mut`/`sink`", root),
+							Message:       fmt.Sprintf("ghost code cannot pass non-ghost variable %q as `mut`/`move`", root),
 							SuggestedEdit: "pass non-ghost values by value/borrow in ghost code, or mutate only `ghost var` bindings",
 						}
 					} else if exists && calleeFn != nil {
@@ -1258,12 +1260,13 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		}
 		if vi, ok := c.vars[ex.Callee]; ok && vi.ty.Name == "Func" {
 			if c.cur != nil && (c.cur.Attr == "pure" || c.cur.Attr == "kernel") {
+				lbl := attrLabel(c.cur.Attr)
 				return TypeRef{}, &Diagnostic{
 					ErrorCode:     "E106_IMPURE_EFFECT",
 					File:          c.file,
 					Span:          ex.Span,
-					Message:       fmt.Sprintf("@%s function %q cannot invoke indirect function value %q", c.cur.Attr, c.cur.Name, ex.Callee),
-					SuggestedEdit: "call a concrete pure function directly or drop `@" + c.cur.Attr + "`",
+					Message:       fmt.Sprintf("%s function %q cannot invoke indirect function value %q", lbl, c.cur.Name, ex.Callee),
+					SuggestedEdit: "call a concrete pure function directly or drop `" + lbl + "`",
 				}
 			}
 			if err := c.checkClosureNotLocked(vi, ex.Callee, ex.Span); err != nil {

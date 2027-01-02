@@ -8,7 +8,7 @@ func test_index_and_count_byte() {
     // Exact boundary lengths: 15, 16, 31, 32, 33, 97
     var buf []u8 = make([]u8, 97)
     var i i64 = 0
-    while i < 97 {
+    for i < 97 {
         buf[i] = u8(65 + (i % 26))
         i = i + 1
     }
@@ -37,7 +37,7 @@ func test_index_and_count_byte() {
 func test_is_ascii_and_json_special() {
     var buf []u8 = make([]u8, 70)
     var i i64 = 0
-    while i < 70 {
+    for i < 70 {
         buf[i] = u8(65 + (i % 26))
         i = i + 1
     }
@@ -66,7 +66,7 @@ func test_sum_and_xor_bytes() {
     var dst []u8 = make([]u8, 100)
     var i i64 = 0
     var want_sum i64 = 0
-    while i < 100 {
+    for i < 100 {
         a[i] = u8((i * 3) % 251)
         b[i] = u8((i * 7 + 13) % 251)
         want_sum = want_sum + i64(a[i])
@@ -76,7 +76,7 @@ func test_sum_and_xor_bytes() {
     n := XorBytes(mut dst, a, b)
     assert(n == 100, "xor_bytes len")
     i = 0
-    while i < 100 {
+    for i < 100 {
         assert(dst[i] == u8(i64(a[i]) ^ i64(b[i])), "xor_bytes elem")
         i = i + 1
     }
@@ -87,7 +87,7 @@ func test_dot_f32_and_dot_i8() {
     var fb []f32 = make([]f32, 35)
     var i i64 = 0
     var want f32 = f32(0.0)
-    while i < 35 {
+    for i < 35 {
         fa[i] = f32(i + 1)
         fb[i] = f32(2)
         want = want + fa[i] * fb[i]
@@ -102,7 +102,7 @@ func test_dot_f32_and_dot_i8() {
     var ib []u8 = make([]u8, 37)
     i = 0
     var want_i8 i64 = 0
-    while i < 37 {
+    for i < 37 {
         var va i64 = (i % 5) - 2
         var vb i64 = (i % 7) - 3
         if i == 0 || i == 15 {
@@ -130,7 +130,7 @@ func test_add_i32_and_registers() {
     var b []i32 = make([]i32, 11)
     var dst []i32 = make([]i32, 11)
     var i i64 = 0
-    while i < 11 {
+    for i < 11 {
         a[i] = i32(i * 10 - 30)
         b[i] = i32(i * 3 + 5)
         i = i + 1
@@ -138,7 +138,7 @@ func test_add_i32_and_registers() {
     n := AddI32(mut dst, a, b)
     assert(n == 11, "add_i32 len")
     i = 0
-    while i < 11 {
+    for i < 11 {
         assert(dst[i] == i32(i * 13 - 25), "add_i32 elem")
         i = i + 1
     }

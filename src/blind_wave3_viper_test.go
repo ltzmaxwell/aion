@@ -163,7 +163,7 @@ func main() i64 { return false_oob(1) }
 		{
 			name: "W3_2_pure_ghost_nonterm",
 			src: `package main
-@pure ghost func bogus(x i64) i64
+pure ghost func bogus(x i64) i64
     ensures result == 0 && result == 1
 {
     return bogus(x)

@@ -138,7 +138,7 @@ func TestBlindR4_ViperSpecRuntimeSafetyAndStrictAI(t *testing.T) {
 	src := `package main
 func boom_inv(x i64) i64 {
 	var i i64 = 0
-	while i < 1
+	for i < 1
 		invariant x + 1 > x
 	{
 		i = i + 1

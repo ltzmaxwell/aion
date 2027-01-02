@@ -13,18 +13,18 @@ func f(a T, go_t1 u8, b T) bool {
 }
 func g(go_t2 T) {
     var v_a1 T = go_t2
-    let go_t3 []u8 = str_to_bytes(gostring2)
+    var go_t3 []u8 = str_to_bytes(gostring2)
     _ = go_copy[u8](mut v_a1.y, 0, len(v_a1.y), go_t3)
 }
 func main() {
     var st T = T{x: make([]u8, 4), y: make([]u8, 8)}
     var t1 T = T{x: make([]u8, 4), y: make([]u8, 8)}
     var t2 T = T{x: make([]u8, 4), y: make([]u8, 8)}
-    let go_t4 []u8 = str_to_bytes(gostring2)
+    var go_t4 []u8 = str_to_bytes(gostring2)
     _ = go_copy[u8](mut st.y, 0, len(st.y), go_t4)
-    let go_t5 []u8 = st.y[:]
+    var go_t5 []u8 = st.y[:]
     _ = go_copy[u8](mut t1.y, 0, len(t1.y), go_t5)
-    let go_t6 []u8 = str_to_bytes(gostring3)
+    var go_t6 []u8 = str_to_bytes(gostring3)
     _ = go_copy[u8](mut t2.y, 0, len(t2.y), go_t6)
     if !(f(t1, 97, t2)) {
         print_str(("FAIL: " + gostring1 + "\n"))

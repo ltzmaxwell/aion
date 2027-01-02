@@ -32,7 +32,7 @@ Productions are expressions constructed from terms and operators in increasing p
 - Whitespace (`' '`, `'\t'`, `'\r'`, `'\n'`) separates tokens. Statements are terminated by grammar boundaries and newlines (semicolons are optional inside `const (...)`, `struct`, `enum`, and `interface` bodies, and are not statement separators in blocks); there are no preprocessor macros.
 - As in Go, a value ends with its line. A line that starts with `[` does not index the value above: it is refused (`E001_PARSE_ERROR`), unless it starts a slice literal `[]T{...}`. A line that starts with `(` starts a new statement.
 - Line comments begin with `//` and extend to the end of the line. General (block) comments begin with `/*` and end at the first `*/` (non-nesting); an unclosed `/*` is rejected (`E001_PARSE_ERROR`). As in Go, a block comment containing a newline acts as a line break, and one without a newline acts as whitespace.
-- Identifiers are ASCII (`_` or `A`–`Z` or `a`–`z`, followed by zero or more `_`, `A`–`Z`, `a`–`z`, `0`–`9`); `_` is the blank identifier. Keywords (`package`, `import`, `const`, `type`, `struct`, `enum`, `interface`, `func`, `pure`, `extern`, `export`, `ghost`, `lemma`, `var`, `return`, `if`, `else`, `for`, `range`, `switch`, `case`, `default`, `match`, `break`, `continue`, `defer`, `with`, `region`, `mut`, `move`, `scoped`, `requires`, `ensures`, `preserves`, `invariant`, `decreases`, `nopanic`, `may_abort`, `forall`, `exists`, `in`, `where`, `true`, `false`, `nil`) and legacy aliases (`§1.5`) are recognized in their syntactic positions.
+- Identifiers are ASCII (`_` or `A`–`Z` or `a`–`z`, followed by zero or more `_`, `A`–`Z`, `a`–`z`, `0`–`9`); `_` is the blank identifier. Keywords (`package`, `import`, `const`, `type`, `struct`, `enum`, `interface`, `func`, `pure`, `extern`, `export`, `ghost`, `lemma`, `var`, `return`, `if`, `else`, `for`, `range`, `switch`, `case`, `default`, `match`, `break`, `continue`, `defer`, `with`, `region`, `mut`, `move`, `scoped`, `requires`, `ensures`, `preserves`, `invariant`, `decreases`, `nopanic`, `may_abort`, `forall`, `exists`, `in`, `where`, `true`, `false`, `nil`) are recognized in their syntactic positions.
 
 ```ebnf
 ascii_letter = "A" … "Z" | "a" … "z" .
@@ -103,8 +103,8 @@ From **lowest** (`1`) to **highest** (`12`) precedence, matching `src/internal/s
 ### §1.4 Parser Nesting Limit
 - Expression and block nesting depth is bounded at `maxParseDepth = 256`. Exceeding this limit fails cleanly with `E001_PARSE_ERROR` (never crashing the compiler).
 
-### §1.5 Legacy Compatibility Aliases
-Canonical syntax uses `func`, `:=` / `var`, `for`, `move`, and `pure func`. Older spellings (`fn`, `->`, `let`, `while`, `borrow`, `sink`, `@pure`) remain accepted by the parser.
+### §1.5 Canonical Go-Style Syntax (Removed Legacy Aliases)
+Canonical syntax uses `func`, `:=` / `var`, `for`, `move`, and `pure func` (with no `->` return arrow and default read-only borrow). Removed pre-`v0.1` prototype spellings (`fn`, `->`, `let`, `while`, `borrow`, `sink`, `@pure`) are rejected by the parser with `E001_PARSE_ERROR` migration diagnostics pointing to their canonical replacements. Ordinary local variables named `fn`, `let`, `while`, `borrow`, or `sink` remain valid identifiers in expressions and statements (such as `fn(x)`, `let := 1`, `while++`, `f(borrow - 1)`, `f(sink[0])`), except in the ambiguous parameter position `func f(borrow T)` / `func f(sink T)` (and `f(borrow x)` / `f(sink x)` where followed by an argument-starting token), which is rejected with a migration diagnostic rather than silently re-parsed.
 
 ---
 
@@ -117,7 +117,7 @@ ArrayType     = "[" ( int_lit | ident ) "]" Type .
 FuncType      = [ "scoped" ] "func" "(" [ FuncTypeParam { "," FuncTypeParam } [ "," ] ] ")" [ FuncTypeRet ] [ FuncTypeSpecs ] .
 FuncTypeSpecs = { ( "requires" | "ensures" ) Expr } . /* only in named function parameter types */
 FuncTypeParam = [ ident [ ":" ] ] Type . /* named fixed-array param requires ":" (a: [4]i64) */
-FuncTypeRet   = "->" Type | "(" [ Type { "," Type } [ "," ] ] ")" | Type .
+FuncTypeRet   = "(" [ Type { "," Type } [ "," ] ] ")" | Type .
 NamedType     = ( "Chan" | "Mutex" ) "[" Type "]" [ ResourceInv ]
               | [ ident "." ] ident [ TypeArgs ] .
 TypeArgs      = "[" TypeArg { "," TypeArg } [ "," ] "]" .
@@ -143,22 +143,22 @@ TypeBound     = [ ident "." ] ident .
 - **Type identity:** Declared `struct`, `enum`, and `interface` types have nominal identity scoped to their defining package (two packages declaring a type of the same name define distinct types; there are no user-defined type aliases in core). Built-in composite types (`[]T`, `[N]T`, `Map[K, V]`, `Ref[T]`, `Weak[T]`, `Chan[T]`, `Mutex[T]`, `func(...)`) have structural identity over their element/parameter/return types and normalized constant array lengths `N`.
 
 ### §2.2 Composite, Generic & Reference Types
-- **Slices (`[]T`):** Copy-on-Write Perceus-RC dynamic arrays created with `make([]T, n)`, or with the elements written out: `[]T{a, b, c}`, and `[]T{}` for none. Negative length or `cap * sizeof(T)` overflow traps at runtime. Indexing `s[i]` is bounds-checked (`0 <= i < len(s)`). Sub-slicing `s[lo:hi]` clamps bounds and produces a fresh slice. `cap(s)` is the number of elements the storage has room for, at least `len(s)` and equal to it for a mapped file (`mmap_bytes`). It needs no ticket and may be used in `@pure` functions, but not in `@kernel` ones. Two slices with equal elements may have different capacities.
+- **Slices (`[]T`):** Copy-on-Write Perceus-RC dynamic arrays created with `make([]T, n)`, or with the elements written out: `[]T{a, b, c}`, and `[]T{}` for none. Negative length or `cap * sizeof(T)` overflow traps at runtime. Indexing `s[i]` is bounds-checked (`0 <= i < len(s)`). Sub-slicing `s[lo:hi]` clamps bounds and produces a fresh slice. `cap(s)` is the number of elements the storage has room for, at least `len(s)` and equal to it for a mapped file (`mmap_bytes`). It needs no ticket and may be used in `pure` functions, but not in `@kernel` ones. Two slices with equal elements may have different capacities.
   - **Slice literals:** the elements are computed from left to right, and each must fit `T` as in a store (§4.3). Where `T` is a struct or a slice, its name may be left out: `[]P{{X: 1}, {X: 2}}`, `[][]i64{{1, 2}, {}}`. There are no element positions (`{0: a}`).
 - **Fixed-Size Stack Arrays (`[N]T`):** Value-semantic fixed-length stack arrays where `N` is a non-negative integer literal or top-level `const` (`0 <= N <= 65536` and total estimated byte size `<= 65536`, overflow-checked; structs/enums embedding arrays are also capped at `65536` bytes and total stack-array frame budget per function is capped at `131072` bytes; larger sizes fail with `E200_TYPE_ERROR`). Constructed with `[N]T{e0, ..., e_{N-1}}` (exact count `N`) or zero-initialized `[N]T{}` (only when `T` is zero-initializable). Copying retains Perceus-RC elements; dropping releases them. `len(a)` is compile-time constant `N`; indexing `a[i]` is bounds-checked (`0 <= i < N`, elidable when proven); sub-slicing `a[lo:hi]` clamps bounds and returns a fresh heap-owned `[]T` slice copy (never borrows stack memory); `for i, x := range a` iterates `0..N-1`; `==`/`!=` compares element-wise when `T` supports `==`. Arrays of capability tickets fail with `E107_CAPABILITY_FORGE`; arrays of `IdMap` fail with `E200_TYPE_ERROR`; `[N]T` is `!Send` iff `T` is `!Send` (`E112_THREAD_UNSAFE_CAPTURE`). Viper, SMT-LIB2, and Lean 4 explicitly refuse functions using `[N]T`.
 - **Maps (`Map[K, V]`):** Copy-on-Write Perceus-RC ordered maps (`make(Map[K, V])`). Keys are maintained in **canonical deterministic sorted order** (`map_keys` always returns sorted keys). `K` is `str`, `bool`, any integer type, or a struct whose fields are all of these (`E200_TYPE_ERROR` otherwise); a `@secret` field is refused too, since looking up a key would reveal it. Strings are ordered by their bytes, `false` comes before `true`, and structs are ordered by the first field that differs.
 - **Structs (`type Name struct { field Type ... }`):** Product value types with positional or named construction (`T{a: 1, b: 2}`, `T{1, 2}`, or `T{}` when every field has a zero value). Structs may declare type-level invariants (`invariant (x) <expr>`).
 - **Tagged Enums (`enum Name { Unit, Tagged(T) }` or `type Name enum { ... }`):** Disjoint sum types with zero or one payload per variant, constructed via `Name.Variant` or `Name.Variant(val)`. Inspected with exhaustive `match` (`E208_NON_EXHAUSTIVE_MATCH`).
   - **Zero-value safety:** An enum whose first variant has no payload (such as `Option[T]`, whose first variant is `None`) keeps that variant as its zero value. An enum whose first variant carries a payload (such as `Result[T, E]`), and any struct holding one by value, has no zero value: omitting such a field in a struct literal, `make([]T, n)` with `n != 0`, and `make(Mutex[T])` without an initial value are refused (`E200_TYPE_ERROR`). For such a type `V`, `map_get(m, k)` on a missing key stops (`"map key not found"`), `mutex_get` on a `nil` `Mutex[V]` stops (`"nil Mutex[T] dereference"`), and `chan_recv`/`chan_try_recv`/`chan_recv_timeout` on `Chan[V]` must bind a fresh immutable pair `v, ok := ...` or discard the value with `_, ... = ...` (`E200_TYPE_ERROR` otherwise); reading `v` when `ok` is `false` stops (`"use of uninitialized enum value"`). An invalid enum tag returned or written through a `mut` or `Ref` argument by `extern "C"` (or reaching `match`/`?`) stops (`"invalid enum tag"`).
-- **Structural Interfaces (`type Name interface { method(...) Ret }`):** Fat pointers `{self, vtable}` managed by Perceus RC. Only structs and `Ref[Struct]` satisfy an interface (not enums, numbers, slices, or other non-structs: `E209_MISSING_METHOD`; `Weak[T]` is a built-in struct). A plain struct `T` satisfies an interface only when every required method resolves to a non-`mut` value-receiver method `func (x T) ...`; if any required method has a `mut` or `Ref[T]` receiver, `Ref[T]` is required (`E209_MISSING_METHOD`), matching Go's `*T` method-set rule. A type cannot declare the same method on both `T` and `Ref[T]`, user type names cannot start with `Ref_`, and interface names cannot be the reserved constraint names `any`, `comparable`, or `Send` (`E200_TYPE_ERROR`). Interface method parameters accept the same pass modes (`mut`, `move`/`sink`, `borrow`) as regular functions; a method may have several results, taken with `a, b := v.Get(k)` and named `r0`, `r1` in its `ensures`; missing methods fail statically with `E209_MISSING_METHOD` and incompatible method signatures fail with `E200_TYPE_ERROR`. Interface methods may declare `@pure` (`E106_IMPURE_EFFECT` if violated), `nopanic` (`E314_NOPANIC_UNPROVEN` if violated), and `requires`/`ensures`/`preserves` contracts. A capability-bearing concrete type cannot satisfy an interface whose method returns a function value without taking a capability parameter (`E107_CAPABILITY_VIOLATION`), preventing hidden capability capture behind interface erasure.
-  - **Interface-to-Interface Upcasting:** A value of interface `B` may convert to interface `A` (`var a A = b`, call arguments, returns, container stores) whenever `B` structurally provides every method of `A` with matching signatures, `@pure`/`nopanic` guarantees, `Send` compatibility (a non-`Send` interface cannot upcast to a `Send` interface, `E112_THREAD_UNSAFE_CAPTURE`; a `Send` interface may upcast to a non-`Send` interface), and Liskov behavioral contract refinement (`requires` contravariance and `ensures` covariance, `E301_CONTRACT_VIOLATION`); missing methods fail with `E209_MISSING_METHOD`. Upcasting uses zero-allocation static vtable projection with exact Perceus RC on `self` and preserves `nil` (`nil` `B` becomes `nil` `A`; a non-`nil` `B` holding a `nil` `Ref[S]` remains non-`nil` as `A`).
+- **Structural Interfaces (`type Name interface { method(...) Ret }`):** Fat pointers `{self, vtable}` managed by Perceus RC. Only structs and `Ref[Struct]` satisfy an interface (not enums, numbers, slices, or other non-structs: `E209_MISSING_METHOD`; `Weak[T]` is a built-in struct). A plain struct `T` satisfies an interface only when every required method resolves to a non-`mut` value-receiver method `func (x T) ...`; if any required method has a `mut` or `Ref[T]` receiver, `Ref[T]` is required (`E209_MISSING_METHOD`), matching Go's `*T` method-set rule. A type cannot declare the same method on both `T` and `Ref[T]`, user type names cannot start with `Ref_`, and interface names cannot be the reserved constraint names `any`, `comparable`, or `Send` (`E200_TYPE_ERROR`). Interface method parameters accept the same pass modes (`mut`, `move`, default read-only) as regular functions; a method may have several results, taken with `a, b := v.Get(k)` and named `r0`, `r1` in its `ensures`; missing methods fail statically with `E209_MISSING_METHOD` and incompatible method signatures fail with `E200_TYPE_ERROR`. Interface methods may declare `pure` (`E106_IMPURE_EFFECT` if violated), `nopanic` (`E314_NOPANIC_UNPROVEN` if violated), and `requires`/`ensures`/`preserves` contracts. A capability-bearing concrete type cannot satisfy an interface whose method returns a function value without taking a capability parameter (`E107_CAPABILITY_VIOLATION`), preventing hidden capability capture behind interface erasure.
+  - **Interface-to-Interface Upcasting:** A value of interface `B` may convert to interface `A` (`var a A = b`, call arguments, returns, container stores) whenever `B` structurally provides every method of `A` with matching signatures, `pure`/`nopanic` guarantees, `Send` compatibility (a non-`Send` interface cannot upcast to a `Send` interface, `E112_THREAD_UNSAFE_CAPTURE`; a `Send` interface may upcast to a non-`Send` interface), and Liskov behavioral contract refinement (`requires` contravariance and `ensures` covariance, `E301_CONTRACT_VIOLATION`); missing methods fail with `E209_MISSING_METHOD`. Upcasting uses zero-allocation static vtable projection with exact Perceus RC on `self` and preserves `nil` (`nil` `B` becomes `nil` `A`; a non-`nil` `B` holding a `nil` `Ref[S]` remains non-`nil` as `A`).
   - **`Send` Interfaces (`type Name interface { Send; ... }`):** An interface declaring the `Send` marker is thread-safe (`Send`) and may cross `Spawn.run`, `thread_spawn`, `Chan[T]`, `Mutex[T]`, and `[T: Send]` bounds. A concrete type `C` satisfies a `Send` interface only if `C` itself is `Send` (never `Ref[T]`, `Weak[T]`, `IdMap`, `Rand`, non-`Send` interfaces, or structs/containers holding them) and none of the interface's methods on `C` take a `mut` or `Ref[C]` receiver (`E112_THREAD_UNSAFE_CAPTURE`); interior mutability must use `Mutex[State]` with a value receiver. Its boxed `self` is immutable after construction and uses atomic Perceus RC whenever concurrency is reachable (`§5.1`).
   - An interface value may be compared with `nil`, not with another interface value. One that holds a `nil` `Ref` is not `nil`, as in Go.
   - A `Ref` that is `nil` may stand behind an interface, as in Go: a method with a `Ref[T]` receiver runs, and one with a `T` receiver stops with `"nil Ref[T] dereference"`. For the second kind the prover asks that the `Ref` is not `nil` where it becomes an interface.
 - **Heap References (`Ref[T]`):** Perceus-RC heap-allocated struct pointers created with `new(T{...})` (`T` must be a struct: `E200_TYPE_ERROR`), nullable with `nil`, tested via `is_nil(r)` or `r == nil`. Dereferencing `nil` traps at runtime (`"nil Ref[T] dereference"`). Protected by the runtime Law of Exclusivity (`§5.5`) and marked `!Send` (`§5.8`). A `Ref[T]` supports only `==` / `!=` against another `Ref[T]` or `nil` (identity, `bool` result). Ordering, arithmetic, numeric or string conversion (`i64(r)`, `i64_to_str(r)`), and passing a `Ref[T]` to any builtin slot that is not a heap reference fail with `E200_TYPE_ERROR`: a heap address differs per run and must never reach consensus. Likewise, number conversions (`i8`..`u64`, `f32`, `f64`) accept only numbers and `bool`, never a slice, map, `IdMap`, `Ref`, closure, interface or `str`.
 - **Weak References (`Weak[T]`):** A built-in struct that points to a heap object without keeping it alive, for links that go back: child to parent, entry to cache. `Weak(r)` makes one from a `Ref[T]`; `w.Value()` returns the `Ref[T]`, or `nil` once the object is gone. `Weak[T]{}`, an unset field and `Weak(nil)` with a known type (`Weak[T](nil)`) point to nothing, so `Value()` gives `nil`.
   - **When the object is gone:** at the moment its last `Ref[T]` is dropped: a variable at the end of its block or when another value is assigned to it. An object that only an expression holds goes away between its last use there and the end of the block; name it in a variable when the moment matters. Every build mode agrees. While the `Ref[T]` that `Value()` returned is held, the object stays, so keep it in a variable: `p := w.Value()`, `if p != nil { ... }`.
-  - `Value()` may answer differently from one call to the next, so a contract, `proof_assert` or `@pure` function cannot call it (`E106_IMPURE_EFFECT`), and the prover never takes two answers to be equal. Both calls are `nopanic`.
+  - `Value()` may answer differently from one call to the next, so a contract, `proof_assert` or `pure` function cannot call it (`E106_IMPURE_EFFECT`), and the prover never takes two answers to be equal. Both calls are `nopanic`.
   - A `Weak[T]` can be held wherever a struct can: fields, slices, map values, enums, closures. It is `!Send`, and has no `==`: compare the two `Value()`s. Its insides are private and it takes no further methods. `emit-gno` and `--viper` refuse a function that uses it, naming `Weak[T]`.
 - **Identity Maps (`IdMap`):** Copy-on-Write Perceus-RC maps from heap objects to `i64` by **object identity**: `var m IdMap = idmap_new()`, `idmap_put(mut m, r, v)` (inserts or overwrites, returns the entry count), `v, ok := idmap_get(m, r)` (`(i64, bool)`; `(0, false)` if absent or `nil`), `idmap_len(m)`. Two distinct `Ref[T]` with equal field values are distinct keys; the same object reached through any path is one key. Keys MUST be heap references (`Ref[T]`, otherwise `E200_TYPE_ERROR`); a `nil` key in `idmap_put` traps. Each entry holds an RC reference to its key, so a key's address is never freed or reused while it is in the map; dropping the map releases its keys in insertion order. `IdMap` is `!Send`.
   - **Determinism rule:** an `IdMap` exposes no iteration and no way to read or derive an address; every observable result (`idmap_get`, `idmap_len`, release order) depends only on which objects were inserted and in what order, never on memory layout.
@@ -171,7 +171,7 @@ TypeBound     = [ ident "." ] ident .
   - A function type and a closure may have several results, `func(i64) (i64, str)`. They are taken with `a, b := f(1)`, `a, b = f(1)` or `return f(1)`; using them as one value, or for a type parameter, is refused (`E200_TYPE_ERROR`). In an `ensures` they are `r0`, `r1`, and so on.
 - **Compile-Time Generics & Constrained Bounds:** Functions, structs, and enums support type parameters (`[T, U]`, Go-style `[T any, K comparable]`, or colon-bounded `[T: Bound]` and composite `[T: A + B]`) and integer const parameters (`[const N i64]`). Generics are monomorphized at compile time with zero boxing overhead. Type arguments after a name that is not generic are refused (`E200_TYPE_ERROR`): `f[str](3)`, `P[str]{A: 1}`, `len[str](s)`.
   - **Bounds:** Each bound is either a built-in constraint (`any`, `comparable` matching `==`/`!=`, or `Send` enforcing thread safety with `E112_THREAD_UNSAFE_CAPTURE`) or a visible declared interface (`Reader`, `io.Reader`). Unknown or non-interface bounds are rejected statically even on uninstantiated templates (`E200_TYPE_ERROR`; private cross-package interfaces fail with `E316_PRIVATE_NAME`).
-  - **Behavioral Refinement:** Instantiating `[T: I]` with concrete type `C` checks method presence (`E209_MISSING_METHOD`), exact parameter/return signatures (`E200_TYPE_ERROR`), `@pure` (`E106_IMPURE_EFFECT`), `nopanic` (`E314_NOPANIC_UNPROVEN`), and Liskov contract refinement (`requires` contravariance and `ensures` covariance, `E301_CONTRACT_VIOLATION`; also verified by Viper `--viper`). The prover does **not** inject total-order mathematical axioms for user-defined ordering interfaces or IEEE-754 floats (`NaN`).
+  - **Behavioral Refinement:** Instantiating `[T: I]` with concrete type `C` checks method presence (`E209_MISSING_METHOD`), exact parameter/return signatures (`E200_TYPE_ERROR`), `pure` (`E106_IMPURE_EFFECT`), `nopanic` (`E314_NOPANIC_UNPROVEN`), and Liskov contract refinement (`requires` contravariance and `ensures` covariance, `E301_CONTRACT_VIOLATION`; also verified by Viper `--viper`). The prover does **not** inject total-order mathematical axioms for user-defined ordering interfaces or IEEE-754 floats (`NaN`).
   - **Monomorphization Termination:** Recursive or nested generic instantiation depth is capped at `64` (`E200_TYPE_ERROR`), rejecting infinite expansion such as `f[T] -> f[Box[T]]`.
   - A method of a generic type names the type's parameters in its receiver, by position and with names of its own, as in Go: `func (p Pair[X, Y]) First() X`; `_` for one it does not use. A type there (`Pair[i64, Y]`), another count, and type parameters of the method itself are refused (`E200_TYPE_ERROR`).
   - When a generic function call omits type arguments, type parameters are inferred in three passes: typed arguments first, then float-literal expressions (defaulting to `f32`), then untyped integer-literal expressions (defaulting to `i64`); the first binding for each parameter wins.
@@ -240,7 +240,7 @@ LitBody     = "{" [ StructFieldInit { [ "," ] StructFieldInit } [ "," ] ] "}"
 FuncLit       = "func" "(" [ FuncLitParam { "," FuncLitParam } [ "," ] ] ")"
                 [ FuncLitRet ] { FuncLitSpec } Block .
 FuncLitParam  = [ PassMode ] ident [ ":" ] Type .
-FuncLitRet    = "->" Type | "(" [ Type { "," Type } [ "," ] ] ")" | Type .
+FuncLitRet    = "(" [ Type { "," Type } [ "," ] ] ")" | Type .
 FuncLitSpec   = ( "requires" | "ensures" ) Expr .
 QuantExpr     = ( "forall" | "exists" ) ident ( ":" Type | [ "," ident ] "in" Expr ) [ "where" Expr ] ":" Expr .
 ```
@@ -320,26 +320,26 @@ EnumVariant   = ident [ "(" Type ")" ] [ "," | ";" ] .
 
 InterfaceDecl = "type" ident "interface" "{" { IfaceItem } "}" .
 IfaceItem     = "Send" [ ";" ] | IfaceMethod [ ";" ] .
-IfaceMethod   = [ "@" "pure" | "pure" ] ident "(" [ IfaceParam { "," IfaceParam } [ "," ] ] ")"
+IfaceMethod   = [ "pure" ] ident "(" [ IfaceParam { "," IfaceParam } [ "," ] ] ")"
                 [ IfaceRet ] { IfaceContract } .
 IfaceParam    = [ PassMode ] [ ident [ ":" ] ] Type . /* named fixed-array param requires ":" (a: [4]i64) */
-IfaceRet      = [ "->" ] ( "(" [ Type { "," Type } [ "," ] ] ")" | Type ) .
+IfaceRet      = "(" [ Type { "," Type } [ "," ] ] ")" | Type .
 IfaceContract = ( "requires" | "ensures" | "preserves" ) Expr | "nopanic" .
 
 FnDecl        = ExternFnDecl | DefFnDecl .
-ExternFnDecl  = [ "ghost" ] [ "@" ident | "pure" ] [ "ghost" ]
-                "extern" string_lit ( "func" | "fn" ) ident
+ExternFnDecl  = [ "ghost" ] [ "@" ident | "pure" ] [ "ghost" ] /* "@pure" is rejected */
+                "extern" string_lit "func" ident
                 "(" [ ParamList ] ")" [ RetSpec ] { Contract } .
-DefFnDecl     = [ "ghost" ] [ "@" ident | "pure" ] [ "ghost" ]
+DefFnDecl     = [ "ghost" ] [ "@" ident | "pure" ] [ "ghost" ] /* "@pure" is rejected */
                 [ "export" string_lit [ "may_abort" ] ]
-                ( "func" | "fn" | "lemma" ) [ Receiver ] ident [ TypeParams ]
+                ( "func" | "lemma" ) [ Receiver ] ident [ TypeParams ]
                 "(" [ ParamList ] ")" [ RetSpec ] { Contract } Block .
 Receiver      = "(" [ "mut" ] ident [ "mut" ] [ ":" ] Type ")" .
 ParamList     = ParamGroup { "," ParamGroup } [ "," ] .
 ParamGroup    = [ "@" "secret" ] [ "ghost" ] [ PassMode ] [ "@" "secret" ]
                 ident ( ":" | { "," ident } ) Type .
-PassMode      = "mut" | "move" | "borrow" | "sink" .
-RetSpec       = [ "->" ] ( "(" [ ResultItem { "," ResultItem } [ "," ] ] ")" | ResultItem ) .
+PassMode      = "mut" | "move" .
+RetSpec       = "(" [ ResultItem { "," ResultItem } [ "," ] ] ")" | ResultItem .
 ResultItem    = [ "@" "secret" ] Type .
 Contract      = ( "requires" | "ensures" | "preserves" | "decreases" ) Expr
               | "nopanic" [ "if" Expr ]
@@ -353,14 +353,14 @@ Stmt          = ShortVarDecl | VarDecl | ConstDecl | MultiAssignStmt | AssignStm
 
 ShortVarDecl  = [ "@" "secret" | "ghost" ] ident ":=" Expr
               | ident { "," ident } ":=" Expr { "," Expr } .
-VarDecl       = [ "@" "secret" | "ghost" ] ( "var" | "let" ) ident [ [ ":" ] Type ] "=" Expr .
+VarDecl       = [ "@" "secret" | "ghost" ] "var" ident [ [ ":" ] Type ] "=" Expr .
 AssignStmt    = Expr "=" Expr .
 MultiAssignStmt = Expr { "," Expr } "=" Expr { "," Expr } .
 OpAssignStmt  = Expr ( "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ) Expr .
 IncDecStmt    = Expr ( "++" | "--" ) .
 ReturnStmt    = "return" [ Expr { "," Expr } ] .
 IfStmt        = "if" Expr Block [ "else" ( IfStmt | Block ) ] .
-ForStmt       = ( "for" | "while" ) Expr { LoopContract } Block .
+ForStmt       = "for" Expr { LoopContract } Block .
 ForRangeStmt  = "for" [ ident [ "," ident ] ":=" ] "range" Expr { LoopContract } Block .
 LoopContract  = ( "invariant" | "decreases" ) Expr .
 SwitchStmt    = "switch" [ Expr ] "{" { SwitchCase } "}" .
@@ -480,7 +480,7 @@ Core built-in functions are resolved by the compiler without imports (pure built
   - Overlapping place paths in the same call (e.g., `f(mut a, mut a)`, `f(mut b.xs, b.xs[0])`, `f(mut xs[i], xs[j])`) fail statically with `E102_MUT_ALIAS`. Disjoint struct fields (`b.x` and `b.y`) do not overlap.
   - Across package boundaries, the call site MUST explicitly write `mut` on a mutable binding (`E104_MUT_BOUNDARY`).
   - Builtins that mutate their first argument in place (`push`, `map_set`, `map_del`) require a place (variable, field or element, or a field reached through a `Ref[T]`, even one returned by a call; `idmap_put` needs a variable or field); a temporary such as a call result fails with `E200_TYPE_ERROR`, since it may share its buffer with a live binding. A user function's `mut` parameter given a temporary fails with `E103_IMMUTABLE_MUT`.
-- **`move` (legacy alias `sink`):** Transfers ownership into the callee; any subsequent read, mutation, or move of the binding fails with `E101_USE_AFTER_MOVE`.
+- **`move`:** Transfers ownership into the callee; any subsequent read, mutation, or move of the binding fails with `E101_USE_AFTER_MOVE`.
 
 ### §5.3 Copy-on-Write (`[]T` and `Map[K, V]`)
 - Slices and maps expose **mutable value semantics**: assigning `b := a` increments the RC header (`O(1)`). Mutating `b` checks `aion_rc_is_unique`:
@@ -573,8 +573,8 @@ When `--strict-caps` is passed (or `aion.mod` specifies `caps strict`, or `func 
 - Builtin calls are governed by an explicit **fail-closed allowlist**: only pure builtins (`isPureBuiltin`) and typed object-capability builtins (`isObjectCapBuiltin`: `Chan[T]`/`Mutex[T]` operations, `Weak[T].Value()`, and `sqlite_*` backing `std/sqlite`) are permitted without a capability ticket.
 - Any ambient I/O builtin (`print_*`, `file_*`, `tcp_*`, `time_*`, `flush_stdout`, etc.) — and any call or function-value use of `extern "C"` under `--strict-caps`, or any `extern "C"` declaration in sandbox mode — is statically rejected with `E107_CAPABILITY_MISSING`.
 
-### §6.3 Pure Functions (`pure func` / `@pure`)
-Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTransitive`) and MUST NOT accept capability types (directly or inside structs), call any non-pure builtin (including `Chan`/`Mutex` builtins), call `extern "C"`, invoke capability or interface methods, or call indirect function values (`E106_IMPURE_EFFECT`).
+### §6.3 Pure Functions (`pure func`)
+Functions marked `pure func` are checked transitively (`checkPureTransitive`) and MUST NOT accept capability types (directly or inside structs), call any non-pure builtin (including `Chan`/`Mutex` builtins), call `extern "C"`, invoke capability or interface methods, or call indirect function values (`E106_IMPURE_EFFECT`).
 
 ### §6.4 `@secret` values
 A value that depends on `@secret` data must not reach output, a public variable or field, a result, or a branch that others can observe (`E109_SECRET_FLOW_LEAK`). Only `declassify(...)`, `sha256_hex`, `ed25519_sign` and `ed25519_pubkey` end this, and only the built-ins themselves. The length of a secret slice is secret too, and so is the index of a `range` loop over it.
@@ -748,12 +748,12 @@ A value that depends on `@secret` data must not reach output, a public variable 
 | `E000_IO_ERROR` | CLI / Driver | File I/O failure reading or writing source, artifact, or output files |
 | `E001_PARSE_ERROR` | Lexer / Parser | Syntax error, literal overflow, or nesting depth `> 256` |
 | `E100_UNBOUND_VAR` | Checker | Reference to undefined identifier |
-| `E101_USE_AFTER_MOVE` | Checker | Use or assignment of a binding after `move` / `sink` |
+| `E101_USE_AFTER_MOVE` | Checker | Use or assignment of a binding after `move` |
 | `E102_MUT_ALIAS` | Checker | Overlapping mutable borrow in a call or mutation/closure conflict with active `with` |
 | `E103_IMMUTABLE_MUT` | Checker | Mutation of an immutable (`:=`) binding or read-only parameter/receiver |
 | `E104_MUT_BOUNDARY` | Checker | Cross-package `mut` parameter called without explicit `mut` on a mutable binding |
 | `E105_SCOPED_ESCAPE` | Checker | `scoped func` escaping via return, store, struct/enum/slice/map, or non-scoped call |
-| `E106_IMPURE_EFFECT` | Checker | `pure func` / `@pure` (or `@kernel`) directly or transitively invoking an impure effect |
+| `E106_IMPURE_EFFECT` | Checker | `pure func` (or `@kernel`) directly or transitively invoking an impure effect |
 | `E107_CAPABILITY_FORGE` | Checker | Attempting to forge a capability ticket from an incompatible value |
 | `E107_CAPABILITY_MISSING` | Checker | Ambient side-effect builtin or `extern "C"` used under `--strict-caps` / sandbox |
 | `E107_CAPABILITY_VIOLATION` | Checker | Type holding a capability ticket used as an interface whose method returns a function value without taking a capability parameter (`§2.2`) |
@@ -864,7 +864,7 @@ ArrayType     = "[" ( int_lit | ident ) "]" Type .
 FuncType      = [ "scoped" ] "func" "(" [ FuncTypeParam { "," FuncTypeParam } [ "," ] ] ")" [ FuncTypeRet ] [ FuncTypeSpecs ] .
 FuncTypeSpecs = { ( "requires" | "ensures" ) Expr } . /* only in named function parameter types */
 FuncTypeParam = [ ident [ ":" ] ] Type . /* named fixed-array param requires ":" (a: [4]i64) */
-FuncTypeRet   = "->" Type | "(" [ Type { "," Type } [ "," ] ] ")" | Type .
+FuncTypeRet   = "(" [ Type { "," Type } [ "," ] ] ")" | Type .
 NamedType     = ( "Chan" | "Mutex" ) "[" Type "]" [ ResourceInv ]
               | [ ident "." ] ident [ TypeArgs ] .
 TypeArgs      = "[" TypeArg { "," TypeArg } [ "," ] "]" .
@@ -916,7 +916,7 @@ LitBody     = "{" [ StructFieldInit { [ "," ] StructFieldInit } [ "," ] ] "}"
 FuncLit       = "func" "(" [ FuncLitParam { "," FuncLitParam } [ "," ] ] ")"
                 [ FuncLitRet ] { FuncLitSpec } Block .
 FuncLitParam  = [ PassMode ] ident [ ":" ] Type .
-FuncLitRet    = "->" Type | "(" [ Type { "," Type } [ "," ] ] ")" | Type .
+FuncLitRet    = "(" [ Type { "," Type } [ "," ] ] ")" | Type .
 FuncLitSpec   = ( "requires" | "ensures" ) Expr .
 QuantExpr     = ( "forall" | "exists" ) ident ( ":" Type | [ "," ident ] "in" Expr ) [ "where" Expr ] ":" Expr .
 
@@ -943,26 +943,26 @@ EnumVariant   = ident [ "(" Type ")" ] [ "," | ";" ] .
 
 InterfaceDecl = "type" ident "interface" "{" { IfaceItem } "}" .
 IfaceItem     = "Send" [ ";" ] | IfaceMethod [ ";" ] .
-IfaceMethod   = [ "@" "pure" | "pure" ] ident "(" [ IfaceParam { "," IfaceParam } [ "," ] ] ")"
+IfaceMethod   = [ "pure" ] ident "(" [ IfaceParam { "," IfaceParam } [ "," ] ] ")"
                 [ IfaceRet ] { IfaceContract } .
 IfaceParam    = [ PassMode ] [ ident [ ":" ] ] Type . /* named fixed-array param requires ":" (a: [4]i64) */
-IfaceRet      = [ "->" ] ( "(" [ Type { "," Type } [ "," ] ] ")" | Type ) .
+IfaceRet      = "(" [ Type { "," Type } [ "," ] ] ")" | Type .
 IfaceContract = ( "requires" | "ensures" | "preserves" ) Expr | "nopanic" .
 
 FnDecl        = ExternFnDecl | DefFnDecl .
-ExternFnDecl  = [ "ghost" ] [ "@" ident | "pure" ] [ "ghost" ]
-                "extern" string_lit ( "func" | "fn" ) ident
+ExternFnDecl  = [ "ghost" ] [ "@" ident | "pure" ] [ "ghost" ] /* "@pure" is rejected */
+                "extern" string_lit "func" ident
                 "(" [ ParamList ] ")" [ RetSpec ] { Contract } .
-DefFnDecl     = [ "ghost" ] [ "@" ident | "pure" ] [ "ghost" ]
+DefFnDecl     = [ "ghost" ] [ "@" ident | "pure" ] [ "ghost" ] /* "@pure" is rejected */
                 [ "export" string_lit [ "may_abort" ] ]
-                ( "func" | "fn" | "lemma" ) [ Receiver ] ident [ TypeParams ]
+                ( "func" | "lemma" ) [ Receiver ] ident [ TypeParams ]
                 "(" [ ParamList ] ")" [ RetSpec ] { Contract } Block .
 Receiver      = "(" [ "mut" ] ident [ "mut" ] [ ":" ] Type ")" .
 ParamList     = ParamGroup { "," ParamGroup } [ "," ] .
 ParamGroup    = [ "@" "secret" ] [ "ghost" ] [ PassMode ] [ "@" "secret" ]
                 ident ( ":" | { "," ident } ) Type .
-PassMode      = "mut" | "move" | "borrow" | "sink" .
-RetSpec       = [ "->" ] ( "(" [ ResultItem { "," ResultItem } [ "," ] ] ")" | ResultItem ) .
+PassMode      = "mut" | "move" .
+RetSpec       = "(" [ ResultItem { "," ResultItem } [ "," ] ] ")" | ResultItem .
 ResultItem    = [ "@" "secret" ] Type .
 Contract      = ( "requires" | "ensures" | "preserves" | "decreases" ) Expr
               | "nopanic" [ "if" Expr ]
@@ -976,14 +976,14 @@ Stmt          = ShortVarDecl | VarDecl | ConstDecl | MultiAssignStmt | AssignStm
 
 ShortVarDecl  = [ "@" "secret" | "ghost" ] ident ":=" Expr
               | ident { "," ident } ":=" Expr { "," Expr } .
-VarDecl       = [ "@" "secret" | "ghost" ] ( "var" | "let" ) ident [ [ ":" ] Type ] "=" Expr .
+VarDecl       = [ "@" "secret" | "ghost" ] "var" ident [ [ ":" ] Type ] "=" Expr .
 AssignStmt    = Expr "=" Expr .
 MultiAssignStmt = Expr { "," Expr } "=" Expr { "," Expr } .
 OpAssignStmt  = Expr ( "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ) Expr .
 IncDecStmt    = Expr ( "++" | "--" ) .
 ReturnStmt    = "return" [ Expr { "," Expr } ] .
 IfStmt        = "if" Expr Block [ "else" ( IfStmt | Block ) ] .
-ForStmt       = ( "for" | "while" ) Expr { LoopContract } Block .
+ForStmt       = "for" Expr { LoopContract } Block .
 ForRangeStmt  = "for" [ ident [ "," ident ] ":=" ] "range" Expr { LoopContract } Block .
 LoopContract  = ( "invariant" | "decreases" ) Expr .
 SwitchStmt    = "switch" [ Expr ] "{" { SwitchCase } "}" .

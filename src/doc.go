@@ -12,7 +12,7 @@ import (
 
 // Track 8b: `aionc doc [--format=md|text] [--all] <pkg|file.ao|std/...>`
 // Generates deterministic Markdown or plain-text API documentation from AST declarations,
-// leading doc comments, `Send` / `@pure` / `nopanic` markers, and `requires` / `ensures` / `invariant` contracts.
+// leading doc comments, `Send` / `pure` / `nopanic` markers, and `requires` / `ensures` / `invariant` contracts.
 
 func runDocCLI(args []string) int {
 	format := "text"

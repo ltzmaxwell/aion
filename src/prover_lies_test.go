@@ -50,7 +50,7 @@ func main() { print_i64(at(make_slice_i64(1), 1)) }`, "out of bounds"},
 		{"an invariant at a break", "internal/prover/prover.go", "return !li && lo.Sign() >= 0", "return !li && lo.Cmp(big.NewInt(-1)) >= 0",
 			`func at(xs []i64, n i64) i64 requires n >= 0 && n <= len(xs) && len(xs) == 1 {
   var i i64 = 0
-  while true invariant i >= 0 && i < len(xs) { i = n break }
+  for true invariant i >= 0 && i < len(xs) { i = n break }
   return xs[i]
 }
 func main() { print_i64(at(make_slice_i64(1), 1)) }`, "out of bounds"},

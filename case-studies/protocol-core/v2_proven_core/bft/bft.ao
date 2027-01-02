@@ -8,7 +8,7 @@ package bft
 //  3. Monotonic `(height, round, step)` vote watermark + Polka lock safety state machine.
 //  4. Pure safety & watermark kernels independently verified ZERO-`sorry` by Lean 4.
 
-@pure ghost func PowerSum(powers []i64, hi i64) i64
+pure ghost func PowerSum(powers []i64, hi i64) i64
     requires hi >= 0 && hi <= len(powers)
     decreases hi
 {
@@ -18,7 +18,7 @@ package bft
     return PowerSum(powers, hi - 1) + powers[hi - 1]
 }
 
-@pure ghost func VotedPower(powers []i64, votes []i64, hi i64) i64
+pure ghost func VotedPower(powers []i64, votes []i64, hi i64) i64
     requires len(powers) == len(votes)
     requires hi >= 0 && hi <= len(powers)
     decreases hi
@@ -29,7 +29,7 @@ package bft
     return VotedPower(powers, votes, hi - 1) + ite(votes[hi - 1] == 1, powers[hi - 1], 0)
 }
 
-@pure ghost func overlap_power(powers []i64, va []i64, vb []i64, hi i64) i64
+pure ghost func overlap_power(powers []i64, va []i64, vb []i64, hi i64) i64
     requires len(powers) == len(va) && len(powers) == len(vb)
     requires hi >= 0 && hi <= len(powers)
     decreases hi

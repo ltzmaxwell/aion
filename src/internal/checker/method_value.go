@@ -44,7 +44,7 @@ func (c *Checker) methodAsValue(ex *FieldExpr, recv TypeRef) (none TypeRef, d *D
 	ty := TypeRef{Name: "Func", FnRet: &mv.Ret, Span: ex.Span}
 	for _, p := range mv.Params {
 		if p.Mode == ModeMut || p.Mode == ModeSink {
-			return none, refuse("method %s has the `mut` or `sink` parameter %q and cannot be used as a value", ex.Field, p.Name)
+			return none, refuse("method %s has the `mut` or `move` parameter %q and cannot be used as a value", ex.Field, p.Name)
 		}
 		ty.FnParams = append(ty.FnParams, p.Type)
 	}

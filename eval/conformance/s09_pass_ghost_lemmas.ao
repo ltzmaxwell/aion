@@ -1,7 +1,7 @@
 // SPEC §9 (Phase 11): Ghost code, pure ghost specs, lemmas, and 0-byte runtime erasure.
 package main
 
-@pure ghost func spec_double(x i64) i64 {
+pure ghost func spec_double(x i64) i64 {
     return x + x
 }
 

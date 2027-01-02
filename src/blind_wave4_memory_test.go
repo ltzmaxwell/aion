@@ -45,7 +45,7 @@ enum BoxStr {
 }
 func main() i64 {
     var i i64 = 0
-    while i < 3 {
+    for i < 3 {
         s := "hello_" + i64_to_str(i)
         e := BoxStr.Some(s)
         match e {
@@ -91,7 +91,7 @@ func main() i64 {
 func main() i64 {
     var i i64 = 0
     var reached i64 = 0
-    while i < 2 {
+    for i < 2 {
         s := "loop_" + i64_to_str(i)
         _ = s
         i = i + 1

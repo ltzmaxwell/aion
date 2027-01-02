@@ -2611,7 +2611,9 @@ func formatTypeParamsList(params []string, bounds []TypeParamBound) string {
 
 func formatFnSig(fn *FnDecl) string {
 	var sb strings.Builder
-	if fn.Attr != "" {
+	if fn.Attr == "pure" {
+		sb.WriteString("pure ")
+	} else if fn.Attr != "" {
 		sb.WriteString("@" + fn.Attr + " ")
 	}
 	if fn.ExternABI != "" {

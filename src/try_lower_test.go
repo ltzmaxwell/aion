@@ -398,7 +398,7 @@ func main() i64 {
 			src: `package main
 func cond() Result[bool, str] { return Result[bool, str].Ok(false) }
 func f() Result[i64, str] {
-    while cond()? {
+    for cond()? {
         break
     }
     return Result[i64, str].Ok(0)

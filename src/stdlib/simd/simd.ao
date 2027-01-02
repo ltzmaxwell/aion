@@ -12,7 +12,7 @@ func IndexByte(buf []u8, target u8) i64
     n := len(buf)
     var i i64 = 0
     needle := simd_splat_u8x32(target)
-    while n - i >= 32
+    for n - i >= 32
         invariant i >= 0
         invariant i <= n
     {
@@ -27,7 +27,7 @@ func IndexByte(buf []u8, target u8) i64
         }
         i = i + 32
     }
-    while i < n
+    for i < n
         invariant i >= 0
         invariant i <= n
     {
@@ -47,7 +47,7 @@ func IndexByteStr(s str, target u8) i64
     n := len(s)
     var i i64 = 0
     needle := simd_splat_u8x32(target)
-    while n - i >= 32
+    for n - i >= 32
         invariant i >= 0
         invariant i <= n
     {
@@ -62,7 +62,7 @@ func IndexByteStr(s str, target u8) i64
         }
         i = i + 32
     }
-    while i < n
+    for i < n
         invariant i >= 0
         invariant i <= n
     {
@@ -83,7 +83,7 @@ func CountByte(buf []u8, target u8) i64
     var i i64 = 0
     var total i64 = 0
     needle := simd_splat_u8x32(target)
-    while n - i >= 32
+    for n - i >= 32
         invariant i >= 0
         invariant i <= n
         invariant total >= 0
@@ -95,7 +95,7 @@ func CountByte(buf []u8, target u8) i64
         total = total + simd_popcount_u32(mask)
         i = i + 32
     }
-    while i < n
+    for i < n
         invariant i >= 0
         invariant i <= n
         invariant total >= 0
@@ -118,7 +118,7 @@ func CountByteStr(s str, target u8) i64
     var i i64 = 0
     var total i64 = 0
     needle := simd_splat_u8x32(target)
-    while n - i >= 32
+    for n - i >= 32
         invariant i >= 0
         invariant i <= n
         invariant total >= 0
@@ -130,7 +130,7 @@ func CountByteStr(s str, target u8) i64
         total = total + simd_popcount_u32(mask)
         i = i + 32
     }
-    while i < n
+    for i < n
         invariant i >= 0
         invariant i <= n
         invariant total >= 0
@@ -148,7 +148,7 @@ func CountByteStr(s str, target u8) i64
 func IsASCII(buf []u8) bool {
     n := len(buf)
     var i i64 = 0
-    while n - i >= 32
+    for n - i >= 32
         invariant i >= 0
         invariant i <= n
     {
@@ -158,7 +158,7 @@ func IsASCII(buf []u8) bool {
         }
         i = i + 32
     }
-    while i < n
+    for i < n
         invariant i >= 0
         invariant i <= n
     {
@@ -183,7 +183,7 @@ func FindJSONSpecial(s str, start i64) i64
     v_quote := simd_splat_u8x32(u8(34))
     v_slash := simd_splat_u8x32(u8(92))
     v_ctrl := simd_splat_u8x32(u8(32))
-    while n - i >= 32
+    for n - i >= 32
         invariant i >= start
         invariant i <= n
     {
@@ -201,7 +201,7 @@ func FindJSONSpecial(s str, start i64) i64
         }
         i = i + 32
     }
-    while i < n
+    for i < n
         invariant i >= start
         invariant i <= n
     {
@@ -222,7 +222,7 @@ func SumBytes(buf []u8) i64
     n := len(buf)
     var i i64 = 0
     var total i64 = 0
-    while n - i >= 32
+    for n - i >= 32
         invariant i >= 0
         invariant i <= n
         invariant total >= 0
@@ -232,7 +232,7 @@ func SumBytes(buf []u8) i64
         total = total + simd_sum_u8x32(v)
         i = i + 32
     }
-    while i < n
+    for i < n
         invariant i >= 0
         invariant i <= n
         invariant total >= 0
@@ -252,7 +252,7 @@ func XorBytes(mut dst []u8, a []u8, b []u8) i64
 {
     n := len(dst)
     var i i64 = 0
-    while n - i >= 32
+    for n - i >= 32
         invariant i >= 0
         invariant i <= n
         invariant len(dst) == n
@@ -262,7 +262,7 @@ func XorBytes(mut dst []u8, a []u8, b []u8) i64
         simd_store_u8x32(mut dst, i, simd_xor_u8x32(va, vb))
         i = i + 32
     }
-    while i < n
+    for i < n
         invariant i >= 0
         invariant i <= n
         invariant len(dst) == n
@@ -281,7 +281,7 @@ func DotF32(a []f32, b []f32) f32
     var i i64 = 0
     var acc0 f32x4 = simd_splat_f32x4(0.0)
     var acc1 f32x4 = simd_splat_f32x4(0.0)
-    while n - i >= 8
+    for n - i >= 8
         invariant i >= 0
         invariant i <= n
     {
@@ -294,7 +294,7 @@ func DotF32(a []f32, b []f32) f32
         i = i + 8
     }
     var acc f32x4 = simd_add_f32x4(acc0, acc1)
-    while n - i >= 4
+    for n - i >= 4
         invariant i >= 0
         invariant i <= n
     {
@@ -304,7 +304,7 @@ func DotF32(a []f32, b []f32) f32
         i = i + 4
     }
     var sum f32 = simd_hsum_f32x4(acc)
-    while i < n
+    for i < n
         invariant i >= 0
         invariant i <= n
     {
@@ -322,7 +322,7 @@ func DotI8(a []u8, b []u8) i64
     n := len(a)
     var i i64 = 0
     var total i64 = 0
-    while n - i >= 16
+    for n - i >= 16
         invariant i >= 0
         invariant i <= n
         invariant total >= -i * 16384
@@ -333,7 +333,7 @@ func DotI8(a []u8, b []u8) i64
         total = total + i64(simd_dot_i8x16(va, vb))
         i = i + 16
     }
-    while i < n
+    for i < n
         invariant i >= 0
         invariant i <= n
         invariant total >= -i * 16384
@@ -364,7 +364,7 @@ func AddI32(mut dst []i32, a []i32, b []i32) i64
 {
     n := len(dst)
     var i i64 = 0
-    while n - i >= 4
+    for n - i >= 4
         invariant i >= 0
         invariant i <= n
         invariant len(dst) == n
@@ -374,7 +374,7 @@ func AddI32(mut dst []i32, a []i32, b []i32) i64
         simd_store_i32x4(mut dst, i, simd_add_i32x4(va, vb))
         i = i + 4
     }
-    while i < n
+    for i < n
         invariant i >= 0
         invariant i <= n
         invariant len(dst) == n

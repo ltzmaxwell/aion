@@ -1,7 +1,7 @@
 package merkle
 
 // Functionally-verified persistent self-balancing Merkle AVL tree (`Ref[AvlNode]`).
-// Mirrors Tendermint2 IAVL / gno.land/p/nt/avl with ZERO-COST `@pure ghost func`
+// Mirrors Tendermint2 IAVL / gno.land/p/nt/avl with ZERO-COST `pure ghost func`
 // mathematical specifications (0 bytes in C11 binary) proving:
 //   1. True AVL Balance: `|AvlHeight(left) - AvlHeight(right)| <= 1` and exact stored
 //      `height` / `size` at EVERY node after every LL/LR/RR/RL rotation and insertion.
@@ -38,7 +38,7 @@ type AvlProofStep struct {
 // Zero-cost mathematical specifications (erased completely from C11 output)
 // =========================================================================
 
-@pure ghost func AvlHeight(n Ref[AvlNode]) i64
+pure ghost func AvlHeight(n Ref[AvlNode]) i64
     ensures result >= 0
 {
     if is_nil(n) {
@@ -52,7 +52,7 @@ type AvlProofStep struct {
     return 1 + rh
 }
 
-@pure ghost func AvlSize(n Ref[AvlNode]) i64
+pure ghost func AvlSize(n Ref[AvlNode]) i64
     ensures result >= 0
 {
     if is_nil(n) {
@@ -61,14 +61,14 @@ type AvlProofStep struct {
     return 1 + AvlSize(n.left) + AvlSize(n.right)
 }
 
-@pure ghost func avl_hash(n Ref[AvlNode]) str {
+pure ghost func avl_hash(n Ref[AvlNode]) str {
     if is_nil(n) {
         return ""
     }
     return n.hash
 }
 
-@pure ghost func AvlBalanced(n Ref[AvlNode]) bool {
+pure ghost func AvlBalanced(n Ref[AvlNode]) bool {
     if is_nil(n) {
         return true
     }
@@ -77,35 +77,35 @@ type AvlProofStep struct {
     return n.height == AvlHeight(n) && n.size == AvlSize(n) && lh - rh >= -1 && lh - rh <= 1 && AvlBalanced(n.left) && AvlBalanced(n.right)
 }
 
-@pure ghost func AvlMerkleOK(n Ref[AvlNode]) bool {
+pure ghost func AvlMerkleOK(n Ref[AvlNode]) bool {
     if is_nil(n) {
         return true
     }
     return n.hash == sha256_hex("avl|" + sha256_hex(n.key) + "|" + sha256_hex(n.val) + "|" + avl_hash(n.left) + "|" + avl_hash(n.right)) && AvlMerkleOK(n.left) && AvlMerkleOK(n.right)
 }
 
-@pure ghost func avl_all_lt(n Ref[AvlNode], hi str) bool {
+pure ghost func avl_all_lt(n Ref[AvlNode], hi str) bool {
     if is_nil(n) {
         return true
     }
     return str_cmp(n.key, hi) < 0 && avl_all_lt(n.left, hi) && avl_all_lt(n.right, hi)
 }
 
-@pure ghost func avl_all_gt(n Ref[AvlNode], lo str) bool {
+pure ghost func avl_all_gt(n Ref[AvlNode], lo str) bool {
     if is_nil(n) {
         return true
     }
     return str_cmp(n.key, lo) > 0 && avl_all_gt(n.left, lo) && avl_all_gt(n.right, lo)
 }
 
-@pure ghost func AvlBst(n Ref[AvlNode]) bool {
+pure ghost func AvlBst(n Ref[AvlNode]) bool {
     if is_nil(n) {
         return true
     }
     return avl_all_lt(n.left, n.key) && avl_all_gt(n.right, n.key) && AvlBst(n.left) && AvlBst(n.right)
 }
 
-@pure ghost func avl_has_key(n Ref[AvlNode], k str) bool {
+pure ghost func avl_has_key(n Ref[AvlNode], k str) bool {
     if is_nil(n) {
         return false
     }
@@ -119,7 +119,7 @@ type AvlProofStep struct {
     return avl_has_key(n.right, k)
 }
 
-@pure ghost func avl_val_of(n Ref[AvlNode], k str) str {
+pure ghost func avl_val_of(n Ref[AvlNode], k str) str {
     if is_nil(n) {
         return ""
     }
@@ -133,14 +133,14 @@ type AvlProofStep struct {
     return avl_val_of(n.right, k)
 }
 
-@pure ghost func max_gh(a i64, b i64) i64 {
+pure ghost func max_gh(a i64, b i64) i64 {
     if a >= b {
         return a
     }
     return b
 }
 
-@pure ghost func avl_step_has(k str, left Ref[AvlNode], right Ref[AvlNode], q str) bool {
+pure ghost func avl_step_has(k str, left Ref[AvlNode], right Ref[AvlNode], q str) bool {
     c := str_cmp(q, k)
     if c == 0 {
         return true
@@ -151,7 +151,7 @@ type AvlProofStep struct {
     return avl_has_key(right, q)
 }
 
-@pure ghost func avl_step_val(k str, v str, left Ref[AvlNode], right Ref[AvlNode], q str) str {
+pure ghost func avl_step_val(k str, v str, left Ref[AvlNode], right Ref[AvlNode], q str) str {
     c := str_cmp(q, k)
     if c == 0 {
         return v
@@ -162,15 +162,15 @@ type AvlProofStep struct {
     return avl_val_of(right, q)
 }
 
-@pure ghost func avl_step_lt(k str, left Ref[AvlNode], right Ref[AvlNode], hi str) bool {
+pure ghost func avl_step_lt(k str, left Ref[AvlNode], right Ref[AvlNode], hi str) bool {
     return str_cmp(k, hi) < 0 && avl_all_lt(left, hi) && avl_all_lt(right, hi)
 }
 
-@pure ghost func avl_step_gt(k str, left Ref[AvlNode], right Ref[AvlNode], lo str) bool {
+pure ghost func avl_step_gt(k str, left Ref[AvlNode], right Ref[AvlNode], lo str) bool {
     return str_cmp(k, lo) > 0 && avl_all_gt(left, lo) && avl_all_gt(right, lo)
 }
 
-@pure ghost func avl_double_has(ak str, zk str, bk str, s1 Ref[AvlNode], s2 Ref[AvlNode], s3 Ref[AvlNode], s4 Ref[AvlNode], q str) bool {
+pure ghost func avl_double_has(ak str, zk str, bk str, s1 Ref[AvlNode], s2 Ref[AvlNode], s3 Ref[AvlNode], s4 Ref[AvlNode], q str) bool {
     c := str_cmp(q, zk)
     if c == 0 {
         return true
@@ -181,7 +181,7 @@ type AvlProofStep struct {
     return avl_step_has(bk, s3, s4, q)
 }
 
-@pure ghost func avl_double_val(ak str, av str, zk str, zv str, bk str, bv str, s1 Ref[AvlNode], s2 Ref[AvlNode], s3 Ref[AvlNode], s4 Ref[AvlNode], q str) str {
+pure ghost func avl_double_val(ak str, av str, zk str, zv str, bk str, bv str, s1 Ref[AvlNode], s2 Ref[AvlNode], s3 Ref[AvlNode], s4 Ref[AvlNode], q str) str {
     c := str_cmp(q, zk)
     if c == 0 {
         return zv

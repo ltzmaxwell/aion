@@ -16,7 +16,7 @@ In [Case Study 1 (`clearing-engine`)](CASE_STUDY_AI_CLEARING.md), Aion's fast Ti
 Real-world AI-assisted custody & treasury systems demand **six deeper verification guarantees** that scalar linear arithmetic alone cannot express:
 
 1. **Global multi-account supply conservation** across arbitrary-length slices (`seq_sum` + inductive `lemma_sum_update`) with **0-byte runtime erasure**.
-2. **Recursive heap integrity** for linked audit logs (`Ref[AuditEntry]` Merkle chains with `RefInv_AuditEntry` separation-logic predicates, `unfold`/`fold`, and `sink` ownership transfer).
+2. **Recursive heap integrity** for linked audit logs (`Ref[AuditEntry]` Merkle chains with `RefInv_AuditEntry` separation-logic predicates, `unfold`/`fold`, and `move` ownership transfer).
 3. **Behavioral subtyping (Liskov refinement) & higher-order fee hooks** (`TransferPolicy` interface + contracted closures `func(amt i64) i64 requires ... ensures ...`).
 4. **Concurrency resource invariants** guarding shared reserves (`Mutex[VaultReserve]`) and order queues (`Chan[i64] invariant (amt) amt > 0 && amt <= 10000000`).
 5. **Compile-time information-flow non-interference** (`@secret` signing seeds & webhook secrets barred from `IO`/`Net`/`Dir`, public returns, and secret-dependent branches).
@@ -30,8 +30,8 @@ Governed by [`aion.mod`](../case-studies/custody-vault/v2_proven_core/aion.mod) 
 
 | Package | Verification Frontier Demonstrated | Functions | Viper Lines | Zero-Docker Dual-Backend Verdict (`silicon+carbon`) | Offline Cert Verify (CLI Wall) |
 | :--- | :--- | :---: | :---: | :--- | :---: |
-| [`ledger/`](../case-studies/custody-vault/v2_proven_core/ledger/ledger.ao) | `@pure ghost func seq_sum`, inductive `lemma_sum_update`, `apply_transfer` + `SettleBatch` global supply conservation, `prove-assist` target | 6 | 308 | `status=proven` (`builtin=19`, `viper=26`, `unknown=0`) | `13.84ms` |
-| [`audit/`](../case-studies/custody-vault/v2_proven_core/audit/audit.ao) | Recursive `Ref[AuditEntry]` Merkle chain, `RefInv_AuditEntry` predicate, `chain_len` ghost spec, explicit `unfold`/`fold`, `sink` transfer | 5 | 185 | `status=proven` (`builtin=5`, `viper=14`, `unknown=0`) | `18.10ms` |
+| [`ledger/`](../case-studies/custody-vault/v2_proven_core/ledger/ledger.ao) | `pure ghost func seq_sum`, inductive `lemma_sum_update`, `apply_transfer` + `SettleBatch` global supply conservation, `prove-assist` target | 6 | 308 | `status=proven` (`builtin=19`, `viper=26`, `unknown=0`) | `13.84ms` |
+| [`audit/`](../case-studies/custody-vault/v2_proven_core/audit/audit.ao) | Recursive `Ref[AuditEntry]` Merkle chain, `RefInv_AuditEntry` predicate, `chain_len` ghost spec, explicit `unfold`/`fold`, `move` transfer | 5 | 185 | `status=proven` (`builtin=5`, `viper=14`, `unknown=0`) | `18.10ms` |
 | [`policy/`](../case-studies/custody-vault/v2_proven_core/policy/policy.ao) | `TransferPolicy` Liskov behavioral subtyping (`RetailPolicy`, `InstitutionalPolicy`), contracted closure `ApplyFeeRule`, pure risk kernels (`--export-smt2` / `--export-lean --verify-lean`) | 8 | 254 | `status=proven` (`builtin=11`, `viper=18`, `unknown=0`) | `5.51ms` |
 | [`vault/`](../case-studies/custody-vault/v2_proven_core/vault/vault.ao) | `Mutex[VaultReserve]` floor/ceiling lock invariant, `Chan[i64]` positive-order invariant, `@secret` `TenantSecrets` (`ed25519_sign`, `sha256_hex`, `declassify`) | 9 | 298 | `status=proven` (`builtin=5`, `viper=20`, `unknown=0`) | `17.28ms` |
 | [`gateway/main.ao`](../case-studies/custody-vault/v2_proven_core/gateway/main.ao) | `--strict-caps` (`OS` → `IO`) orchestrator compiled with `--viper --viper-opt` | — | — | `total_elided=63` (`bounds=26/34`, `overflow=17/23`, `divmod=2/3`, `invariants=12/12`, `struct_rules=6/6`) | — |

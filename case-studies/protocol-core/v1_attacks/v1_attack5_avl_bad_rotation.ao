@@ -15,7 +15,7 @@ type AvlNode struct {
     right Ref[AvlNode]
 }
 
-@pure ghost func avl_height(n Ref[AvlNode]) i64
+pure ghost func avl_height(n Ref[AvlNode]) i64
     ensures result >= 0
 {
     if is_nil(n) {
@@ -29,7 +29,7 @@ type AvlNode struct {
     return 1 + rh
 }
 
-@pure ghost func avl_size(n Ref[AvlNode]) i64
+pure ghost func avl_size(n Ref[AvlNode]) i64
     ensures result >= 0
 {
     if is_nil(n) {
@@ -38,28 +38,28 @@ type AvlNode struct {
     return 1 + avl_size(n.left) + avl_size(n.right)
 }
 
-@pure ghost func avl_all_lt(n Ref[AvlNode], hi str) bool {
+pure ghost func avl_all_lt(n Ref[AvlNode], hi str) bool {
     if is_nil(n) {
         return true
     }
     return str_cmp(n.key, hi) < 0 && avl_all_lt(n.left, hi) && avl_all_lt(n.right, hi)
 }
 
-@pure ghost func avl_all_gt(n Ref[AvlNode], lo str) bool {
+pure ghost func avl_all_gt(n Ref[AvlNode], lo str) bool {
     if is_nil(n) {
         return true
     }
     return str_cmp(n.key, lo) > 0 && avl_all_gt(n.left, lo) && avl_all_gt(n.right, lo)
 }
 
-@pure ghost func avl_bst(n Ref[AvlNode]) bool {
+pure ghost func avl_bst(n Ref[AvlNode]) bool {
     if is_nil(n) {
         return true
     }
     return avl_all_lt(n.left, n.key) && avl_all_gt(n.right, n.key) && avl_bst(n.left) && avl_bst(n.right)
 }
 
-@pure ghost func avl_balanced(n Ref[AvlNode]) bool {
+pure ghost func avl_balanced(n Ref[AvlNode]) bool {
     if is_nil(n) {
         return true
     }
@@ -88,7 +88,7 @@ func tree_size(n Ref[AvlNode]) i64
     return n.size
 }
 
-@pure ghost func max_gh(a i64, b i64) i64 {
+pure ghost func max_gh(a i64, b i64) i64 {
     if a >= b {
         return a
     }

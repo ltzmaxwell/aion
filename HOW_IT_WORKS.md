@@ -42,7 +42,7 @@ flowchart LR
 Aion keeps Go/Gno's readability (`func`, `:=`, `var`, `type ... struct`) while enforcing **scoped second-class borrows**:
 - Parameters are **read-only borrows by default**.
 - Mutation requires explicit **`mut`** (which passes a C pointer for structs and forbids aliasing within a call).
-- Ownership transfer uses **`move`** (older alias: `sink`).
+- Ownership transfer uses **`move`**.
 - Heap allocations (slices, strings, maps, `Ref`) are freed deterministically via **Perceus static reference counting** (`aion_rc_dec` at scope exit) and **lexical `region` arenas** — and every compiled binary asserts `aion_live_allocs == 0` on exit.
 
 ```aion

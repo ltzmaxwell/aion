@@ -98,7 +98,7 @@ func main(o OS) i64 {
     out := o.io()
     var acc i64 = 0
     var i i64 = 0
-    while i < 1000 {
+    for i < 1000 {
         match try_step(i) {
             Ok(v) => { acc = acc + v }
             Err(_) => { return 1 }
@@ -158,7 +158,7 @@ func branch_ret(cond bool) str {
 
 func loop_early_ret(target i64) str {
     var i i64 = 0
-    while i < 5 {
+    for i < 5 {
         s := str_slice("item_payload", 0, 4 + i)
         if i == target {
             return s
@@ -397,7 +397,7 @@ func main(o OS) i64 {
     m := Msg.Text(str_slice("abcdef", 0, 6))
     var acc i64 = 0
     var i i64 = 0
-    while i < 1000 {
+    for i < 1000 {
         acc = acc + read_pair(p) + read_msg(m)
         i = i + 1
     }
@@ -619,7 +619,7 @@ func main(o OS) i64 {
     out := o.io()
     var items []FastRec = make([]FastRec, 0)
     var i i64 = 0
-    while i < 500 {
+    for i < 500 {
         push(mut items, FastRec{id: i, name: "alpha", active: true, count: u64(i)})
         i = i + 1
     }
@@ -660,7 +660,7 @@ func main(o OS) i64 {
     out := o.io()
     var items []FastRec = make([]FastRec, 0)
     var i i64 = 0
-    while i < 500 {
+    for i < 500 {
         push(mut items, FastRec{id: i, name: "alpha", active: true, count: u64(i)})
         i = i + 1
     }
@@ -726,7 +726,7 @@ func main(o OS) i64 {
     // Long 65536-byte haystack
     var big []u8 = make([]u8, 65536)
     var i i64 = 0
-    while i < 65536 {
+    for i < 65536 {
         big[i] = u8(97)
         i = i + 1
     }

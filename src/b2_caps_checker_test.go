@@ -126,7 +126,7 @@ func TestStrictCapsClosureSmuggling(t *testing.T) {
 		"closure result": capFreeHdr + "func main(os OS) i64 {\n" + cb +
 			"    var mk = func() func() i64 {\n        return cb\n    }\n    return cap_free(mk())\n}\n",
 		"reassigned variable": capFreeHdr + "func main(os OS) i64 {\n" + cb +
-			"    var g = func() i64 {\n        return 0\n    }\n    var i = 0\n    while i < 2 {\n        cap_free(g)\n        g = cb\n        i = i + 1\n    }\n    return 0\n}\n",
+			"    var g = func() i64 {\n        return 0\n    }\n    var i = 0\n    for i < 2 {\n        cap_free(g)\n        g = cb\n        i = i + 1\n    }\n    return 0\n}\n",
 		"mut parameter": capFreeHdr + "func set(mut f func() i64, io IO) i64 {\n    f = func() i64 {\n        io.println(\"EFFECT\")\n        return 0\n    }\n    return 0\n}\n\n" +
 			"func main(os OS) i64 {\n    io := os.io()\n    var g = func() i64 {\n        return 0\n    }\n    set(mut g, io)\n    return cap_free(g)\n}\n",
 		"enum payload": "enum Opt {\n    None\n    Some(func() i64)\n}\n\nfunc main(os OS) i64 {\n" + cb + "    o := Opt.Some(cb)\n    return 0\n}\n",

@@ -40,4 +40,4 @@
 ## 4. Release & Deprecation Process
 
 - Releases use pre-`v1.0` tags (`v0.1.x`) published via `.github/workflows/release.yml` with `SHA256SUMS.txt`.
-- The older spellings (`fn`, `->`, `let`, `while`, `borrow`, `sink`, `@pure`) are accepted today. They may be removed, with a migration note.
+- The older pre-`v0.1` spellings (`fn`, `->`, `let`, `while`, `borrow`, `sink`, `@pure`) have been removed and now report position-sensitive `E001_PARSE_ERROR` migration diagnostics (see [`SPEC.md §1.5`](SPEC.md#15-canonical-go-style-syntax-removed-legacy-aliases) and [`docs/MIGRATION.md`](docs/MIGRATION.md)).

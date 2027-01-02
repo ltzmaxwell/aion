@@ -1765,22 +1765,17 @@ func main() i64 {
 }
 > refused E200_TYPE_ERROR
 
-== interface-move-sink-compat
-: Interface method parameters accept the same pass modes (`mut`, `move`/`sink`, `borrow`)
+== interface-move-param
+: Interface method parameters accept the same pass modes (`mut`, `move`, default read-only)
 type Mover interface { Take(move xs []i64) i64 }
-type Sinker interface { Take(sink xs []i64) i64 }
 type Box struct { n i64 }
-func (b Box) Take(sink xs []i64) i64 { return b.n + len(xs) }
-type Box2 struct { n i64 }
-func (b Box2) Take(move xs []i64) i64 { return b.n + len(xs) }
+func (b Box) Take(move xs []i64) i64 { return b.n + len(xs) }
 func f(a i64) i64 {
     var m Mover = Box{n: a}
-    var s Sinker = Box2{n: a}
-    xs1 := []i64{1, 2}
-    xs2 := []i64{3, 4, 5}
-    return m.Take(move xs1) + s.Take(move xs2)
+    xs := []i64{1, 2, 3}
+    return m.Take(move xs)
 }
-> f(10) = 25
+> f(10) = 13
 
 == interface-move-unnamed-mismatch
 type T interface { Take(move i64) i64 }

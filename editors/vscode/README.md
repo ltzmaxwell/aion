@@ -4,7 +4,7 @@ Full Go-like IDE experience for **Aion (`.ao`)**, powered directly by `aionc lsp
 
 ## Features
 
-- **Syntax Highlighting** for `.ao` and `aion.mod` (keywords, `mut`/`move`/`borrow`, `requires`/`ensures`/`invariant` contracts, capabilities `OS`/`Dir`/`Net`/`Clock`/`Rand`/`Spawn`/`IO`, types, builtins).
+- **Syntax Highlighting** for `.ao` and `aion.mod` (keywords, `mut`/`move`, `requires`/`ensures`/`invariant` contracts, capabilities `OS`/`Dir`/`Net`/`Clock`/`Rand`/`Spawn`/`IO`, types, builtins).
 - **Jump In & Back** (aligned with Go + VSCodeVim navigation bindings):
   - **Go to Definition** (`gd` / `F12` / `Cmd+Click`) — functions, methods, structs, fields, enums, variants, interfaces, constants, locals, and cross-package imports (`std/*`, `packages/*`).
   - **Jump Back / Forward** (`Option+-` / `Option+Shift+-` via Vim `<C-o>` / `<C-i>`, or `Ctrl+-`) — standard jumplist navigation across files & packages.

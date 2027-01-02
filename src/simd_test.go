@@ -35,7 +35,7 @@ func kernel_all(mut dst []u8, a []u8, fa []f32, ia []i32) i64
 {
     n := len(dst)
     var i i64 = 0
-    while i + 32 <= n
+    for i + 32 <= n
         invariant i >= 0
         invariant i <= n
         invariant len(dst) == n
@@ -46,7 +46,7 @@ func kernel_all(mut dst []u8, a []u8, fa []f32, ia []i32) i64
     }
     var acc i64 = 0
     var j i64 = 0
-    while j + 16 <= len(a)
+    for j + 16 <= len(a)
         invariant j >= 0
         invariant j <= len(a)
     {
@@ -56,7 +56,7 @@ func kernel_all(mut dst []u8, a []u8, fa []f32, ia []i32) i64
     }
     var k i64 = 0
     var fsum f32 = f32(0.0)
-    while k + 4 <= len(fa)
+    for k + 4 <= len(fa)
         invariant k >= 0
         invariant k <= len(fa)
     {
@@ -65,7 +65,7 @@ func kernel_all(mut dst []u8, a []u8, fa []f32, ia []i32) i64
         k = k + 4
     }
     var m i64 = 0
-    while m + 4 <= len(ia)
+    for m + 4 <= len(ia)
         invariant m >= 0
         invariant m <= len(ia)
     {

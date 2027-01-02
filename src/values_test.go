@@ -82,7 +82,7 @@ func TestInlineFunctionsAreJudged(t *testing.T) {
 		{`g := func(y i64) i64 requires y > 0 { return y } _ = g(n)`, open},
 		// A copied variable keeps its value; one that the body writes, or an object, may change.
 		{`var m = 5 g := func() i64 { return r(m) } _ = g() m = 0`, proven},
-		{`var m = 5 g := func() i64 { let q = r(m) m = m - 5 return q } _ = g()`, open},
+		{`var m = 5 g := func() i64 { q := r(m) m = m - 5 return q } _ = g()`, open},
 		{`var q Ref[Node] = new(Node{v: 5}) g := func() i64 { return r(q.v) } q.v = 0 _ = g()`, open},
 		{`g := func(y i64) i64 { proof_assert(y > 0) return y } _ = g(1)`, "E301_CONTRACT_VIOLATION"},
 		{`if n > 0 { g := func(n i64) i64 { proof_assert(n > 0) return n } _ = g(1) }`, "E301_CONTRACT_VIOLATION"},

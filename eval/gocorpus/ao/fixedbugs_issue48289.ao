@@ -6,7 +6,7 @@ func main() {
     for go_t1 := range ptrs {
         var i i64 = go_t1
         assert(chan_send(ch, i) == 0, "panic: send on closed channel")
-        let go_t3 Chan[i64] = ch
+        var go_t3 Chan[i64] = ch
         switch chan_select(-1, go_t3) {
         case 0:
             var x Ref[go_Box[i64]] = new(go_Box[i64]{V: chan_recv(go_t3)})

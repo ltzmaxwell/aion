@@ -8,19 +8,18 @@ import (
 )
 
 func TestMovePassModeInInterfacesAndClosures(t *testing.T) {
-	// Interface methods accept both canonical `move` and legacy `sink`, mapping both to ModeSink.
+	// Interface methods accept canonical `move` (named and unnamed), mapping to ModeSink.
 	src := `package main
 type Mover interface {
     TakeNamed(move xs []i64) i64
     TakeUnnamed(move []i64) i64
-    TakeLegacy(sink xs []i64) i64
 }
 `
 	f, diag := syntax.ParseFile("iface_move.ao", src)
 	if diag != nil {
 		t.Fatalf("ParseFile failed: %s: %s", diag.ErrorCode, diag.Message)
 	}
-	if len(f.Interfaces) != 1 || len(f.Interfaces[0].Methods) != 3 {
+	if len(f.Interfaces) != 1 || len(f.Interfaces[0].Methods) != 2 {
 		t.Fatalf("unexpected interface decl: %+v", f.Interfaces)
 	}
 	for i, m := range f.Interfaces[0].Methods {

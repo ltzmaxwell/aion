@@ -694,7 +694,7 @@ lemma lem_pos(x i64)
 {
 }
 
-@pure ghost func spec_inc(x i64) i64 {
+pure ghost func spec_inc(x i64) i64 {
 	return x + 1
 }
 

@@ -433,7 +433,7 @@ func TestM88AuditViperDischargesGhostSeqSum(t *testing.T) {
 	}
 	src := `package main
 
-@pure ghost func seq_sum(xs []i64, hi i64) i64
+pure ghost func seq_sum(xs []i64, hi i64) i64
 	requires hi >= 0 && hi <= len(xs)
 	decreases hi
 {

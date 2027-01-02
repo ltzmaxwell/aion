@@ -672,7 +672,7 @@ func u64_cmp_and_lit() i64 {
 func switch_in_loop() i64 {
 	var i i64 = 0
 	var hits i64 = 0
-	while i < 3 {
+	for i < 3 {
 		i = i + 1
 		switch i {
 		case 2:

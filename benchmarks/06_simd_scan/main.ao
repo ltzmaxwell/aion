@@ -16,7 +16,7 @@ func find_json_special(buf []u8, start i64) i64
     v_quote := simd_splat_u8x32(u8(34))
     v_slash := simd_splat_u8x32(u8(92))
     v_ctrl := simd_splat_u8x32(u8(32))
-    while n - i >= 32
+    for n - i >= 32
         invariant i >= start && i <= n
     {
         v := simd_load_u8x32(buf, i)
@@ -33,7 +33,7 @@ func find_json_special(buf []u8, start i64) i64
         }
         i = i + 32
     }
-    while i < n
+    for i < n
         invariant i >= start && i <= n
     {
         b := buf[i]
@@ -49,7 +49,7 @@ func scan_all_json_specials(buf []u8) i64 {
     n := len(buf)
     var pos i64 = 0
     var acc i64 = 0
-    while pos < n
+    for pos < n
         invariant pos >= 0 && pos <= n
     {
         hit := find_json_special(buf, pos)
@@ -70,7 +70,7 @@ func count_byte(buf []u8, target u8) i64
     var i i64 = 0
     var total i64 = 0
     needle := simd_splat_u8x32(target)
-    while n - i >= 32
+    for n - i >= 32
         invariant i >= 0 && i <= n
         invariant total >= 0 && total <= i
     {
@@ -80,7 +80,7 @@ func count_byte(buf []u8, target u8) i64
         total = total + simd_popcount_u32(mask)
         i = i + 32
     }
-    while i < n
+    for i < n
         invariant i >= 0 && i <= n
         invariant total >= 0 && total <= i
     {
@@ -102,7 +102,7 @@ func xor_and_sum(mut dst []u8, a []u8, b []u8) i64
     n := len(dst)
     var i i64 = 0
     var total i64 = 0
-    while n - i >= 32
+    for n - i >= 32
         invariant i >= 0 && i <= n
         invariant len(dst) == n
         invariant total >= 0 && total <= i * 255
@@ -114,7 +114,7 @@ func xor_and_sum(mut dst []u8, a []u8, b []u8) i64
         total = total + simd_sum_u8x32(vx)
         i = i + 32
     }
-    while i < n
+    for i < n
         invariant i >= 0 && i <= n
         invariant len(dst) == n
         invariant total >= 0 && total <= i * 255
@@ -138,7 +138,7 @@ func main(o OS) i64 {
     var mask []u8 = make([]u8, n)
     var dst []u8 = make([]u8, n)
     var i i64 = 0
-    while i < n
+    for i < n
         invariant i >= 0 && i <= n
     {
         buf[i] = u8(65 + (i % 26))
@@ -146,21 +146,21 @@ func main(o OS) i64 {
         i = i + 1
     }
     var j i64 = 211
-    while j < n
+    for j < n
         invariant j >= 0 && j <= n + 251
     {
         buf[j] = u8(34)
         j = j + 251
     }
     j = 509
-    while j < n
+    for j < n
         invariant j >= 0 && j <= n + 769
     {
         buf[j] = u8(92)
         j = j + 769
     }
     j = 1021
-    while j < n
+    for j < n
         invariant j >= 0 && j <= n + 1543
     {
         buf[j] = u8(10)
@@ -169,7 +169,7 @@ func main(o OS) i64 {
 
     var checksum i64 = 0
     var r i64 = 0
-    while r < rounds
+    for r < rounds
         invariant r >= 0 && r <= rounds
         invariant len(buf) == n && len(mask) == n && len(dst) == n
     {

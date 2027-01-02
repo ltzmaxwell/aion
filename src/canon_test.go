@@ -182,8 +182,8 @@ func f(n i64) i64 ensures result == 1 { p := P{x: 3} _ = p.x return 1 }`, "K = 0
 		{"new cycle with a false measure", `func h(x i64) i64 decreases 6 { return x }
 func f(n i64) i64 decreases 5 { return h(n) }`, "{ return x }", "{ return f(x) }"},
 		{"a rule starts to run a function", `type P struct { x i64 } invariant (p) h(p.x)
-@pure func h(x i64) bool { return x > 0 }
-@pure func f(n i64) bool { let p = P{x: 3} return p.x > 0 }`, "{ return x > 0 }", "{ return f(x) }"},
+pure func h(x i64) bool { return x > 0 }
+pure func f(n i64) bool { p := P{x: 3} return p.x > 0 }`, "{ return x > 0 }", "{ return f(x) }"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			check := func(cache, src string) string {

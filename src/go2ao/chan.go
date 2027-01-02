@@ -87,7 +87,7 @@ func (t *translator) rangeChan(s *ast.RangeStmt, set func(ast.Expr, string)) {
 	if id, name := s.Key.(*ast.Ident); s.Key != nil && !(name && id.Name == "_") {
 		v = t.temp()
 	}
-	t.line("let %s %s = %s", c, t.typ(s, t.info.TypeOf(s.X)), t.expr(s.X))
+	t.line("var %s %s = %s", c, t.typ(s, t.info.TypeOf(s.X)), t.expr(s.X))
 	t.line("for true {")
 	t.depth++
 	t.line("%s, %s := chan_recv(%s)", v, ok, c)
@@ -148,11 +148,7 @@ func (t *translator) bind(e ast.Expr) ast.Expr {
 		return e
 	}
 	name := t.temp()
-	let := "let"
-	if ptrElem(tv.Type) != nil { // the call may write through it
-		let = "var"
-	}
-	t.line("%s %s %s = %s", let, name, t.typ(e, tv.Type), t.expr(e))
+	t.line("var %s %s = %s", name, t.typ(e, tv.Type), t.expr(e))
 	return t.known(e, name, tv.Type)
 }
 

@@ -82,7 +82,7 @@ const MAX_BALANCE i64 = 1000000
 
 // Meter is a Send interface for metrics.
 type Meter interface {
-    @pure Count() i64 nopanic
+    pure Count() i64 nopanic
 }
 
 // Account holds a non-negative balance.
@@ -92,7 +92,7 @@ type Account struct {
 } invariant (a) a.Balance >= 0
 
 // Deposit adds amount to Balance safely.
-@pure func Deposit(a Account, amount i64) Account
+pure func Deposit(a Account, amount i64) Account
     requires amount >= 0 && a.Balance + amount <= MAX_BALANCE
     ensures result.Balance == a.Balance + amount
     nopanic
@@ -132,7 +132,7 @@ func internal_helper(x i64) i64 { return x }
 		"",
 		"```aion",
 		"type Meter interface {",
-		"    @pure Count() i64 nopanic",
+		"    pure Count() i64 nopanic",
 		"}",
 		"```",
 		"",
@@ -154,7 +154,7 @@ func internal_helper(x i64) i64 { return x }
 		"### `Deposit`",
 		"",
 		"```aion",
-		"@pure func Deposit(a Account, amount i64) Account",
+		"pure func Deposit(a Account, amount i64) Account",
 		"    requires amount >= 0 && a.Balance + amount <= MAX_BALANCE",
 		"    ensures result.Balance == a.Balance + amount",
 		"    nopanic",
@@ -212,7 +212,7 @@ type Box struct {
 	fileB := `package fake
 
 // Get returns the boxed value.
-@pure
+pure
 func (b Box) Get() i64 {
     return b.Val
 }

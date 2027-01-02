@@ -1,10 +1,10 @@
 package main
 
 // Zero-cost ghost proof functions & inductive lemmas (Phase 11):
-// Every `ghost` variable, `ghost { ... }` block, `@pure ghost func`, and `lemma`
+// Every `ghost` variable, `ghost { ... }` block, `pure ghost func`, and `lemma`
 // is verified by Tier-2 Viper (Silicon & Carbon) and erased to 0 bytes in C.
 
-@pure ghost func seq_sum(xs []i64, hi i64) i64
+pure ghost func seq_sum(xs []i64, hi i64) i64
     requires hi >= 0 && hi <= len(xs)
     decreases hi
 {
@@ -14,7 +14,7 @@ package main
     return seq_sum(xs, hi - 1) + xs[hi - 1]
 }
 
-@pure ghost func count_val(xs []i64, hi i64, target i64) i64
+pure ghost func count_val(xs []i64, hi i64, target i64) i64
     requires hi >= 0 && hi <= len(xs)
     decreases hi
 {

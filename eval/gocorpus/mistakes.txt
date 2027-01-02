@@ -7166,7 +7166,7 @@ Go: go discards result of append(a, 0) (value of type []int)
 Aion: refused E200_TYPE_ERROR: nothing uses this value
 func F() {
     var a []i64 = nil
-    let go_t1 []i64 = a
+    var go_t1 []i64 = a
     _ = thread_spawn(func() i64 {
         append(go_t1, 0)
         return 0
@@ -7187,7 +7187,7 @@ Go: go discards result of cap(a) (value of type int)
 Aion: refused E200_TYPE_ERROR: nothing uses this value
 func F() {
     var a []i64 = nil
-    let go_t1 []i64 = a
+    var go_t1 []i64 = a
     _ = thread_spawn(func() i64 {
         cap(go_t1)
         return 0
@@ -7225,7 +7225,7 @@ Go: go discards result of len(a) (value of type int)
 Aion: refused E200_TYPE_ERROR: nothing uses this value
 func F() {
     var a []i64 = nil
-    let go_t1 []i64 = a
+    var go_t1 []i64 = a
     _ = thread_spawn(func() i64 {
         len(go_t1)
         return 0
@@ -7245,7 +7245,7 @@ func main() {
 Go: go discards result of make([]int, 10) (value of type []int)
 Aion: refused E001_PARSE_ERROR: expected '{' with the elements after []i64, got "_"
 func F() {
-    let go_t1 []i64 = []i64
+    var go_t1 []i64 = []i64
     _ = thread_spawn(func() i64 {
         make([]i64, 10)
         return 0
