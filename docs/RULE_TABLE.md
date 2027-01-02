@@ -536,6 +536,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | method-value-mut-parameter | yes | - | - | - | - | - | - |
 | method-value-of-a-temporary-ref | yes | - | - | - | - | - | - |
 | method-value-of-a-ref-that-changes | yes | - | - | - | - | - | - |
+| mutex-set-get-order | yes | - | silent | silent | refused | refused | refused |
+| chan-buffered-fifo-and-close | yes | - | silent | silent | refused | refused | refused |
 
 - ref-argument-held-for-reading, gno: Gno output keeps no borrow state (SPEC §5.5), so f(true) gives 9 there
 - ref-argument-held-exclusively, gno: Gno output keeps no borrow state (SPEC §5.5), so f(true) gives 1 there

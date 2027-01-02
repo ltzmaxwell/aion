@@ -134,6 +134,7 @@ Aion aims for **zero-GC native performance without Rust's `'a` lifetimes**:
 
 ## Further Reading in This Repo
 
+- [`SPEC.md §5`](../SPEC.md#5-memory-model-mutation-boundaries--thread-safety) — Normative memory model, Perceus RC, `with [mut]`, `Ref[T]` exclusivity, `region` arenas, `!Send`, and the formal happens-before concurrency model (`§5.9`).
 - [`docs/GUIDE.md`](GUIDE.md) — 8-chapter quick start covering `mut`, `with [mut]`, CoW, `Ref[T]`, and `region` arenas.
 - [`DESIGN.md`](../DESIGN.md) — Aion's five design pillars and design comparison table.
-- [`src/codegen_c.go`](../src/codegen_c.go) — `AionRcHeader`, `AION_SINGLE_THREADED` reachability switch (`usesConcurrency`), and the exit-code-`99` `aion_live_allocs` check.
+- [`src/internal/codegen/cgen/codegen_c.go`](../src/internal/codegen/cgen/codegen_c.go), [`src/internal/cruntime/header.go`](../src/internal/cruntime/header.go), and [`src/internal/cruntime/threads.go`](../src/internal/cruntime/threads.go) — `AionRcHeader`, `AION_SINGLE_THREADED` reachability switch (`usesConcurrency`), atomic RC orderings, channels/mutexes/timers, and the exit-code-`99` `aion_live_allocs` check.
