@@ -265,10 +265,10 @@ func TestDocDriftStopsAdrReferences(t *testing.T) {
 }
 
 // TestDocDriftSpecFileReferences verifies that every backtick-quoted Go file or directory path
-// under `src/` referenced by SPEC.md exists on disk (preventing stale flat pre-Phase-6 paths).
+// under `src/` referenced by SPEC.md and key technical docs exists on disk (preventing stale flat pre-Phase-6 paths).
 func TestDocDriftSpecFileReferences(t *testing.T) {
 	root := repoRootFromSrc(t)
-	checkedDocs := []string{"SPEC.md", "docs/MEMORY_MODEL.md"}
+	checkedDocs := []string{"SPEC.md", "docs/MEMORY_MODEL.md", "docs/PROOF_OPT.md", "docs/GO_ALIGNMENT.md"}
 	refRe := regexp.MustCompile("`(src/[a-zA-Z0-9_./-]+\\.(?:go|ao)|src/[a-zA-Z0-9_./-]+/)`")
 	for _, doc := range checkedDocs {
 		raw, err := os.ReadFile(filepath.Join(root, doc))

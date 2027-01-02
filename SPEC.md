@@ -2,6 +2,7 @@
 
 **Status:** Core Specification (`v0.1-core`). Rules may still change; every breaking change gets a migration note.  
 **Authoritative Reference Implementation:** `aionc` (`src/internal/syntax/`, `src/internal/checker/`, `src/internal/ir/`, `src/internal/prover/`, `src/internal/codegen/cgen/`, `src/internal/codegen/gnogen/`, `src/internal/viperemit/`, `src/internal/cert/`, `src/internal/sandbox/`, `src/pkg.go`, `src/mod_lock.go`)  
+**Go Alignment Matrix:** [`docs/GO_ALIGNMENT.md`](docs/GO_ALIGNMENT.md) · **Executable Go Diffs:** [`docs/DIFFERENCES_FROM_GO.md`](docs/DIFFERENCES_FROM_GO.md)  
 **Executable Conformance Suite:** [`eval/conformance/`](eval/conformance/) driven by [`src/conformance_test.go`](src/conformance_test.go) (`go test -C src -count=1 ./...`)
 
 This document is the **single authoritative specification** of the Aion core language. Every rule in sections `§1`–`§8` is verified against the compiler by the automated conformance suite under normal builds, `--no-proof-opt`, and AddressSanitizer + UndefinedBehaviorSanitizer (`ASan` + `UBSan`), and cross-checked across all seven tools in [`docs/RULE_TABLE.md`](docs/RULE_TABLE.md).
@@ -425,7 +426,7 @@ Supported assignment targets (binding MUST be mutable `var` or `mut` param, othe
 ### §4.4 Control Flow, `defer` & Recursion Guard
 - `if cond { ... } else if cond2 { ... } else { ... }`
 - `for cond [invariant <expr>]* [decreases <expr>]* { ... }` with RC-safe `break` and `continue`. `decreases` is explained in §7.1.
-- `for i, x := range xs [invariant <expr>]* [decreases <expr>]* { ... }`, also `for i := range xs` and `for range xs`: one pass for each element of a **slice**, in order. For the bytes of a `str` use `str_to_bytes(s)`, for a map `map_keys(m)`.
+- `for i, x := range xs [invariant <expr>]* [decreases <expr>]* { ... }`, also `for i := range xs` and `for range xs`: one pass for each element of a **slice**, in order (and of a fixed-size array `[N]T`, `§2.2`). For the bytes of a `str` use `str_to_bytes(s)`, for a map `map_keys(m)`.
   - `xs` is computed once, and its length is read once, before the first pass. `i` (`i64`) and `x` are new immutable bindings in each pass; `_` leaves one out.
   - The body is a block of its own: `x := x` in it is allowed.
   - When the body changes elements of `xs` by its name (`xs[j] = v`, `mut xs`), a later `x` shows the change, also when the called function gives its `mut` parameter a new value. When the body itself gives `xs` a new value (`xs = ys`), the loop still runs over the old one. A body that does both is refused (`E102_MUT_ALIAS`).
@@ -542,7 +543,7 @@ This section defines the conditions under which a memory effect performed by one
   6. **Atomic Perceus RC & CoW synchronization:** When atomic RC is active (`§5.1`), `aion_rc_inc` uses `memory_order_relaxed`, `aion_rc_dec` / `aion_rc_dec_check` and `aion_arena_chunk_release` use `memory_order_acq_rel`, and `aion_rc_is_unique` uses `memory_order_acquire` (`src/internal/cruntime/header.go`, `src/internal/cruntime/sys.go`). Consequently, every access to a shared RC object before a thread drops its handle happens before final destruction (`rc == 0`) on the last-dropping thread and before any subsequent in-place CoW mutation that observes `rc == 1`.
 - **Explicit non-promises:**
   - **Timer cancel-vs-fire race:** When `clk.timer_cancel(id)` races concurrently with deadline expiration, Aion does **not** promise that `timer_cancel` wins and returns `1`; it promises only that returning `1` removed the timer before it started, and returning `0` means this call canceled nothing (id was unknown, already canceled, or already fired/in-flight) and that `fn` is not running and will not start after `timer_cancel` returns. Calling `timer_cancel(id)` from inside `fn` itself returns `0` immediately without blocking (avoiding self-deadlock).
-  - **`Weak[T]` non-retention:** Holding a `Weak[T]` does **not** keep its target `Ref[T]` alive; once the last strong `Ref[T]` is dropped, `w.Value()` returns `None` (`Weak[T]` is `!Send` and cannot cross thread boundaries).
+  - **`Weak[T]` non-retention:** Holding a `Weak[T]` does **not** keep its target `Ref[T]` alive; once the last strong `Ref[T]` is dropped, `w.Value()` returns `nil` (`Weak[T]` is `!Send` and cannot cross thread boundaries).
   - **Runtime trap / abort teardown:** On any runtime trap (`aion_fail`, exit `1`) or sandbox memory-limit abort (`exit 98`), the entire process terminates immediately: **no `defer` statements, no RC destructors, and no exit leak checks run** (`§4.4`).
   - **Unjoined threads & `extern "C"`:** An unjoined spawned thread has no happens-before edge to `main` returning (process exit terminates remaining threads without emitting a false leak error while `aion_threads_running > 0`). Foreign C code called via `extern "C"` is outside Aion's `!Send` and data-race-freedom guarantees.
 

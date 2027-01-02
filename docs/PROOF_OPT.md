@@ -13,7 +13,7 @@ In almost every language, you face an ugly trade-off:
 
 ## 2. How Aion Solves It
 
-Aion's compiler already runs a fast math prover ([`src/prover.go`](../src/prover.go) + [`src/prover_nia.go`](../src/prover_nia.go)) before generating C11 code. Now those proven facts flow straight into codegen ([`src/proof_opt.go`](../src/proof_opt.go) → [`src/codegen_c.go`](../src/codegen_c.go)):
+Aion's compiler already runs a fast math prover ([`src/internal/prover/prover.go`](../src/internal/prover/prover.go) + [`src/internal/prover/prover_nia.go`](../src/internal/prover/prover_nia.go)) before generating C11 code. Now those proven facts flow straight into codegen ([`src/internal/prover/proof_opt.go`](../src/internal/prover/proof_opt.go) → [`src/internal/codegen/cgen/codegen_c.go`](../src/internal/codegen/cgen/codegen_c.go)):
 
 ```mermaid
 flowchart LR
@@ -84,7 +84,7 @@ Proof-guided check elision is verified by an automated differential tester ([`sr
 ### Opt-In Tier-2 Viper Check Elision (`--viper-opt`)
 Passing `--viper-opt` alongside `--viper` to `aionc check`, `aionc build`, or `aionc run` feeds safety assertions proven by Aion's standalone Viper IVL Tier-2 frontend (`bounds`, `overflow`, `unary_neg`, `div0`, `invariant`, `nil_ref`, and proven `ensures` postconditions + redundant `old(...)` snapshots) into `ProofElisions` via `mergeViperElisions`:
 * **Strict Entry-Precondition & Non-Vacuity Soundness Guard:** Only functions verified with `-check-overflow`, `Vacuity == true` (0 vacuous functions), `0` dropped functions, **zero** specification-only (`isSpecOnlyExpr`: `forall`/`exists`/ghost) preconditions, and **zero** unchecked implicit entry assumptions (struct rules that never run or sit behind a `Ref` or container, contracted `func`/interface parameters, or `Mutex`/`Chan` resource invariants) may elide body checks, guaranteeing every precondition Viper relied on is enforced at runtime on function entry. It never removes `struct_rules` checks; only the built-in prover does.
-* **Trace-Line Linkage (`src/codegen_opt.go`):** When Tier-2 proves a function's runtime `ensures` and body checks safe, redundant per-line TLS trace writes (`aion_trace_set_line`) are also elided.
+* **Trace-Line Linkage (`src/internal/codegen/cgen/codegen_opt.go`):** When Tier-2 proves a function's runtime `ensures` and body checks safe, redundant per-line TLS trace writes (`aion_trace_set_line`) are also elided.
 * **Measured Elision Gain on `case-studies/clearing-engine/v2_proven_core/clearing`:**
   * Tier-1 default (`--proof-opt`): `bounds=32/32 overflow=33/36 divmod=8/8 invariants=7/7 (total_elided=80)`
   * Tier-2 (`--viper --viper-opt`): `bounds=32/32 overflow=36/36 (100%) divmod=8/8 (100%) invariants=7/7 (100%) postcond=7 (total_elided=90, +10 checks eliminated)`
@@ -93,8 +93,8 @@ Passing `--viper-opt` alongside `--viper` to `aionc check`, `aionc build`, or `a
 ---
 
 ## 4. Key Files
-* [`src/proof_opt.go`](../src/proof_opt.go) — Monotone safety lattice, `math/big.Int` interval engine, counting-loop invariant inference, and `mergeViperElisions` (`--viper-opt`).
-* [`src/reasons.go`](../src/reasons.go) — What the prover hands over; [`src/proofcheck`](../src/proofcheck) — the separate checker; [`src/prover_lies_test.go`](../src/prover_lies_test.go) — compilers with a bug planted in the prover, which must still stop where they should.
+* [`src/internal/prover/proof_opt.go`](../src/internal/prover/proof_opt.go) — Monotone safety lattice, `math/big.Int` interval engine, counting-loop invariant inference, and `mergeViperElisions` (`--viper-opt`).
+* [`src/internal/prover/reasons.go`](../src/internal/prover/reasons.go) — What the prover hands over; [`src/proofcheck/`](../src/proofcheck) — the separate checker; [`src/prover_lies_test.go`](../src/prover_lies_test.go) — compilers with a bug planted in the prover, which must still stop where they should.
 * [`src/proof_opt_test.go`](../src/proof_opt_test.go) & [`src/proof_opt_soundness_test.go`](../src/proof_opt_soundness_test.go) & [`src/viper_opt_diff_test.go`](../src/viper_opt_diff_test.go) — Positive elision tests, boundary trap tests, and ASan+UBSan `--viper-opt` differential tests.
 * [`src/prover_diff_test.go`](../src/prover_diff_test.go) — Scalable differential soundness tester (`AION_DIFF_BATCHES=N AION_DIFF_PER_BATCH=M`).
 * [`scripts/bench_proof_opt.py`](../scripts/bench_proof_opt.py) — A/B benchmark harness (`--no-proof-opt` vs default).
