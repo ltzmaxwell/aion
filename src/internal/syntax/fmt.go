@@ -26,6 +26,7 @@ const (
 	fTokOp
 	fTokPunct
 	fTokComment
+	fTokBlockComment
 	fTokNewline
 )
 
@@ -66,6 +67,26 @@ func lexForFmt(src string) []fmtTok {
 			toks = append(toks, fmtTok{Kind: fTokComment, Raw: raw, Line: line})
 			continue
 		}
+		// Block comment /* ... */ (preserve verbatim; drop '\r')
+		if ch == '/' && i+1 < n && src[i+1] == '*' {
+			start := i
+			startLine := line
+			i += 2
+			for i+1 < n && !(src[i] == '*' && src[i+1] == '/') {
+				if src[i] == '\n' {
+					line++
+				}
+				i++
+			}
+			if i+1 < n && src[i] == '*' && src[i+1] == '/' {
+				i += 2
+			} else {
+				i = n
+			}
+			raw := strings.ReplaceAll(src[start:i], "\r", "")
+			toks = append(toks, fmtTok{Kind: fTokBlockComment, Raw: raw, Line: startLine})
+			continue
+		}
 		// Identifier / keyword
 		if unicode.IsLetter(rune(ch)) || ch == '_' {
 			start := i
@@ -75,21 +96,21 @@ func lexForFmt(src string) []fmtTok {
 			toks = append(toks, fmtTok{Kind: fTokIdent, Raw: src[start:i], Line: line})
 			continue
 		}
-		// Number literal (decimal, hex 0x..., float 1.0, 1e-6)
+		// Number literal (decimal, hex 0x..., bin 0b..., oct 0o..., '_' separators, float 1.0, 1e-6)
 		if unicode.IsDigit(rune(ch)) {
 			start := i
-			if ch == '0' && i+1 < n && (src[i+1] == 'x' || src[i+1] == 'X') {
+			if ch == '0' && i+1 < n && (src[i+1] == 'x' || src[i+1] == 'X' || src[i+1] == 'b' || src[i+1] == 'B' || src[i+1] == 'o' || src[i+1] == 'O') {
 				i += 2
-				for i < n && (unicode.IsDigit(rune(src[i])) || (src[i] >= 'a' && src[i] <= 'f') || (src[i] >= 'A' && src[i] <= 'F')) {
+				for i < n && (unicode.IsDigit(rune(src[i])) || (src[i] >= 'a' && src[i] <= 'f') || (src[i] >= 'A' && src[i] <= 'F') || src[i] == '_') {
 					i++
 				}
 			} else {
-				for i < n && unicode.IsDigit(rune(src[i])) {
+				for i < n && (unicode.IsDigit(rune(src[i])) || src[i] == '_') {
 					i++
 				}
 				if i+1 < n && src[i] == '.' && unicode.IsDigit(rune(src[i+1])) {
 					i++
-					for i < n && unicode.IsDigit(rune(src[i])) {
+					for i < n && (unicode.IsDigit(rune(src[i])) || src[i] == '_') {
 						i++
 					}
 				}
@@ -100,7 +121,7 @@ func lexForFmt(src string) []fmtTok {
 					}
 					if j < n && unicode.IsDigit(rune(src[j])) {
 						i = j
-						for i < n && unicode.IsDigit(rune(src[i])) {
+						for i < n && (unicode.IsDigit(rune(src[i])) || src[i] == '_') {
 							i++
 						}
 					}
@@ -235,6 +256,24 @@ func isSpaceBeforeLParenKeyword(s string) bool {
 	return false
 }
 
+func firstCodeTok(lt []fmtTok) (fmtTok, int) {
+	for i, tk := range lt {
+		if tk.Kind != fTokComment && tk.Kind != fTokBlockComment {
+			return tk, i
+		}
+	}
+	return lt[0], 0
+}
+
+func prevCodeTok(lt []fmtTok, idx int) *fmtTok {
+	for k := idx - 1; k >= 0; k-- {
+		if lt[k].Kind != fTokComment && lt[k].Kind != fTokBlockComment {
+			return &lt[k]
+		}
+	}
+	return nil
+}
+
 func isMethodReceiverFunc(lineToks []fmtTok, idx int, braceDepth int) bool {
 	if braceDepth != 0 || idx+1 >= len(lineToks) {
 		return false
@@ -243,27 +282,40 @@ func isMethodReceiverFunc(lineToks []fmtTok, idx int, braceDepth int) bool {
 	if t.Kind != fTokIdent || (t.Raw != "func" && t.Raw != "fn") {
 		return false
 	}
-	if lineToks[idx+1].Raw != "(" {
+	// Find opening '(' (skipping any inline block comments)
+	lp := idx + 1
+	for lp < len(lineToks) && lineToks[lp].Kind == fTokBlockComment {
+		lp++
+	}
+	if lp >= len(lineToks) || lineToks[lp].Raw != "(" {
 		return false
 	}
 	// Check that this is a top-level declaration (`func` or `pure func` or `@attr func` or `ghost func`).
 	for k := 0; k < idx; k++ {
+		if lineToks[k].Kind == fTokBlockComment {
+			continue
+		}
 		r := lineToks[k].Raw
-		if r != "pure" && r != "kernel" && r != "ghost" && r != "@" && !(k > 0 && lineToks[k-1].Raw == "@") {
+		prev := prevCodeTok(lineToks, k)
+		if r != "pure" && r != "kernel" && r != "ghost" && r != "@" && !(prev != nil && prev.Raw == "@") {
 			return false
 		}
 	}
 	// Find matching ')' on the same line and check if an identifier (method name) follows.
 	depth := 0
-	for k := idx + 1; k < len(lineToks); k++ {
+	for k := lp; k < len(lineToks); k++ {
 		if lineToks[k].Raw == "(" {
 			depth++
 		} else if lineToks[k].Raw == ")" {
 			depth--
 			if depth == 0 {
-				return k+1 < len(lineToks) && lineToks[k+1].Kind == fTokIdent &&
-					!isContractKeyword(lineToks[k+1].Raw) &&
-					lineToks[k+1].Raw != "{" && lineToks[k+1].Raw != "->"
+				nxt := k + 1
+				for nxt < len(lineToks) && lineToks[nxt].Kind == fTokBlockComment {
+					nxt++
+				}
+				return nxt < len(lineToks) && lineToks[nxt].Kind == fTokIdent &&
+					!isContractKeyword(lineToks[nxt].Raw) &&
+					lineToks[nxt].Raw != "{" && lineToks[nxt].Raw != "->"
 			}
 		}
 	}
@@ -278,7 +330,8 @@ func fmtLineTokens(lineToks []fmtTok, braceDepth int, inBracketStack []byte) (st
 	copy(stack, inBracketStack)
 	var b strings.Builder
 
-	isCaseLine := lineToks[0].Kind == fTokIdent && (lineToks[0].Raw == "case" || lineToks[0].Raw == "default")
+	firstTok, _ := firstCodeTok(lineToks)
+	isCaseLine := firstTok.Kind == fTokIdent && (firstTok.Raw == "case" || firstTok.Raw == "default")
 	var prev *fmtTok
 
 	for i := 0; i < len(lineToks); i++ {
@@ -337,8 +390,11 @@ func isSliceLitLBrace(toks []fmtTok, i int, stack []byte) bool {
 	if toks[i].Raw != "{" {
 		return false
 	}
-	if len(stack) > 0 && stack[len(stack)-1] == sliceLitOpen && (i == 0 || toks[i-1].Raw == "," || toks[i-1].Raw == "{") {
-		return true
+	if len(stack) > 0 && stack[len(stack)-1] == sliceLitOpen {
+		prev := prevCodeTok(toks, i)
+		if prev == nil || prev.Raw == "," || prev.Raw == "{" {
+			return true
+		}
 	}
 	for k := i - 2; k >= 0; k-- {
 		isSliceHead := toks[k].Raw == "[" && toks[k+1].Raw == "]"
@@ -439,13 +495,19 @@ func isStructLitLBrace(lineToks []fmtTok, lbraceIdx int, isCaseLine bool) bool {
 	if lbraceIdx <= 0 {
 		return false
 	}
-	prev := lineToks[lbraceIdx-1]
-	if prev.Raw == ")" || prev.Raw == "=>" {
+	prev := prevCodeTok(lineToks, lbraceIdx)
+	if prev == nil || prev.Raw == ")" || prev.Raw == "=>" {
 		return false
 	}
-	first := lineToks[0].Raw
-	if first == "}" && len(lineToks) > 1 { // `} else if a > b {`
-		first = lineToks[1].Raw
+	firstTok, firstIdx := firstCodeTok(lineToks)
+	first := firstTok.Raw
+	if first == "}" { // `} else if a > b {`
+		for k := firstIdx + 1; k < len(lineToks); k++ {
+			if lineToks[k].Kind != fTokComment && lineToks[k].Kind != fTokBlockComment {
+				first = lineToks[k].Raw
+				break
+			}
+		}
 	}
 	if isBlockHeaderKeyword(first) && !insideParens(lineToks, lbraceIdx) || first == "func" || first == "fn" || first == "lemma" || first == "ghost" || first == "pure" || first == "kernel" ||
 		first == "@" || first == "type" || first == "enum" || isContractKeyword(first) || isCaseLine {
@@ -495,6 +557,9 @@ func shouldSpaceBetween(lineToks []fmtTok, pi, ci int, braceDepth int, stack []b
 	}
 	if c.Kind == fTokPunct && (c.Raw == ")" || c.Raw == "]" || c.Raw == "," || c.Raw == ";" || c.Raw == "." || c.Raw == ":") {
 		return false
+	}
+	if p.Kind == fTokBlockComment || c.Kind == fTokBlockComment {
+		return true
 	}
 	// Empty `{}` has no inner space; non-empty inline `{ ... }` gets clean spacing
 	if p.Raw == "{" && c.Raw == "}" {
@@ -566,10 +631,7 @@ func shouldSpaceBetween(lineToks []fmtTok, pi, ci int, braceDepth int, stack []b
 
 	// Unary vs binary `-`
 	if p.Raw == "-" {
-		var beforeP *fmtTok
-		if pi > 0 {
-			beforeP = &lineToks[pi-1]
-		}
+		beforeP := prevCodeTok(lineToks, pi)
 		if isUnaryPredecessor(beforeP) {
 			// `- -x` must not become the decrement token `--`.
 			return c.Raw == "-" || c.Raw == "--"
@@ -598,10 +660,11 @@ func shouldSpaceBetween(lineToks []fmtTok, pi, ci int, braceDepth int, stack []b
 			if closesFuncParams(lineToks, pi) {
 				return true
 			}
-			first := lineToks[0].Raw
+			firstTok, _ := firstCodeTok(lineToks)
+			first := firstTok.Raw
 			if first == "func" || first == "fn" || first == "pure" || first == "extern" || first == "@" || braceDepth == 1 {
 				// Multi-return signature `func divmod(a i64, b i64) (i64, i64)` or interface method `m() (i64, Error)`
-				if braceDepth == 0 || (len(lineToks) > ci+1 && lineToks[0].Kind == fTokIdent && !strings.Contains(lineToks[0].Raw, "=")) {
+				if braceDepth == 0 || (len(lineToks) > ci+1 && firstTok.Kind == fTokIdent && !strings.Contains(first, "=")) {
 					// Only treat `) (` as multi-return when inside a signature (not a chained call like `get_fn()(1)`)
 					if first == "func" || first == "fn" || first == "pure" || first == "extern" || first == "@" {
 						return true
@@ -728,6 +791,9 @@ func FormatSource(filename, src string) (string, *Diagnostic) {
 		// Count leading closers (`}` or `)`) to compute this line's effective indent.
 		leadClosers := 0
 		for _, tk := range lt {
+			if tk.Kind == fTokBlockComment {
+				continue
+			}
 			if tk.Kind == fTokPunct && (tk.Raw == "}" || tk.Raw == ")") {
 				leadClosers++
 			} else {
@@ -747,7 +813,7 @@ func FormatSource(filename, src string) (string, *Diagnostic) {
 			indent = 0
 		}
 
-		first := lt[0]
+		first, _ := firstCodeTok(lt)
 		inSwitch := false
 		for k := len(openStack) - 1; k >= 0; k-- {
 			if openStack[k].ch == '{' {
@@ -764,7 +830,7 @@ func FormatSource(filename, src string) (string, *Diagnostic) {
 		inParen := len(openStack) > 0 && openStack[len(openStack)-1].ch == '('
 		if first.Kind == fTokIdent && isContractKeyword(first.Raw) && leadClosers == 0 {
 			indent++
-		} else if prevEndedWithContOp && !inParen && leadClosers == 0 && first.Kind != fTokComment {
+		} else if prevEndedWithContOp && !inParen && leadClosers == 0 && first.Kind != fTokComment && first.Kind != fTokBlockComment {
 			indent++
 		}
 
@@ -843,7 +909,7 @@ func FormatSource(filename, src string) (string, *Diagnostic) {
 		// Check if the last non-comment token on this line is a line-continuation operator
 		prevEndedWithContOp = false
 		for k := len(lt) - 1; k >= 0; k-- {
-			if lt[k].Kind == fTokComment {
+			if lt[k].Kind == fTokComment || lt[k].Kind == fTokBlockComment {
 				continue
 			}
 			switch lt[k].Raw {
