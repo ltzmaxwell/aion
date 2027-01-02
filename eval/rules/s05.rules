@@ -1198,3 +1198,31 @@ func main() i64 {
     return g()
 }
 > refused E320_CLOSURE_COPY_CHANGED
+
+== mutex-set-get-order
+func f(a i64) i64 {
+    m := make(Mutex[i64], a)
+    x := mutex_get(m)
+    _ = mutex_set(m, x + 5)
+    with mut v := m {
+        v = v * 2
+    }
+    return mutex_get(m)
+}
+> f(3) = 16
+
+== chan-buffered-fifo-and-close
+func f(a i64) i64 {
+    ch := make(Chan[i64], 3)
+    _ = chan_send(ch, a)
+    _ = chan_send(ch, a + 1)
+    chan_close(ch)
+    v1, ok1 := chan_recv(ch)
+    v2, ok2 := chan_recv(ch)
+    v3, ok3 := chan_recv(ch)
+    if ok1 && ok2 && !ok3 {
+        return v1 * 100 + v2 * 10 + v3
+    }
+    return -1
+}
+> f(4) = 450
