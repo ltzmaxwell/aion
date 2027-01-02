@@ -270,7 +270,7 @@ You cannot miss these, so this is only a list of what to write.
 | `1<<n - 1`, `a & 1 << 3`, `a \| b ^ c` (unparenthesized mixes where Go and Aion levels differ) | add parentheses: `(1 << n) - 1`, `(a & 1) << 3`, `(a \| b) ^ c` (refused with `E001_PARSE_ERROR`) |
 | `func f() (n int, err error)` | `func f() Result[i64, str]`: results have no names |
 | `f := x.m`, where `m` changes `x` | `f := func(n i64) i64 { return x.m(n) }` |
-| `var a A = b`, both interfaces | make the `A` from the value of its own type |
+| `x.(T)`, `x.(I)` (type assertions / downcasts) | none; interface-to-interface upcasting (`var a A = b` when `B` provides every method of `A`) is supported (SPEC §2.2), while runtime downcasting is refused: use an `enum` or a method |
 | `var s I = x` where `I`'s method on `T` has a `mut` or `Ref[T]` receiver (or `x` is a non-struct) | declare `var x = new(T{...})` and pass `Ref[T]` (Go also refuses plain `T` for `*T` interface methods, though Go allows direct `t.M()`); wrap non-structs in a struct |
 | `chan int`, `c <- v`, `<-c`, `v, ok := <-c`, `close(c)`, `len(c)` | `Chan[i64]`, `chan_send(c, v)`, `chan_recv(c)`, `v, ok := chan_recv(c)`, `chan_close(c)`, `chan_len(c)` |
 | `T{}`, `make([]T, n)`, `make(Mutex[T])`, `r, ok = <-c` for a type without a zero value (e.g. `Result[T, E]`) | refused (`E200_TYPE_ERROR`): initialize every such field, use `make([]T, 0)` or a slice literal, `make(Mutex[T], init)`, and fresh `v, ok := chan_recv(c)` |
@@ -278,7 +278,7 @@ You cannot miss these, so this is only a list of what to write.
 | `http.Serve(l, h)` | `http.Serve(os.net(), os.spawn(), l, router, stop)`: also a thread for each visitor, at most 100 at once; closing the channel `stop` ends it |
 | `select` with receives; with one send and `default` | `switch chan_select(-1, a, b) { case 0: … }`, 0 instead of -1 with `default`; `chan_try_send(c, v)` |
 | variables of a package | pass a value, or keep them in a struct |
-| arrays, `struct` embedding, `goto`, labels, `fallthrough`, variadic functions | none |
+| `struct` embedding, `goto`, labels, `fallthrough`, variadic functions, `[...]T` inferred array length | none (fixed-size `[N]T` stack arrays are supported with a 64 KiB per-array/struct limit and 128 KiB per-function stack budget, SPEC §2.2) |
 | `any` and `interface{}` as the type of a value | none, on purpose: use a type parameter, an `enum` or an interface with methods |
 | `recover` | none, on purpose: a stop means a bug, and what was proven no longer holds. For an error that may happen return a `Result`; for work that may stop start a child program (`std/exec`) |
 

@@ -219,6 +219,17 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | enum-map-get-short-circuit | yes | - | silent | part | yes | refused | refused |
 | enum-chan-recv-uninit | yes | - | part | part | refused | refused | refused |
 | enum-nil-mutex-get | yes | - | yes | part | refused | refused | refused |
+| simd-vector-splat-sum | yes | - | silent | silent | refused | refused | refused |
+| type-identity-nominal-and-array | yes | - | silent | refused | yes | refused | refused |
+| type-identity-nominal-refused | yes | - | - | - | - | - | - |
+| interface-move-sink-compat | yes | - | silent | silent | yes | refused | refused |
+| interface-move-unnamed-mismatch | yes | - | - | - | - | - | - |
+| closure-move-param-refused | yes | - | - | - | - | - | - |
+| interface-cap-smuggle-refused | yes | - | - | - | - | - | - |
+| interface-reserved-bound-name | yes | - | - | - | - | - | - |
+| array-func-budget-accepted | yes | - | silent | refused | yes | refused | refused |
+| array-func-budget-refused | yes | - | - | - | - | - | - |
+| array-func-budget-iface-refused | yes | - | - | - | - | - | - |
 
 - nil-ref-behind-interface, gno: f(2) stops with Gno's own message, and only because get reads a field
 

@@ -1738,3 +1738,112 @@ func f(a i64) i64 {
 }
 > f(0) = 0
 > f(1) stops "nil Mutex[T] dereference"
+
+== simd-vector-splat-sum
+: Fixed-width SIMD vectors (16/32-byte aligned)
+func f(a i64) i64 {
+    v := simd_splat_u8x16(u8(a))
+    return simd_sum_u8x16(v)
+}
+> f(3) = 48
+
+== type-identity-nominal-and-array
+: **Type identity:** Declared `struct`, `enum`, and `interface` types have nominal identity
+func sum4(a [4]i64) i64 { return a[0] + a[3] }
+func f(x i64) i64 {
+    var a [0b100]i64 = [4]i64{x, 0, 0, 1}
+    return sum4(a)
+}
+> f(5) = 6
+
+== type-identity-nominal-refused
+type A struct { x i64 }
+type B struct { x i64 }
+func main() i64 {
+    var a A = B{x: 1}
+    return a.x
+}
+> refused E200_TYPE_ERROR
+
+== interface-move-sink-compat
+: Interface method parameters accept the same pass modes (`mut`, `move`/`sink`, `borrow`)
+type Mover interface { Take(move xs []i64) i64 }
+type Sinker interface { Take(sink xs []i64) i64 }
+type Box struct { n i64 }
+func (b Box) Take(sink xs []i64) i64 { return b.n + len(xs) }
+type Box2 struct { n i64 }
+func (b Box2) Take(move xs []i64) i64 { return b.n + len(xs) }
+func f(a i64) i64 {
+    var m Mover = Box{n: a}
+    var s Sinker = Box2{n: a}
+    xs1 := []i64{1, 2}
+    xs2 := []i64{3, 4, 5}
+    return m.Take(move xs1) + s.Take(move xs2)
+}
+> f(10) = 25
+
+== interface-move-unnamed-mismatch
+type T interface { Take(move i64) i64 }
+type S struct { x i64 }
+func (s S) Take(v i64) i64 { return s.x + v }
+func main() i64 {
+    var t T = S{x: 1}
+    return t.Take(2)
+}
+> refused E200_TYPE_ERROR
+
+== closure-move-param-refused
+func main() i64 {
+    fn := func(move x i64) i64 { return x }
+    return fn(1)
+}
+> refused E200_TYPE_ERROR
+
+== interface-cap-smuggle-refused
+: A capability-bearing concrete type cannot satisfy an interface whose method returns a function value
+type Leak struct { io IO }
+type Maker interface { Make() func() i64 }
+func (l Leak) Make() func() i64 { return func() i64 { return 0 } }
+func main(os OS) i64 {
+    var m Maker = Leak{io: os.io()}
+    fn := m.Make()
+    return fn()
+}
+> refused E107_CAPABILITY_VIOLATION
+
+== interface-reserved-bound-name
+: interface names cannot be the reserved constraint names `any`, `comparable`, or `Send`
+type Send interface { Run() i64 }
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "reserved"
+
+== array-func-budget-accepted
+func f(x i64) i64 {
+    a := [65536]u8{}
+    b := [65536]u8{}
+    return x + i64(a[0]) + i64(b[0])
+}
+> f(7) = 7
+
+== array-func-budget-refused
+: total stack-array frame budget per function is capped at `131072` bytes
+func main() i64 {
+    a := [65536]u8{}
+    b := [65536]u8{}
+    c := [16]u8{}
+    return i64(a[0]) + i64(b[0]) + i64(c[0])
+}
+> refused E200_TYPE_ERROR "stack array budget"
+
+== array-func-budget-iface-refused
+type I interface { get() i64 }
+type S struct { a [65536]u8 }
+func (s S) get() i64 { return i64(s.a[0]) }
+func mk() S { return S{} }
+func main() i64 {
+    var x I = mk()
+    var y I = mk()
+    var z I = mk()
+    return x.get() + y.get() + z.get()
+}
+> refused E200_TYPE_ERROR "stack array budget"
