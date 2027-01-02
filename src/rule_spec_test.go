@@ -121,7 +121,7 @@ var ebnfPendingNonterminals = map[string]string{}
 //   - every nonterminal is defined at most once,
 //   - every referenced nonterminal is defined (or explicitly listed in ebnfPendingNonterminals),
 //   - no entry in ebnfPendingNonterminals is stale (already defined or unused),
-//   - if Appendix A is present, its ```ebnf block matches the exact concatenation of §1-§8 ```ebnf blocks.
+//   - Appendix A is present and its ```ebnf block matches the exact concatenation of §1-§8 ```ebnf blocks.
 func TestSpecEBNFIntegrity(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("../SPEC.md")
@@ -218,7 +218,9 @@ func TestSpecEBNFIntegrity(t *testing.T) {
 		}
 	}
 
-	if inAppendix {
+	if !inAppendix {
+		t.Errorf("SPEC.md is missing ## Appendix A: Complete Collected EBNF Grammar")
+	} else {
 		got := strings.TrimSpace(strings.Join(appendixBlocks, "\n\n"))
 		want := strings.TrimSpace(strings.Join(inlineBlocks, "\n\n"))
 		if got != want {

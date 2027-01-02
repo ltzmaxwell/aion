@@ -40,7 +40,9 @@ With several `decreases` on one loop => ends_test.go
 §7.2 => which prover says what: the other columns of the table, second_test.go, second_fuzz_test.go
 §7.3 => certificates; cert_tamper_test.go, cert_supply_chain_test.go
 §7.4 => the "run" column compares with and without removed checks; proof_opt_soundness_test.go
-§8 => packages; eval/conformance/s08_*, mod_cmd_test.go, mod_lock_test.go
+§8 => packages and C ABI builds; eval/conformance/s08_*, eval/rules/s08.rules, mod_cmd_test.go, mod_lock_test.go, cabi_export_test.go
+**Importing C symbols (`extern "C"`):** => says what is not checked and cross-references §4.1, §6.2, §7.1; eval/conformance/s06_fail_strict_caps_ambient.ao, nopanic_test.go
+**Exporting C-callable libraries (`export "C"`):** => CLI --buildmode=c-archive|c-shared & E217_C_EXPORT_NONE; cabi_export_test.go
 **Names of another package:** => needs two packages; type_names_test.go
 Two packages in one program may define types with the same name => needs two packages; type_names_test.go
 are built in and need no import => needs two packages; type_names_test.go

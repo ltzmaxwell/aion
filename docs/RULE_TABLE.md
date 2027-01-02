@@ -621,6 +621,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | rule-invariant-div0 | yes | - | yes | part | yes | refused | yes |
 | rule-invariant-too-large | yes | - | yes | part | yes | refused | part |
 | rule-invariant-narrow | yes | - | yes | yes | yes | refused | yes |
+| nopanic-interface-impl-enforced | yes | - | - | - | - | - | - |
+| nopanic-interface-call-refused | yes | - | - | - | - | - | - |
 
 
 ## §8
@@ -639,4 +641,6 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | c-export-forbids-interface | yes | - | - | - | - | - | - |
 | c-export-requires-nopanic-default | yes | - | - | - | - | - | - |
 | c-export-requires-executable-precondition | yes | - | - | - | - | - | - |
+| c-export-unsupported-abi | yes | - | - | - | - | - | - |
+| c-export-pod-struct-return | yes | - | silent | silent | refused | refused | refused |
 

@@ -546,3 +546,30 @@ func f(a i64) i64 {
 }
 > f(10) = 10
 > f(100) stops "integer overflow in a struct invariant"
+
+== nopanic-interface-impl-enforced
+: interface methods may declare `nopanic`
+type SafeGetter interface {
+    Get() i64 nopanic
+}
+type Box struct { v i64 }
+func (b Box) Get() i64 { return b.v }
+func main() i64 {
+    var g SafeGetter = Box{v: 1}
+    return g.Get()
+}
+> refused E314_NOPANIC_UNPROVEN
+
+== nopanic-interface-call-refused
+: calling a method through an interface inside a `nopanic` function is still refused
+type SafeGetter interface {
+    Get() i64 nopanic
+}
+type Box struct { v i64 }
+func (b Box) Get() i64 nopanic { return b.v }
+func run_safe(g SafeGetter) i64 nopanic { return g.Get() }
+func main() i64 {
+    var g SafeGetter = Box{v: 1}
+    return run_safe(g)
+}
+> refused E314_NOPANIC_UNPROVEN
