@@ -21,6 +21,15 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | next-line-slice-literal | yes | - | silent | yes | yes | refused | refused |
 | next-line-paren | yes | - | yes | yes | yes | refused | refused |
 | hex | yes | yes | yes | yes | yes | yes | yes |
+| block-comment | yes | - | yes | yes | yes | yes | yes |
+| block-comment-unclosed | yes | - | - | - | - | - | - |
+| ascii-identifiers | yes | - | yes | yes | yes | yes | yes |
+| binary-octal-separators | yes | yes | yes | yes | yes | yes | yes |
+| generic-const-arg-bases | yes | - | silent | silent | yes | refused | refused |
+| bad-digit-separator | yes | - | - | - | - | - | - |
+| float-separators | yes | - | silent | silent | yes | refused | refused |
+| char-unicode-escape | yes | - | yes | yes | yes | yes | yes |
+| char-surrogate-refused | yes | - | - | - | - | - | - |
 | literal-limits | yes | yes | part | yes | yes | yes | yes |
 | literal-u64 | yes | yes | silent | yes | yes | yes | yes |
 | literal-u64-refused | yes | - | - | - | - | - | - |
@@ -135,7 +144,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | type-args-enum | yes | - | - | - | - | - | - |
 | type-args-variant | yes | - | - | - | - | - | - |
 | type-args-constant | yes | - | - | - | - | - | - |
-| blank-parameters | yes | - | silent | yes | yes | refused | refused |
+| blank-parameters | yes | - | silent | silent | yes | refused | refused |
 | blank-is-no-value | yes | - | - | - | - | - | - |
 | generic-method-own-names | yes | - | silent | silent | yes | refused | refused |
 | generic-method-type-in-receiver | yes | - | - | - | - | - | - |
@@ -289,6 +298,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | narrow-mul-div | yes | yes | yes | yes | yes | yes | refused |
 | shift-unsigned | yes | yes | part | part | yes | refused | refused |
 | shift-right-negative | yes | yes | part | part | yes | refused | refused |
+| const-cycle-refused | yes | - | - | - | - | - | - |
 
 
 ## §4
@@ -597,10 +607,11 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | rule-invariant-too-large | yes | - | yes | part | yes | refused | part |
 | rule-invariant-narrow | yes | - | yes | yes | yes | refused | yes |
 
+
 ## §8
 
-| Rule | run | constant | prover | viper | gno | smt | lean |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| rule | run | constant | prover | viper | gno | smt | lean |
+| :--- | --- | --- | --- | --- | --- | --- | --- |
 | c-export-forbids-capability | yes | - | - | - | - | - | - |
 | c-export-forbids-secret | yes | - | - | - | - | - | - |
 | c-export-forbids-secret-field | yes | - | - | - | - | - | - |

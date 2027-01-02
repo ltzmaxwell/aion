@@ -1385,7 +1385,11 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 		for p.peek().Kind != TokRBracket && p.peek().Kind != TokEOF {
 			if p.peek().Kind == TokInt {
 				tok := p.next()
-				ref.TypeArgs = append(ref.TypeArgs, TypeRef{Name: "#const:" + tok.Text, Span: tok.Span})
+				val, perr := strconv.ParseInt(tok.Text, 0, 64)
+				if perr != nil {
+					return TypeRef{}, p.fail(tok.Span, "E001_PARSE_ERROR", fmt.Sprintf("invalid constant type argument %q", tok.Text))
+				}
+				ref.TypeArgs = append(ref.TypeArgs, TypeRef{Name: "#const:" + strconv.FormatInt(val, 10), Span: tok.Span})
 			} else {
 				ta, err := p.parseType()
 				if err != nil {
@@ -2468,11 +2472,12 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 		}
 	case TokFloat:
 		p.next()
-		v, ferr := strconv.ParseFloat(t.Text, 64)
+		clean := strings.ReplaceAll(t.Text, "_", "")
+		v, ferr := strconv.ParseFloat(clean, 64)
 		if ferr != nil {
 			return nil, p.fail(t.Span, "E001_PARSE_ERROR", fmt.Sprintf("float literal %q is out of range for f64", t.Text))
 		}
-		expr = &FloatLitExpr{Val: v, Text: t.Text, Span: t.Span}
+		expr = &FloatLitExpr{Val: v, Text: clean, Span: t.Span}
 	case TokString:
 		p.next()
 		expr = &StrLitExpr{Val: t.Text, Span: t.Span}
@@ -3093,7 +3098,12 @@ func (p *Parser) tryParseTypeArgs() ([]TypeRef, bool) {
 	for p.peek().Kind != TokRBracket && p.peek().Kind != TokEOF {
 		if p.peek().Kind == TokInt {
 			tok := p.next()
-			targs = append(targs, TypeRef{Name: "#const:" + tok.Text, Span: tok.Span})
+			val, perr := strconv.ParseInt(tok.Text, 0, 64)
+			if perr != nil {
+				p.pos = save
+				return nil, false
+			}
+			targs = append(targs, TypeRef{Name: "#const:" + strconv.FormatInt(val, 10), Span: tok.Span})
 		} else {
 			ta, err := p.parseType()
 			if err != nil {

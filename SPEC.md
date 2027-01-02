@@ -1,38 +1,86 @@
 # Aion Language Specification (`SPEC.md`)
 
-**Status:** Early Core Specification (`v0.1-core`). Rules may still change; every breaking change gets a migration note.  
-**Authoritative Reference Implementation:** `aionc` (`src/lexer.go`, `src/parser.go`, `src/checker.go`, `src/prover.go`, `src/proof_opt.go`, `src/codegen_c.go`, `src/caps.go`, `src/pkg.go`, `src/cert.go`, `src/sandbox.go`)  
+**Status:** Core Specification (`v0.1-core`). Rules may still change; every breaking change gets a migration note.  
+**Authoritative Reference Implementation:** `aionc` (`src/internal/syntax/`, `src/internal/checker/`, `src/internal/ir/`, `src/internal/prover/`, `src/internal/codegen/cgen/`, `src/internal/codegen/gnogen/`, `src/internal/viperemit/`, `src/internal/cert/`, `src/internal/sandbox/`, `src/pkg.go`, `src/mod_lock.go`)  
 **Executable Conformance Suite:** [`eval/conformance/`](eval/conformance/) driven by [`src/conformance_test.go`](src/conformance_test.go) (`go test -C src -count=1 ./...`)
 
-This document is the **single authoritative specification** of the Aion core language. Every rule in sections `§1`–`§8` is verified against the compiler by the automated conformance suite under normal builds, `--no-proof-opt`, and AddressSanitizer + UndefinedBehaviorSanitizer (`ASan` + `UBSan`).
+This document is the **single authoritative specification** of the Aion core language. Every rule in sections `§1`–`§8` is verified against the compiler by the automated conformance suite under normal builds, `--no-proof-opt`, and AddressSanitizer + UndefinedBehaviorSanitizer (`ASan` + `UBSan`), and cross-checked across all seven tools in [`docs/RULE_TABLE.md`](docs/RULE_TABLE.md).
+
+### Notation (EBNF)
+
+Grammar productions in this specification use Extended Backus-Naur Form (EBNF), following the Go Language Specification conventions:
+
+```text
+Production  = production_name "=" [ Expression ] "." .
+Expression  = Term { "|" Term } .
+Term        = Factor { Factor } .
+Factor      = production_name | token [ "…" token ] | Group | Option | Repetition .
+Group       = "(" Expression ")" .
+Option      = "[" Expression "]" .
+Repetition  = "{" Expression "}" .
+```
+
+Productions are expressions constructed from terms and operators in increasing precedence: `|` alternation, `()` grouping, `[]` option (0 or 1 times), `{}` repetition (0 to *n* times). Lexical tokens are enclosed in double quotes `""`; `a … b` denotes the set of characters from `a` through `b` inclusive; `/* … */` notes prose constraints.
 
 ---
 
 ## §1 Lexical Structure, Precedence & Parser Limits
 
-### §1.1 Source Encoding & Comments
-- Source files use UTF-8 encoding with the `.ao` extension.
-- Whitespace (`' '`, `'\t'`, `'\r'`, `'\n'`) separates tokens. Statements are terminated by grammar boundaries and newlines (semicolons are not statement separators); there are no preprocessor macros.
+### §1.1 Source Encoding, Comments, Identifiers & Tokens
+- Source files use UTF-8 encoding with the `.ao` extension; a leading UTF-8 byte order mark (`U+FEFF`) is ignored.
+- Whitespace (`' '`, `'\t'`, `'\r'`, `'\n'`) separates tokens. Statements are terminated by grammar boundaries and newlines (semicolons are optional inside blocks, `const (...)`, `struct`, `enum`, and `interface` bodies, and are not required as statement separators); there are no preprocessor macros.
 - As in Go, a value ends with its line. A line that starts with `[` does not index the value above: it is refused (`E001_PARSE_ERROR`), unless it starts a slice literal `[]T{...}`. A line that starts with `(` starts a new statement.
-- Line comments begin with `//` and extend to the end of the line.
+- Line comments begin with `//` and extend to the end of the line. General (block) comments begin with `/*` and end at the first `*/` (non-nesting); an unclosed `/*` is rejected (`E001_PARSE_ERROR`). As in Go, a block comment containing a newline acts as a line break, and one without a newline acts as whitespace.
+- Identifiers are ASCII (`_` or `A`–`Z` or `a`–`z`, followed by zero or more `_`, `A`–`Z`, `a`–`z`, `0`–`9`); `_` is the blank identifier. Keywords (`package`, `import`, `const`, `type`, `struct`, `enum`, `interface`, `func`, `pure`, `extern`, `export`, `ghost`, `lemma`, `var`, `return`, `if`, `else`, `for`, `range`, `switch`, `case`, `default`, `match`, `break`, `continue`, `defer`, `with`, `region`, `mut`, `move`, `scoped`, `requires`, `ensures`, `preserves`, `invariant`, `decreases`, `nopanic`, `may_abort`, `forall`, `exists`, `in`, `where`, `true`, `false`, `nil`) and legacy aliases (`§1.5`) are recognized in their syntactic positions.
+
+```ebnf
+ascii_letter = "A" … "Z" | "a" … "z" .
+decimal_digit = "0" … "9" .
+binary_digit = "0" | "1" .
+octal_digit = "0" … "7" .
+hex_digit = "0" … "9" | "A" … "F" | "a" … "f" .
+ident = ( ascii_letter | "_" ) { ascii_letter | decimal_digit | "_" } .
+```
 
 ### §1.2 Literals
-- **Integer literals:** Decimal (`0`, `42`) or hexadecimal (`0xFF`, `0X10`).
+- **Integer literals:** Decimal (`0`, `42`), hexadecimal (`0xFF`, `0X10`), binary (`0b1010`, `0B11`), or explicit octal (`0o755`, `0O10`), with optional Go-style `_` digit separators (`1_000_000`, `0x_FF_00`, `0b_1010`, `0o_755`). Leading zeros on decimal integers (`0755`, `0_7`) and misplaced `_` separators (`1__0`, `1_`, `0x_`, `0b12`, `0o8`) are rejected (`E001_PARSE_ERROR`).
   - Values fitting in signed `i64` (`0 .. 9223372036854775807`, plus `-9223372036854775808` via unary `-`) default to `i64`.
   - Values in `2^63 .. 2^64 - 1` are marked unsigned and may only initialize or assign `u64` targets (`E200_TYPE_ERROR` for narrower/signed types).
   - Literals exceeding `2^64 - 1` (or `-x` below `INT64_MIN`) are rejected at parse time with `E001_PARSE_ERROR`.
-- **Floating-point literals:** Decimal with fractional part and/or exponent (`1.0`, `1e-6`, `2.5e3`).
+- **Floating-point literals:** Decimal with fractional part and/or exponent (`1.0`, `1e-6`, `2.5e3`), with optional `_` separators between digits (`3.14_15`, `1_0.2_5e+1_0`); `_` adjacent to `.`, `e`/`E`, or sign (`1_.5`, `1._5`, `1e_2`) is rejected (`E001_PARSE_ERROR`).
   - A float literal without a declared type is an `f32`.
   - A negated zero float literal (`-0.0`) yields IEEE-754 negative zero; write `0.0` for positive zero.
 - **String literals:** Double-quoted (`"..."`), single-line, supporting escapes as in Go: `\n`, `\r`, `\t`, `\a`, `\b`, `\f`, `\v`, `\"`, `\\`, one byte as `\xNN` or `\NNN` (octal), and one character as `\uNNNN` or `\UNNNNNNNN`; any other escape is rejected (`E001_PARSE_ERROR`).
 - **Text in back quotes** (`` `...` ``) stands for itself: it has no escapes and may go over several lines. As in Go, a `\r` in it is dropped.
-- **Character / byte literals:** Single-quoted (`'A'`, `'\n'`, `'\''`, `'\0'`, `'\xHH'`, `'\uHHHH'`, or a single UTF-8 rune) evaluate to integer code-point values.
+- **Character / byte literals:** Single-quoted (`'A'`, `'\n'`, `'\''`, `'\0'`, `'\377'`, `'\xHH'`, `'\uHHHH'`, `'\UHHHHHHHH'`, or a single valid UTF-8 rune) evaluate to integer code-point values; UTF-16 surrogates (`0xD800`..`0xDFFF`), values above `0x10FFFF`, `\"`, and invalid UTF-8 bytes are rejected (`E001_PARSE_ERROR`).
 - **Boolean literals:** `true`, `false`.
 - **After a literal:** an index, a cut or a field may follow a literal directly, as it follows a name: `"abc"[1:2]`, `[]i64{1, 2}[0]`, `P{X: 1}.X`, `Pair[i64]{A: 1, B: 2}.B`, `make([]i64, 3)[1]`, `new(P{X: 1}).X`. Parentheses around the literal change nothing.
 - **Struct literals before a body:** where a `{` starts a body (after `if`, `for`, `switch`, `match`, `with`, and in contracts), a struct literal needs parentheses, as in Go: `if (P{X: 1}).X == 1 { ... }`. Without them it is refused (`E001_PARSE_ERROR`). A slice literal needs none.
 
+```ebnf
+int_lit = decimal_lit | binary_lit | octal_lit | hex_lit .
+decimal_lit = "0" | ( "1" … "9" ) [ [ "_" ] decimal_digits ] .
+binary_lit = "0" ( "b" | "B" ) [ "_" ] binary_digits .
+octal_lit = "0" ( "o" | "O" ) [ "_" ] octal_digits .
+hex_lit = "0" ( "x" | "X" ) [ "_" ] hex_digits .
+decimal_digits = decimal_digit { [ "_" ] decimal_digit } .
+binary_digits = binary_digit { [ "_" ] binary_digit } .
+octal_digits = octal_digit { [ "_" ] octal_digit } .
+hex_digits = hex_digit { [ "_" ] hex_digit } .
+
+float_lit = decimal_digits "." decimal_digits [ decimal_exponent ]
+          | decimal_digits decimal_exponent .
+decimal_exponent = ( "e" | "E" ) [ "+" | "-" ] decimal_digits .
+
+string_lit = interpreted_string_lit | raw_string_lit .
+interpreted_string_lit = "\"" { /* single-line UTF-8 char or Go escape */ } "\"" .
+raw_string_lit = "`" { /* any UTF-8 char except backtick; '\r' dropped */ } "`" .
+char_lit = "'" ( /* single valid UTF-8 rune, '\0', or Go rune escape */ ) "'" .
+bool_lit = "true" | "false" .
+```
+
 ### §1.3 Operator Precedence & Associativity
-From **lowest** (`1`) to **highest** (`12`) precedence, matching `src/parser.go`:
+From **lowest** (`1`) to **highest** (`12`) precedence, matching `src/internal/syntax/parser.go` and `src/internal/syntax/precedence.go`:
 
 | Level | Operators | Associativity | Notes |
 | :---: | :--- | :--- | :--- |
@@ -125,7 +173,49 @@ Written directly before a `type`, with one name or both, it adds methods to that
 
 ---
 
-## §3 Arithmetic, Shifts, Casts & Determinism
+## §3 Expressions, Arithmetic, Shifts, Casts & Determinism
+
+```ebnf
+Expr        = ImpliesExpr .
+ImpliesExpr = CoalesceExpr [ "==>" ImpliesExpr ] .
+CoalesceExpr = OrExpr [ "??" CoalesceExpr ] .
+OrExpr      = AndExpr { "||" AndExpr } .
+AndExpr     = CmpExpr { "&&" CmpExpr } .
+CmpExpr     = BitOrExpr { ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) BitOrExpr } .
+BitOrExpr   = BitXorExpr { "|" BitXorExpr } .
+BitXorExpr  = BitAndExpr { "^" BitAndExpr } .
+BitAndExpr  = ShiftExpr { "&" ShiftExpr } .
+ShiftExpr   = AddExpr { ( "<<" | ">>" ) AddExpr } .
+AddExpr     = MulExpr { ( "+" | "-" ) MulExpr } .
+MulExpr     = UnaryExpr { ( "*" | "/" | "%" ) UnaryExpr } .
+UnaryExpr   = ( "-" | "!" ) UnaryExpr | PostfixExpr .
+
+PostfixExpr = PrimaryExpr { PostfixOp } .
+PostfixOp   = "." ident
+            | TypeArgs
+            | "(" [ CallArgList ] ")"
+            | "[" [ Expr ] ":" [ Expr ] "]"
+            | "[" Expr { "," Expr } "]"
+            | "?"
+            | "{" [ StructFieldInit { [ "," ] StructFieldInit } [ "," ] ] "}" . /* comma or newline separates items */
+
+PrimaryExpr = int_lit | float_lit | string_lit | char_lit | bool_lit | "nil"
+            | ident
+            | "(" Expr ")"
+            | SliceOrArrayLit
+            | FuncLit
+            | QuantExpr .
+
+CallArgList = CallArg { "," CallArg } [ "," ] .
+CallArg     = [ PassMode ] Expr | Type .
+StructFieldInit = [ ident ":" ] Expr .
+SliceOrArrayLit = "[" [ int_lit | ident ] "]" Type "{" [ LitElem { [ "," ] LitElem } [ "," ] ] "}" . /* comma or newline separates items */
+LitElem     = Expr | LitBody .
+LitBody     = "{" [ StructFieldInit { [ "," ] StructFieldInit } [ "," ] ] "}"
+            | "{" [ LitElem { [ "," ] LitElem } [ "," ] ] "}" .
+FuncLit     = "func" "(" [ ParamList ] ")" [ RetSpec ] { Contract } Block .
+QuantExpr   = ( "forall" | "exists" ) ident ( ":" Type | [ "," ident ] "in" Expr ) [ "where" Expr ] ":" Expr .
+```
 
 ### §3.1 Checked Trapping Integer Arithmetic
 For all eight integer types (`i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`), the operators `+`, `-`, `*`, unary `-`, `/`, and `%` are **checked at runtime** (unless proven safe and elided per `§7.4`):
@@ -162,6 +252,7 @@ Explicit cast builtins `i8(x)`, `i16(x)`, `i32(x)`, `i64(x)`, `u8(x)`, `u16(x)`,
 - Two different integer types meet in `i64`, or in `u64` for `&`, `|`, `^` with a `u64` on the left. Both operands and the result must fit: with `u64` `U = 5` and `i64` `N = -3`, `U + N` is `2` and `U & N` is refused.
 - `const F f64 = 9007199254740993` is refused because `f64` cannot hold that number; `f64(9007199254740993)` rounds it.
 - A constant is never `Inf` or `NaN`.
+- Compile-time string constants are bounded at `1 MiB` (`1048576` bytes) per concatenated string and `16 MiB` total per file (`E200_TYPE_ERROR`); cyclic constant definitions are rejected (`E200_TYPE_ERROR`).
 
 ### §3.5 Evaluation Order, Determinism & Short-Circuit Evaluation
 - The parts of an expression are evaluated strictly left to right in source order: operands, call arguments, struct literal fields (as written, not as declared), an index before the value stored there, and multiple return values. Each part sees the changes made by the parts before it, and none made by the parts after it.

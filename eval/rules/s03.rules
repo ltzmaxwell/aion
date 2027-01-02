@@ -841,3 +841,10 @@ func f(a i64, b i64) i64 {
 }
 > f(16, 2) = 4
 > f(1, -1) stops "shift count out of range"
+
+== const-cycle-refused
+: cyclic constant definitions are rejected
+const A = B + 1
+const B = A + 1
+func main() i64 { return A }
+> refused E200_TYPE_ERROR "unresolved constant"

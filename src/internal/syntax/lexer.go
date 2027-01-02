@@ -23,6 +23,10 @@ func isIdentByte(b byte) bool { return IsIdentByte(b) }
 
 func isDigit(ch byte) bool { return ch >= '0' && ch <= '9' }
 
+func isBinDigit(ch byte) bool { return ch == '0' || ch == '1' }
+
+func isOctDigit(ch byte) bool { return ch >= '0' && ch <= '7' }
+
 func isHexDigit(ch byte) bool {
 	return isDigit(ch) || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')
 }
@@ -124,6 +128,29 @@ func Lex(src string) []Token {
 			}
 			continue
 		}
+		// General (block) comment /* ... */ (non-nesting; acts as newline if it contains '\n')
+		if ch == '/' && i+1 < n && src[i+1] == '*' {
+			cLine, cCol := line, col
+			advance()
+			advance()
+			closed := false
+			for i+1 < n {
+				if src[i] == '*' && src[i+1] == '/' {
+					advance()
+					advance()
+					closed = true
+					break
+				}
+				advance()
+			}
+			if !closed {
+				for i < n {
+					advance()
+				}
+				bad(cLine, cCol, "block comment is not closed")
+			}
+			continue
+		}
 
 		startLine, startCol := line, col
 
@@ -141,38 +168,70 @@ func Lex(src string) []Token {
 			continue
 		}
 
-		// Integer or float literal (1, 0xff, 1.0, 1e-6, 2.5e3)
+		// Integer or float literal (1, 1_000, 0xff, 0b1010, 0o755, 1.0, 1e-6, 2.5e3)
 		if isDigit(ch) {
 			start := i
 			kind := TokInt
-			if ch == '0' && i+1 < n && (src[i+1] == 'x' || src[i+1] == 'X') {
-				advance()
-				advance()
-				for i < n && isHexDigit(src[i]) {
+			scanDigits := func(pred func(byte) bool, allowLeadingSep bool) (digits int, badSep bool) {
+				if !allowLeadingSep && i < n && src[i] == '_' {
+					badSep = true
+				}
+				prevSep := false
+				for i < n && (pred(src[i]) || src[i] == '_') {
+					if src[i] == '_' {
+						if prevSep {
+							badSep = true
+						}
+						prevSep = true
+						advance()
+						continue
+					}
+					prevSep = false
+					digits++
 					advance()
 				}
-				if i == start+2 || (i < n && isIdentByte(src[i])) {
-					for i < n && isIdentByte(src[i]) {
-						advance()
+				if prevSep {
+					badSep = true
+				}
+				return digits, badSep
+			}
+			if ch == '0' && i+1 < n {
+				var pred func(byte) bool
+				var label string
+				switch src[i+1] {
+				case 'x', 'X':
+					pred, label = isHexDigit, "hexadecimal"
+				case 'b', 'B':
+					pred, label = isBinDigit, "binary"
+				case 'o', 'O':
+					pred, label = isOctDigit, "octal"
+				}
+				if pred != nil {
+					advance()
+					advance()
+					digits, badSep := scanDigits(pred, true)
+					if digits == 0 || badSep || (i < n && isIdentByte(src[i])) {
+						for i < n && isIdentByte(src[i]) {
+							advance()
+						}
+						bad(startLine, startCol, "malformed %s literal %q", label, src[start:i])
+						continue
 					}
-					bad(startLine, startCol, "malformed hexadecimal literal %q", src[start:i])
+					toks = append(toks, Token{
+						Kind: TokInt,
+						Text: src[start:i],
+						Span: Span{Line: startLine, Col: startCol, EndCol: col},
+					})
 					continue
 				}
-				toks = append(toks, Token{
-					Kind: TokInt,
-					Text: src[start:i],
-					Span: Span{Line: startLine, Col: startCol, EndCol: col},
-				})
-				continue
 			}
-			for i < n && isDigit(src[i]) {
-				advance()
-			}
-			if i+1 < n && src[i] == '.' && isDigit(src[i+1]) {
+			_, badSep := scanDigits(isDigit, false)
+			if i+1 < n && src[i] == '.' && (isDigit(src[i+1]) || src[i+1] == '_') {
 				kind = TokFloat
 				advance()
-				for i < n && isDigit(src[i]) {
-					advance()
+				fDigits, fBad := scanDigits(isDigit, false)
+				if fDigits == 0 || fBad {
+					badSep = true
 				}
 			}
 			if i < n && (src[i] == 'e' || src[i] == 'E') {
@@ -180,13 +239,14 @@ func Lex(src string) []Token {
 				if j < n && (src[j] == '-' || src[j] == '+') {
 					j++
 				}
-				if j < n && isDigit(src[j]) {
+				if j < n && (isDigit(src[j]) || src[j] == '_') {
 					kind = TokFloat
 					for i < j {
 						advance()
 					}
-					for i < n && isDigit(src[i]) {
-						advance()
+					eDigits, eBad := scanDigits(isDigit, false)
+					if eDigits == 0 || eBad {
+						badSep = true
 					}
 				}
 			}
@@ -197,8 +257,12 @@ func Lex(src string) []Token {
 				bad(startLine, startCol, "malformed number %q", src[start:i])
 				continue
 			}
+			if badSep {
+				bad(startLine, startCol, "malformed number %q (invalid '_' digit separator)", src[start:i])
+				continue
+			}
 			if kind == TokInt && i-start > 1 && ch == '0' {
-				bad(startLine, startCol, "integer literal %q has a leading zero (octal is not supported)", src[start:i])
+				bad(startLine, startCol, "integer literal %q has a leading zero (use 0o prefix for octal)", src[start:i])
 				continue
 			}
 			toks = append(toks, Token{
@@ -275,57 +339,27 @@ func Lex(src string) []Token {
 			continue
 		}
 
-		// Character / byte literal ('a', '\n', '\\', '\'', '\0', '\xHH', '\uHHHH', UTF-8 rune) -> TokInt
+		// Character / byte literal ('a', '\n', '\\', '\'', '\0', '\xHH', '\uHHHH', '\UHHHHHHHH', UTF-8 rune) -> TokInt
 		if ch == '\'' {
 			advance() // opening '
 			val := int64(-1)
-			hex := func(digits int) int64 {
-				for k := 0; k < digits; k++ {
-					if i+k >= n || !isHexDigit(src[i+k]) {
-						return -1
+			if i+2 < n && src[i] == '\\' && src[i+1] == '0' && src[i+2] == '\'' {
+				advance()
+				advance()
+				val = 0
+			} else if i < n && src[i] != '\'' && src[i] != '\n' {
+				invalidRawUTF8 := false
+				if src[i] >= 0x80 {
+					if r, sz := utf8.DecodeRuneInString(src[i:]); r == utf8.RuneError && sz == 1 {
+						invalidRawUTF8 = true
 					}
 				}
-				hv, _ := strconv.ParseInt(src[i:i+digits], 16, 64)
-				for k := 0; k < digits; k++ {
-					advance()
-				}
-				return hv
-			}
-			if i+1 < n && src[i] == '\\' && src[i+1] != '\n' {
-				advance()
-				switch advance() {
-				case 'a':
-					val = '\a'
-				case 'b':
-					val = '\b'
-				case 'f':
-					val = '\f'
-				case 'n':
-					val = '\n'
-				case 'r':
-					val = '\r'
-				case 't':
-					val = '\t'
-				case 'v':
-					val = '\v'
-				case '\\':
-					val = '\\'
-				case '\'':
-					val = '\''
-				case '"':
-					val = '"'
-				case '0':
-					val = 0
-				case 'x':
-					val = hex(2)
-				case 'u':
-					val = hex(4)
-				}
-			} else if i < n && src[i] != '\'' && src[i] != '\n' && src[i] != '\\' {
-				if r, sz := utf8.DecodeRuneInString(src[i:]); r != utf8.RuneError || sz > 1 {
-					val = int64(r)
-					for k := 0; k < sz; k++ {
-						advance()
+				if !invalidRawUTF8 {
+					if r, _, rest, err := strconv.UnquoteChar(src[i:], '\''); err == nil && len(rest) > 0 && rest[0] == '\'' {
+						val = int64(r)
+						for i < n-len(rest) {
+							advance()
+						}
 					}
 				}
 			}

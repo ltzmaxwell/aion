@@ -51,11 +51,86 @@ func f(a i64) i64 {
 > f(4) = 4
 
 == hex
-: Decimal (`0`, `42`) or hexadecimal
+: Decimal (`0`, `42`), hexadecimal (`0xFF`, `0X10`), binary (`0b1010`, `0B11`), or explicit octal (`0o755`, `0O10`)
 func f(a i64) i64 {
     return a + 0xFF + 0X10
 }
 > f(1) = 272
+
+== block-comment
+: General (block) comments begin with `/*` and end at the first `*/`
+func f(a /* inline */ i64) i64 {
+    /* multi-line
+       block comment */
+    return a /* mid */ + 1
+}
+> f(4) = 5
+
+== block-comment-unclosed
+: an unclosed `/*` is rejected
+func main() i64 {
+    /* unclosed
+    return 0
+}
+> refused E001_PARSE_ERROR "block comment is not closed"
+
+== ascii-identifiers
+: Identifiers are ASCII
+func f(a_1 i64) i64 {
+    _ := a_1
+    Z9 := a_1 + 1
+    return Z9
+}
+> f(3) = 4
+
+== binary-octal-separators
+: optional Go-style `_` digit separators
+func f(a i64) i64 {
+    return a + 1_000 + 0x_10 + 0b_1010 + 0o_10
+}
+> f(1) = 1035
+
+== generic-const-arg-bases
+type Buf[const N i64] struct { v i64 }
+func addN[const N i64](u i64) i64 { return N + u }
+func take10(b Buf[10]) i64 { return b.v }
+func f(a i64) i64 {
+    var b Buf[1_0] = Buf[0xA]{v: a}
+    return take10(b) + addN[1_000](0) + addN[0x10](0) + addN[0b10](0) + addN[0o10](0)
+}
+> f(5) = 1031
+
+== bad-digit-separator
+: misplaced `_` separators
+func main() i64 {
+    return 1__0
+}
+> refused E001_PARSE_ERROR "malformed number"
+
+== float-separators
+: optional `_` separators between digits
+func f(a i64) bool {
+    var x f64 = 1_0.5_0
+    var y f64 = 1_0e+1
+    return x == 10.5 && y == 100.0 && a == 0
+}
+> f(0) = true
+
+== char-unicode-escape
+: `'\UHHHHHHHH'`
+func f(i i64) i64 {
+    if i == 0 { return '\U0001F600' }
+    return '\377'
+}
+> f(0) = 128512
+> f(1) = 255
+
+== char-surrogate-refused
+: UTF-16 surrogates (`0xD800`..`0xDFFF`)
+func main() i64 {
+    return '\uD800'
+}
+> refused E001_PARSE_ERROR "malformed character literal"
 
 == literal-limits
 : default to `i64`

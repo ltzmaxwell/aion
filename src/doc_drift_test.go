@@ -263,3 +263,154 @@ func TestDocDriftStopsAdrReferences(t *testing.T) {
 		}
 	}
 }
+
+// TestDocDriftSpecFileReferences verifies that every backtick-quoted Go file or directory path
+// under `src/` referenced by SPEC.md exists on disk (preventing stale flat pre-Phase-6 paths).
+func TestDocDriftSpecFileReferences(t *testing.T) {
+	root := repoRootFromSrc(t)
+	checkedDocs := []string{"SPEC.md"}
+	refRe := regexp.MustCompile("`(src/[a-zA-Z0-9_./-]+\\.(?:go|ao)|src/[a-zA-Z0-9_./-]+/)`")
+	for _, doc := range checkedDocs {
+		raw, err := os.ReadFile(filepath.Join(root, doc))
+		if err != nil {
+			t.Fatalf("read %s: %v", doc, err)
+		}
+		matches := refRe.FindAllStringSubmatch(string(raw), -1)
+		if len(matches) == 0 {
+			t.Errorf("%s: expected at least one src/ path reference", doc)
+			continue
+		}
+		seen := map[string]bool{}
+		for _, m := range matches {
+			rel := m[1]
+			if seen[rel] {
+				continue
+			}
+			seen[rel] = true
+			disk := filepath.Join(root, filepath.FromSlash(rel))
+			if _, statErr := os.Stat(disk); statErr != nil {
+				t.Errorf("%s references missing path %q (checked %s)", doc, rel, disk)
+			}
+		}
+	}
+}
+
+// Shrinking allowlists for Phase 8 error-code reconciliation (must be empty by PR S5).
+var (
+	pendingUndocumentedErrorCodes = map[string]string{
+		"E000_IO_ERROR":             "document in §9.2 (PR S5)",
+		"E107_CAPABILITY_VIOLATION": "document in §2/§6/§9.2 (PR S2/S5)",
+		"E108_SANDBOX_TIMEOUT":      "document in §9.2 (PR S5)",
+		"E210_BUILD_FAILED":         "document in §9.2 (PR S5)",
+		"E215_C_EXPORT_TYPE":        "document in §8.5/§9.2 (PR S5)",
+		"E216_C_EXPORT_CONTRACT":    "document in §8.5/§9.2 (PR S5)",
+		"E217_C_EXPORT_NONE":        "document in §8.5/§9.2 (PR S5)",
+		"E300_INTERNAL":              "document in §9.2 (PR S5)",
+		"E311_EXPORT_UNTRANSLATABLE": "document in §9.2 (PR S5)",
+		"E900_INTERNAL_ERROR":        "document in §9.2 (PR S5)",
+	}
+	pendingGhostSpecErrorCodes = map[string]string{
+		"E207_PRIVATE_SYMBOL": "replace with E316_PRIVATE_NAME in §2 (PR S2)",
+	}
+)
+
+// TestDocDriftErrorCodeRegistry checks bidirectional sync between error codes emitted by
+// non-test Go code under src/ and error codes documented in SPEC.md.
+func TestDocDriftErrorCodeRegistry(t *testing.T) {
+	root := repoRootFromSrc(t)
+	srcDir := filepath.Join(root, "src")
+
+	// Extract every E###_NAME code appearing inside double-quoted or back-quoted string literals in non-test Go files.
+	strLitRe := regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"|` + "`[^`]*`")
+	codeRe := regexp.MustCompile(`\bE[0-9]{3}_[A-Z0-9_]+\b`)
+	srcCodes := map[string]bool{}
+	err := filepath.WalkDir(srcDir, func(p string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		if d.IsDir() {
+			if d.Name() == "stdlib" || strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+			return nil
+		}
+		b, rerr := os.ReadFile(p)
+		if rerr != nil {
+			return rerr
+		}
+		for _, lit := range strLitRe.FindAllString(string(b), -1) {
+			for _, code := range codeRe.FindAllString(lit, -1) {
+				if strings.HasSuffix(code, "_") {
+					continue
+				}
+				srcCodes[code] = true
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk src/: %v", err)
+	}
+
+	specBytes, err := os.ReadFile(filepath.Join(root, "SPEC.md"))
+	if err != nil {
+		t.Fatalf("read SPEC.md: %v", err)
+	}
+	spec := string(specBytes)
+	specCodeRe := regexp.MustCompile(`\bE[0-9]{3}_[A-Z0-9_]+\b`)
+	specCodes := map[string]bool{}
+	for _, c := range specCodeRe.FindAllString(spec, -1) {
+		if strings.HasSuffix(c, "_") {
+			continue // wildcard prefix like E310_GNOPROVE_*
+		}
+		specCodes[c] = true
+	}
+
+	// Wildcard family prefixes explicitly listed in SPEC.md §9.2.
+	familyPrefixes := []string{"E310_GNOPROVE_", "E311_VIPER_", "E400_PORT_", "E401_PORT_", "E402_PORT_", "E403_PORT_", "E404_PORT_", "E405_PORT_", "E406_PORT_"}
+	coveredByFamily := func(code string) bool {
+		for _, pfx := range familyPrefixes {
+			if strings.HasPrefix(code, pfx) {
+				return true
+			}
+		}
+		return false
+	}
+
+	for code := range srcCodes {
+		if specCodes[code] || coveredByFamily(code) {
+			if why, ok := pendingUndocumentedErrorCodes[code]; ok {
+				t.Errorf("pendingUndocumentedErrorCodes[%q] (%s) is now documented in SPEC.md; remove stale entry", code, why)
+			}
+			continue
+		}
+		if pendingUndocumentedErrorCodes[code] == "" {
+			t.Errorf("error code %q is emitted in src/ but missing from SPEC.md", code)
+		}
+	}
+	for code, why := range pendingUndocumentedErrorCodes {
+		if !srcCodes[code] {
+			t.Errorf("pendingUndocumentedErrorCodes[%q] (%s) is no longer emitted in src/; remove stale entry", code, why)
+		}
+	}
+
+	for code := range specCodes {
+		if srcCodes[code] {
+			if why, ok := pendingGhostSpecErrorCodes[code]; ok {
+				t.Errorf("pendingGhostSpecErrorCodes[%q] (%s) is now emitted in src/; remove stale entry", code, why)
+			}
+			continue
+		}
+		if pendingGhostSpecErrorCodes[code] == "" {
+			t.Errorf("error code %q appears in SPEC.md but is never emitted by non-test code in src/", code)
+		}
+	}
+	for code, why := range pendingGhostSpecErrorCodes {
+		if !specCodes[code] {
+			t.Errorf("pendingGhostSpecErrorCodes[%q] (%s) is no longer in SPEC.md; remove stale entry", code, why)
+		}
+	}
+}
